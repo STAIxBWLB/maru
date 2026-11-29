@@ -56,7 +56,16 @@ describe("native console site launch", () => {
     const entry = await browser.$(".sites-item-primary");
     await entry.waitForDisplayed({ timeout: 30_000 }); await entry.click();
     const proofFile = path.join(home, "acon-proof.json");
-    await browser.waitUntil(async () => { try { return JSON.parse(await fs.readFile(proofFile, "utf8")).panel === "#/local/space"; } catch { return false; } }, { timeout: 30_000, timeoutMsg: "console child must complete cookie bootstrap and open the requested Space panel" });
+    let observed: ConsoleProof | undefined;
+    try {
+      await browser.waitUntil(async () => {
+        observed = await fs.readFile(proofFile, "utf8").then((data) => JSON.parse(data) as ConsoleProof).catch(() => undefined);
+        return observed?.panel === "#/local/space";
+      }, { timeout: 30_000 });
+    } catch (cause) {
+      const started = await fs.access(path.join(home, "acon-ready.json")).then(() => true, () => false);
+      throw new Error(`Console Space panel did not open (started=${started}, cookie=${observed?.cookie === true}, atInbox=${observed?.panel === "#/local/inbox"})`, { cause });
+    }
     const proof = JSON.parse(await fs.readFile(proofFile, "utf8")) as ConsoleProof;
     assert.equal(proof.topLevel, true, "the console document must be a top-level native webview, not a frame");
     assert.equal(proof.ipcDenied, true, "the console document must not receive Tauri IPC");

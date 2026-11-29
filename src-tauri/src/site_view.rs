@@ -438,6 +438,10 @@ fn finish_site_launch<R: tauri::Runtime>(
     };
     tauri::async_runtime::spawn_blocking(move || {
         let cookie_name = format!("acon_ui_{}", route.port_or_known_default().unwrap_or(80));
+        let host = route
+            .host_str()
+            .unwrap_or_default()
+            .trim_matches(['[', ']']);
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
             let Ok(current) = embed.url() else {
@@ -450,10 +454,18 @@ fn finish_site_launch<R: tauri::Runtime>(
             if current.origin() != route.origin() {
                 break;
             }
-            let Ok(cookies) = embed.cookies_for_url(route.clone()) else {
+            // Wry's URL-scoped cookie query compares Url::domain(), which is
+            // absent for IP hosts. Match the literal host and per-port name.
+            let Ok(cookies) = embed.cookies() else {
                 break;
             };
-            if cookies.iter().any(|cookie| cookie.name() == cookie_name) {
+            if cookies.iter().any(|cookie| {
+                cookie.name() == cookie_name
+                    && cookie.http_only() == Some(true)
+                    && cookie.domain().is_some_and(|domain| {
+                        domain.trim_start_matches('.').trim_matches(['[', ']']) == host
+                    })
+            }) {
                 owned.finish_authentication(true);
                 let Ok(current) = embed.url() else {
                     return;
