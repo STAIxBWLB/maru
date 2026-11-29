@@ -116,7 +116,13 @@ describe("Sites launch privacy and pane lifetime", () => {
     await render();
     await click('[data-new="console"]');
     await frame(); await frame();
-    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({ launch: ACON_SITE_LAUNCH }));
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
+      connection: {
+        kind: "resident-loopback", origin: "http://127.0.0.1:8790",
+        route: "/#/local/inbox", healthPath: "/healthz", fallbackPreset: "acon-local",
+      },
+    }));
+    expect(mocks.invoke.mock.calls.find(([command]) => command === "site_view_open")?.[1]).not.toHaveProperty("launch");
     expect(container.querySelector<HTMLInputElement>('[aria-label="sites.address.label"]')?.value).toBe(ticket);
     const copy = container.querySelector<HTMLButtonElement>('[aria-label="sites.toolbar.copyUrl"]')!;
     const bookmark = container.querySelector<HTMLButtonElement>('[aria-label="sites.bookmark.edit"]')!;
