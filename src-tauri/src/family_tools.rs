@@ -5,17 +5,24 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
+    fs,
     io::Read,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
 };
 
-const TOOLS: [(&str, &str); 4] = [
+const TOOLS: [(&str, &str); 10] = [
     ("ahub", "@staix/agent-hub"),
     ("amem", "@staix/agent-mem"),
     ("vmem", "@staix/vault-mem"),
+    ("vmem-ui", "@staix/vault-mem-ui"),
     ("acon", "@staix/agent-console"),
+    ("ares", "@staix/agent-research"),
+    ("adec", "@staix/agent-decide"),
+    ("arev", "@staix/agent-review"),
+    ("atex", "@staix/agent-tex"),
+    ("askill", "@staix/agent-skills"),
 ];
 
 #[derive(Debug, Serialize)]
@@ -31,6 +38,10 @@ pub struct FamilyToolStatus {
     can_launch: bool,
     previous_version: Option<String>,
     detail: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resident_state: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ui_candidates: Vec<FamilyUiCandidate>,
 }
 
 fn latest(bytes: &[u8], package: &str) -> Result<String, String> {
@@ -99,6 +110,8 @@ fn inspect_for_platform(
         can_launch: false,
         previous_version: None,
         detail,
+        resident_state: None,
+        ui_candidates: Vec::new(),
     };
     let Some(alias) = alias else {
         return result;
@@ -144,8 +157,8 @@ fn inspect_for_platform(
             });
     }
     let installed = (|| -> Result<(), String> {
-        // These two tools publish a read-only manifest; ahub/acon currently do not.
-        if matches!(id, "amem" | "vmem") {
+        // Only tools that publish the read-only manifest contract are invoked.
+        if matches!(id, "amem" | "vmem" | "ares") {
             let mut command = Command::new(trusted.bun);
             command
                 .arg(trusted.entry)
@@ -157,7 +170,8 @@ fn inspect_for_platform(
                 return Err(format!("{id} manifest failed or exceeded 64 KiB; inspect `{id} manifest --json` then retry Refresh"));
             }
             let manifest: serde_json::Value = serde_json::from_slice(&output.stdout).map_err(|_| format!("{id} returned invalid manifest JSON; inspect `{id} manifest --json` and repair the installed tool"))?;
-            if manifest["name"].as_str() != Some(package)
+            let manifest_name = if id == "ares" { id } else { package };
+            if manifest["name"].as_str() != Some(manifest_name)
                 || manifest["version"].as_str() != result.installed_version.as_deref()
             {
                 return Err(format!("{id} manifest identity/version disagrees with the package; repair its installation before using it"));
@@ -233,7 +247,11 @@ fn published_commands(manifest: &serde_json::Value) -> Vec<String> {
         .map(|items| {
             items
                 .iter()
-                .filter_map(|value| value.as_str())
+                .filter_map(|value| {
+                    value
+                        .as_str()
+                        .or_else(|| value.get("name").and_then(serde_json::Value::as_str))
+                })
                 .filter(|command| {
                     !command.is_empty()
                         && command.len() <= 80
@@ -272,6 +290,157 @@ fn active_program(home: &Path, id: &str, windows: bool) -> Option<PathBuf> {
     .find(|path| std::fs::symlink_metadata(path).is_ok())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FamilyUiCandidate {
+    provider_key: String,
+    label: String,
+    connection: serde_json::Value,
+}
+
+fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool, hub_home: &Path) {
+    if tool.id == "acon" {
+        tool.resident_state = Some(if resident { "online" } else { "offline" });
+        tool.can_launch |= resident;
+        if tool.can_launch {
+            let panels = ["inbox".to_string(), "space".to_string()]
+                .into_iter()
+                .chain(discover_console_plugins(hub_home, home))
+                .collect::<std::collections::BTreeSet<_>>();
+            tool.ui_candidates = panels
+                .into_iter()
+                .map(|panel| FamilyUiCandidate {
+                    provider_key: format!("family:acon:{panel}"),
+                    label: format!("Agent Console / {panel}"),
+                    connection: serde_json::json!({
+                        "kind": "resident-loopback",
+                        "origin": site_launcher::ACON_RESIDENT_ORIGIN,
+                        "route": format!("/#/local/{panel}"),
+                        "healthPath": "/healthz",
+                        "fallbackPreset": "acon-local",
+                    }),
+                })
+                .collect();
+        }
+    } else if matches!(tool.state, "installed" | "stale") {
+        let preset = match tool.id {
+            "ahub" => "ahub-all",
+            "vmem-ui" => "vmem-ui",
+            _ => return,
+        };
+        tool.can_launch = true;
+        tool.ui_candidates.push(FamilyUiCandidate {
+            provider_key: format!(
+                "family:{}",
+                if tool.id == "ahub" {
+                    "ahub-ui"
+                } else {
+                    tool.id
+                }
+            ),
+            label: if tool.id == "ahub" {
+                "Agent Hub"
+            } else {
+                "Vault Memory UI"
+            }
+            .into(),
+            connection: serde_json::json!({ "kind": "managed-launcher", "preset": preset }),
+        });
+    }
+}
+
+const PLUGIN_MANIFEST_LIMIT: u64 = 16 * 1024;
+
+fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<String> {
+    let console = hub_home.join("console");
+    let plugins = console.join("plugins");
+    if ![hub_home, &console, &plugins].into_iter().all(|dir| {
+        fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+            && site_launcher::verify_permissions(dir, home).is_ok()
+            && safe_plugin_mode(dir)
+    }) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(plugins) else {
+        return Vec::new();
+    };
+    entries
+        .take(4096)
+        .filter_map(Result::ok)
+        .filter_map(|entry| read_plugin_tool(&entry.path(), home))
+        .collect()
+}
+
+fn safe_plugin_mode(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(path).is_ok_and(|meta| meta.mode() & 0o022 == 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        true
+    }
+}
+
+fn read_plugin_tool(path: &Path, home: &Path) -> Option<String> {
+    let filename = path.file_name()?.to_str()?.strip_suffix(".json")?;
+    let declared_name = filename.split('@').next()?;
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > PLUGIN_MANIFEST_LIMIT || !safe_plugin_mode(path) {
+        return None;
+    }
+    site_launcher::verify_permissions(path, home).ok()?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() || opened.len() > PLUGIN_MANIFEST_LIMIT {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.ino() != meta.ino() || opened.dev() != meta.dev() || opened.mode() & 0o022 != 0 {
+            return None;
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        api: u32,
+        tool: String,
+    }
+    let mut bytes = Vec::new();
+    file.take(PLUGIN_MANIFEST_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 > PLUGIN_MANIFEST_LIMIT {
+        return None;
+    }
+    let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
+    let tool = manifest.tool;
+    (manifest.api == 1
+        && tool == declared_name
+        && (2..=16).contains(&tool.len())
+        && tool.as_bytes()[0].is_ascii_lowercase()
+        && tool
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
+    .then_some(tool)
+}
+
 fn inventory_home_error(error: impl std::fmt::Display) -> String {
     format!("family_tools_home_unavailable: cannot resolve the inventory home: {error}; set HOME to an existing absolute home directory, then retry Refresh")
 }
@@ -287,6 +456,16 @@ pub fn family_tools_status() -> Result<Vec<FamilyToolStatus>, String> {
                 "family_registry_client_failed: {error}; retry Refresh or use the tool's installer"
             )
         })?;
+    let canonical_home = home.canonicalize().map_err(inventory_home_error)?;
+    let hub_home = if cfg!(any(test, feature = "native-e2e")) {
+        canonical_home.join(".agenthub")
+    } else {
+        std::env::var_os("AGENTHUB_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(|| canonical_home.join(".agenthub"))
+    };
+    let resident = site_launcher::resident_online(site_launcher::ACON_RESIDENT_ORIGIN);
     Ok(TOOLS.into_iter().map(|(id, package)| {
         let available = (|| -> Result<String, String> {
             let response = client.get(format!("https://registry.npmjs.org/{package}/latest")).send().and_then(|response| response.error_for_status()).map_err(|_| format!("{package}: registry unavailable; retry Refresh or inspect your connection"))?;
@@ -295,7 +474,9 @@ pub fn family_tools_status() -> Result<Vec<FamilyToolStatus>, String> {
             if bytes.len() > 65536 { return Err(format!("{package}: registry metadata exceeds 64 KiB; inspect the package release and retry")); }
             latest(&bytes, package)
         })();
-        inspect(&home, id, package, available)
+        let mut tool = inspect(&home, id, package, available);
+        family_ui_candidates(&mut tool, &canonical_home, resident, &hub_home);
+        tool
     }).collect())
 }
 
@@ -319,6 +500,49 @@ pub mod ipc {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn console_plugin_discovery_refuses_links_oversize_files_and_writable_manifests() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let fixture = tempfile::tempdir().unwrap();
+        let home = fixture.path().canonicalize().unwrap();
+        let hub = home.join(".agenthub");
+        let plugins = hub.join("console/plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::write(
+            plugins.join("ahub.json"),
+            r#"{"api":1,"tool":"ahub","module":"unread.js"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugins.join("ahub@1.2.3.json"),
+            r#"{"api":1,"tool":"ahub"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            plugins.join("vmem.json"),
+            vec![b' '; PLUGIN_MANIFEST_LIMIT as usize + 1],
+        )
+        .unwrap();
+        std::fs::write(plugins.join("amem.json"), r#"{"api":1,"tool":"amem"}"#).unwrap();
+        std::fs::set_permissions(
+            plugins.join("amem.json"),
+            std::fs::Permissions::from_mode(0o662),
+        )
+        .unwrap();
+        std::fs::write(plugins.join("ares.json"), r#"{"api":2,"tool":"ares"}"#).unwrap();
+        std::fs::write(plugins.join("arev.json"), r#"{"api":1,"tool":"askill"}"#).unwrap();
+        let outside = home.join("askill.json");
+        std::fs::write(&outside, r#"{"api":1,"tool":"askill"}"#).unwrap();
+        symlink(&outside, plugins.join("askill.json")).unwrap();
+        assert_eq!(discover_console_plugins(&hub, &home), ["ahub", "ahub"]);
+
+        let moved = plugins.with_file_name("plugins-real");
+        std::fs::rename(&plugins, &moved).unwrap();
+        symlink(&moved, &plugins).unwrap();
+        assert!(discover_console_plugins(&hub, &home).is_empty());
+    }
+
     use super::*;
 
     #[test]

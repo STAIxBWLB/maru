@@ -21,9 +21,10 @@
 // scan, it just yields a sparser candidate.
 
 use crate::atomic_file::{with_path_transactions, PathTransactionRequest};
+use crate::site_launcher::{LauncherPreset, ACON_RESIDENT_ORIGIN};
 use crate::skill_host::fs as host_fs;
 use regex::Regex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,8 +40,6 @@ const SOURCE_KINDS: &[&str] = &[
     "external-web",
 ];
 const OPEN_POLICIES: &[&str] = &["embedded", "system-browser", "safari-passkey"];
-const LAUNCHER_PRESETS: &[&str] = &["acon-local", "ahub-all", "ahub-workspace", "vmem-ui"];
-const ACON_RESIDENT_ORIGIN: &str = "http://127.0.0.1:8790";
 const ACON_PROVIDER_KEY: &str = "family:acon";
 
 /// Cap for reading text probe files (configs, READMEs). Anything larger is
@@ -239,7 +238,7 @@ fn is_http_url(value: &str) -> bool {
 
 /// Literal loopback only: `http://127.0.0.1:<port>` or `http://[::1]:<port>`,
 /// explicit non-zero port, no path, query, userinfo or trailing slash.
-fn validate_loopback_origin(origin: &str) -> Result<(), String> {
+pub(crate) fn validate_loopback_origin(origin: &str) -> Result<(), String> {
     let refuse = || {
         format!("site_origin_not_loopback: resident-loopback origin must be http://127.0.0.1:<port> or http://[::1]:<port>, got {origin:?}")
     };
@@ -267,24 +266,28 @@ fn optional_str<'a>(map: &'a SiteMap, key: &str) -> Result<Option<&'a str>, Stri
     }
 }
 
-fn validate_route(map: &SiteMap) -> Result<(), String> {
-    match optional_str(map, "route")? {
-        Some(route) if !route.starts_with('/') || route.contains(char::is_whitespace) => Err(
-            format!("site_field_invalid: route must start with \"/\", got {route:?}"),
-        ),
-        _ => Ok(()),
+pub(crate) fn validate_local_route(route: &str) -> Result<(), String> {
+    if !route.starts_with('/')
+        || route.starts_with("//")
+        || route.contains('\\')
+        || route
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("site_field_invalid: set route to a local absolute path in sites.json".into());
     }
+    Ok(())
+}
+
+fn validate_route(map: &SiteMap) -> Result<(), String> {
+    optional_str(map, "route")?.map_or(Ok(()), validate_local_route)
 }
 
 fn validate_preset(value: &str) -> Result<(), String> {
-    if LAUNCHER_PRESETS.contains(&value) {
-        Ok(())
-    } else {
-        Err(format!(
-            "site_preset_unknown: {value:?} is not a launcher preset ({})",
-            LAUNCHER_PRESETS.join(", ")
-        ))
-    }
+    use serde::de::value::{Error, StrDeserializer};
+    LauncherPreset::deserialize(StrDeserializer::<Error>::new(value))
+        .map(|_| ())
+        .map_err(|_| format!("site_preset_unknown: {value:?} is not a launcher preset (acon-local, ahub-all, ahub-workspace, vmem-ui)"))
 }
 
 fn validate_connection(connection: &JsonValue) -> Result<(), String> {

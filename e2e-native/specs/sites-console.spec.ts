@@ -17,6 +17,7 @@ interface ConsoleProof {
   ipcDenied: boolean;
   httpOnlyHidden: boolean;
   cookie: boolean;
+  panel: string;
 }
 
 describe("native console site launch", () => {
@@ -37,7 +38,16 @@ describe("native console site launch", () => {
     await fs.writeFile(path.join(bin, "bun"), `#!/bin/sh\nexec ${shellQuote(process.execPath)} "$@"\n`, { mode: 0o755 });
     await fs.rm(path.join(bin, "acon"), { force: true });
     await fs.symlink(path.join(pkg, "bin", "acon.js"), path.join(bin, "acon"));
-    await fs.writeFile(path.join(home, ".maru", "sites.json"), JSON.stringify({ version: 1, sites: [{ id: "native-console", label: "Native Console", url: "http://127.0.0.1", launch: "acon ui --no-open --json" }] }));
+    await fs.writeFile(path.join(home, ".maru", "sites.json"), JSON.stringify({
+      version: 2,
+      sites: [{
+        id: "native-console", label: "Native Console", url: "http://127.0.0.1",
+        connection: {
+          kind: "resident-loopback", origin: "http://127.0.0.1:8790",
+          route: "/#/local/space", healthPath: "/healthz", fallbackPreset: "acon-local",
+        },
+      }],
+    }));
     for (const name of ["acon-ready.json", "acon-proof.json", "acon-starts.log"]) {
       await fs.rm(path.join(home, name), { force: true });
     }
@@ -46,7 +56,7 @@ describe("native console site launch", () => {
     const entry = await browser.$(".sites-item-primary");
     await entry.waitForDisplayed({ timeout: 30_000 }); await entry.click();
     const proofFile = path.join(home, "acon-proof.json");
-    await browser.waitUntil(async () => { try { return JSON.parse(await fs.readFile(proofFile, "utf8")).count >= 1; } catch { return false; } }, { timeout: 30_000, timeoutMsg: "console child must execute its CSP-protected same-origin cookie bootstrap" });
+    await browser.waitUntil(async () => { try { return JSON.parse(await fs.readFile(proofFile, "utf8")).panel === "#/local/space"; } catch { return false; } }, { timeout: 30_000, timeoutMsg: "console child must complete cookie bootstrap and open the requested Space panel" });
     const proof = JSON.parse(await fs.readFile(proofFile, "utf8")) as ConsoleProof;
     assert.equal(proof.topLevel, true, "the console document must be a top-level native webview, not a frame");
     assert.equal(proof.ipcDenied, true, "the console document must not receive Tauri IPC");

@@ -257,7 +257,7 @@ async fn finish_site_open(label: &str, cancelled: &Arc<AtomicBool>) {
 // internally, so calling them from a blocking worker is safe.
 
 #[allow(clippy::too_many_arguments)]
-pub fn site_view_open<R: tauri::Runtime>(
+pub(crate) fn site_view_open<R: tauri::Runtime>(
     app: AppHandle<R>,
     tab_id: String,
     url: String,
@@ -266,6 +266,8 @@ pub fn site_view_open<R: tauri::Runtime>(
     width: f64,
     height: f64,
     launch: Option<String>,
+    connection: Option<crate::site_launcher::SiteLaunchConnection>,
+    workspace_path: Option<String>,
     cancelled: Arc<AtomicBool>,
 ) -> Result<String, String> {
     let fallback = parse_http_url(&url)?;
@@ -278,10 +280,18 @@ pub fn site_view_open<R: tauri::Runtime>(
     let window = app.get_window(MAIN_WINDOW_LABEL).ok_or_else(|| {
         "site_launch_window_missing: main window is unavailable; reopen Sites and retry".to_string()
     })?;
-    let console = launch
-        .as_deref()
-        .map(|launch| crate::site_launcher::launch_site(launch, &cancelled))
-        .transpose()?;
+    let console = if let Some(connection) = connection {
+        Some(crate::site_launcher::resolve_site_connection(
+            connection,
+            workspace_path.as_deref().map(std::path::Path::new),
+            &cancelled,
+        )?)
+    } else {
+        launch
+            .as_deref()
+            .map(|launch| crate::site_launcher::launch_site(launch, &cancelled))
+            .transpose()?
+    };
     let target = console
         .as_ref()
         .map(|console| console.url.clone())
@@ -313,7 +323,7 @@ pub fn site_view_open<R: tauri::Runtime>(
             format!("Cannot hide browser tab until its current UI is ready: {err}; close the tab and reopen the site")
         })?;
         if let Some(console) = console {
-            console.keep_alive()?;
+            finish_site_launch(existing, console)?;
         }
         return Ok(resolved_url);
     }
@@ -411,9 +421,66 @@ pub fn site_view_open<R: tauri::Runtime>(
         return Err(format!("Cannot hide newly opened site view: {error}; close cleanup: {cleanup:?}; close the tab and retry opening the site"));
     }
     if let Some(console) = console {
-        console.keep_alive()?;
+        finish_site_launch(embed, console)?;
     }
     Ok(resolved_url)
+}
+
+// The console exchanges its one-time fragment for an HttpOnly session cookie.
+// Wait for that exchange in the native store before making the origin reusable
+// and navigating to a different panel. Never read or expose the cookie value.
+fn finish_site_launch<R: tauri::Runtime>(
+    embed: Webview<R>,
+    console: crate::site_launcher::LaunchedSite,
+) -> Result<(), String> {
+    let Some((owned, route)) = console.keep_alive()? else {
+        return Ok(());
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let cookie_name = format!("acon_ui_{}", route.port_or_known_default().unwrap_or(80));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            let Ok(current) = embed.url() else {
+                break;
+            };
+            if current.as_str() == "about:blank" {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            if current.origin() != route.origin() {
+                break;
+            }
+            let Ok(cookies) = embed.cookies_for_url(route.clone()) else {
+                break;
+            };
+            if cookies.iter().any(|cookie| cookie.name() == cookie_name) {
+                owned.finish_authentication(true);
+                let Ok(current) = embed.url() else {
+                    return;
+                };
+                if current.origin() != route.origin() || current.path() != "/" {
+                    return;
+                }
+                match current.fragment() {
+                    Some("/local/inbox") => {
+                        if current != route {
+                            let _ = embed.navigate(route);
+                        }
+                    }
+                    // Older consoles may clear the ticket just after setting the cookie.
+                    Some(hash) if !hash.starts_with('/') => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        owned.finish_authentication(false);
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -768,6 +835,8 @@ pub mod ipc {
         width: f64,
         height: f64,
         launch: Option<String>,
+        connection: Option<crate::site_launcher::SiteLaunchConnection>,
+        workspace_path: Option<String>,
     ) -> Result<String, String> {
         let (label, cancelled) = begin_site_open(&tab_id).await?;
         let operation = cancelled.clone();
@@ -777,7 +846,19 @@ pub mod ipc {
                 &[super::worker_hook_key("site_view_open")],
                 "worker:site_view_open",
             );
-            super::site_view_open(app, tab_id, url, x, y, width, height, launch, operation)
+            super::site_view_open(
+                app,
+                tab_id,
+                url,
+                x,
+                y,
+                width,
+                height,
+                launch,
+                connection,
+                workspace_path,
+                operation,
+            )
         })
         .await
         .map_err(|err| format!("site_view_open_task_failed: {err}; retry opening the site"))
@@ -908,6 +989,8 @@ mod tests {
             0.0,
             1.0,
             1.0,
+            None,
+            None,
             None,
             Arc::new(AtomicBool::new(false)),
         )
@@ -1174,6 +1257,8 @@ mod tests {
                         100.0,
                         100.0,
                         None,
+                        None,
+                        None,
                     )
                     .await
                 },
@@ -1211,6 +1296,8 @@ mod tests {
                     100.0,
                     100.0,
                     None,
+                    None,
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -1228,6 +1315,8 @@ mod tests {
                     100.0,
                     100.0,
                     None,
+                    None,
+                    None,
                 )
                 .await
                 .unwrap_err();
@@ -1241,6 +1330,8 @@ mod tests {
                     0.0,
                     100.0,
                     100.0,
+                    None,
+                    None,
                     None,
                 )
                 .await

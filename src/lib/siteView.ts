@@ -1,3 +1,4 @@
+import type { SiteLaunchConnection } from "./siteLaunch";
 // Invoke wrappers + event names for the native browser-tab child webviews.
 // Each tab is its own webview floating above the DOM; it stays alive while
 // hidden so per-tab page state survives switching. The React side only reports
@@ -52,6 +53,7 @@ interface SiteViewTabState {
   url: string | null;
   opening?: boolean;
   launch?: string | null;
+  connection?: SiteLaunchConnection;
   /** Each open starts without progress; only later native events set this. */
   pageLoading?: boolean;
 }
@@ -127,18 +129,23 @@ export async function siteViewOpen(
   url: string,
   bounds: SiteViewBounds,
   launch?: string | null,
+  connection?: SiteLaunchConnection,
+  workspacePath?: string | null,
 ): Promise<string | null> {
   if (!isTauri()) return null;
   const previous = tabs.get(tabId);
   openResults.delete(tabId);
-  const state: SiteViewTabState = { shown: previous?.shown ?? false, url: previous?.url ?? null, opening: true, launch };
+  const state: SiteViewTabState = { shown: previous?.shown ?? false, url: previous?.url ?? null, opening: true, launch, connection };
   tabs.set(tabId, state);
   try {
     await ensurePageLoadTracking();
     await closingAll;
     await closing.get(tabId);
     if (tabs.get(tabId) !== state) return null;
-    const resolved = await invoke<string | null>("site_view_open", { tabId, url, ...bounds, ...(launch == null ? {} : { launch }) });
+    const resolved = await invoke<string | null>("site_view_open", {
+      tabId, url, ...bounds,
+      ...(connection ? { connection, ...(workspacePath ? { workspacePath } : {}) } : launch == null ? {} : { launch }),
+    });
     if (tabs.get(tabId) !== state) return null;
     state.opening = false;
     state.shown = false; // Native open stays hidden until current UI intent shows it.
@@ -162,6 +169,7 @@ export async function siteViewNavigate(tabId: string, url: string): Promise<void
   await invoke("site_view_navigate", { tabId, url });
   state.url = url;
   state.launch = null;
+  state.connection = undefined;
 }
 
 export async function siteViewSetBounds(

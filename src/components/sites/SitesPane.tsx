@@ -1,3 +1,5 @@
+import { siteLaunchConnection, type SiteLaunchConnection } from "../../lib/siteLaunch";
+import { getWorkspaceStoreState } from "../../lib/workspaceStore";
 import {
   ArrowLeft,
   ArrowRight,
@@ -82,7 +84,9 @@ const isTauriShell = () =>
 // webviews, which also stay alive (hidden) across mode switches.
 let sessionTabs: BrowserTab[] = [];
 let sessionActiveTabId: string | null = null;
-const pendingOpens = new Map<string, { url: string; launch?: string | null }>();
+const pendingOpens = new Map<string, {
+  url: string; launch?: string | null; connection?: SiteLaunchConnection; workspacePath?: string | null;
+}>();
 const EMPTY_OPENED_URLS: readonly SiteViewOpenRequest[] = [];
 const PASSKEY_UNSUPPORTED_NOTICE_KEY = "maru:sites:passkey-unsupported-shown";
 const PASSKEY_UNSUPPORTED_NOTICE_MS = 5_000;
@@ -207,7 +211,11 @@ export function SitesPane({
         const request = pendingOpenRef.current.get(tabId);
         if (!request) return;
         pendingOpenRef.current.delete(tabId);
-        const opening = request.launch == null ? siteViewOpen(tabId, request.url, bounds) : siteViewOpen(tabId, request.url, bounds, request.launch);
+        const opening = request.connection
+          ? siteViewOpen(tabId, request.url, bounds, request.launch, request.connection, request.workspacePath)
+          : request.launch == null
+            ? siteViewOpen(tabId, request.url, bounds)
+            : siteViewOpen(tabId, request.url, bounds, request.launch);
         // Settlement (including failures) is delivered to the current pane.
         void opening.catch(() => undefined);
         return;
@@ -335,19 +343,21 @@ export function SitesPane({
 
   /** Load a URL into a tab, creating the native webview on first use. */
   const loadInTab = useCallback(
-    (tabId: string, url: string, launch?: string | null) => {
+    (tabId: string, url: string, launch?: string | null, connection?: SiteLaunchConnection) => {
       if (!tauri) return;
       if (!url) {
         pendingOpenRef.current.delete(tabId);
         return;
       }
-      if (launch == null && siteViewTabRuntime(tabId)) {
+      if (launch == null && connection == null && siteViewTabRuntime(tabId)) {
         void siteViewNavigate(tabId, url).then(scheduleSync).catch(reportError);
         return;
       }
       // Defer first open until the measured surface has non-zero bounds.
       // Mode switches and React commits can otherwise race the first click.
-      pendingOpenRef.current.set(tabId, { url, launch });
+      const { registry, explorerVisibility } = getWorkspaceStoreState();
+      const workspacePath = registry.activeByVisibility[explorerVisibility];
+      pendingOpenRef.current.set(tabId, { url, launch, connection, workspacePath });
       if (activeTabRef.current === tabId) void siteViewHide().catch(reportError);
       scheduleSync();
     },
@@ -355,7 +365,7 @@ export function SitesPane({
   );
 
   const openInNewTab = useCallback(
-    (url: string, siteId: string | null, launch?: string | null): boolean => {
+    (url: string, siteId: string | null, launch?: string | null, connection?: SiteLaunchConnection): boolean => {
       if (tabs.length >= MAX_BROWSER_TABS) {
         setError(t("sites.tabs.limit"));
         return false;
@@ -368,7 +378,7 @@ export function SitesPane({
           title: null,
           loading: tauri && Boolean(url),
           siteId,
-          ephemeralLaunch: launch != null,
+          ephemeralLaunch: launch != null || connection != null,
         });
         if (!result.opened) {
           setError(t("sites.tabs.limit"));
@@ -376,7 +386,7 @@ export function SitesPane({
         }
         setActiveTabId(id);
         activeTabRef.current = id;
-        loadInTab(id, url, launch);
+        loadInTab(id, url, launch, connection);
         return result.tabs;
       });
       return true;
@@ -449,25 +459,29 @@ export function SitesPane({
   const activateSite = useCallback(
     (site: SiteEntry) => {
       persistSites(touchSiteUsage(sites, site.id));
+      const connection = siteLaunchConnection(site.connection);
+      const ephemeral = site.launch != null || connection != null;
       const existing = tabs.find((tab) => tab.siteId === site.id);
       if (existing) {
         activateTab(existing.id);
         const runtime = siteViewTabRuntime(existing.id);
-        if ((!existing.loading && (!runtime || (runtime.launch ?? null) !== (site.launch ?? null))) || (site.launch == null && existing.url !== site.url)) {
-          setTabs((current) => updateBrowserTab(current, existing.id, { url: site.url, loading: tauri, ...(site.launch != null ? { ephemeralLaunch: true } : {}) }));
-          loadInTab(existing.id, site.url, site.launch);
+        const changedLaunch = (runtime?.launch ?? null) !== (site.launch ?? null)
+          || JSON.stringify(runtime?.connection) !== JSON.stringify(connection);
+        if ((!existing.loading && (!runtime || changedLaunch)) || (!ephemeral && existing.url !== site.url)) {
+          setTabs((current) => updateBrowserTab(current, existing.id, { url: site.url, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }));
+          loadInTab(existing.id, site.url, site.launch, connection);
         }
         return;
       }
       // Reuse the active tab when it is still the empty starting tab.
       if (activeTab && !activeTab.siteId && !activeTab.url) {
         setTabs((current) =>
-          updateBrowserTab(current, activeTab.id, { url: site.url, siteId: site.id, loading: tauri, ...(site.launch != null ? { ephemeralLaunch: true } : {}) }),
+          updateBrowserTab(current, activeTab.id, { url: site.url, siteId: site.id, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }),
         );
-        loadInTab(activeTab.id, site.url, site.launch);
+        loadInTab(activeTab.id, site.url, site.launch, connection);
         return;
       }
-      openInNewTab(site.url, site.id, site.launch);
+      openInNewTab(site.url, site.id, site.launch, connection);
     },
     [activateTab, activeTab, loadInTab, openInNewTab, persistSites, sites, tabs, tauri],
   );
@@ -675,7 +689,7 @@ export function SitesPane({
         onQueryChange={setQuery}
         onCategoryFilterChange={setCategoryFilter}
         onSelect={activateSite}
-        onOpenInNewTab={(site) => openInNewTab(site.url, site.id, site.launch)}
+        onOpenInNewTab={(site) => openInNewTab(site.url, site.id, site.launch, siteLaunchConnection(site.connection))}
         onOpenExternal={(site) => openExternal(site.url)}
         onCopyUrl={(site) => void clipboardWriteText(site.url).catch(reportError)}
         onReorder={(next) => persistSites(next)}

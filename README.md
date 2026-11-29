@@ -234,21 +234,23 @@ framework-managed command-response paths remain separate from this channel polic
 H1/H2 URL entries and manual URL opening need no launcher. Sites refuses
 Tauri-localhost subdomains and the configured app development origin in debug
 builds, while ordinary localhost/loopback sites remain available.
-An optional `launch: "acon ui --no-open --json"` entry starts the local console;
-the older `acon ui --json` spelling maps to the same fixed argv. The editor offers
-URL opening or Agent Console, without a free-form executable field. Saving or
-refreshing the registry never launches or installs a tool.
+The `~/.maru/sites.json` v2 registry stores static URL, resident loopback and
+managed launcher connections. The two legacy Agent Console launch spellings
+migrate to a resident entry when loaded. Saving and refreshing the registry
+never starts or installs a tool.
 
-Inventory and launch share the active `acon` selected from the Maru process
-PATH and its fixed augmented install paths, falling back to supported aliases
-when no executable is found. Dangling aliases are skipped. The selected program
-must still match its supported dot-family or Bun-global package identity.
-It runs that entry with Bun from `~/.bun/bin` or the fixed Homebrew/system
-install paths, without a shell or workspace runtime lookup.
-Canonical paths and Unix owner/write permissions are checked before execution.
-Readiness is one bounded JSON line (32 KiB, 10 seconds), followed by a direct,
-non-redirecting HTTP literal-loopback origin probe (2 seconds). URL/origin/owned
-PID mismatches and process failures refuse navigation with a recovery step.
+Agent Console checks the resident `http://127.0.0.1:8790/healthz` endpoint with
+a 300 ms deadline and no redirects or proxies. A 204 opens the panel directly.
+If the resident server is unavailable, Maru starts its own console and reuses
+that origin across panels once the browser has exchanged its one-time ticket.
+The fixed launcher presets also cover Agent Hub in all-workspace or selected
+workspace mode and the standalone Vault Memory UI. Inventory and launch verify
+package and executable identity through the owning dot-family, ahub-upgrade
+or Bun-global installation before executing fixed arguments.
+
+Owned servers report one bounded JSON readiness line with the child PID.
+Agent Hub reports a bounded JSON ticket and exits successfully. Maru probes
+the literal-loopback origin without following redirects or consuming the ticket.
 Launcher-resolved single-use URLs stay in browser state and are not automatically
 written to Sites; bookmark and Copy URL actions also refuse launcher-derived URLs
 even after their bookmark association is detached. New tabs carry that privacy
@@ -263,11 +265,12 @@ Maru does not change console plugin grants, note writers or task policy.
 
 ### Family tool inventory
 
-Settings > Family tools lists ahub, amem, vmem and acon. Refresh reads bounded
-npm latest metadata and validates the active executable against its owning
-dot-family, ahub-upgrade release or Bun-global package/bin identity.
-For amem/vmem, their supported read-only `manifest --json` supplies command
-capabilities; tools without that contract expose package identity/version only.
+Family tools inventory covers ahub, amem, vmem, vmem-ui, acon, ares, adec,
+arev, atex and askill. Refresh reads bounded npm metadata, checks the active
+tool's package identity and reads `manifest --json` where the tool publishes
+that contract. The inventory reports resident Agent Console availability and
+proposes panel shortcuts from bounded, permission-checked plugin manifests.
+Discovery reads the API version and tool ID without loading plugin code.
 Absent, installed, stale and unavailable states are distinct. An offline registry
 leaves a verified tool installed with a latest-version-unknown detail; it does
 not mark the executable broken. Shadowed Bun duplicates are reported separately.
@@ -285,7 +288,7 @@ installer. A verified dot-family previous-version link enables the owning
 package/data/settings restoration claim. Installation failure recovery belongs
 to that installer.
 
-Only explicit acon selection can enqueue the existing fixed-argv Sites launcher.
+An explicit Agent Console action can enqueue the Sites launcher.
 Native integration fixtures cover selection and that handoff with a synthetic
 console; compiling them is separate from executing WKWebView/Origin/CSP/session
 checks. The inventory is portable Rust/TypeScript; native runtime proof and
