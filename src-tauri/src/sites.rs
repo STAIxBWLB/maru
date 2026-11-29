@@ -1,7 +1,13 @@
 // Global site registry (~/.maru/sites.json) + work-sites directory scanner.
 //
 // Registry envelope (same convention as skills.json):
-//   { "version": 1, "sites": [ ...entries owned by the frontend... ] }
+//   { "version": 2, "sites": [ ...entries owned by the frontend... ] }
+//
+// v2 (maru#667) adds per-entry `connection` (static-url | resident-loopback |
+// managed-launcher), `openPolicy`, `sourceKind`, `providerKey`, `pinned`.
+// v1 files migrate in memory on read and are written as v2 on the next save;
+// `save_sites` refuses shell launches, non-loopback resident origins and
+// unknown launcher presets before anything is written.
 //
 // `read_sites` is ensure-on-read: a missing or empty file is seeded with the
 // default envelope. Paths resolve through skill_host::fs::maru_home which
@@ -23,7 +29,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-const SITES_SCHEMA_VERSION: u32 = 1;
+const SITES_SCHEMA_VERSION: u32 = 2;
+
+/// v2 closed vocabularies (maru#667 §Registry schema v2).
+const SOURCE_KINDS: &[&str] = &[
+    "family-tool",
+    "companion-web",
+    "workspace-site",
+    "external-web",
+];
+const OPEN_POLICIES: &[&str] = &["embedded", "system-browser", "safari-passkey"];
+const LAUNCHER_PRESETS: &[&str] = &["acon-local", "ahub-all", "ahub-workspace", "vmem-ui"];
+const ACON_RESIDENT_ORIGIN: &str = "http://127.0.0.1:8790";
+const ACON_PROVIDER_KEY: &str = "family:acon";
 
 /// Cap for reading text probe files (configs, READMEs). Anything larger is
 /// truncated — all real probe targets are a few KiB.
@@ -77,7 +95,309 @@ fn read_sites_internal(path: &Path) -> Result<JsonValue, String> {
             path.display()
         ));
     }
-    Ok(value)
+    match value.get("version") {
+        None | Some(JsonValue::Null) => Ok(migrate_envelope_on_read(value)),
+        Some(version) if version == &json!(1) => Ok(migrate_envelope_on_read(value)),
+        Some(version) if version == &json!(SITES_SCHEMA_VERSION) => {
+            let sites = value["sites"]
+                .as_array()
+                .ok_or_else(|| format!("{}: restore the sites array", path.display()))?;
+            for site in sites {
+                let map = site.as_object().ok_or_else(|| {
+                    format!(
+                        "{}: every entry in the sites array must be an object",
+                        path.display()
+                    )
+                })?;
+                validate_site_v2(map).map_err(|error| {
+                    format!(
+                        "{}: {}: {error}; correct this entry in sites.json",
+                        path.display(),
+                        site_identity(map)
+                    )
+                })?;
+            }
+            Ok(value)
+        }
+        Some(version) => Err(format!(
+            "{}: unsupported sites.json version {version}",
+            path.display()
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// v2 schema: migration and validation
+// ---------------------------------------------------------------------------
+
+type SiteMap = serde_json::Map<String, JsonValue>;
+
+fn site_identity(site: &SiteMap) -> String {
+    format!(
+        "site id={} label={}",
+        site.get("id")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("<missing>"),
+        site.get("label")
+            .and_then(JsonValue::as_str)
+            .unwrap_or("<missing>")
+    )
+}
+
+/// In-memory v1 -> v2 read migration. Every field the entry already has is
+/// kept. An entry that cannot be migrated (an invalid `launch`) stays as it
+/// is so the editor can show it and `save_sites` refuses it before writing.
+fn migrate_envelope_on_read(mut value: JsonValue) -> JsonValue {
+    let Some(obj) = value.as_object_mut() else {
+        return value;
+    };
+    if let Some(JsonValue::Array(sites)) = obj.get_mut("sites") {
+        let mut acon_key_free = !acon_key_taken(sites);
+        for site in sites.iter_mut() {
+            if let Some(map) = site.as_object_mut() {
+                let _ = migrate_site_entry(map, acon_key_free);
+                acon_key_free &= !has_acon_key(map);
+            }
+        }
+        obj.insert("version".into(), json!(SITES_SCHEMA_VERSION));
+    }
+    value
+}
+
+/// Only one entry may hold `family:acon`. When a v1 file has several acon
+/// launch entries, the first migrated one takes the key and the rest keep
+/// their (identical) resident connection without a providerKey.
+fn has_acon_key(site: &SiteMap) -> bool {
+    site.get("providerKey").and_then(JsonValue::as_str) == Some(ACON_PROVIDER_KEY)
+}
+
+fn acon_key_taken(sites: &[JsonValue]) -> bool {
+    sites
+        .iter()
+        .filter_map(JsonValue::as_object)
+        .any(has_acon_key)
+}
+
+/// Fill the v2 fields of one entry from its v1 shape. Idempotent: an entry
+/// that already has a `connection` keeps it. A valid legacy `launch` is
+/// replaced by the resident acon connection; any other `launch` is refused.
+fn migrate_site_entry(site: &mut SiteMap, acon_key_free: bool) -> Result<(), String> {
+    let launch = site.get("launch").filter(|value| !value.is_null()).cloned();
+    if let Some(launch) = launch {
+        let launch = launch.as_str().ok_or(
+            "site_launch_not_allowed: launch must be the Agent Console command or null; use the Sites editor to correct it",
+        )?;
+        crate::site_launcher::validate_launch(launch)?;
+        site.remove("launch");
+        let resident = site
+            .get("connection")
+            .and_then(|c| c.get("kind"))
+            .and_then(JsonValue::as_str)
+            == Some("resident-loopback");
+        if !resident {
+            site.insert(
+                "connection".into(),
+                json!({
+                    "kind": "resident-loopback",
+                    "origin": ACON_RESIDENT_ORIGIN,
+                    "route": "/#/local/inbox",
+                    "healthPath": "/healthz",
+                    "fallbackPreset": "acon-local",
+                }),
+            );
+        }
+        site.entry("sourceKind")
+            .or_insert_with(|| json!("family-tool"));
+        if acon_key_free {
+            site.entry("providerKey")
+                .or_insert_with(|| json!(ACON_PROVIDER_KEY));
+        }
+    } else {
+        site.remove("launch");
+        if !site.contains_key("connection") {
+            if let Some(url) = site.get("url").and_then(JsonValue::as_str) {
+                let mut connection = json!({ "kind": "static-url", "url": url });
+                if let Some(dev) = site.get("devUrl").filter(|value| !value.is_null()) {
+                    connection["devUrl"] = dev.clone();
+                }
+                site.insert("connection".into(), connection);
+            }
+        }
+        site.entry("sourceKind")
+            .or_insert_with(|| json!("external-web"));
+    }
+    site.entry("openPolicy")
+        .or_insert_with(|| json!("embedded"));
+    Ok(())
+}
+
+fn is_http_url(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !value.contains(char::is_whitespace)
+}
+
+/// Literal loopback only: `http://127.0.0.1:<port>` or `http://[::1]:<port>`,
+/// explicit non-zero port, no path, query, userinfo or trailing slash.
+fn validate_loopback_origin(origin: &str) -> Result<(), String> {
+    let refuse = || {
+        format!("site_origin_not_loopback: resident-loopback origin must be http://127.0.0.1:<port> or http://[::1]:<port>, got {origin:?}")
+    };
+    let rest = origin.strip_prefix("http://").ok_or_else(refuse)?;
+    let port = rest
+        .strip_prefix("127.0.0.1:")
+        .or_else(|| rest.strip_prefix("[::1]:"))
+        .ok_or_else(refuse)?;
+    if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(refuse());
+    }
+    match port.parse::<u32>() {
+        Ok(n) if (1..=65535).contains(&n) => Ok(()),
+        _ => Err(refuse()),
+    }
+}
+
+fn optional_str<'a>(map: &'a SiteMap, key: &str) -> Result<Option<&'a str>, String> {
+    match map.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(JsonValue::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!(
+            "site_field_invalid: {key} must be a string or null"
+        )),
+    }
+}
+
+fn validate_route(map: &SiteMap) -> Result<(), String> {
+    match optional_str(map, "route")? {
+        Some(route) if !route.starts_with('/') || route.contains(char::is_whitespace) => Err(
+            format!("site_field_invalid: route must start with \"/\", got {route:?}"),
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn validate_preset(value: &str) -> Result<(), String> {
+    if LAUNCHER_PRESETS.contains(&value) {
+        Ok(())
+    } else {
+        Err(format!(
+            "site_preset_unknown: {value:?} is not a launcher preset ({})",
+            LAUNCHER_PRESETS.join(", ")
+        ))
+    }
+}
+
+fn validate_connection(connection: &JsonValue) -> Result<(), String> {
+    let map = connection
+        .as_object()
+        .ok_or("site_connection_invalid: connection must be an object")?;
+    match map.get("kind").and_then(JsonValue::as_str) {
+        Some("static-url") => {
+            let url = optional_str(map, "url")?
+                .ok_or("site_connection_invalid: static-url needs a url")?;
+            if !is_http_url(url) {
+                return Err(format!(
+                    "site_connection_invalid: url must be http(s), got {url:?}"
+                ));
+            }
+            if let Some(dev) = optional_str(map, "devUrl")? {
+                if !is_http_url(dev) {
+                    return Err(format!(
+                        "site_connection_invalid: devUrl must be http(s), got {dev:?}"
+                    ));
+                }
+            }
+            match map.get("preferDev") {
+                None | Some(JsonValue::Bool(_)) => Ok(()),
+                Some(_) => Err("site_connection_invalid: preferDev must be a boolean".into()),
+            }
+        }
+        Some("resident-loopback") => {
+            let origin = optional_str(map, "origin")?
+                .ok_or("site_connection_invalid: resident-loopback needs an origin")?;
+            validate_loopback_origin(origin)?;
+            validate_route(map)?;
+            if map.get("healthPath").and_then(JsonValue::as_str) != Some("/healthz") {
+                return Err("site_connection_invalid: healthPath must be \"/healthz\"".into());
+            }
+            if let Some(preset) = optional_str(map, "fallbackPreset")? {
+                validate_preset(preset)?;
+            }
+            Ok(())
+        }
+        Some("managed-launcher") => {
+            let preset = optional_str(map, "preset")?
+                .ok_or("site_connection_invalid: managed-launcher needs a preset")?;
+            validate_preset(preset)?;
+            validate_route(map)
+        }
+        other => Err(format!(
+            "site_connection_invalid: unknown connection kind {:?}",
+            other.unwrap_or("<missing>")
+        )),
+    }
+}
+
+fn validate_enum(map: &SiteMap, key: &str, allowed: &[&str]) -> Result<(), String> {
+    match optional_str(map, key)? {
+        Some(value) if !allowed.contains(&value) => Err(format!(
+            "site_field_invalid: {key} {value:?} is not one of {}",
+            allowed.join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn validate_site_v2(site: &SiteMap) -> Result<(), String> {
+    if site.contains_key("launch") {
+        return Err(
+            "site_launch_not_allowed: v2 entries carry a connection, not a launch command".into(),
+        );
+    }
+    let connection = site
+        .get("connection")
+        .ok_or("site_connection_invalid: entry needs a connection or an http(s) url")?;
+    validate_connection(connection)?;
+    validate_enum(site, "sourceKind", SOURCE_KINDS)?;
+    validate_enum(site, "openPolicy", OPEN_POLICIES)?;
+    if let Some(key) = optional_str(site, "providerKey")? {
+        if key.trim().is_empty() {
+            return Err("site_field_invalid: providerKey must not be empty".into());
+        }
+    }
+    match site.get("pinned") {
+        None | Some(JsonValue::Null) | Some(JsonValue::Bool(_)) => Ok(()),
+        Some(_) => Err("site_field_invalid: pinned must be a boolean".into()),
+    }
+}
+
+/// Migrate and validate every entry, refusing the whole save on the first
+/// bad entry or a repeated providerKey.
+fn normalize_sites_for_save(sites: &mut [JsonValue]) -> Result<(), String> {
+    let mut provider_keys = std::collections::HashSet::new();
+    let mut acon_key_free = !acon_key_taken(sites);
+    for site in sites.iter_mut() {
+        let map = site
+            .as_object_mut()
+            .ok_or("site_entry_invalid: every site must be a JSON object")?;
+        let identity = site_identity(map);
+        if let Some(connection) = map.get("connection") {
+            validate_connection(connection)
+                .map_err(|error| format!("{identity}: {error}; correct the entry in sites.json"))?;
+        }
+        migrate_site_entry(map, acon_key_free)
+            .and_then(|()| validate_site_v2(map))
+            .map_err(|error| format!("{identity}: {error}; correct the entry in sites.json"))?;
+        acon_key_free &= !has_acon_key(map);
+        if let Some(key) = map.get("providerKey").and_then(JsonValue::as_str) {
+            if !provider_keys.insert(key.to_string()) {
+                return Err(format!(
+                    "{identity}: site_provider_key_duplicate: {key:?} appears more than once"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn save_sites_internal(path: &Path, mut value: JsonValue) -> Result<(), String> {
@@ -88,25 +408,18 @@ fn save_sites_internal(path: &Path, mut value: JsonValue) -> Result<(), String> 
         Some(JsonValue::Array(_)) => {}
         _ => return Err("sites.json payload must contain a \"sites\" array".to_string()),
     }
-    obj.entry("version")
-        .or_insert_with(|| json!(SITES_SCHEMA_VERSION));
-    if let Some(sites) = obj.get("sites").and_then(JsonValue::as_array) {
-        for site in sites {
-            if let Some(launch) = site.get("launch").filter(|value| !value.is_null()) {
-                let identity = format!(
-                    "site id={} label={}",
-                    site.get("id")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or("<missing>"),
-                    site.get("label")
-                        .and_then(JsonValue::as_str)
-                        .unwrap_or("<missing>")
-                );
-                let launch = launch.as_str().ok_or("site_launch_not_allowed: launch must be the Agent Console command or null; use the Sites editor to correct it").map_err(|error| format!("{identity}: {error}"))?;
-                crate::site_launcher::validate_launch(launch)
-                    .map_err(|error| format!("{identity}: {error}"))?;
-            }
+    match obj.get("version") {
+        None | Some(JsonValue::Null) => {}
+        Some(version) if version == &json!(1) || version == &json!(SITES_SCHEMA_VERSION) => {}
+        Some(version) => {
+            return Err(format!(
+                "sites.json version {version} is not supported (expected 1 or 2)"
+            ))
         }
+    }
+    obj.insert("version".into(), json!(SITES_SCHEMA_VERSION));
+    if let Some(JsonValue::Array(sites)) = obj.get_mut("sites") {
+        normalize_sites_for_save(sites)?;
     }
     write_sites_file(path, &value)
 }
@@ -472,7 +785,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join(".maru/sites.json");
         let value = read_sites_internal(&path).unwrap();
-        assert_eq!(value, json!({ "version": 1, "sites": [] }));
+        assert_eq!(value, json!({ "version": 2, "sites": [] }));
         let on_disk = fs::read_to_string(&path).unwrap();
         assert!(on_disk.ends_with('\n'), "envelope files end with newline");
     }
@@ -484,7 +797,7 @@ mod tests {
         write(&path, "  \n");
         assert_eq!(
             read_sites_internal(&path).unwrap(),
-            json!({ "version": 1, "sites": [] })
+            json!({ "version": 2, "sites": [] })
         );
     }
 
@@ -493,11 +806,236 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let path = tmp.path().join("sites.json");
         let payload = json!({
-            "version": 1,
-            "sites": [ { "label": "Halla AI", "url": "https://halla.ai" } ]
+            "version": 2,
+            "sites": [ {
+                "id": "halla", "label": "Halla AI", "url": "https://halla.ai",
+                "connection": { "kind": "static-url", "url": "https://halla.ai", "devUrl": "http://localhost:4321", "preferDev": false },
+                "openPolicy": "system-browser", "sourceKind": "workspace-site",
+                "providerKey": "workspace:halla", "pinned": true
+            }, {
+                "id": "vmem", "label": "vmem", "url": "http://127.0.0.1",
+                "connection": { "kind": "managed-launcher", "preset": "vmem-ui", "route": null },
+                "openPolicy": "embedded", "sourceKind": "family-tool", "providerKey": "family:vmem-ui"
+            } ]
         });
         save_sites_internal(&path, payload.clone()).unwrap();
         assert_eq!(read_sites_internal(&path).unwrap(), payload);
+        // A second save of the read value is byte-stable.
+        let first = fs::read(&path).unwrap();
+        save_sites_internal(&path, read_sites_internal(&path).unwrap()).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), first);
+    }
+
+    fn acon_resident() -> JsonValue {
+        json!({
+            "kind": "resident-loopback", "origin": "http://127.0.0.1:8790",
+            "route": "/#/local/inbox", "healthPath": "/healthz", "fallbackPreset": "acon-local"
+        })
+    }
+
+    #[test]
+    fn v1_read_migrates_acon_launch_and_url_entries_losslessly() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        let v1 = r#"{"version":1,"sites":[
+            {"id":"a","label":"Console","url":"http://127.0.0.1","launch":"acon ui --no-open --json","category":"Tools","order":3,"notes":"n"},
+            {"id":"b","label":"Legacy","url":"http://127.0.0.1","launch":"acon ui --json"},
+            {"id":"c","label":"Site","url":"https://x.example","devUrl":"http://localhost:4321","localPath":"/w/x","launch":null},
+            {"id":"d","label":"Plain","url":"https://y.example","devUrl":null}
+        ]}"#;
+        write(&path, v1);
+        let value = read_sites_internal(&path).unwrap();
+        assert_eq!(value["version"], json!(2));
+        let sites = value["sites"].as_array().unwrap();
+        for acon in &sites[0..2] {
+            assert_eq!(acon["connection"], acon_resident());
+            assert_eq!(acon["sourceKind"], json!("family-tool"));
+            assert_eq!(acon["openPolicy"], json!("embedded"));
+            assert!(acon.get("launch").is_none());
+        }
+        // Only one entry holds the provider key so a later save is not refused.
+        assert_eq!(sites[0]["providerKey"], json!("family:acon"));
+        assert!(sites[1].get("providerKey").is_none());
+        assert_eq!(sites[0]["category"], json!("Tools"));
+        assert_eq!(sites[0]["order"], json!(3));
+        assert_eq!(sites[0]["notes"], json!("n"));
+        assert_eq!(
+            sites[2]["connection"],
+            json!({ "kind": "static-url", "url": "https://x.example", "devUrl": "http://localhost:4321" })
+        );
+        assert_eq!(sites[2]["localPath"], json!("/w/x"));
+        assert_eq!(sites[2]["devUrl"], json!("http://localhost:4321"));
+        assert!(sites[2].get("launch").is_none());
+        assert_eq!(
+            sites[3]["connection"],
+            json!({ "kind": "static-url", "url": "https://y.example" })
+        );
+        assert_eq!(sites[3]["sourceKind"], json!("external-web"));
+        assert!(sites[2].get("providerKey").is_none());
+        // Reading never rewrites an existing file.
+        assert_eq!(fs::read_to_string(&path).unwrap(), v1);
+        // The migrated value saves and reads back unchanged.
+        save_sites_internal(&path, value.clone()).unwrap();
+        assert_eq!(read_sites_internal(&path).unwrap(), value);
+    }
+
+    #[test]
+    fn v1_save_migrates_before_writing() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        save_sites_internal(
+            &path,
+            json!({ "version": 1, "sites": [ { "id": "a", "url": "http://127.0.0.1", "launch": "acon ui --no-open --json" } ] }),
+        )
+        .unwrap();
+        let on_disk: JsonValue = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(on_disk["version"], json!(2));
+        assert_eq!(on_disk["sites"][0]["connection"], acon_resident());
+        assert!(on_disk["sites"][0].get("launch").is_none());
+    }
+
+    fn assert_refused(sites: JsonValue, code: &str) {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        let before = b"{\"version\":2,\"sites\":[]}\n";
+        fs::write(&path, before).unwrap();
+        let error =
+            save_sites_internal(&path, json!({ "version": 2, "sites": sites })).unwrap_err();
+        assert!(error.contains(code), "{code} not in {error}");
+        assert_eq!(fs::read(&path).unwrap(), before, "refusal must not write");
+    }
+
+    #[test]
+    fn save_refuses_shell_launch_non_loopback_origin_and_unknown_preset() {
+        for launch in [
+            "sh -c 'acon ui'",
+            "acon ui --no-open --json; rm -rf ~",
+            "/usr/bin/acon ui",
+            "",
+        ] {
+            assert_refused(
+                json!([{ "id": "x", "url": "https://e.example", "launch": launch }]),
+                "site_launch_not_allowed",
+            );
+        }
+        assert_refused(
+            json!([{ "id": "x", "url": "https://e.example", "launch": 7 }]),
+            "site_launch_not_allowed",
+        );
+        for origin in [
+            "http://localhost:8790",
+            "https://127.0.0.1:8790",
+            "http://127.0.0.1",
+            "http://127.0.0.1:",
+            "http://127.0.0.1:0",
+            "http://127.0.0.1:70000",
+            "http://127.0.0.1:8790/",
+            "http://127.0.0.2:8790",
+            "http://10.0.0.1:8790",
+            "http://evil.example:8790",
+            "http://127.0.0.1:8790@evil.example",
+            "http://[::1]",
+            "http://user@127.0.0.1:8790",
+        ] {
+            let mut connection = acon_resident();
+            connection["origin"] = json!(origin);
+            assert_refused(
+                json!([{ "id": "x", "connection": connection }]),
+                "site_origin_not_loopback",
+            );
+        }
+        let mut ipv6 = acon_resident();
+        ipv6["origin"] = json!("http://[::1]:9000");
+        let tmp = TempDir::new().unwrap();
+        save_sites_internal(
+            &tmp.path().join("ok.json"),
+            json!({ "sites": [{ "id": "v6", "connection": ipv6 }] }),
+        )
+        .unwrap();
+
+        let mut bad_fallback = acon_resident();
+        bad_fallback["fallbackPreset"] = json!("bash");
+        assert_refused(
+            json!([{ "id": "x", "connection": bad_fallback }]),
+            "site_preset_unknown",
+        );
+        assert_refused(
+            json!([{ "id": "x", "connection": { "kind": "managed-launcher", "preset": "acon ui" } }]),
+            "site_preset_unknown",
+        );
+        assert_refused(
+            json!([{ "id": "x", "connection": { "kind": "exec", "argv": ["sh"] } }]),
+            "site_connection_invalid",
+        );
+        assert_refused(
+            json!([{ "id": "x", "connection": { "kind": "static-url", "url": "file:///etc/passwd" } }]),
+            "site_connection_invalid",
+        );
+        assert_refused(
+            json!([{ "id": "x", "url": "https://e.example", "openPolicy": "terminal" }]),
+            "site_field_invalid",
+        );
+        assert_refused(
+            json!([{ "id": "x", "url": "https://e.example", "sourceKind": "x" }]),
+            "site_field_invalid",
+        );
+        assert_refused(
+            json!([{ "id": "x", "url": "https://e.example", "pinned": "yes" }]),
+            "site_field_invalid",
+        );
+        assert_refused(
+            json!([{ "id": "a", "url": "https://e.example", "providerKey": "k" }, { "id": "b", "url": "https://f.example", "providerKey": "k" }]),
+            "site_provider_key_duplicate",
+        );
+        let mut wrong_health = acon_resident();
+        wrong_health["healthPath"] = json!("/");
+        assert_refused(
+            json!([{ "id": "x", "connection": wrong_health }]),
+            "site_connection_invalid",
+        );
+    }
+
+    #[test]
+    fn save_refuses_unknown_envelope_version() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        let error = save_sites_internal(&path, json!({ "version": 3, "sites": [] })).unwrap_err();
+        assert!(error.contains("not supported"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn v1_read_keeps_invalid_launch_for_the_editor() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        write(
+            &path,
+            r#"{"version":1,"sites":[{"id":"x","url":"http://127.0.0.1","launch":"sh -c x"}]}"#,
+        );
+        let value = read_sites_internal(&path).unwrap();
+        assert_eq!(value["sites"][0]["launch"], json!("sh -c x"));
+        assert!(save_sites_internal(&path, value)
+            .unwrap_err()
+            .contains("site_launch_not_allowed"));
+    }
+
+    #[test]
+    fn sites_round_trip_preserves_v1_shaped_payload_fields() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("sites.json");
+        let payload = json!({
+            "version": 1,
+            "sites": [ { "label": "Halla AI", "url": "https://halla.ai" } ]
+        });
+        save_sites_internal(&path, payload).unwrap();
+        assert_eq!(
+            read_sites_internal(&path).unwrap(),
+            json!({ "version": 2, "sites": [ {
+                "label": "Halla AI", "url": "https://halla.ai",
+                "connection": { "kind": "static-url", "url": "https://halla.ai" },
+                "sourceKind": "external-web", "openPolicy": "embedded"
+            } ] })
+        );
     }
 
     #[test]
@@ -743,8 +1281,12 @@ mod tests {
 
         fn payload(label: &str) -> JsonValue {
             json!({
-                "version": 1,
-                "sites": [ { "label": label, "url": "https://example.com" } ]
+                "version": 2,
+                "sites": [ {
+                    "label": label, "url": "https://example.com",
+                    "connection": { "kind": "static-url", "url": "https://example.com" },
+                    "sourceKind": "external-web", "openPolicy": "embedded"
+                } ]
             })
         }
 
@@ -767,7 +1309,7 @@ mod tests {
         fn phase08_23_sites_real_fixture_results_and_rejections() {
             let _home = Home::new();
             let seeded = run(ipc::read_sites()).unwrap();
-            assert_eq!(seeded, json!({ "version": 1, "sites": [] }));
+            assert_eq!(seeded, json!({ "version": 2, "sites": [] }));
             let registry = sites_json_path().unwrap();
             assert!(registry.exists());
 

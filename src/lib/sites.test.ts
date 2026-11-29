@@ -16,6 +16,10 @@ import {
   sortSites,
   touchSiteUsage,
   upsertSite,
+  upsertSiteByProviderKey,
+  upsertSitesByProviderKey,
+  ACON_RESIDENT_CONNECTION,
+  ACON_SITE_LAUNCH,
   type SiteEntry,
 } from "./sites";
 
@@ -38,9 +42,9 @@ function site(overrides: Partial<SiteEntry>): SiteEntry {
 
 describe("parseSitesDocument", () => {
   it("returns an empty document for garbage input", () => {
-    expect(parseSitesDocument(null)).toEqual({ version: 1, sites: [] });
-    expect(parseSitesDocument("nope")).toEqual({ version: 1, sites: [] });
-    expect(parseSitesDocument({ version: 9, sites: "x" })).toEqual({ version: 1, sites: [] });
+    expect(parseSitesDocument(null)).toEqual({ version: 2, sites: [] });
+    expect(parseSitesDocument("nope")).toEqual({ version: 2, sites: [] });
+    expect(parseSitesDocument({ version: 9, sites: "x" })).toEqual({ version: 2, sites: [] });
   });
 
   it("drops rows without a url and fills defaults", () => {
@@ -63,6 +67,136 @@ describe("parseSitesDocument", () => {
     const sites = [site({ id: "a", order: 1 }), site({ id: "b", order: 0 })];
     const doc = parseSitesDocument(serializeSitesDocument(sites));
     expect(doc.sites.map((entry) => entry.id)).toEqual(["b", "a"]);
+  });
+});
+
+describe("sites.json v2 migration", () => {
+  it("migrates v1 acon launch strings to the resident acon connection", () => {
+    for (const launch of ["acon ui --no-open --json", "acon ui --json"]) {
+      const [entry] = parseSitesDocument({
+        version: 1,
+        sites: [{ id: "c", label: "Console", url: "http://127.0.0.1", launch, category: "Tools" }],
+      }).sites;
+      expect(entry.connection).toEqual(ACON_RESIDENT_CONNECTION);
+      expect(entry.sourceKind).toBe("family-tool");
+      expect(entry.providerKey).toBe("family:acon");
+      expect(entry.openPolicy).toBe("embedded");
+      expect(entry.category).toBe("Tools");
+      // The current launcher keeps working until T2.
+      expect(entry.launch).toBe(ACON_SITE_LAUNCH);
+    }
+  });
+
+  it("migrates v1 url entries to static-url with devUrl", () => {
+    const [a, b] = parseSitesDocument({
+      version: 1,
+      sites: [
+        { id: "a", url: "https://x.example", devUrl: "http://localhost:4321", order: 0 },
+        { id: "b", url: "https://y.example", order: 1 },
+      ],
+    }).sites;
+    expect(a.connection).toEqual({ kind: "static-url", url: "https://x.example", devUrl: "http://localhost:4321" });
+    expect(a.devUrl).toBe("http://localhost:4321");
+    expect(a.sourceKind).toBe("external-web");
+    expect(a.providerKey).toBeNull();
+    expect(b.connection).toEqual({ kind: "static-url", url: "https://y.example" });
+  });
+
+  it("serializes v2 without a launch string and round-trips", () => {
+    const doc = parseSitesDocument({
+      version: 1,
+      sites: [
+        { id: "c", label: "Console", url: "http://127.0.0.1", launch: "acon ui --no-open --json", order: 0 },
+        { id: "s", label: "Site", url: "https://x.example", devUrl: "http://localhost:3000", order: 1, pinned: true },
+      ],
+    });
+    const disk = serializeSitesDocument(doc.sites);
+    expect(disk.version).toBe(2);
+    expect(disk.sites[0]).not.toHaveProperty("launch");
+    expect(disk.sites[0].connection).toEqual(ACON_RESIDENT_CONNECTION);
+    expect(disk.sites[0].providerKey).toBe("family:acon");
+    expect(disk.sites[1].connection).toEqual({ kind: "static-url", url: "https://x.example", devUrl: "http://localhost:3000" });
+    expect(disk.sites[1].pinned).toBe(true);
+    const again = serializeSitesDocument(parseSitesDocument(JSON.parse(JSON.stringify(disk))).sites);
+    expect(again).toEqual(disk);
+  });
+
+  it("keeps v2 managed-launcher and resident connections and passes unknown launches through for Rust to refuse", () => {
+    const doc = parseSitesDocument({
+      version: 2,
+      sites: [
+        { id: "v", url: "http://127.0.0.1", connection: { kind: "managed-launcher", preset: "vmem-ui", route: null }, openPolicy: "system-browser", sourceKind: "family-tool", providerKey: "family:vmem-ui", order: 0 },
+        { id: "x", url: "https://e.example", launch: "sh -c 'acon ui'", order: 1 },
+      ],
+    });
+    expect(doc.sites[0].connection).toEqual({ kind: "managed-launcher", preset: "vmem-ui", route: null });
+    expect(doc.sites[0].openPolicy).toBe("system-browser");
+    expect(doc.sites[0].launch).toBeUndefined();
+    const disk = serializeSitesDocument(doc.sites);
+    expect(disk.sites[0].connection).toEqual({ kind: "managed-launcher", preset: "vmem-ui", route: null });
+    expect(disk.sites[1].launch).toBe("sh -c 'acon ui'");
+  });
+
+  it("round-trips v2 connection fields without legacy URL fields", () => {
+    const connections = [
+      { kind: "static-url", url: "https://v2.example", devUrl: "http://localhost:3000", preferDev: true },
+      { kind: "resident-loopback", origin: "http://[::1]:8790", healthPath: "/healthz", route: "/#/local/space" },
+      { kind: "managed-launcher", preset: "vmem-ui" },
+    ];
+    const doc = parseSitesDocument({
+      version: 2,
+      sites: connections.map((connection, order) => ({ id: String(order), connection, order })),
+    });
+    expect(doc.sites[0].devUrl).toBe("http://localhost:3000");
+    expect(serializeSitesDocument(doc.sites).sites.map((entry) => entry.connection)).toEqual(connections);
+  });
+
+  it("turns an edited-away launch back into a static-url connection", () => {
+    const [entry] = parseSitesDocument({ version: 1, sites: [{ id: "c", url: "http://127.0.0.1", launch: "acon ui --json" }] }).sites;
+    const disk = serializeSitesDocument([{ ...entry, launch: null, url: "https://z.example" }]);
+    expect(disk.sites[0].connection).toEqual({ kind: "static-url", url: "https://z.example" });
+    expect(disk.sites[0].providerKey).toBeNull();
+  });
+
+  it("gives family:acon to only the first of several legacy acon entries", () => {
+    const doc = parseSitesDocument({
+      version: 1,
+      sites: [
+        { id: "a", url: "http://127.0.0.1", launch: "acon ui --no-open --json", order: 0 },
+        { id: "b", url: "http://127.0.0.1", launch: "acon ui --json", order: 1 },
+      ],
+    });
+    expect(doc.sites.map((entry) => entry.providerKey)).toEqual(["family:acon", null]);
+    const disk = serializeSitesDocument(doc.sites);
+    expect(disk.sites.map((entry) => entry.providerKey)).toEqual(["family:acon", null]);
+  });
+});
+
+describe("upsertSiteByProviderKey", () => {
+  const candidate = (overrides: Partial<SiteEntry>) =>
+    site({ providerKey: "family:vmem-ui", connection: { kind: "managed-launcher", preset: "vmem-ui" }, ...overrides });
+
+  it("is idempotent across repeated runs and keeps the user's arrangement", () => {
+    let sites = [site({ id: "other", order: 0 })];
+    sites = upsertSitesByProviderKey(sites, [candidate({ id: "new-1", order: 5 })]);
+    expect(sites).toHaveLength(2);
+    sites = sites.map((entry) => (entry.id === "new-1" ? { ...entry, category: "Mine", pinned: true, order: 9 } : entry));
+    for (const id of ["new-2", "new-3"]) {
+      sites = upsertSitesByProviderKey(sites, [candidate({ id, label: "vmem UI", order: 1 })]);
+    }
+    expect(sites).toHaveLength(2);
+    const vmem = sites.find((entry) => entry.providerKey === "family:vmem-ui");
+    expect(vmem).toMatchObject({ id: "new-1", label: "vmem UI", category: "Mine", pinned: true, order: 9 });
+  });
+
+  it("collapses existing duplicates of a key and falls back to id without a key", () => {
+    const sites = [candidate({ id: "a" }), candidate({ id: "b", order: 1 })];
+    const next = upsertSiteByProviderKey(sites, candidate({ id: "c", label: "New" }));
+    expect(next.map((entry) => entry.id)).toEqual(["a"]);
+    expect(next[0].label).toBe("New");
+    const plain = upsertSiteByProviderKey([site({ id: "p" })], site({ id: "p", label: "Renamed" }));
+    expect(plain).toHaveLength(1);
+    expect(plain[0].label).toBe("Renamed");
   });
 });
 
