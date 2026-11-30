@@ -243,6 +243,9 @@ Agent Console checks the resident `http://127.0.0.1:8790/healthz` endpoint with
 a 300 ms deadline and no redirects or proxies. A 204 opens the panel directly.
 If the resident server is unavailable, Maru starts its own console and reuses
 that origin across panels once the browser has exchanged its one-time ticket.
+Maru retires the cached origin 59 minutes after launch, ahead of the one-hour
+session expiry. A failed exchange also retires the cached origin. A subsequent
+open starts a new console and leaves the previous process to its idle shutdown.
 The fixed launcher presets also cover Agent Hub in all-workspace or selected
 workspace mode and the standalone Vault Memory UI. Inventory and launch verify
 package and executable identity through the owning dot-family, ahub-upgrade

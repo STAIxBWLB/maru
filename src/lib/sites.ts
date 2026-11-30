@@ -43,8 +43,7 @@ export interface SiteEntry {
   createdAt: string | null;
   lastUsedAt: string | null;
   notes: string | null;
-  /** Derived for the current launcher (until maru#667 T2): set to the acon
-   *  command for resident-loopback acon entries; never written to disk. */
+  /** Legacy launcher value derived for resident-loopback acon entries. Never written to disk. */
   launch?: string | null;
   connection?: ExternalUiConnection;
   openPolicy?: ExternalUiOpenPolicy;
@@ -98,8 +97,6 @@ function readConnection(value: unknown): ExternalUiConnection | undefined {
   }
 }
 
-/** The acon console entry the current launcher understands (T1 keeps the
- *  launch path unchanged; T2 replaces this with resident probing). */
 function isAconResident(connection: ExternalUiConnection | undefined): boolean {
   return connection?.kind === "resident-loopback" && connection.fallbackPreset === "acon-local";
 }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc, Arc, Mutex, Weak,
+    mpsc, Arc, Mutex, OnceLock, Weak,
 };
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -30,6 +30,12 @@ pub(crate) enum LauncherPreset {
 }
 
 impl LauncherPreset {
+    fn startup_failure(self, operation: &str, error: impl std::fmt::Display) -> String {
+        let (tool, package, args) = self.invocation();
+        let args = args.join(" ");
+        format!("site_launch_failed: {operation} ({tool}): {error}; run `{tool} {args}` in a terminal to diagnose, or update {package} with its owning installer and retry")
+    }
+
     fn invocation(self) -> (&'static str, &'static str, &'static [&'static str]) {
         match self {
             Self::AconLocal => (
@@ -73,7 +79,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 fn failure(operation: &str, error: impl std::fmt::Display) -> String {
-    format!("site_launch_failed: {operation}: {error}; run `acon ui --no-open --json` in a terminal to inspect the console, or reinstall with `bun add -g @staix/agent-console`; a manual URL site remains available")
+    format!("site_launch_failed: {operation}: {error}; retry opening the site")
 }
 
 fn install_failure(operation: &str, error: impl std::fmt::Display) -> String {
@@ -458,21 +464,20 @@ struct Readiness {
     pid: u32,
 }
 
-fn parse_readiness(bytes: &[u8], pid: u32) -> Result<Url, String> {
+fn parse_readiness(preset: LauncherPreset, bytes: &[u8], pid: u32) -> Result<Url, String> {
     if bytes.len() > MAX_JSON {
-        return Err(failure(
-            "read console readiness",
-            "JSON response exceeds 32 KiB",
-        ));
+        return Err(
+            preset.startup_failure("read console readiness", "JSON response exceeds 32 KiB")
+        );
     }
     let ready: Readiness = serde_json::from_slice(bytes).map_err(|_| {
-        failure(
+        preset.startup_failure(
             "parse console readiness",
             "expected one JSON object with url, origin and pid",
         )
     })?;
     let url = Url::parse(&ready.url)
-        .map_err(|_| failure("validate console URL", "malformed readiness URL"))?;
+        .map_err(|_| preset.startup_failure("validate console URL", "malformed readiness URL"))?;
     let loopback = url
         .host_str()
         .and_then(|host| {
@@ -488,10 +493,13 @@ fn parse_readiness(bytes: &[u8], pid: u32) -> Result<Url, String> {
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(failure("validate console URL", "acon must report an HTTP literal-loopback URL with a non-default port and no credentials"));
+        return Err(preset.startup_failure(
+            "validate console URL",
+            "expected an HTTP literal-loopback URL with a non-default port and no credentials",
+        ));
     }
     if ready.origin != url.origin().ascii_serialization() || ready.pid != pid {
-        return Err(failure(
+        return Err(preset.startup_failure(
             "validate console readiness identity",
             "origin or pid does not match the local launched console",
         ));
@@ -518,8 +526,9 @@ fn probe_error_detail(error: reqwest::Error) -> String {
     detail
 }
 
-fn probe_origin(url: &Url, allow_root: bool) -> Result<(), String> {
-    let client = probe_client(PROBE_TIMEOUT)?;
+fn probe_origin(url: &Url, preset: LauncherPreset) -> Result<(), String> {
+    let client = probe_client(PROBE_TIMEOUT)
+        .map_err(|error| preset.startup_failure("prepare loopback readiness probe", error))?;
     let origin = url.origin().ascii_serialization();
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let get = |path: &str| {
@@ -528,14 +537,16 @@ fn probe_origin(url: &Url, allow_root: bool) -> Result<(), String> {
             .timeout(deadline.saturating_duration_since(Instant::now()))
             .send()
             .map(|response| response.status())
-            .map_err(|error| failure("probe local UI origin", probe_error_detail(error)))
+            .map_err(|error| {
+                preset.startup_failure("probe local UI origin", probe_error_detail(error))
+            })
     };
     let mut status = get("/healthz")?;
-    if allow_root && matches!(status.as_u16(), 404 | 405) {
+    if preset == LauncherPreset::AconLocal && matches!(status.as_u16(), 404 | 405) {
         status = get("/")?;
     }
     if !status.is_success() {
-        return Err(failure(
+        return Err(preset.startup_failure(
             "probe local UI origin",
             format!("local server returned {status}"),
         ));
@@ -621,11 +632,9 @@ impl LaunchedSite {
 
 impl OwnedConsole {
     pub(crate) fn finish_authentication(&self, authenticated: bool) {
-        if authenticated {
-            self.handed_off.store(true, Ordering::Release);
-        } else {
-            self.auth_failed.store(true, Ordering::Release);
-        }
+        let _ = self
+            .authentication
+            .set(authenticated.then_some(self.session_reuse_until));
     }
 }
 
@@ -642,8 +651,8 @@ impl Drop for LaunchedSite {
 
 pub(crate) struct OwnedConsole {
     origin: String,
-    handed_off: AtomicBool,
-    auth_failed: AtomicBool,
+    authentication: OnceLock<Option<Instant>>,
+    session_reuse_until: Instant,
     running: AtomicBool,
 }
 
@@ -661,13 +670,12 @@ pub(crate) fn resident_online(origin: &str) -> bool {
             .is_some_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
 }
 
-fn probe_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+fn probe_client(timeout: Duration) -> Result<reqwest::blocking::Client, reqwest::Error> {
     reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(timeout)
         .build()
-        .map_err(|error| failure("prepare loopback readiness probe", error))
 }
 
 fn routed_url(origin: &str, route: Option<&str>) -> Result<Url, String> {
@@ -788,17 +796,18 @@ fn launch_or_reuse_acon(
             .upgrade()
             .filter(|current| current.running.load(Ordering::Acquire))
         {
-            if current.handed_off.load(Ordering::Acquire) {
-                return routed_url(&current.origin, route.or(Some("/#/local/inbox")))
-                    .map(LaunchedSite::direct);
+            match current.authentication.get() {
+                Some(Some(until)) if Instant::now() < *until => {
+                    return routed_url(&current.origin, route.or(Some("/#/local/inbox")))
+                        .map(LaunchedSite::direct);
+                }
+                None if Instant::now() < deadline => {
+                    drop(slot);
+                    thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                _ => *slot = Weak::new(),
             }
-            if current.auth_failed.load(Ordering::Acquire) || Instant::now() >= deadline {
-                return Err(failure("reuse local console", "the browser session did not authenticate; start acon serve or wait for the local console to exit and retry"));
-            }
-            drop(current);
-            drop(slot);
-            thread::sleep(Duration::from_millis(25));
-            continue;
         }
         let mut console = start_owned(
             resolve()?,
@@ -831,14 +840,22 @@ fn launch_daemon_ticket(
     use crate::command_output::{
         run_command_with_timeout_and_limits, CommandTermination, OutputLimits,
     };
-    let refusal = |cause: &str| {
-        format!("site_launch_failed: ahub UI: {cause}; upgrade Agent Hub with its installer and retry opening the site")
+    let inspect = match preset {
+        LauncherPreset::AhubWorkspace => {
+            "check `ahub status` in the selected workspace and retry opening the site"
+        }
+        _ => "check the dashboard manager with `ahub ui --all` and retry opening the site",
+    };
+    let refusal = |cause: &str| format!("site_launch_failed: ahub UI: {cause}; {inspect}");
+    let upgrade = || {
+        "site_launch_failed: ahub UI: this release does not support `ahub ui --no-open --json`; upgrade Agent Hub with its installer and retry opening the site".to_string()
+    };
+    let cancelled_error = || {
+        "site_open_cancelled: this tab was closed or superseded; open the site again if needed"
+            .to_string()
     };
     if cancelled.load(Ordering::Acquire) {
-        return Err(
-            "site_open_cancelled: this tab was closed or superseded; open the site again if needed"
-                .into(),
-        );
+        return Err(cancelled_error());
     }
     let directory = if preset == LauncherPreset::AhubWorkspace {
         workspace.filter(|path| path.is_absolute() && path.is_dir()).ok_or(
@@ -855,13 +872,30 @@ fn launch_daemon_ticket(
         |_, _| cancelled.load(Ordering::Acquire),
     )
     .map_err(|_| refusal("could not run the trusted binary"))?;
-    if output.termination != CommandTermination::Exited
-        || !output.status.success()
-        || output.stdout_truncated
-    {
-        return Err(refusal(
-            "expected a successful bounded JSON response from ahub ui --json",
-        ));
+    match output.termination {
+        CommandTermination::Aborted => return Err(cancelled_error()),
+        CommandTermination::TimedOut => return Err(refusal("ticket request timed out")),
+        CommandTermination::Exited => {}
+    }
+    if !output.status.success() {
+        // Recognize the supported CLI diagnostics without returning child output.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if preset == LauncherPreset::AhubWorkspace && stderr.contains("no hub running for ") {
+            return Err("site_launch_failed: ahub UI: the workspace hub is stopped; run `ahub up` in the selected workspace, then retry opening the site".into());
+        }
+        if stderr.lines().any(|line| {
+            (line.contains("usage: ahub ui") && !line.contains("--json"))
+                || (line.contains("--json")
+                    && ["unknown option", "unknown flag", "unknown argument"]
+                        .iter()
+                        .any(|reason| line.contains(reason)))
+        }) {
+            return Err(upgrade());
+        }
+        return Err(refusal("ticket command exited unsuccessfully"));
+    }
+    if output.stdout_truncated {
+        return Err(refusal("JSON response exceeds 32 KiB"));
     }
     let ready: DaemonTicket = serde_json::from_slice(&output.stdout)
         .map_err(|_| refusal("expected JSON with ok, url, origin and mode"))?;
@@ -873,16 +907,17 @@ fn launch_daemon_ticket(
     if !ready.ok || ready.mode != expected_mode {
         return Err(refusal("Agent Hub did not issue a UI ticket"));
     }
-    crate::sites::validate_loopback_origin(&ready.origin)?;
+    let origin = routed_url(&ready.origin, None)
+        .map_err(|_| refusal("Agent Hub reported an invalid literal-loopback origin"))?;
     let url =
         Url::parse(&ready.url).map_err(|_| refusal("Agent Hub returned a malformed UI URL"))?;
-    let origin = routed_url(&ready.origin, None)?;
     if url.origin() != origin.origin() || !url.username().is_empty() || url.password().is_some() {
         return Err(refusal(
             "UI URL did not match the declared literal-loopback origin",
         ));
     }
-    let status = probe_client(PROBE_TIMEOUT)?
+    let status = probe_client(PROBE_TIMEOUT)
+        .map_err(|_| refusal("could not configure the local daemon probe"))?
         .get(origin)
         .send()
         .map_err(|error| {
@@ -948,27 +983,26 @@ fn start_owned(
         .stderr(Stdio::piped())
         .no_window();
     configure_process_tree(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| failure(&format!("execute trusted {}", trusted.bun.display()), error))?;
+    // acon 0.2.0 expires the session one hour after ticket exchange. Measure
+    // from spawn to leave time for navigation before the server-side deadline.
+    let session_reuse_until = Instant::now() + Duration::from_secs(59 * 60);
+    let mut child = command.spawn().map_err(|error| {
+        preset.startup_failure(&format!("execute trusted {}", trusted.bun.display()), error)
+    })?;
     let tree = ProcessTree::attach(&mut child)
-        .map_err(|error| failure("own console process tree", error))?;
+        .map_err(|error| preset.startup_failure("own console process tree", error))?;
     let mut owned = ConsoleChild {
         child,
         tree,
         reaped: false,
         _permit: permit,
     };
-    let stdout = owned
-        .child
-        .stdout
-        .take()
-        .ok_or_else(|| failure("read console readiness", "stdout pipe unavailable"))?;
-    let mut stderr = owned
-        .child
-        .stderr
-        .take()
-        .ok_or_else(|| failure("read console diagnostics", "stderr pipe unavailable"))?;
+    let stdout = owned.child.stdout.take().ok_or_else(|| {
+        preset.startup_failure("read console readiness", "stdout pipe unavailable")
+    })?;
+    let mut stderr = owned.child.stderr.take().ok_or_else(|| {
+        preset.startup_failure("read console diagnostics", "stderr pipe unavailable")
+    })?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("acon-readiness".into())
@@ -983,13 +1017,13 @@ fn start_owned(
             let _ = tx.send(result);
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         })
-        .map_err(|error| failure("start console output reader", error))?;
+        .map_err(|error| preset.startup_failure("start console output reader", error))?;
     thread::Builder::new()
         .name("acon-diagnostics".into())
         .spawn(move || {
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         })
-        .map_err(|error| failure("start console diagnostic drain", error))?;
+        .map_err(|error| preset.startup_failure("start console diagnostic drain", error))?;
     let deadline = Instant::now() + timeout;
     let bytes = loop {
         if cancelled.load(Ordering::Acquire) {
@@ -998,68 +1032,55 @@ fn start_owned(
         if let Some(status) = owned
             .child
             .try_wait()
-            .map_err(|error| failure("check console startup", error))?
+            .map_err(|error| preset.startup_failure("check console startup", error))?
         {
-            return Err(failure(
+            return Err(preset.startup_failure(
                 "start console",
-                format!(
-                    "process exited with {status} before readiness; upgrade {} with its installer if this release lacks --json",
-                    preset.invocation().0,
-                ),
+                format!("process exited with {status} before readiness"),
             ));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(failure("start console", "readiness deadline expired"));
+            return Err(preset.startup_failure("start console", "readiness deadline expired"));
         }
         match rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
             Ok(result) => {
-                break result.map_err(|error| failure("read console readiness", error))?
+                break result
+                    .map_err(|error| preset.startup_failure("read console readiness", error))?
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => {
-                return Err(failure(
-                    "read console readiness",
-                    "output stream ended without JSON",
-                ))
+                return Err(preset
+                    .startup_failure("read console readiness", "output stream ended without JSON"))
             }
         }
     };
     if let Some(status) = owned
         .child
         .try_wait()
-        .map_err(|error| failure("check console readiness process", error))?
+        .map_err(|error| preset.startup_failure("check console readiness process", error))?
     {
-        return Err(failure(
+        return Err(preset.startup_failure(
             "start console",
-            format!(
-                "process exited with {status} before navigation; upgrade {} with its installer if this release lacks --json",
-                preset.invocation().0,
-            ),
+            format!("process exited with {status} before navigation"),
         ));
     }
-    let url = parse_readiness(&bytes, owned.child.id()).map_err(|error| {
-        if preset == LauncherPreset::VmemUi {
-            format!("site_launch_failed: Vault Memory UI did not provide bounded JSON readiness; upgrade vmem-ui with its installer and retry opening the site. {error}")
-        } else {
-            error
-        }
-    })?;
+    let url = parse_readiness(preset, &bytes, owned.child.id())?;
     // Never consume the one-time URL/ticket. Probe only the declared origin,
     // without redirects or environment proxies, then recheck process status.
-    probe_origin(&url, preset == LauncherPreset::AconLocal)?;
+    probe_origin(&url, preset)?;
     if owned
         .child
         .try_wait()
-        .map_err(|error| failure("check console handoff", error))?
+        .map_err(|error| preset.startup_failure("check console handoff", error))?
         .is_some()
     {
-        return Err(failure("start console", "process exited before navigation"));
+        return Err(preset.startup_failure("start console", "process exited before navigation"));
     }
     let live = Arc::new(OwnedConsole {
         origin: url.origin().ascii_serialization(),
-        handed_off: AtomicBool::new(false),
-        auth_failed: AtomicBool::new(false),
+        authentication: OnceLock::new(),
+        session_reuse_until,
         running: AtomicBool::new(true),
     });
     let monitored = Arc::clone(&live);
@@ -1072,7 +1093,7 @@ fn start_owned(
             }
             monitored.running.store(false, Ordering::Release);
         })
-        .map_err(|error| failure("start console lifetime monitor", error))?;
+        .map_err(|error| preset.startup_failure("start console lifetime monitor", error))?;
     Ok(LaunchedSite {
         url,
         keep: Some(keep),
@@ -1200,6 +1221,7 @@ mod tests {
     #[test]
     fn readiness_is_bounded_literal_loopback_and_bound_to_own_origin_and_pid() {
         parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness(
                 "http://127.0.0.1:43211/#ticket",
                 "http://127.0.0.1:43211",
@@ -1209,6 +1231,7 @@ mod tests {
         )
         .unwrap();
         parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://[::1]:43211/#ticket", "http://[::1]:43211", 7),
             7,
         )
@@ -1223,8 +1246,12 @@ mod tests {
             "http://127.0.0.1:0/#secret",
             "file:///tmp/secret",
         ] {
-            let error =
-                parse_readiness(&readiness(bad, "http://127.0.0.1:43211", 7), 7).unwrap_err();
+            let error = parse_readiness(
+                LauncherPreset::AconLocal,
+                &readiness(bad, "http://127.0.0.1:43211", 7),
+                7,
+            )
+            .unwrap_err();
             assert!(
                 !error.contains("#secret"),
                 "readiness tickets must not reach diagnostics"
@@ -1232,17 +1259,19 @@ mod tests {
             assert!(error.contains("site_launch_failed"));
         }
         assert!(parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://127.0.0.1:43211/", "http://127.0.0.1:43212", 7),
             7
         )
         .is_err());
         assert!(parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://127.0.0.1:43211/", "http://127.0.0.1:43211", 8),
             7
         )
         .is_err());
-        assert!(parse_readiness(b"not JSON", 7).is_err());
-        assert!(parse_readiness(&vec![b' '; MAX_JSON + 1], 7).is_err());
+        assert!(parse_readiness(LauncherPreset::AconLocal, b"not JSON", 7).is_err());
+        assert!(parse_readiness(LauncherPreset::AconLocal, &vec![b' '; MAX_JSON + 1], 7).is_err());
     }
 
     #[cfg(unix)]
@@ -1395,9 +1424,57 @@ server.serve_forever()
         })
         .unwrap();
         assert_eq!(second.url.as_str(), format!("{origin}/#/local/vmem"));
+        stop_owned_fixture(&owned);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn expired_or_failed_acon_authentication_replaces_the_live_cache_entry() {
+        let _serial = OWNED_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let home = fixture("reuse");
+        let cancelled = AtomicBool::new(false);
+        for expired in [true, false] {
+            let cache = Mutex::new(Weak::new());
+            let launch = || {
+                launch_or_reuse_acon(&cache, None, &cancelled, || resolve_console(home.path()))
+                    .unwrap()
+            };
+            let first = launch();
+            let (owned, _) = first.keep_alive().unwrap().unwrap();
+            if expired {
+                // Model expiry without waiting an hour or stopping the child.
+                owned.authentication.set(Some(Instant::now())).unwrap();
+            } else {
+                owned.finish_authentication(false);
+            }
+            let replacement = launch();
+            assert_eq!(replacement.url.fragment(), Some("one-time-ticket"));
+            assert_ne!(replacement.url.origin().ascii_serialization(), owned.origin);
+            assert!(owned.running.load(Ordering::Acquire));
+            assert!(probe_client(PROBE_TIMEOUT)
+                .unwrap()
+                .get(format!("{}/healthz", owned.origin))
+                .send()
+                .unwrap()
+                .status()
+                .is_success());
+            let (replacement, _) = replacement.keep_alive().unwrap().unwrap();
+            assert!(Arc::ptr_eq(
+                &cache.lock().unwrap().upgrade().unwrap(),
+                &replacement
+            ));
+            stop_owned_fixture(&replacement);
+            stop_owned_fixture(&owned);
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_owned_fixture(owned: &OwnedConsole) {
         probe_client(Duration::from_secs(2))
             .unwrap()
-            .get(format!("{origin}/stop"))
+            .get(format!("{}/stop", owned.origin))
             .send()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1442,13 +1519,40 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
             assert_eq!(url.as_str(), format!("{origin}/#ticket"));
             assert_eq!(worker.join().unwrap(), "GET / HTTP/1.1\r\n");
         }
-        crate::test_support::write_executable_fixture(&trusted.entry, "#!/bin/sh\nexit 2\n", 0o755)
-            .unwrap();
-        assert!(
-            launch_daemon_ticket(&trusted, LauncherPreset::AhubAll, None, &cancel)
-                .unwrap_err()
-                .contains("upgrade Agent Hub")
-        );
+        for (diagnostic, next_step) in [
+            ("ahub: usage: ahub ui [--no-open]", "upgrade Agent Hub"),
+            (
+                "ahub: no hub running for /private/hub (run: ahub up)",
+                "run `ahub up` in the selected workspace",
+            ),
+        ] {
+            let script = format!("#!/bin/sh\necho 'http://127.0.0.1:1234/#private-ticket'\necho '{diagnostic}' >&2\nexit 1\n");
+            crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+            let error = launch_daemon_ticket(
+                &trusted,
+                LauncherPreset::AhubWorkspace,
+                Some(&workspace),
+                &cancel,
+            )
+            .unwrap_err();
+            assert!(error.contains(next_step), "{error}");
+            assert!(!error.contains("private"), "{error}");
+        }
+
+        let (origin, worker) = health_server(503);
+        let script = format!("#!/bin/sh\necho '{{\"ok\":true,\"url\":\"{origin}/#private-ticket\",\"origin\":\"{origin}\",\"mode\":\"hub\"}}'\n");
+        crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+        let error = launch_daemon_ticket(
+            &trusted,
+            LauncherPreset::AhubWorkspace,
+            Some(&workspace),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(error.contains("refused a direct origin probe"), "{error}");
+        assert!(error.contains("ahub status"), "{error}");
+        assert!(!error.contains("private-ticket"), "{error}");
+        worker.join().unwrap();
     }
 
     #[test]
@@ -1471,6 +1575,34 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
         )
         .unwrap();
         assert_eq!(launched.url.fragment(), Some("one-time-ticket"));
+        drop(launched);
+
+        for mode in ["exit", "timeout", "invalid", "redirect"] {
+            let home = fixture(mode);
+            let trusted = resolve_console(home.path()).unwrap();
+            let script = fs::read_to_string(&trusted.entry)
+                .unwrap()
+                .replace("['ui', '--no-open', '--json']", "['--no-open', '--json']");
+            crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+            let error = start_owned(
+                trusted,
+                LauncherPreset::VmemUi,
+                if mode == "timeout" {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_secs(10)
+                },
+                &AtomicBool::new(false),
+            )
+            .err()
+            .expect("failed readiness must not open the site");
+            assert!(error.contains("vmem-ui --no-open --json"), "{error}");
+            assert!(error.contains("@staix/vault-mem-ui"), "{error}");
+            assert!(
+                !error.contains("acon") && !error.contains("one-time-ticket"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

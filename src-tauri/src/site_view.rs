@@ -447,12 +447,10 @@ fn finish_site_launch<R: tauri::Runtime>(
             let Ok(current) = embed.url() else {
                 break;
             };
-            if current.as_str() == "about:blank" {
+            // An existing webview may still report its previous URL during navigation.
+            if current.origin() != route.origin() {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
-            }
-            if current.origin() != route.origin() {
-                break;
             }
             // Wry's URL-scoped cookie query compares Url::domain(), which is
             // absent for IP hosts. Match the literal host and per-port name.
