@@ -312,6 +312,19 @@ export function siteEntryUrl(site: SiteEntry): string {
   return site.url;
 }
 
+export function findSiteBookmark(sites: readonly SiteEntry[], url: string, siteId: string | null): SiteEntry | undefined {
+  const canonical = (value: string) => {
+    try {
+      return new URL(value).href;
+    } catch {
+      return value;
+    }
+  };
+  const target = canonical(url);
+  const matches = (site: SiteEntry) => canonical(site.url) === target || canonical(siteEntryUrl(site)) === target;
+  return sites.find((site) => site.id === siteId && matches(site)) ?? sites.find(matches);
+}
+
 export function upsertSite(sites: SiteEntry[], entry: SiteEntry): SiteEntry[] {
   const index = sites.findIndex((site) => site.id === entry.id);
   if (index === -1) return sortSites([...sites, entry]);

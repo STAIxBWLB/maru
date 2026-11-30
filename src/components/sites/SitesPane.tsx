@@ -1,4 +1,4 @@
-import { familyToolsStatus } from "../../lib/familyTools";
+import { familyResidentStatus, type FamilyResidentState } from "../../lib/familyTools";
 import { siteLaunchConnection, type SiteLaunchConnection } from "../../lib/siteLaunch";
 import { getWorkspaceStoreState } from "../../lib/workspaceStore";
 import {
@@ -37,6 +37,7 @@ import {
 } from "../../lib/browserTabs";
 import {
   ACON_RESIDENT_CONNECTION,
+  findSiteBookmark,
   newSiteId,
   nextSiteOrder,
   normalizeSiteUrl,
@@ -116,18 +117,10 @@ export function SitesPane({
 
   const [sites, setSites] = useState<SiteEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
-  const [residentState, setResidentState] = useState<"online" | "offline">();
+  const [residentState, setResidentState] = useState<FamilyResidentState>();
   const hasDefaultResident = sites.some((site) => site.connection?.kind === "resident-loopback"
     && site.connection.origin === ACON_RESIDENT_CONNECTION.origin
     && (site.providerKey === "family:acon" || site.providerKey?.startsWith("family:acon:")));
-  useEffect(() => {
-    if (!tauri || !hasDefaultResident) return;
-    let active = true;
-    void familyToolsStatus().then((tools) => {
-      if (active) setResidentState(tools.find((tool) => tool.id === "acon")?.residentState);
-    }).catch(() => {});
-    return () => { active = false; };
-  }, [hasDefaultResident, tauri]);
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [tabs, setTabs] = useState<BrowserTab[]>(sessionTabs);
@@ -175,6 +168,32 @@ export function SitesPane({
       overlayOpen,
       localDialogOpen,
     });
+  const residentRequest = useRef(0);
+  const checkResident = useCallback(() => {
+    if (!tauri || !hasDefaultResident || !mountedRef.current) return;
+    const request = ++residentRequest.current;
+    void familyResidentStatus().then((state) => {
+      if (mountedRef.current && residentRequest.current === request) setResidentState(state);
+    }).catch(() => {
+      if (mountedRef.current && residentRequest.current === request) setResidentState(undefined);
+    });
+  }, [hasDefaultResident, tauri]);
+
+  useEffect(() => {
+    if (!tauri || !hasDefaultResident || overlayOpen || localDialogOpen) return;
+    const checkVisible = () => {
+      if (document.visibilityState === "visible") checkResident();
+    };
+    checkVisible();
+    window.addEventListener("focus", checkVisible);
+    document.addEventListener("visibilitychange", checkVisible);
+    return () => {
+      residentRequest.current++;
+      window.removeEventListener("focus", checkVisible);
+      document.removeEventListener("visibilitychange", checkVisible);
+    };
+  }, [checkResident, hasDefaultResident, localDialogOpen, overlayOpen, tauri]);
+
   // Render-time mirror so rAF/observer callbacks never see a stale closure.
   desiredVisibleRef.current = showView;
 
@@ -233,7 +252,10 @@ export function SitesPane({
             ? siteViewOpen(tabId, request.url, bounds)
             : siteViewOpen(tabId, request.url, bounds, request.launch);
         // Settlement (including failures) is delivered to the current pane.
-        void opening.catch(() => undefined);
+        void opening.catch(() => undefined).then(() => {
+          if (request.connection?.kind === "resident-loopback"
+            && request.connection.origin === ACON_RESIDENT_CONNECTION.origin) checkResident();
+        });
         return;
       }
       if (!siteViewTabRuntime(tabId)) return;
@@ -241,7 +263,7 @@ export function SitesPane({
         .then(() => siteViewShow(tabId))
         .catch(reportError);
     });
-  }, [reportError]);
+  }, [checkResident, reportError]);
 
   // Reconcile completions with the currently mounted pane, including opens
   // started before a mode switch. Failed relaunches restore the old runtime
@@ -351,8 +373,9 @@ export function SitesPane({
   // ── persistence
   const persistSites = useCallback(
     (next: SiteEntry[]) => {
-      setSites(next);
-      void saveSites(serializeSitesDocument(next)).catch(reportError);
+      const document = serializeSitesDocument(next);
+      setSites(parseSitesDocument(document).sites);
+      void saveSites(document).catch(reportError);
     },
     [reportError],
   );
@@ -449,13 +472,17 @@ export function SitesPane({
     (site: SiteEntry, inNewTab = false): boolean => {
       persistSites(touchSiteUsage(sites, site.id));
       const url = siteEntryUrl(site);
+      const defaultResident = site.connection?.kind === "resident-loopback"
+        && site.connection.origin === ACON_RESIDENT_CONNECTION.origin;
       if (site.openPolicy === "system-browser" || site.openPolicy === "safari-passkey") {
         if (site.connection?.kind === "managed-launcher" || !normalizeSiteUrl(url)) {
           setError(t("sites.policy.urlRequired"));
           return true;
         }
         const open = site.openPolicy === "safari-passkey" ? siteViewOpenSafari : siteViewOpenExternal;
-        void open(url).catch(reportError);
+        void open(url).catch(reportError).then(() => {
+          if (defaultResident) checkResident();
+        });
         return true;
       }
       const connection = siteLaunchConnection(site.connection);
@@ -470,6 +497,8 @@ export function SitesPane({
         if ((!existing.loading && (!runtime || changedLaunch)) || (!ephemeral && existing.url !== url)) {
           setTabs((current) => updateBrowserTab(current, existing.id, { url, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }));
           loadInTab(existing.id, url, site.launch, connection);
+        } else if (defaultResident) {
+          checkResident();
         }
         return true;
       }
@@ -483,7 +512,7 @@ export function SitesPane({
       }
       return openInNewTab(url, site.id, site.launch, connection);
     },
-    [activateTab, activeTab, loadInTab, openInNewTab, persistSites, reportError, sites, t, tabs, tauri],
+    [activateTab, activeTab, checkResident, loadInTab, openInNewTab, persistSites, reportError, sites, t, tabs, tauri],
   );
 
   // App owns the launch/open-event queue. Each accepted URL becomes a new
@@ -598,12 +627,15 @@ export function SitesPane({
     [persistSites, sites],
   );
 
+  const currentBookmark = activeTab?.url && !activeTab.ephemeralLaunch
+    ? findSiteBookmark(sites, activeTab.url, activeTab.siteId)
+    : undefined;
+
   /** Save the current page as a bookmark, or jump to the existing one. */
   const bookmarkCurrent = useCallback(() => {
     if (!activeTab?.url || activeTab.ephemeralLaunch) return;
-    const existing = sites.find((site) => site.url === activeTab.url || (site.launch != null && site.id === activeTab.siteId));
-    if (existing) {
-      setEditSite(existing);
+    if (currentBookmark) {
+      setEditSite(currentBookmark);
       return;
     }
     const entry: SiteEntry = {
@@ -621,7 +653,7 @@ export function SitesPane({
     };
     persistSites(upsertSite(sites, entry));
     setTabs((current) => updateBrowserTab(current, activeTab.id, { siteId: entry.id }));
-  }, [activeTab, persistSites, sites]);
+  }, [activeTab, currentBookmark, persistSites, sites]);
 
   const copyUrl = useCallback(() => {
     const url = activeTab?.url;
@@ -682,9 +714,7 @@ export function SitesPane({
   const activeSite = sites.find((site) => site.id === activeTab?.siteId);
   const activeConnection = activeSite?.connection;
   const navDisabled = !tauri || !activeTab || !siteViewTabRuntime(activeTab.id);
-  const bookmarked = Boolean(
-    activeTab?.url && sites.some((site) => site.url === activeTab.url || (site.launch != null && site.id === activeTab.siteId)),
-  );
+  const bookmarked = currentBookmark !== undefined;
   const passkeyAuthorization = passkeyStatus?.authorization ?? "unknown";
   const transientUnsupportedStatus =
     !passkeyLoading &&

@@ -44,8 +44,8 @@ vi.mock("../../lib/browserPasskeys", () => ({
 }));
 // Drive the sidebar's real new-tab callback, separate from ordinary selection.
 vi.mock("./SitesSidebar", () => ({ SitesSidebar: (props: {
-  sites: SiteEntry[]; onOpenInNewTab: (site: SiteEntry) => void; onSelect: (site: SiteEntry) => void; onDelete: (site: SiteEntry) => void;
-}) => <div>{props.sites.map((site) => <span key={site.id}>
+  sites: SiteEntry[]; residentState?: string; onOpenInNewTab: (site: SiteEntry) => void; onSelect: (site: SiteEntry) => void; onDelete: (site: SiteEntry) => void;
+}) => <div><output data-resident>{props.residentState}</output>{props.sites.map((site) => <span key={site.id}>
   <button data-new={site.id} onClick={() => props.onOpenInNewTab(site)}>New tab</button>
   <button data-select={site.id} onClick={() => props.onSelect(site)}>Open</button>
   <button data-delete={site.id} onClick={() => props.onDelete(site)}>Delete</button>
@@ -129,6 +129,32 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(container.querySelectorAll(".sites-tab")).toHaveLength(tabCount);
   });
 
+  it("refreshes the resident badge on focus and after opening a resident entry", async () => {
+    let residentState = "offline";
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "family_tools_status") {
+        expect(args).toEqual({ residentOnly: true });
+        return residentState;
+      }
+      if (command === "site_view_open") return ticket;
+      return undefined;
+    });
+    await render();
+    const badge = container.querySelector("[data-resident]");
+    expect(badge?.textContent).toBe("offline");
+
+    residentState = "online";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(badge?.textContent).toBe("online");
+
+    residentState = "offline";
+    await click('[data-select="console"]');
+    await frame(); await frame();
+    expect(badge?.textContent).toBe("offline");
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "family_tools_status"))
+      .toEqual(Array(3).fill(["family_tools_status", { residentOnly: true }]));
+  });
+
   it("keeps sidebar new-tab tickets unavailable to Copy URL and bookmarking", async () => {
     await render();
     await click('[data-new="console"]');
@@ -142,7 +168,7 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(mocks.invoke.mock.calls.find(([command]) => command === "site_view_open")?.[1]).not.toHaveProperty("launch");
     expect(container.querySelector<HTMLInputElement>('[aria-label="sites.address.label"]')?.value).toBe(ticket);
     const copy = container.querySelector<HTMLButtonElement>('[aria-label="sites.toolbar.copyUrl"]')!;
-    const bookmark = container.querySelector<HTMLButtonElement>('[aria-label="sites.bookmark.edit"]')!;
+    const bookmark = container.querySelector<HTMLButtonElement>('[aria-label="sites.bookmark.add"]')!;
     expect(copy.disabled).toBe(true); expect(bookmark.disabled).toBe(true);
     await act(async () => { copy.click(); bookmark.click(); });
     expect(mocks.clipboard).not.toHaveBeenCalled();

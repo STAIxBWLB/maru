@@ -3,6 +3,7 @@ import {
   candidateToSite,
   faviconUrlFor,
   filterSitesByQuery,
+  findSiteBookmark,
   groupSitesByCategory,
   newSiteId,
   normalizeSiteUrl,
@@ -39,6 +40,21 @@ function site(overrides: Partial<SiteEntry>): SiteEntry {
     ...overrides,
   };
 }
+
+it("matches a linked bookmark in Prod and Dev but allows bookmarking another page", () => {
+  const production = "https://docs.example";
+  const development = "http://localhost:4321";
+  const linked = site({
+    id: "linked",
+    url: production,
+    connection: { kind: "static-url", url: production, devUrl: development, preferDev: true },
+  });
+  const other = site({ id: "other", url: development });
+  const sites = [other, linked];
+  expect(findSiteBookmark(sites, `${development}/`, linked.id)).toBe(linked);
+  expect(findSiteBookmark(sites, `${production}/`, linked.id)).toBe(linked);
+  expect(findSiteBookmark(sites, `${development}/new-page`, linked.id)).toBeUndefined();
+});
 
 describe("parseSitesDocument", () => {
   it("returns an empty document for garbage input", () => {

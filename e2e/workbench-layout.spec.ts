@@ -596,4 +596,14 @@ test("opens a pinned site from the command palette in the right workbench", asyn
     const raw = localStorage.getItem("maru:sites:fallback:v1");
     return raw ? JSON.parse(raw).sites[0].connection.preferDev : null;
   })).toBe(true);
+  const bookmark = sites.getByRole("button", { name: "북마크 편집" });
+  await expect(bookmark).toBeEnabled();
+  await bookmark.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("textbox").first()).toHaveValue("Pinned documentation");
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem("maru:sites:fallback:v1");
+    return raw ? JSON.parse(raw).sites.map(({ id }: { id: string }) => id) : [];
+  })).toEqual(["pinned-docs"]);
+
 });

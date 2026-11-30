@@ -284,10 +284,12 @@ export function SitesSidebar({
             <ExternalLink size={13} />
             {t("sites.menu.openExternal")}
           </button>}
-          <button type="button" role="menuitem" onClick={() => onCopyUrl(menu.site)}>
-            <Copy size={13} />
-            {t("sites.menu.copyUrl")}
-          </button>
+          {menu.site.connection?.kind !== "managed-launcher" && (
+            <button type="button" role="menuitem" onClick={() => onCopyUrl(menu.site)}>
+              <Copy size={13} />
+              {t("sites.menu.copyUrl")}
+            </button>
+          )}
           {menu.site.connection?.kind === "static-url" && menu.site.connection.devUrl && (
             <button
               type="button"

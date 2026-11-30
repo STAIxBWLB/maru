@@ -480,10 +480,34 @@ pub fn family_tools_status() -> Result<Vec<FamilyToolStatus>, String> {
     }).collect())
 }
 
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum FamilyStatusResponse {
+    Resident(&'static str),
+    Inventory(Vec<FamilyToolStatus>),
+}
+
+fn status_response(
+    resident_only: bool,
+    probe: impl FnOnce() -> bool,
+    inventory: impl FnOnce() -> Result<Vec<FamilyToolStatus>, String>,
+) -> Result<FamilyStatusResponse, String> {
+    if resident_only {
+        return Ok(FamilyStatusResponse::Resident(if probe() {
+            "online"
+        } else {
+            "offline"
+        }));
+    }
+    inventory().map(FamilyStatusResponse::Inventory)
+}
+
 pub mod ipc {
     #[tauri::command]
-    pub async fn family_tools_status() -> Result<Vec<super::FamilyToolStatus>, String> {
-        tauri::async_runtime::spawn_blocking(|| {
+    pub async fn family_tools_status(
+        resident_only: Option<bool>,
+    ) -> Result<super::FamilyStatusResponse, String> {
+        tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             crate::atomic_file::PathTransactionLease::test_stage(
                 &[crate::test_support::absolute_hook_path(
@@ -491,7 +515,15 @@ pub mod ipc {
                 )],
                 "worker:family_tools_status",
             );
-            super::family_tools_status()
+            super::status_response(
+                resident_only.unwrap_or_default(),
+                || {
+                    crate::site_launcher::resident_online(
+                        crate::site_launcher::ACON_RESIDENT_ORIGIN,
+                    )
+                },
+                super::family_tools_status,
+            )
         })
         .await
         .map_err(|error| format!("family_tools_status_task_failed: {error}; retry Refresh"))?
@@ -682,11 +714,42 @@ mod tests {
     }
 
     #[test]
+    fn resident_only_checks_health_without_running_inventory() {
+        for (online, status) in [(true, "online"), (false, "offline")] {
+            let result = status_response(
+                true,
+                || online,
+                || panic!("resident-only status must skip registry and manifest inventory"),
+            )
+            .unwrap();
+            assert_eq!(serde_json::to_value(result).unwrap(), status);
+        }
+        assert_eq!(
+            serde_json::to_value(
+                tauri::async_runtime::block_on(ipc::family_tools_status(Some(true))).unwrap()
+            )
+            .unwrap(),
+            "offline"
+        );
+    }
+
+    #[test]
+    fn default_status_keeps_the_inventory_array_response() {
+        let result = status_response(
+            false,
+            || panic!("the inventory owns its resident probe"),
+            || Ok(Vec::new()),
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(result).unwrap(), serde_json::json!([]));
+    }
+
+    #[test]
     fn family_registry_worker_yields_and_maps_join_failure() {
         crate::atomic_file::phase08_06::boundary(
             crate::test_support::absolute_hook_path(Path::new("/family_tools/status")),
             "family_tools_status",
-            ipc::family_tools_status(),
+            ipc::family_tools_status(None),
         );
     }
 

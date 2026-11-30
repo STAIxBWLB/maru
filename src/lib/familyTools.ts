@@ -34,6 +34,11 @@ export interface FamilyToolStatus {
   residentState?: "online" | "offline";
   uiCandidates?: FamilyUiCandidate[];
 }
+export type FamilyResidentState = NonNullable<FamilyToolStatus["residentState"]>;
+
+export const familyResidentStatus = (): Promise<FamilyResidentState> =>
+  invoke("family_tools_status", { residentOnly: true });
+
 export const familyToolsStatus = (): Promise<FamilyToolStatus[]> => invoke("family_tools_status");
 /** Display/copy only: package installers remain externally owned. */
 export function familyPackageCommand(id: FamilyToolId, version: string | null, ownership: FamilyToolOwnership): string | null {
