@@ -14,7 +14,7 @@ use std::sync::{
     mpsc, Arc, Mutex, OnceLock, Weak,
 };
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::Url;
 
 pub(crate) const ACON_LAUNCH: &str = "acon ui --no-open --json";
@@ -159,8 +159,9 @@ pub(crate) fn verify_permissions(path: &Path, home: &Path) -> Result<(), String>
 
 #[cfg(test)]
 fn resolve_console(home: &Path) -> Result<TrustedTool, String> {
-    resolve_tool(home, "acon", "@staix/agent-console")
-        .map_err(|error| failure("resolve installed console", error))
+    resolve_tool(home, "acon", "@staix/agent-console").map_err(|error| {
+        LauncherPreset::AconLocal.startup_failure("resolve installed console", error)
+    })
 }
 
 /// Resolve the same active executable for inventory and launch. Production
@@ -651,8 +652,9 @@ impl Drop for LaunchedSite {
 
 pub(crate) struct OwnedConsole {
     origin: String,
-    authentication: OnceLock<Option<Instant>>,
-    session_reuse_until: Instant,
+    // Unset while the exchange is pending, None after an unsuccessful exchange.
+    authentication: OnceLock<Option<SystemTime>>,
+    session_reuse_until: SystemTime,
     running: AtomicBool,
 }
 
@@ -797,7 +799,7 @@ fn launch_or_reuse_acon(
             .filter(|current| current.running.load(Ordering::Acquire))
         {
             match current.authentication.get() {
-                Some(Some(until)) if Instant::now() < *until => {
+                Some(Some(until)) if SystemTime::now() < *until => {
                     return routed_url(&current.origin, route.or(Some("/#/local/inbox")))
                         .map(LaunchedSite::direct);
                 }
@@ -984,8 +986,9 @@ fn start_owned(
         .no_window();
     configure_process_tree(&mut command);
     // acon 0.2.0 expires the session one hour after ticket exchange. Measure
-    // from spawn to leave time for navigation before the server-side deadline.
-    let session_reuse_until = Instant::now() + Duration::from_secs(59 * 60);
+    // from spawn to leave time for navigation. Use wall time as acon does,
+    // so the reuse window also advances while the machine is asleep.
+    let session_reuse_until = SystemTime::now() + Duration::from_secs(59 * 60);
     let mut child = command.spawn().map_err(|error| {
         preset.startup_failure(&format!("execute trusted {}", trusted.bun.display()), error)
     })?;
@@ -1445,7 +1448,7 @@ server.serve_forever()
             let (owned, _) = first.keep_alive().unwrap().unwrap();
             if expired {
                 // Model expiry without waiting an hour or stopping the child.
-                owned.authentication.set(Some(Instant::now())).unwrap();
+                owned.authentication.set(Some(SystemTime::now())).unwrap();
             } else {
                 owned.finish_authentication(false);
             }
