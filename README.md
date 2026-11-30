@@ -239,6 +239,11 @@ managed launcher connections. The two legacy Agent Console launch spellings
 migrate to a resident entry when loaded. Saving and refreshing the registry
 never starts or installs a tool.
 
+Import external UIs to preview family tools and scan workspace sites and
+companions. Re-importing a provider updates the existing entry. Pin entries
+to open them from the command palette, use Prod/Dev to switch a site with
+both URLs, and choose Maru, the system browser, or Safari for direct URLs.
+
 Agent Console checks the resident `http://127.0.0.1:8790/healthz` endpoint with
 a 300 ms deadline and no redirects or proxies. A 204 opens the panel directly.
 If the resident server is unavailable, Maru starts its own console and reuses

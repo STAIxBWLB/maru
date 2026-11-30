@@ -8,6 +8,7 @@ import {
   Plus,
   Search,
   SquarePlus,
+  Star,
   Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -16,7 +17,9 @@ import { clampMenuPosition } from "../../lib/menu";
 import { useContextMenuKeyboard } from "../../lib/useContextMenuKeyboard";
 import { usePointerReorder } from "../ui/usePointerReorder";
 import {
+  ACON_RESIDENT_CONNECTION,
   faviconUrlFor,
+  siteEntryUrl,
   filterSitesByQuery,
   groupSitesByCategory,
   reorderSites,
@@ -29,6 +32,9 @@ interface SitesSidebarProps {
   categoryFilter: string; // "all" or a category name
   activeSiteId: string | null;
   loaded: boolean;
+  residentState?: "online" | "offline";
+  onTogglePin: (site: SiteEntry) => void;
+  onToggleDev: (site: SiteEntry) => void;
   onQueryChange: (query: string) => void;
   onCategoryFilterChange: (category: string) => void;
   onSelect: (site: SiteEntry) => void;
@@ -48,6 +54,9 @@ export function SitesSidebar({
   categoryFilter,
   activeSiteId,
   loaded,
+  residentState,
+  onTogglePin,
+  onToggleDev,
   onQueryChange,
   onCategoryFilterChange,
   onSelect,
@@ -222,6 +231,10 @@ export function SitesSidebar({
                   <SiteRow
                     key={site.id}
                     site={site}
+                    residentState={site.connection?.kind === "resident-loopback"
+                      && site.connection.origin === ACON_RESIDENT_CONNECTION.origin
+                      && (site.providerKey === "family:acon" || site.providerKey?.startsWith("family:acon:"))
+                      ? residentState : undefined}
                     active={site.id === activeSiteId}
                     dragging={reorderState.dragging}
                     indicator={reorderState.indicator}
@@ -263,17 +276,30 @@ export function SitesSidebar({
             <Globe size={13} />
             {t("sites.menu.open")}
           </button>
-          <button type="button" role="menuitem" onClick={() => onOpenInNewTab(menu.site)}>
+          {(!menu.site.openPolicy || menu.site.openPolicy === "embedded") && <button type="button" role="menuitem" onClick={() => onOpenInNewTab(menu.site)}>
             <SquarePlus size={13} />
             {t("sites.menu.openInNewTab")}
-          </button>
-          <button type="button" role="menuitem" onClick={() => onOpenExternal(menu.site)}>
+          </button>}
+          {menu.site.connection?.kind !== "managed-launcher" && <button type="button" role="menuitem" onClick={() => onOpenExternal(menu.site)}>
             <ExternalLink size={13} />
             {t("sites.menu.openExternal")}
-          </button>
+          </button>}
           <button type="button" role="menuitem" onClick={() => onCopyUrl(menu.site)}>
             <Copy size={13} />
             {t("sites.menu.copyUrl")}
+          </button>
+          {menu.site.connection?.kind === "static-url" && menu.site.connection.devUrl && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => onToggleDev(menu.site)}
+            >
+              {t(menu.site.connection.preferDev ? "sites.useProduction" : "sites.toggleEnvironment")}
+            </button>
+          )}
+          <button type="button" role="menuitem" onClick={() => onTogglePin(menu.site)}>
+            <Star size={13} />
+            {t(menu.site.pinned ? "sites.unpin" : "sites.pin")}
           </button>
           <div className="context-menu-separator" role="separator" />
           <button type="button" role="menuitem" onClick={() => onEdit(menu.site)}>
@@ -298,6 +324,7 @@ export function SitesSidebar({
 // The row is structural; its primary action and reorder handle are real buttons.
 function SiteRow({
   site,
+  residentState,
   active,
   dragging,
   indicator,
@@ -311,6 +338,7 @@ function SiteRow({
   onMoveDown,
 }: {
   site: SiteEntry;
+  residentState?: "online" | "offline";
   active: boolean;
   dragging: boolean;
   indicator: "reorder-indicator-before" | "reorder-indicator-after" | null;
@@ -336,7 +364,7 @@ function SiteRow({
       ].filter(Boolean).join(" ")}
       data-reorder-id={site.id}
       style={dragStyle}
-      title={`${site.label} - ${site.url}`}
+      title={`${site.label} - ${siteEntryUrl(site)}`}
       onContextMenu={onContextMenu}
     >
       <button
@@ -376,6 +404,8 @@ function SiteRow({
           <Globe size={14} strokeWidth={1.8} />
         )}
         <span className="sites-item-label">{site.label}</span>
+        {site.pinned && <Star size={12} aria-label={t("sites.pinned")} />}
+        {residentState && <span className="sites-item-label">{t(`sites.resident.${residentState}`)}</span>}
       </button>
       <span className="sites-item-actions">
         <button

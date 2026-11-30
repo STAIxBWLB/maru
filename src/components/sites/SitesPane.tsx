@@ -1,3 +1,4 @@
+import { familyToolsStatus } from "../../lib/familyTools";
 import { siteLaunchConnection, type SiteLaunchConnection } from "../../lib/siteLaunch";
 import { getWorkspaceStoreState } from "../../lib/workspaceStore";
 import {
@@ -35,6 +36,7 @@ import {
   type BrowserTab,
 } from "../../lib/browserTabs";
 import {
+  ACON_RESIDENT_CONNECTION,
   newSiteId,
   nextSiteOrder,
   normalizeSiteUrl,
@@ -43,8 +45,10 @@ import {
   serializeSitesDocument,
   shouldShowSiteView,
   siteViewBoundsFromRect,
+  siteEntryUrl,
   touchSiteUsage,
   upsertSite,
+  upsertSitesByProviderKey,
   type SiteEntry,
 } from "../../lib/sites";
 import {
@@ -67,7 +71,7 @@ import {
   takeSiteViewOpenResult,
   type SiteViewOpenRequest,
 } from "../../lib/siteView";
-import { ImportSitesDialog } from "./ImportSitesDialog";
+import { ImportExternalUisDialog } from "./ImportExternalUisDialog";
 import { NewSiteDialog } from "./NewSiteDialog";
 import { SitesSidebar } from "./SitesSidebar";
 
@@ -112,6 +116,18 @@ export function SitesPane({
 
   const [sites, setSites] = useState<SiteEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [residentState, setResidentState] = useState<"online" | "offline">();
+  const hasDefaultResident = sites.some((site) => site.connection?.kind === "resident-loopback"
+    && site.connection.origin === ACON_RESIDENT_CONNECTION.origin
+    && (site.providerKey === "family:acon" || site.providerKey?.startsWith("family:acon:")));
+  useEffect(() => {
+    if (!tauri || !hasDefaultResident) return;
+    let active = true;
+    void familyToolsStatus().then((tools) => {
+      if (active) setResidentState(tools.find((tool) => tool.id === "acon")?.residentState);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [hasDefaultResident, tauri]);
   const [query, setQuery] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [tabs, setTabs] = useState<BrowserTab[]>(sessionTabs);
@@ -394,33 +410,6 @@ export function SitesPane({
     [loadInTab, t, tabs.length, tauri],
   );
 
-  // App owns the launch/open-event queue. Each accepted URL becomes a new
-  // browser tab here, then the exact batch is acknowledged back to App.
-  useEffect(() => {
-    const pendingIds = new Set(openedUrls.map((request) => request.id));
-    for (const id of handledOpenedUrlIdsRef.current) {
-      if (!pendingIds.has(id)) handledOpenedUrlIdsRef.current.delete(id);
-    }
-    const reservedSlots = [...handledOpenedUrlIdsRef.current].filter((id) =>
-      pendingIds.has(id),
-    ).length;
-    const availableSlots = Math.max(0, MAX_BROWSER_TABS - tabs.length - reservedSlots);
-    const handledIds: number[] = [];
-    const candidates = nextSiteViewOpenRequests(
-      openedUrls,
-      handledOpenedUrlIdsRef.current,
-      availableSlots,
-    );
-    for (const request of candidates) {
-      const normalized = normalizeSiteUrl(request.url);
-      if (!normalized) continue;
-      if (!openInNewTab(normalized, null, request.launch)) continue;
-      handledOpenedUrlIdsRef.current.add(request.id);
-      handledIds.push(request.id);
-    }
-    if (handledIds.length > 0) onOpenedUrlsHandled?.(handledIds);
-  }, [onOpenedUrlsHandled, openInNewTab, openedUrls, tabs.length]);
-
   const activateTab = useCallback(
     (tabId: string) => {
       setActiveTabId(tabId);
@@ -456,35 +445,88 @@ export function SitesPane({
   }, [closeTab, onEmptyClose]);
 
   // ── user actions
-  const activateSite = useCallback(
-    (site: SiteEntry) => {
+  const openSite = useCallback(
+    (site: SiteEntry, inNewTab = false): boolean => {
       persistSites(touchSiteUsage(sites, site.id));
+      const url = siteEntryUrl(site);
+      if (site.openPolicy === "system-browser" || site.openPolicy === "safari-passkey") {
+        if (site.connection?.kind === "managed-launcher" || !normalizeSiteUrl(url)) {
+          setError(t("sites.policy.urlRequired"));
+          return true;
+        }
+        const open = site.openPolicy === "safari-passkey" ? siteViewOpenSafari : siteViewOpenExternal;
+        void open(url).catch(reportError);
+        return true;
+      }
       const connection = siteLaunchConnection(site.connection);
       const ephemeral = site.launch != null || connection != null;
+      if (inNewTab) return openInNewTab(url, site.id, site.launch, connection);
       const existing = tabs.find((tab) => tab.siteId === site.id);
       if (existing) {
         activateTab(existing.id);
         const runtime = siteViewTabRuntime(existing.id);
         const changedLaunch = (runtime?.launch ?? null) !== (site.launch ?? null)
           || JSON.stringify(runtime?.connection) !== JSON.stringify(connection);
-        if ((!existing.loading && (!runtime || changedLaunch)) || (!ephemeral && existing.url !== site.url)) {
-          setTabs((current) => updateBrowserTab(current, existing.id, { url: site.url, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }));
-          loadInTab(existing.id, site.url, site.launch, connection);
+        if ((!existing.loading && (!runtime || changedLaunch)) || (!ephemeral && existing.url !== url)) {
+          setTabs((current) => updateBrowserTab(current, existing.id, { url, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }));
+          loadInTab(existing.id, url, site.launch, connection);
         }
-        return;
+        return true;
       }
       // Reuse the active tab when it is still the empty starting tab.
       if (activeTab && !activeTab.siteId && !activeTab.url) {
         setTabs((current) =>
-          updateBrowserTab(current, activeTab.id, { url: site.url, siteId: site.id, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }),
+          updateBrowserTab(current, activeTab.id, { url, siteId: site.id, loading: tauri, ...(ephemeral ? { ephemeralLaunch: true } : {}) }),
         );
-        loadInTab(activeTab.id, site.url, site.launch, connection);
-        return;
+        loadInTab(activeTab.id, url, site.launch, connection);
+        return true;
       }
-      openInNewTab(site.url, site.id, site.launch, connection);
+      return openInNewTab(url, site.id, site.launch, connection);
     },
-    [activateTab, activeTab, loadInTab, openInNewTab, persistSites, sites, tabs, tauri],
+    [activateTab, activeTab, loadInTab, openInNewTab, persistSites, reportError, sites, t, tabs, tauri],
   );
+
+  // App owns the launch/open-event queue. Each accepted URL becomes a new
+  // browser tab here, then the exact batch is acknowledged back to App.
+  useEffect(() => {
+    const pendingIds = new Set(openedUrls.map((request) => request.id));
+    for (const id of handledOpenedUrlIdsRef.current) {
+      if (!pendingIds.has(id)) handledOpenedUrlIdsRef.current.delete(id);
+    }
+    const reservedSlots = [...handledOpenedUrlIdsRef.current].filter((id) =>
+      pendingIds.has(id),
+    ).length;
+    const availableSlots = Math.max(0, MAX_BROWSER_TABS - tabs.length - reservedSlots);
+    const handledIds: number[] = [];
+    const candidates = nextSiteViewOpenRequests(
+      openedUrls.filter((request) => request.siteId === undefined),
+      handledOpenedUrlIdsRef.current,
+      availableSlots,
+    );
+    for (const request of candidates) {
+      const normalized = normalizeSiteUrl(request.url ?? "");
+      if (!normalized) continue;
+      if (!openInNewTab(normalized, null, request.launch)) continue;
+      handledOpenedUrlIdsRef.current.add(request.id);
+      handledIds.push(request.id);
+    }
+    if (loaded) {
+      // Bookmark jumps may select an existing tab or open an external browser,
+      // so a full tab strip must not block those requests.
+      const request = openedUrls.find((item) => item.siteId !== undefined && !handledOpenedUrlIdsRef.current.has(item.id));
+      if (request) {
+        const site = sites.find((item) => item.id === request.siteId);
+        const fits = tabs.length + reservedSlots + handledIds.length < MAX_BROWSER_TABS;
+        const needsTab = site && (!site.openPolicy || site.openPolicy === "embedded")
+          && !tabs.some((tab) => tab.siteId === site.id || (!tab.siteId && !tab.url && tab.id === activeTabId));
+        if ((!needsTab || fits) && (!site || openSite(site))) {
+          handledOpenedUrlIdsRef.current.add(request.id);
+          handledIds.push(request.id);
+        }
+      }
+    }
+    if (handledIds.length > 0) onOpenedUrlsHandled?.(handledIds);
+  }, [activeTabId, loaded, onOpenedUrlsHandled, openInNewTab, openedUrls, openSite, sites, tabs]);
 
   const submitAddress = useCallback(() => {
     const normalized = normalizeSiteUrl(addressDraft);
@@ -523,23 +565,35 @@ export function SitesPane({
       persistSites(upsertSite(sites, entry));
       const tab = tabs.find((item) => item.siteId === entry.id);
       const previous = sites.find((site) => site.id === entry.id);
-      if (tab && (previous?.launch ?? null) !== (entry.launch ?? null)) {
+      if (!tab) return;
+      const bindingChanged = (previous?.launch ?? null) !== (entry.launch ?? null)
+        || JSON.stringify(siteLaunchConnection(previous?.connection)) !== JSON.stringify(siteLaunchConnection(entry.connection))
+        || (entry.openPolicy ?? "embedded") !== (previous?.openPolicy ?? "embedded");
+      if (bindingChanged) {
         setTabs((current) => updateBrowserTab(current, tab.id, { siteId: null }));
-        return; // Saving a launcher never executes it; the next Open does.
+        return;
       }
-      if (tab && entry.launch == null && tab.url !== entry.url) {
-        setTabs((current) => updateBrowserTab(current, tab.id, { url: entry.url }));
-        loadInTab(tab.id, entry.url);
+      const url = siteEntryUrl(entry);
+      if (entry.launch == null && !siteLaunchConnection(entry.connection)
+        && (entry.openPolicy ?? "embedded") === "embedded"
+        && previous && siteEntryUrl(previous) !== url) {
+        setTabs((current) => updateBrowserTab(current, tab.id, { url }));
+        loadInTab(tab.id, url);
       }
     },
     [loadInTab, persistSites, sites, tabs],
   );
 
+  const toggleSiteEnvironment = (site: SiteEntry) => {
+    const connection = site.connection;
+    if (connection?.kind === "static-url" && connection.devUrl) {
+      handleSaveSite({ ...site, connection: { ...connection, preferDev: !connection.preferDev } });
+    }
+  };
+
   const handleImport = useCallback(
     (entries: SiteEntry[]) => {
-      let next = sites;
-      for (const entry of entries) next = upsertSite(next, entry);
-      persistSites(next);
+      persistSites(upsertSitesByProviderKey(sites, entries));
     },
     [persistSites, sites],
   );
@@ -625,6 +679,8 @@ export function SitesPane({
       .finally(() => setPasskeyAction(null));
   }, [activeTab?.url, t]);
 
+  const activeSite = sites.find((site) => site.id === activeTab?.siteId);
+  const activeConnection = activeSite?.connection;
   const navDisabled = !tauri || !activeTab || !siteViewTabRuntime(activeTab.id);
   const bookmarked = Boolean(
     activeTab?.url && sites.some((site) => site.url === activeTab.url || (site.launch != null && site.id === activeTab.siteId)),
@@ -688,10 +744,13 @@ export function SitesPane({
         loaded={loaded}
         onQueryChange={setQuery}
         onCategoryFilterChange={setCategoryFilter}
-        onSelect={activateSite}
-        onOpenInNewTab={(site) => openInNewTab(site.url, site.id, site.launch, siteLaunchConnection(site.connection))}
-        onOpenExternal={(site) => openExternal(site.url)}
-        onCopyUrl={(site) => void clipboardWriteText(site.url).catch(reportError)}
+        onSelect={openSite}
+        residentState={residentState}
+        onTogglePin={(site) => handleSaveSite({ ...site, pinned: !site.pinned })}
+        onToggleDev={toggleSiteEnvironment}
+        onOpenInNewTab={(site) => openSite(site, true)}
+        onOpenExternal={(site) => openExternal(siteEntryUrl(site))}
+        onCopyUrl={(site) => void clipboardWriteText(siteEntryUrl(site)).catch(reportError)}
         onReorder={(next) => persistSites(next)}
         onAdd={() => setNewSiteOpen(true)}
         onEdit={setEditSite}
@@ -815,6 +874,17 @@ export function SitesPane({
             />
           </label>
 
+          {activeSite && activeConnection?.kind === "static-url" && activeConnection.devUrl && (
+            <button
+              type="button"
+              className="button button-ghost button-sm"
+              aria-label={t("sites.toggleEnvironment")}
+              aria-pressed={Boolean(activeConnection.preferDev)}
+              onClick={() => toggleSiteEnvironment(activeSite)}
+            >
+              {t(activeConnection.preferDev ? "sites.environment.dev" : "sites.environment.prod")}
+            </button>
+          )}
           <button
             type="button"
             className={bookmarked ? "icon-button active" : "icon-button"}
@@ -838,7 +908,7 @@ export function SitesPane({
           <button
             type="button"
             className="icon-button"
-            disabled={!activeTab?.url}
+            disabled={!activeTab?.url || activeTab.ephemeralLaunch}
             onClick={() => openExternal()}
             title={t("sites.toolbar.openExternal")}
             aria-label={t("sites.toolbar.openExternal")}
@@ -944,7 +1014,7 @@ export function SitesPane({
         }}
         onSave={handleSaveSite}
       />
-      <ImportSitesDialog
+      <ImportExternalUisDialog
         open={importOpen}
         existingSites={sites}
         nextOrder={nextSiteOrder(sites)}

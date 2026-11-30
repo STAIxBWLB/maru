@@ -112,6 +112,23 @@ describe("Sites launch privacy and pane lifetime", () => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks();
   });
 
+  it.each([
+    ["system-browser", "site_view_open_external"],
+    ["safari-passkey", "site_view_open_safari"],
+  ])("opens %s without allocating an embedded tab", async (openPolicy, command) => {
+    mocks.readSites.mockResolvedValue({
+      version: 2,
+      sites: [{ id: "external", label: "External", url: "https://example.com/", openPolicy }],
+    });
+    await render();
+    const tabCount = container.querySelectorAll(".sites-tab").length;
+    await click('[data-select="external"]');
+    await frame();
+    expect(mocks.invoke).toHaveBeenCalledWith(command, { url: "https://example.com/" });
+    expect(mocks.invoke.mock.calls.some(([name]) => name === "site_view_open")).toBe(false);
+    expect(container.querySelectorAll(".sites-tab")).toHaveLength(tabCount);
+  });
+
   it("keeps sidebar new-tab tickets unavailable to Copy URL and bookmarking", async () => {
     await render();
     await click('[data-new="console"]');

@@ -565,3 +565,35 @@ test("falls back from a persisted Diagram split when Diagram is disabled", async
   await expect(page.locator(".workbench-secondary-surface")).toHaveCount(0);
   await expect(page.locator(".editor-pane")).toBeVisible();
 });
+
+test("opens a pinned site from the command palette in the right workbench", async ({ page }) => {
+  await page.goto("/");
+  await page.locator('.activity-rail button[aria-label="문서"]').click();
+  await expect(page.locator(".app-workbench .document-list")).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("maru:sites:fallback:v1", JSON.stringify({
+    version: 2,
+    sites: [{
+      id: "pinned-docs",
+      label: "Pinned documentation",
+      pinned: true,
+      connection: { kind: "static-url", url: "https://docs.example.com/", devUrl: "http://localhost:4321/" },
+    }],
+  })));
+
+  await page.locator(".topbar-command-action").click();
+  await page.locator(".cmdk-input input").fill("Pinned documentation");
+  await page.locator(".cmdk-item", { hasText: "Pinned documentation" }).click();
+  const sites = page.locator(".workbench-secondary-surface > .sites-pane");
+  await expect(sites).toBeVisible();
+  await expect(page.locator(".app-workbench > .editor-pane")).toBeVisible();
+  await expect(sites.locator(".sites-url input")).toHaveValue("https://docs.example.com/");
+
+  const environment = sites.getByRole("button", { name: "개발 URL 사용" });
+  await environment.click();
+  await expect(environment).toHaveAttribute("aria-pressed", "true");
+  await expect(sites.locator(".sites-url input")).toHaveValue("http://localhost:4321/");
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem("maru:sites:fallback:v1");
+    return raw ? JSON.parse(raw).sites[0].connection.preferDev : null;
+  })).toBe(true);
+});

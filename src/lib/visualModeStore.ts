@@ -73,6 +73,7 @@ export interface VisualModeController {
   setGraphReferenceFocus(focus: GraphModeSlice["referenceFocus"]): void;
   setGraphReferenceWalk(walk: GraphModeSlice["referenceWalk"]): void;
   enqueueSiteUrls(urls: unknown): void;
+  enqueueSiteEntry(siteId: string): void;
   enqueueFamilyConsole(): void;
   acknowledgeSiteUrls(ids: readonly number[]): void;
 }
@@ -140,6 +141,11 @@ export function createVisualModeController(): VisualModeController {
     enqueueFamilyConsole() {
       const id = ++lastSiteRequestId;
       state = { ...state, sites: { openedUrls: [...state.sites.openedUrls, { id, url: LOCAL_CONSOLE_PLACEHOLDER_URL, launch: ACON_SITE_LAUNCH }] } };
+      notify("sites");
+    },
+    enqueueSiteEntry(siteId) {
+      const id = ++lastSiteRequestId;
+      state = { ...state, sites: { openedUrls: [...state.sites.openedUrls, { id, siteId }] } };
       notify("sites");
     },
     enqueueSiteUrls(urls) {

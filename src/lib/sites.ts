@@ -198,7 +198,7 @@ function toDiskEntry(site: SiteEntry, aconKeyFree: boolean): Record<string, unkn
   let connection: ExternalUiConnection;
   if (trimmedLaunch && LEGACY_ACON_LAUNCHES.has(trimmedLaunch)) {
     connection = isAconResident(current) && current ? current : { ...ACON_RESIDENT_CONNECTION };
-  } else if (launch === null || current === undefined) {
+  } else if (current === undefined || (launch === null && isAconResident(current))) {
     connection = {
       kind: "static-url",
       url: site.url,
@@ -301,6 +301,17 @@ export function normalizeSiteUrl(raw: string): string | null {
   }
 }
 
+export function siteEntryUrl(site: SiteEntry): string {
+  const connection = site.connection;
+  if (connection?.kind === "static-url") {
+    return (connection.preferDev && connection.devUrl) || connection.url;
+  }
+  if (connection?.kind === "resident-loopback") {
+    return connection.origin + (connection.route ?? "/");
+  }
+  return site.url;
+}
+
 export function upsertSite(sites: SiteEntry[], entry: SiteEntry): SiteEntry[] {
   const index = sites.findIndex((site) => site.id === entry.id);
   if (index === -1) return sortSites([...sites, entry]);
@@ -327,6 +338,7 @@ export function upsertSiteByProviderKey(sites: SiteEntry[], entry: SiteEntry): S
     createdAt: existing.createdAt ?? entry.createdAt,
     lastUsedAt: existing.lastUsedAt,
     notes: existing.notes ?? entry.notes,
+    ...(existing.openPolicy !== undefined ? { openPolicy: existing.openPolicy } : {}),
     ...(existing.pinned !== undefined ? { pinned: existing.pinned } : {}),
     providerKey: key,
   };
