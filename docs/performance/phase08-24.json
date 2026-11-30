@@ -1217,15 +1217,15 @@
       "originalDisposition": "ISOLATED",
       "disposition": "ISOLATED",
       "helperChain": [
-        "src-tauri/src/family_tools.rs::ipc::family_tools_status awaits spawn_blocking calling src-tauri/src/family_tools.rs::family_tools_status; inspect resolves trusted packages and bounded read-only manifest commands; latest validates package identity/version from bounded npm metadata."
+        "src-tauri/src/family_tools.rs::ipc::family_tools_status awaits spawn_blocking and calls status_response. Resident-only status delegates to resident_online. Full inventory delegates to family_tools_status, where inspect reads trusted package metadata and bounded manifests and latest checks bounded npm metadata."
       ],
       "workerBoundary": {
         "entry": "src-tauri/src/family_tools.rs::ipc::family_tools_status",
         "proof": "Physical src-tauri/src/family_tools.rs::tests::family_registry_worker_yields_and_maps_join_failure exercises same-poll progress and worker failure via the test-only stage before network or filesystem reads; spawn_blocking is awaited.",
-        "bounds": "Four fixed packages, at most 64 KiB per response/manifest and 3 seconds per HTTP request or subprocess."
+        "bounds": "Resident-only status uses one 300 ms loopback probe without registry or manifest work. Full inventory checks ten fixed packages, at most 64 KiB per response or manifest and 3 seconds per registry request or manifest subprocess."
       },
       "syncCallers": [
-        "src/lib/familyTools.ts::familyToolsStatus is the frontend IPC adapter; no synchronous Rust caller beyond the owned worker."
+        "src/lib/familyTools.ts::familyToolsStatus and familyResidentStatus are frontend IPC adapters; no synchronous Rust caller beyond the owned worker."
       ],
       "mutationKey": {
         "readOnly": true,
