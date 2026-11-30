@@ -171,7 +171,8 @@ export function SitesPane({
   const residentRequest = useRef(0);
   const checkResident = useCallback(() => {
     if (!tauri || !hasDefaultResident || !mountedRef.current) return;
-    const request = ++residentRequest.current;
+    const request = residentRequest.current + 1;
+    residentRequest.current = request;
     void familyResidentStatus().then((state) => {
       if (mountedRef.current && residentRequest.current === request) setResidentState(state);
     }).catch(() => {
