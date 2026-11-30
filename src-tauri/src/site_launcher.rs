@@ -159,9 +159,7 @@ pub(crate) fn verify_permissions(path: &Path, home: &Path) -> Result<(), String>
 
 #[cfg(test)]
 fn resolve_console(home: &Path) -> Result<TrustedTool, String> {
-    resolve_tool(home, "acon", "@staix/agent-console").map_err(|error| {
-        LauncherPreset::AconLocal.startup_failure("resolve installed console", error)
-    })
+    resolve_tool(home, "acon", "@staix/agent-console")
 }
 
 /// Resolve the same active executable for inventory and launch. Production
@@ -225,7 +223,9 @@ pub(crate) fn resolve_tool(
     let alias = active_program(home, tool, cfg!(windows)).ok_or_else(|| {
         install_failure(
             "resolve active tool executable",
-            format!("{tool} was not found on PATH or in its supported install aliases"),
+            format!(
+                "{tool} was not found on PATH or in its supported install aliases; install {package_name} with your installer, or run `bun add -g {package_name}` for a Bun-global install"
+            ),
         )
     })?;
     resolve_tool_at(home, tool, package_name, &alias)
