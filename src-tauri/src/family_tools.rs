@@ -724,13 +724,6 @@ mod tests {
             .unwrap();
             assert_eq!(serde_json::to_value(result).unwrap(), status);
         }
-        assert_eq!(
-            serde_json::to_value(
-                tauri::async_runtime::block_on(ipc::family_tools_status(Some(true))).unwrap()
-            )
-            .unwrap(),
-            "offline"
-        );
     }
 
     #[test]
@@ -750,6 +743,14 @@ mod tests {
             crate::test_support::absolute_hook_path(Path::new("/family_tools/status")),
             "family_tools_status",
             ipc::family_tools_status(None),
+        );
+        // Exercise this wrapper after the failure-injection hook has been dropped.
+        assert_eq!(
+            serde_json::to_value(
+                tauri::async_runtime::block_on(ipc::family_tools_status(Some(true))).unwrap()
+            )
+            .unwrap(),
+            "offline"
         );
     }
 
