@@ -5,12 +5,6 @@ use crate::cli_output::{
 };
 
 use crate::secrets::{secrets_doctor, secrets_migrate, secrets_scan};
-// The CLI shares synchronous transactions; async scheduling belongs to desktop IPC.
-use crate::skill_host::{
-    skills_apply_bundle_update_headless, skills_check_bundle_update, skills_doctor,
-    skills_env_repair_headless, skills_import_external, skills_import_unmanage, skills_list_dirty,
-    skills_reconcile_skill, skills_sync_tools,
-};
 
 pub fn run_cli(args: Vec<String>) -> i32 {
     // The standalone CLI receives argv verbatim; plists invoke both binaries
@@ -48,8 +42,8 @@ pub fn run_cli(args: Vec<String>) -> i32 {
 /// Take the global output flags (`--color=<when>`, `--color <when>`,
 /// `--ascii`) from the front of the argument list, before the command.
 /// After the command every argument is the command's own, so a positional
-/// value or an option value that looks like an output flag (`skills import
-/// --ascii`, `--message --ascii`) keeps its meaning.
+/// value or an option value that looks like an output flag (`--message --ascii`)
+/// keeps its meaning.
 fn take_output_flags(args: Vec<String>) -> Result<(OutputFlags, Vec<String>), i32> {
     let mut flags = OutputFlags::default();
     let mut iter = args.into_iter().peekable();
@@ -84,7 +78,7 @@ fn take_output_flags(args: Vec<String>) -> Result<(OutputFlags, Vec<String>), i3
 const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "doctor",
-        "Check the skills store and installs",
+        "Check office automation skill readiness",
         DOCTOR_USAGE,
     ),
     (
@@ -92,11 +86,7 @@ const COMMANDS: &[(&str, &str, &str)] = &[
         "Scan, check and migrate workspace secrets",
         SECRETS_USAGE,
     ),
-    (
-        "skills",
-        "List, sync, update and repair skills",
-        SKILLS_USAGE,
-    ),
+    ("skills", "Manage skills with askill", SKILLS_USAGE),
     ("jobs", "Manage the workspace's launchd jobs", JOBS_USAGE),
     (
         "calendar-sync",
@@ -141,62 +131,6 @@ const FLAG_DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "secrets",
         "--select <relpath>",
         "migrate: limit to one workspace path",
-    ),
-    (
-        "skills",
-        "--json",
-        "Print the result as JSON (stable schema)",
-    ),
-    ("skills", "--check", "sync/update: report what would change"),
-    ("skills", "--apply", "sync/update: make the change"),
-    (
-        "skills",
-        "--tools <csv>",
-        "sync: agent targets to install into",
-    ),
-    (
-        "skills",
-        "--skills <names-or-ids>",
-        "sync: limit to these skills",
-    ),
-    (
-        "skills",
-        "--retarget",
-        "sync --apply: move installs to new targets",
-    ),
-    (
-        "skills",
-        "--repair-env",
-        "update: also repair the skills env",
-    ),
-    ("skills", "--force", "env repair: rebuild even when healthy"),
-    ("skills", "--accept", "reconcile: keep the local edits"),
-    (
-        "skills",
-        "--discard",
-        "reconcile: restore the bundled version",
-    ),
-    (
-        "skills",
-        "--message <m>",
-        "reconcile --accept: note for the change",
-    ),
-    (
-        "skills",
-        "--dry-run",
-        "reconcile: show the outcome, change nothing",
-    ),
-    (
-        "skills",
-        "--name <name>",
-        "import: name for the imported skill",
-    ),
-    ("skills", "--copy", "import: copy the source into the store"),
-    ("skills", "--link", "import: link to the source in place"),
-    (
-        "skills",
-        "--delete-files",
-        "import-unmanage: also delete its files",
     ),
     ("jobs", "--json", "Print job status as JSON (stable schema)"),
     (
@@ -246,8 +180,6 @@ const FLAG_DESCRIPTIONS: &[(&str, &str, &str)] = &[
 const EXAMPLES: &[(&str, &str)] = &[
     ("doctor", "maru doctor --quiet"),
     ("secrets", "maru secrets migrate --dry-run"),
-    ("skills", "maru skills update --check"),
-    ("skills", "maru skills sync --check --tools claude,codex"),
     ("jobs", "maru jobs status"),
     ("calendar-sync", "maru calendar-sync --dry-run"),
     ("help", "maru help skills"),
@@ -610,48 +542,103 @@ fn run_doctor(args: &[String]) -> i32 {
             }
         }
     }
-    match skills_doctor(current_work_path()) {
-        Ok(report) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).unwrap_or_default()
-                );
-            } else if !quiet || !report.ok {
-                let findings: Vec<Finding> = report
-                    .issues
-                    .iter()
-                    .filter(|issue| issue.severity == "error" || issue.code == "env_incomplete")
-                    .map(|issue| Finding {
-                        severity: issue.severity.clone(),
-                        code: issue.code.clone(),
-                        message: issue.message.clone(),
-                        subject: issue.skill_name.clone(),
-                    })
-                    .collect();
-                let facts = [
-                    ("Sources", report.sources.to_string()),
-                    ("Skills", report.skills.to_string()),
-                    ("Installs", report.installs.to_string()),
-                ];
-                println!(
-                    "{}",
-                    render_check_report(
-                        &out::stdout_style(),
-                        "Skills doctor",
-                        &facts,
-                        &findings,
-                        (report.issues.len() - findings.len(), "maru doctor --json"),
-                    )
-                );
+    let report = office_skill_readiness();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&report).unwrap_or_default()
+        );
+    } else if !quiet || !report.ok {
+        let findings: Vec<Finding> = report
+            .skills
+            .iter()
+            .filter_map(|skill| {
+                skill.error.as_ref().map(|error| Finding {
+                    severity: "error".into(),
+                    code: "skill_unavailable".into(),
+                    message: error.clone(),
+                    subject: Some(skill.name.clone()),
+                })
+            })
+            .collect();
+        let env = report
+            .env_path
+            .as_ref()
+            .map(|path| format!("available ({})", path.display()))
+            .unwrap_or_else(|| "not configured (optional)".into());
+        let facts = [
+            (
+                "Skills",
+                format!("{}/{} ready", report.ready, report.skills.len()),
+            ),
+            ("Helper env", env),
+        ];
+        println!(
+            "{}",
+            render_check_report(
+                &out::stdout_style(),
+                "Office automation readiness",
+                &facts,
+                &findings,
+                (0, "maru doctor --json"),
+            )
+        );
+    }
+    if report.ok {
+        0
+    } else {
+        1
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SkillReadiness {
+    name: String,
+    ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfficeSkillReadiness {
+    ok: bool,
+    ready: usize,
+    skills: Vec<SkillReadiness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env_path: Option<std::path::PathBuf>,
+}
+
+fn office_skill_readiness() -> OfficeSkillReadiness {
+    let mut ready = 0;
+    let mut env_path = None;
+    let skills: Vec<_> = crate::skill_resolver::OFFICE_SKILLS
+        .iter()
+        .map(|name| match crate::skill_resolver::resolve_skill(name) {
+            Ok(resolved) => {
+                ready += 1;
+                if env_path.is_none() {
+                    env_path = resolved.env_path;
+                }
+                SkillReadiness {
+                    name: (*name).into(),
+                    ready: true,
+                    error: None,
+                }
             }
-            if report.ok {
-                0
-            } else {
-                1
-            }
-        }
-        Err(err) => fail(&format!("doctor: {err}")),
+            Err(error) => SkillReadiness {
+                name: (*name).into(),
+                ready: false,
+                error: Some(error),
+            },
+        })
+        .collect();
+    OfficeSkillReadiness {
+        ok: ready == crate::skill_resolver::OFFICE_SKILLS.len(),
+        ready,
+        skills,
+        env_path,
     }
 }
 
@@ -758,657 +745,17 @@ fn render_check_report(
 }
 
 fn run_skills(args: &[String]) -> i32 {
-    let Some(subcommand) = args.first().map(String::as_str) else {
-        return usage_error("skills: subcommand required", SKILLS_USAGE, "skills");
-    };
-    match subcommand {
-        "capabilities" | "list" => {
-            if args[1..] != ["--json"] {
-                return usage_error("--json required", SKILLS_USAGE, "skills");
-            }
-            if subcommand == "capabilities" {
-                println!("{}", skills_capabilities_json());
-                0
-            } else {
-                match crate::skill_host::store::skills_list_readonly() {
-                    Ok(skills) => {
-                        println!("{}", serde_json::to_string(&skills).unwrap_or_default());
-                        0
-                    }
-                    Err(error) => fail(&format!("skills: {error}")),
-                }
-            }
-        }
-        "sync" => run_skills_sync(&args[1..]),
-        "update" => run_skills_update(&args[1..]),
-        "env" => run_skills_env(&args[1..]),
-        "rollback" => run_skills_rollback(&args[1..]),
-        "dirty" => run_skills_dirty(&args[1..]),
-        "reconcile" => run_skills_reconcile(&args[1..]),
-        "import" => run_skills_import(&args[1..]),
-        "import-unmanage" => run_skills_import_unmanage(&args[1..]),
-        other => usage_error(
-            &format!("skills: unknown subcommand: {other}"),
-            SKILLS_USAGE,
-            "skills",
-        ),
-    }
-}
-
-fn run_skills_env(args: &[String]) -> i32 {
-    match args.first().map(String::as_str) {
-        Some("repair") => {}
-        Some(other) => {
-            return usage_error(
-                &format!("skills env: unknown subcommand: {other}"),
-                SKILLS_USAGE,
-                "skills",
-            )
-        }
-        None => return usage_error("skills env: subcommand required", SKILLS_USAGE, "skills"),
-    }
-    let mut json = false;
-    let mut force = false;
-    for arg in &args[1..] {
-        match arg.as_str() {
-            "--json" => json = true,
-            "--force" => force = true,
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-    }
-    // Setup output goes to stderr so `--json` keeps stdout machine-readable.
-    let sink: crate::skill_host::EnvOutputSink =
-        std::sync::Arc::new(|_stream, line| eprintln!("{line}"));
-    match skills_env_repair_headless(current_work_path(), force, sink) {
-        Ok(outcome) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&outcome).unwrap_or_default()
-                );
-            } else if outcome.success {
-                out::done(&format!("skills env repaired: {}", outcome.root));
-            }
-            if outcome.success {
-                0
-            } else {
-                // setup_error is the cause; completion_error says whether the
-                // prior env was restored (or where its bytes remain).
-                let cause = [
-                    outcome.setup_error.as_deref(),
-                    outcome.completion_error.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join("; ");
-                let cause = if cause.is_empty() {
-                    "env setup failed".to_string()
-                } else {
-                    cause
-                };
-                fail_with_next(
-                    &format!(
-                        "skills env repair failed at {}: {cause}. Fix the cause shown in the setup output above",
-                        outcome.root
-                    ),
-                    "maru skills env repair",
-                )
-            }
-        }
-        Err(err) if err.starts_with(crate::skill_host::ENV_REPAIR_NOT_NEEDED) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::json!({ "repaired": false, "reason": err })
-                );
-            } else {
-                println!("{}", out::stdout_style().bullet(Marker::Warn, &err));
-            }
-            0
-        }
-        Err(err) => fail(&env_repair_preflight_error(&err)),
-    }
-}
-
-/// Preflight failures (before setup runs) leave the env untouched; name that
-/// and the next step, since this line is the only signal of the exit.
-fn env_repair_preflight_error(err: &str) -> String {
-    if err.contains("maru skills env repair") || err.contains("maru skills update") {
-        return format!("skills env repair did not start: {err}");
-    }
-    format!(
-        "skills env repair did not start, so the env is unchanged: {err}. Fix the cause above (for a parse error, repair that file or run from a directory without a broken workspace.config.yaml), then rerun `maru skills env repair`"
+    let subcommand = args.first().map(String::as_str).unwrap_or("<command>");
+    fail_with_next(
+        &format!("maru skills {subcommand} has been removed; skill catalog and environment management now belong to askill"),
+        skills_migration_next_step(),
     )
 }
 
-fn run_skills_rollback(args: &[String]) -> i32 {
-    let json = match args {
-        [] => false,
-        [flag] if flag == "--json" => true,
-        _ => {
-            return usage_error(
-                "skills rollback: missing or invalid arguments",
-                SKILLS_USAGE,
-                "skills",
-            );
-        }
-    };
-    match crate::skill_host::store::skills_rollback_bundle() {
-        Ok(outcome) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&outcome).unwrap_or_default()
-                );
-            } else {
-                out::done(&format!(
-                    "skills bundle rolled back to {} (r{})",
-                    outcome.current.display_version, outcome.current.revision
-                ));
-            }
-            0
-        }
-        Err(error) => fail(&format!("skills rollback: {error}")),
-    }
+fn skills_migration_next_step() -> &'static str {
+    "install @staix/agent-skills with `npm i -g @staix/agent-skills`, then run `askill env sync --apply`; use `askill --help` for catalog and install commands"
 }
 
-pub(crate) fn skills_update_check_text(
-    status: &crate::skill_host::store::SkillBundleStatus,
-) -> String {
-    if !status.update_available {
-        return "up to date".to_string();
-    }
-    if status.auto_applicable {
-        return "update available: run `maru skills update --apply`".to_string();
-    }
-    let mut blockers = Vec::new();
-    if !status.dirty_skills.is_empty() {
-        blockers.push(format!("local edits: {}", status.dirty_skills.join(", ")));
-    }
-    if status.env_update_required {
-        blockers.push("env update required (--repair-env)".to_string());
-    }
-    if !status.unmet_requires.is_empty() {
-        blockers.push(format!(
-            "tools too old: {}",
-            status.unmet_requires.join(", ")
-        ));
-    }
-    if !status.min_app_ok {
-        blockers.push(format!(
-            "app too old (needs {})",
-            status
-                .available
-                .as_ref()
-                .map(|available| available.min_app_version.as_str())
-                .unwrap_or("newer app")
-        ));
-    }
-    format!("update available but blocked: {}", blockers.join("; "))
-}
-
-fn run_skills_update(args: &[String]) -> i32 {
-    let mut check: Option<bool> = None;
-    let mut repair_env = false;
-    let mut json = false;
-    for arg in args {
-        match arg.as_str() {
-            "--check" => {
-                if check == Some(false) {
-                    return usage_error(
-                        "conflicting options: --check and --apply",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                check = Some(true);
-            }
-            "--apply" => {
-                if check == Some(true) {
-                    return usage_error(
-                        "conflicting options: --check and --apply",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                check = Some(false);
-            }
-            "--repair-env" => repair_env = true,
-            "--json" => json = true,
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-    }
-    let Some(check) = check else {
-        return usage_error("--check or --apply required", SKILLS_USAGE, "skills");
-    };
-    if check {
-        match skills_check_bundle_update(None) {
-            Ok(status) => {
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&status).unwrap_or_default()
-                    );
-                } else {
-                    let active = status
-                        .active
-                        .as_ref()
-                        .map(|active| format!("{} (r{})", active.display_version, active.revision))
-                        .unwrap_or_else(|| "none".to_string());
-                    let channel = status
-                        .available
-                        .as_ref()
-                        .map(|available| {
-                            format!("{} (r{})", available.display_version, available.revision)
-                        })
-                        .unwrap_or_else(|| "none published".to_string());
-                    let style = out::stdout_style();
-                    let verdict = skills_update_check_text(&status);
-                    let marker = if !status.update_available {
-                        Marker::Ok
-                    } else if status.auto_applicable {
-                        Marker::Pending
-                    } else {
-                        Marker::Warn
-                    };
-                    let mut text = format!(
-                        "{}\n{}\n\n{}",
-                        style.header("maru skills update", Some("check")),
-                        style.rows(&[("Active", active), ("Channel", channel)]),
-                        style.bullet(marker, &verdict),
-                    );
-                    if let Some(hint) = &status.env_repair_hint {
-                        text.push('\n');
-                        text.push_str(&style.bullet(Marker::Warn, hint));
-                    }
-                    println!("{text}");
-                }
-                0
-            }
-            Err(err) => fail(&format!("skills update: {err}")),
-        }
-    } else {
-        match skills_apply_bundle_update_headless(None, repair_env) {
-            Ok(outcome) => {
-                if json {
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&outcome).unwrap_or_default()
-                    );
-                } else {
-                    out::done(&format!(
-                        "skills bundle {} applied: {} added, {} updated, {} removed",
-                        outcome.current.display_version,
-                        outcome.added_skills.len(),
-                        outcome.updated_skills.len(),
-                        outcome.removed_skills.len()
-                    ));
-                    if !outcome.stale_copy_installs.is_empty() {
-                        println!(
-                            "{}",
-                            out::stdout_style().bullet(
-                                Marker::Warn,
-                                &format!(
-                                    "stale copy installs (reinstall to refresh): {}",
-                                    outcome.stale_copy_installs.join(", ")
-                                ),
-                            )
-                        );
-                    }
-                }
-                0
-            }
-            Err(err)
-                if err.starts_with("bundle_not_newer") || err == "bundle_update_not_available" =>
-            {
-                if json {
-                    println!("{}", serde_json::json!({ "updated": false, "reason": err }));
-                } else {
-                    out::done(&format!("up to date ({err})"));
-                }
-                0
-            }
-            Err(err) => fail(&format!("skills update: {err}")),
-        }
-    }
-}
-
-fn run_skills_sync(args: &[String]) -> i32 {
-    let mut apply: Option<bool> = None;
-    let mut tools: Option<Vec<String>> = None;
-    let mut skills: Option<Vec<String>> = None;
-    let mut retarget = false;
-    let mut json = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--check" => {
-                if apply == Some(true) {
-                    return usage_error(
-                        "conflicting options: --check and --apply",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                apply = Some(false);
-            }
-            "--apply" => {
-                if apply == Some(false) {
-                    return usage_error(
-                        "conflicting options: --check and --apply",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                apply = Some(true);
-            }
-            "--retarget" => retarget = true,
-            "--tools" | "--skills" => {
-                let option = args[index].clone();
-                index += 1;
-                let Some(value) = args.get(index) else {
-                    return usage_error(
-                        &format!("{option} requires a comma-separated value"),
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                };
-                let parsed: Vec<String> = value
-                    .split(',')
-                    .map(str::trim)
-                    .map(ToString::to_string)
-                    .collect();
-                if parsed.is_empty() || parsed.iter().any(String::is_empty) {
-                    return usage_error(
-                        &format!("{option} requires nonempty comma-separated selectors"),
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                if option == "--skills" {
-                    skills = Some(parsed);
-                } else {
-                    tools = Some(parsed);
-                }
-            }
-            "--json" => json = true,
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-        index += 1;
-    }
-    let Some(apply) = apply else {
-        return usage_error("--check or --apply required", SKILLS_USAGE, "skills");
-    };
-    if retarget && !apply {
-        return usage_error("--retarget requires --apply", SKILLS_USAGE, "skills");
-    }
-    let Some(tools) = tools else {
-        return usage_error("--tools required", SKILLS_USAGE, "skills");
-    };
-    let result = match skills {
-        Some(selection) => crate::skill_host::store::skills_sync_selected_tools(
-            current_work_path(),
-            tools,
-            Some(selection),
-            apply,
-            retarget,
-        ),
-        None => skills_sync_tools(current_work_path(), tools, apply, retarget),
-    };
-    match result {
-        Ok(report) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&report).unwrap_or_default()
-                );
-            } else {
-                let rows: Vec<Vec<String>> = report
-                    .actions
-                    .iter()
-                    .map(|action| {
-                        vec![
-                            action.action.clone(),
-                            action.target.clone().unwrap_or_else(|| "maru".to_string()),
-                            action.skill_name.clone(),
-                            action.path.clone(),
-                        ]
-                    })
-                    .collect();
-                let verb = if report.applied { "applied" } else { "planned" };
-                println!(
-                    "{}",
-                    render_action_report(
-                        &out::stdout_style(),
-                        &format!(
-                            "skills sync: {} skill(s), {} install(s), {} action(s) {verb}",
-                            report.desired_skills,
-                            report.desired_installs,
-                            report.actions.len()
-                        ),
-                        if !apply && !report.actions.is_empty() {
-                            Marker::Pending
-                        } else {
-                            Marker::Ok
-                        },
-                        &["action", "target", "skill", "path"],
-                        &rows,
-                    )
-                );
-                if !apply && !report.actions.is_empty() {
-                    println!(
-                        "{}",
-                        out::stdout_style()
-                            .next_step("Replace --check with --apply to carry out these actions")
-                    );
-                }
-            }
-            if !apply && !report.actions.is_empty() {
-                1
-            } else {
-                0
-            }
-        }
-        Err(err) => fail(&format!("skills sync: {err}")),
-    }
-}
-
-fn run_skills_dirty(args: &[String]) -> i32 {
-    let mut json = false;
-    for arg in args {
-        match arg.as_str() {
-            "--json" => json = true,
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-    }
-    match skills_list_dirty(current_work_path()) {
-        Ok(records) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&records).unwrap_or_default()
-                );
-            } else {
-                let rows: Vec<Vec<String>> = records
-                    .iter()
-                    .map(|record| {
-                        vec![
-                            record.name.clone(),
-                            record.source_id.clone(),
-                            record.tier.clone(),
-                            record.abs_path.clone(),
-                        ]
-                    })
-                    .collect();
-                if rows.is_empty() {
-                    out::done("no skills with local edits");
-                } else {
-                    println!(
-                        "{}",
-                        out::stdout_style().table(&["name", "source", "tier", "path"], &rows)
-                    );
-                }
-            }
-            0
-        }
-        Err(err) => fail(&format!("skills dirty: {err}")),
-    }
-}
-
-fn run_skills_reconcile(args: &[String]) -> i32 {
-    let Some(skill) = args.first() else {
-        return usage_error("skill required", SKILLS_USAGE, "skills");
-    };
-    let mut action: Option<String> = None;
-    let mut message: Option<String> = None;
-    let mut dry_run = false;
-    let mut index = 1;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--accept" => {
-                if action.as_deref().is_some_and(|value| value != "accept") {
-                    return usage_error(
-                        "conflicting options: --accept and --discard",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                action = Some("accept".to_string());
-            }
-            "--discard" => {
-                if action.as_deref().is_some_and(|value| value != "discard") {
-                    return usage_error(
-                        "conflicting options: --accept and --discard",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                action = Some("discard".to_string());
-            }
-            "--message" => {
-                index += 1;
-                let Some(value) = args.get(index) else {
-                    return usage_error("--message requires a value", SKILLS_USAGE, "skills");
-                };
-                message = Some(value.clone());
-            }
-            "--dry-run" => dry_run = true,
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-        index += 1;
-    }
-    let Some(action) = action else {
-        return usage_error("--accept or --discard required", SKILLS_USAGE, "skills");
-    };
-    match skills_reconcile_skill(
-        current_work_path(),
-        skill.clone(),
-        action,
-        message,
-        Some(dry_run),
-    ) {
-        Ok(outcome) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome).unwrap_or_default()
-            );
-            0
-        }
-        Err(err) => fail(&format!("skills reconcile: {err}")),
-    }
-}
-
-fn run_skills_import(args: &[String]) -> i32 {
-    let Some(source_path) = args.first() else {
-        return usage_error("source path required", SKILLS_USAGE, "skills");
-    };
-    let mut name: Option<String> = None;
-    let mut mode: Option<String> = None;
-    let mut index = 1;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--name" => {
-                index += 1;
-                let Some(value) = args.get(index) else {
-                    return usage_error("--name requires a value", SKILLS_USAGE, "skills");
-                };
-                name = Some(value.clone());
-            }
-            "--copy" => {
-                if mode.as_deref().is_some_and(|value| value != "copy") {
-                    return usage_error(
-                        "conflicting options: --copy and --link",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                mode = Some("copy".to_string());
-            }
-            "--link" => {
-                if mode.as_deref().is_some_and(|value| value != "link") {
-                    return usage_error(
-                        "conflicting options: --copy and --link",
-                        SKILLS_USAGE,
-                        "skills",
-                    );
-                }
-                mode = Some("link".to_string());
-            }
-            other => {
-                return usage_error(&format!("unknown option: {other}"), SKILLS_USAGE, "skills");
-            }
-        }
-        index += 1;
-    }
-    match skills_import_external(current_work_path(), source_path.clone(), name, mode) {
-        Ok(outcome) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome).unwrap_or_default()
-            );
-            0
-        }
-        Err(err) => fail(&format!("skills import: {err}")),
-    }
-}
-
-fn run_skills_import_unmanage(args: &[String]) -> i32 {
-    let Some(name) = args.first() else {
-        return usage_error("skill name required", SKILLS_USAGE, "skills");
-    };
-    let delete_files = args.iter().skip(1).any(|arg| arg == "--delete-files");
-    if let Some(arg) = args
-        .iter()
-        .skip(1)
-        .find(|arg| arg.as_str() != "--delete-files")
-    {
-        return usage_error(&format!("unknown option: {arg}"), SKILLS_USAGE, "skills");
-    }
-    match skills_import_unmanage(current_work_path(), name.clone(), Some(delete_files)) {
-        Ok(outcome) => {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&outcome).unwrap_or_default()
-            );
-            0
-        }
-        Err(err) => fail(&format!("skills import-unmanage: {err}")),
-    }
-}
-
-/// The workspace as the current directory, or the failure to print: the
-/// cause from the OS and how to recover.
 fn work_dir_or_fail() -> Result<String, i32> {
     env::current_dir()
         .map(|path| path.to_string_lossy().to_string())
@@ -1660,32 +1007,13 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
-/// The additive federation contract dotfiles discovers first (issue #396).
-/// Keys and target order are contractual; extend only additively.
-fn skills_capabilities_json() -> serde_json::Value {
-    serde_json::json!({
-        "schemaVersion": 1,
-        "targets": crate::skill_host::store::INSTALL_TARGETS,
-        "selectedSync": true,
-        "list": true,
-    })
-}
-
 const DOCTOR_USAGE: &str = "maru doctor [--json] [--quiet]";
 
 const SECRETS_USAGE: &str = "maru secrets scan [--json]
 maru secrets doctor [--json] [--quiet]
 maru secrets migrate --dry-run|--apply [--select <relpath>] [--json]";
 
-const SKILLS_USAGE: &str = "maru skills capabilities|list --json
-maru skills sync --check|--apply --tools <csv> [--skills <names-or-ids>] [--retarget] [--json]
-maru skills update --check|--apply [--repair-env] [--json]
-maru skills env repair [--force] [--json]
-maru skills rollback [--json]
-maru skills dirty [--json]
-maru skills reconcile <name-or-id> (--accept|--discard) [--message <m>] [--dry-run]
-maru skills import <source-path> [--name <name>] [--copy|--link]
-maru skills import-unmanage <name> [--delete-files]";
+const SKILLS_USAGE: &str = "maru skills <legacy-command> [args] (removed; use askill)";
 
 const JOBS_USAGE: &str = "maru jobs list|status [<id>] [--json]
 maru jobs install|uninstall|start|stop|run [<id>] [--json]
@@ -1700,23 +1028,7 @@ const USAGE: &str = "maru [--color=auto|always|never] [--ascii] <command> [args]
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn env_repair_preflight_error_names_the_next_step() {
-        let message = env_repair_preflight_error("Cannot parse /w/workspace.config.yaml: bad");
-        assert!(message.contains("env is unchanged"), "{message}");
-        assert!(message.contains("Cannot parse /w/workspace.config.yaml: bad"));
-        assert!(message.contains("workspace.config.yaml"));
-        assert!(
-            message.ends_with("then rerun `maru skills env repair`"),
-            "{message}"
-        );
-        let hinted = env_repair_preflight_error(
-            "skills_env_setup_missing: x; then retry `maru skills env repair`",
-        );
-        assert!(!hinted.contains("Fix the cause above"), "{hinted}");
-    }
-
-    use super::{env_repair_preflight_error, run_cli, skills_capabilities_json};
+    use super::run_cli;
     use super::{help_command, help_overview, render_check_report, take_output_flags, Finding};
     use super::{COMMANDS, USAGE};
     use crate::cli_output::{ColorChoice, OutputFlags, Style};
@@ -1735,8 +1047,8 @@ mod tests {
         vec![
             Finding {
                 severity: "warn".into(),
-                code: "env_incomplete".into(),
-                message: "the skills env is missing python".into(),
+                code: "helper_env_optional".into(),
+                message: "no shared helper environment is configured".into(),
                 subject: None,
             },
             Finding {
@@ -1749,7 +1061,10 @@ mod tests {
     }
 
     fn facts() -> Vec<(&'static str, String)> {
-        vec![("Sources", "2".into()), ("Skills", "38".into())]
+        vec![
+            ("Skills", "7/7 ready".into()),
+            ("Helper env", "not configured (optional)".into()),
+        ]
     }
 
     // Conformance 1: golden report with color off.
@@ -1757,13 +1072,13 @@ mod tests {
     fn check_report_golden_color_off() {
         let text = render_check_report(
             &style(false, false),
-            "Skills doctor",
+            "Office automation readiness",
             &facts(),
             &findings(),
             (0, ""),
         );
         let expected = format!(
-            "maru Skills doctor {}\n\n\u{25b8} Attention (2)\n  \u{2717}  install_broken: link target is gone (vault-lint)\n  \u{26a0}  env_incomplete: the skills env is missing python\n\n\u{25b8} Checked\n  Sources:  2\n  Skills:   38\n\n\u{2717} 1 failed  \u{26a0} 1 warning",
+            "maru Office automation readiness {}\n\n\u{25b8} Attention (2)\n  \u{2717}  install_broken: link target is gone (vault-lint)\n  \u{26a0}  helper_env_optional: no shared helper environment is configured\n\n\u{25b8} Checked\n  Skills:      7/7 ready\n  Helper env:  not configured (optional)\n\n\u{2717} 1 failed  \u{26a0} 1 warning",
             env!("CARGO_PKG_VERSION")
         );
         assert_eq!(text, expected);
@@ -1774,19 +1089,19 @@ mod tests {
     fn check_report_golden_color_on_uses_role_codes() {
         let text = render_check_report(
             &style(true, false),
-            "Skills doctor",
+            "Office automation readiness",
             &facts(),
             &findings(),
             (0, ""),
         );
         assert!(
-            text.starts_with("\x1b[1;34mmaru Skills doctor\x1b[0m \x1b[90m"),
+            text.starts_with("\x1b[1;34mmaru Office automation readiness\x1b[0m \x1b[90m"),
             "{text:?}"
         );
         assert!(text.contains("\x1b[1;35m\u{25b8} Attention\x1b[0m \x1b[90m(2)\x1b[0m"));
         assert!(text.contains("\x1b[1;31m\u{2717}\x1b[0m "));
         assert!(text.contains("\x1b[1;33m\u{26a0}\x1b[0m "));
-        assert!(text.contains("\x1b[34mSources:\x1b[0m"));
+        assert!(text.contains("\x1b[34mSkills:\x1b[0m"));
     }
 
     // Conformance 2: color off emits no ESC; --json never contains ESC.
@@ -1794,14 +1109,16 @@ mod tests {
     fn color_off_and_json_carry_no_escape() {
         let plain = render_check_report(
             &style(false, false),
-            "Skills doctor",
+            "Office automation readiness",
             &facts(),
             &findings(),
             (0, ""),
         );
         assert!(!plain.contains('\x1b'));
         assert!(!help_overview(&style(false, false)).contains('\x1b'));
-        assert!(!skills_capabilities_json().to_string().contains('\x1b'));
+        assert!(help_command(&style(false, false), "skills")
+            .unwrap()
+            .contains("askill"));
     }
 
     // Conformance 3: at 80 columns no line exceeds 80 cells.
@@ -1817,7 +1134,7 @@ mod tests {
             help_overview(&style(false, false)),
             render_check_report(
                 &style(false, false),
-                "Skills doctor",
+                "Office automation readiness",
                 &facts(),
                 &long,
                 (3, "maru doctor --json"),
@@ -1859,14 +1176,14 @@ mod tests {
     fn ascii_markers_replace_glyphs() {
         let text = render_check_report(
             &style(false, true),
-            "Skills doctor",
+            "Office automation readiness",
             &facts(),
             &findings(),
             (0, ""),
         );
         assert!(text.contains("> Attention (2)"));
         assert!(text.contains("  x  install_broken"));
-        assert!(text.contains("  !  env_incomplete"));
+        assert!(text.contains("  !  helper_env_optional"));
         assert!(text.ends_with("x 1 failed  ! 1 warning"));
         assert!(!text.chars().any(|ch| !ch.is_ascii()));
     }
@@ -1887,9 +1204,8 @@ mod tests {
 
     // Review T142-1 and T142-6: after the command nothing is an output flag,
     // neither an option value nor a positional value. `--message --ascii`
-    // keeps --ascii as the message and the conflicting actions are refused
-    // (exit 2) before any effect; `skills import --ascii --copy` keeps
-    // --ascii as the source and --copy as the mode.
+    // keeps --ascii as the message. Retired skill commands still fail through
+    // the migration path regardless of their former argument shape.
     #[test]
     fn arguments_after_the_command_are_never_output_flags() {
         let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
@@ -1905,10 +1221,9 @@ mod tests {
         let (flags, rest) = take_output_flags(reconcile.clone()).unwrap();
         assert!(!flags.ascii);
         assert_eq!(rest, reconcile);
-        assert_eq!(run_cli(reconcile), 2);
+        assert_eq!(run_cli(reconcile), 1);
         for list in [
-            &["skills", "import", "--ascii", "--copy"][..],
-            &["calendar-sync", "--work", "--color", "--dry-run"],
+            &["calendar-sync", "--work", "--color", "--dry-run"][..],
             &["doctor", "--color=never"],
         ] {
             let (flags, rest) = take_output_flags(args(list)).unwrap();
@@ -2158,22 +1473,6 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_json_matches_the_federation_contract_exactly() {
-        let value = skills_capabilities_json();
-        let object = value.as_object().unwrap();
-        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["list", "schemaVersion", "selectedSync", "targets"]);
-        assert_eq!(value["schemaVersion"], 1);
-        assert_eq!(value["selectedSync"], true);
-        assert_eq!(value["list"], true);
-        assert_eq!(
-            value["targets"],
-            serde_json::json!(["claude", "codex", "kimi", "qwen", "grok", "opencode"])
-        );
-    }
-
-    #[test]
     fn version_command_returns_success() {
         assert_eq!(run_cli(vec!["--version".to_string()]), 0);
     }
@@ -2199,38 +1498,18 @@ mod tests {
     }
 
     #[test]
-    fn missing_skills_subcommand_is_cli_error() {
-        assert_eq!(run_cli(vec!["skills".to_string()]), 2);
-    }
-
-    #[test]
-    fn skills_update_requires_explicit_mode() {
-        assert_eq!(run_cli(vec!["skills".to_string(), "update".to_string()]), 2);
-    }
-
-    #[test]
-    fn skills_update_rejects_unknown_option() {
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "update".to_string(),
-                "--bogus".to_string(),
-            ]),
-            2
-        );
-    }
-
-    #[test]
-    fn skills_update_rejects_conflicting_modes() {
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "update".to_string(),
-                "--check".to_string(),
-                "--apply".to_string(),
-            ]),
-            2
-        );
+    fn legacy_skills_commands_fail_with_actionable_migration() {
+        for command in [
+            "skills",
+            "skills update",
+            "skills sync",
+            "skills import",
+            "skills reconcile",
+        ] {
+            let args = command.split_whitespace().map(str::to_string).collect();
+            assert_eq!(run_cli(args), 1, "{command}");
+        }
+        assert!(super::skills_migration_next_step().contains("askill env sync --apply"));
     }
 
     #[test]
@@ -2242,88 +1521,6 @@ mod tests {
     fn secrets_migrate_requires_explicit_mode() {
         assert_eq!(
             run_cli(vec!["secrets".to_string(), "migrate".to_string()]),
-            2
-        );
-    }
-
-    #[test]
-    fn conflicting_reconcile_actions_are_cli_error() {
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "reconcile".to_string(),
-                "example".to_string(),
-                "--accept".to_string(),
-                "--discard".to_string(),
-            ]),
-            2
-        );
-    }
-
-    #[test]
-    fn conflicting_import_modes_are_cli_error() {
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "import".to_string(),
-                "/tmp/example".to_string(),
-                "--copy".to_string(),
-                "--link".to_string(),
-            ]),
-            2
-        );
-    }
-
-    #[test]
-    fn selected_skills_require_nonempty_selectors() {
-        for value in ["", "one,", ",one"] {
-            assert_eq!(
-                run_cli(vec![
-                    "skills".into(),
-                    "sync".into(),
-                    "--check".into(),
-                    "--tools".into(),
-                    "claude".into(),
-                    "--skills".into(),
-                    value.into()
-                ]),
-                2
-            );
-        }
-        assert_eq!(
-            run_cli(vec![
-                "skills".into(),
-                "capabilities".into(),
-                "--json".into()
-            ]),
-            0
-        );
-    }
-
-    #[test]
-    fn skills_sync_requires_explicit_mode_and_tools() {
-        assert_eq!(run_cli(vec!["skills".to_string(), "sync".to_string()]), 2);
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "sync".to_string(),
-                "--check".to_string(),
-            ]),
-            2
-        );
-    }
-
-    #[test]
-    fn skills_sync_rejects_conflicting_modes() {
-        assert_eq!(
-            run_cli(vec![
-                "skills".to_string(),
-                "sync".to_string(),
-                "--check".to_string(),
-                "--apply".to_string(),
-                "--tools".to_string(),
-                "claude,codex".to_string(),
-            ]),
             2
         );
     }

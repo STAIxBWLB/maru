@@ -1,8 +1,7 @@
 // SettingsTabBody — maru's `.maru/` operations surface.
 //
 // One pane for workspace settings and `.maru/` operations. Workspace-local
-// JSON stays under `<work>/.maru/`; skill management also talks to the
-// global `~/.maru/skills` registry.
+// JSON stays under `<work>/.maru/`. Skill management opens Agent Console.
 
 import { lazy, Suspense } from "react";
 import { useTranslation } from "../../lib/i18n";
@@ -23,7 +22,9 @@ import { McpTab } from "./tabs/McpTab";
 import { ProjectsTab } from "./tabs/ProjectsTab";
 import { RulesTab } from "./tabs/RulesTab";
 import { SecretsTab } from "./tabs/SecretsTab";
-import { SkillsTab } from "./tabs/SkillsTab";
+import { closeSettings } from "../../lib/appOverlayStore";
+import { visualModeController } from "../../lib/visualModeStore";
+import { Button } from "../ui/Button";
 import { TasksSettingsSystemTab } from "./tabs/TasksSettingsSystemTab";
 import { TemplatesTab } from "./tabs/TemplatesTab";
 import { TerminalTab } from "./tabs/TerminalTab";
@@ -128,7 +129,14 @@ export function SettingsTabBody({
         {tab === "templates" ? <TemplatesTab workPath={workPath} /> : null}
         {tab === "mcp" ? <McpTab workPath={workPath} /> : null}
         {tab === "projects" ? <ProjectsTab workPath={workPath} /> : null}
-        {tab === "skills" ? <SkillsTab workPath={workPath} /> : null}
+        {tab === "skills" ? (
+          <div className="settings-tab">
+            <p>{t("skills.askill.moved")}</p>
+            <Button onClick={() => { visualModeController.enqueueFamilyConsole("askill"); closeSettings(); }}>
+              {t("skills.askill.open")}
+            </Button>
+          </div>
+        ) : null}
         {tab === "jobs" ? <JobsTab workPath={workPath} /> : null}
       </section>
   );

@@ -20,7 +20,7 @@ use crate::inbox_drop::{
     ProviderAuthStatus, StageOutcome,
 };
 use crate::secrets;
-use crate::skill_host::{fs as host_fs, store};
+use crate::skill_host::fs as host_fs;
 use crate::vault::resolve_inside_vault;
 use crate::win_process::NoWindow;
 
@@ -808,8 +808,12 @@ fn resolve_telegram_command_config(
         .work_path
         .as_deref()
         .and_then(|raw| resolve_inside_vault(raw, ".").ok());
-    let _ = store::default_public_env_setup(options.work_path.as_deref());
-    let env_root = host_fs::env_root()?;
+    let env_root = crate::skill_resolver::shared_env_path()?.ok_or_else(|| {
+        format!(
+            "env_missing: Telegram requires a shared skill environment; {}",
+            crate::skill_resolver::SKILL_SETUP
+        )
+    })?;
     let python_path = options
         .python_path
         .as_deref()
@@ -822,11 +826,12 @@ fn resolve_telegram_command_config(
         .unwrap_or_else(|| env_root.join(".venv").join("bin").join("python"));
     if !is_executable(&python_path) {
         return Err(format!(
-            "env_missing: Telegram requires {}. Bootstrap ~/.maru/env first.",
-            python_path.to_string_lossy()
+            "env_missing: Telegram requires {}. {}",
+            python_path.to_string_lossy(),
+            crate::skill_resolver::SKILL_SETUP
         ));
     }
-    let script_path = options
+    let configured_script = options
         .script_path
         .as_deref()
         .and_then(non_empty_path)
@@ -834,8 +839,11 @@ fn resolve_telegram_command_config(
             work.as_deref()
                 .and_then(|path| workspace_provider_string(path, "telegram", &["script_path"]))
                 .map(PathBuf::from)
-        })
-        .unwrap_or_else(default_telegram_script_path);
+        });
+    let script_path = match configured_script {
+        Some(path) => path,
+        None => default_telegram_script_path()?,
+    };
     if !script_path.is_file() {
         return Err(format!(
             "script_missing: Telegram script not found at {}",
@@ -944,14 +952,18 @@ fn parse_telegram_output(raw: &str) -> Result<Vec<TelegramMessage>, String> {
     Ok(output.messages)
 }
 
-fn default_telegram_script_path() -> PathBuf {
-    host_fs::skills_root()
-        .unwrap_or_else(|_| PathBuf::from(".maru/skills"))
-        .join("_builtin")
-        .join("skills")
-        .join("io-telegram")
-        .join("scripts")
-        .join("telegram_monitor.py")
+fn default_telegram_script_path() -> Result<PathBuf, String> {
+    let skill = crate::skill_resolver::resolve_skill("io-telegram")?;
+    let dir = skill
+        .skill_md
+        .parent()
+        .ok_or("script_missing: io-telegram has no skill directory; reinstall Agent Skills")?;
+    let script = dir.join("scripts/telegram_monitor.py").canonicalize()
+        .map_err(|error| format!("script_missing: cannot resolve the io-telegram monitor: {error}; reinstall Agent Skills"))?;
+    if !script.starts_with(dir) || !script.is_file() {
+        return Err("script_missing: io-telegram monitor must be a regular file inside its skill; reinstall Agent Skills".into());
+    }
+    Ok(script)
 }
 
 fn default_telegram_session_path() -> PathBuf {
@@ -1247,8 +1259,7 @@ mod tests {
 
     #[test]
     fn rejects_relative_session_files() {
-        // resolve_telegram_command_config calls store::default_public_env_setup,
-        // which writes the skill registry under MARU_TEST_HOME; isolate it.
+        // Isolate the environment lookup and any Telegram setup paths.
         let _home = isolated_maru_home();
         let options = TelegramFetchOptions {
             work_path: None,

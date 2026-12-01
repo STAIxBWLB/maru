@@ -1,0 +1,417 @@
+//! Read-only resolution of askill-owned skill files and shared helpers.
+use crate::command_output::{
+    run_command_with_timeout_and_limits, CommandTermination, OutputLimits,
+};
+use crate::skill_host::fs as host_fs;
+use crate::win_process::NoWindow;
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{ErrorKind, Read},
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+
+pub(crate) const SKILL_SETUP: &str =
+    "run `npm i -g @staix/agent-skills`, then `askill env sync --apply`";
+pub(crate) const OFFICE_SKILLS: &[&str] = &[
+    "inbox-process",
+    "meeting-notes",
+    "meeting-source-review",
+    "task-management",
+    "ideation-drafts",
+    "draft-writer",
+    "git-sync",
+];
+const SKILL_CAP: u64 = 256 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct ResolvedSkill {
+    pub name: String,
+    pub skill_md: PathBuf,
+    pub content: String,
+    pub env_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AskillResolution {
+    name: String,
+    skill_md: PathBuf,
+    dir: PathBuf,
+}
+
+fn skill_error(reason: impl std::fmt::Display) -> String {
+    format!("skill_resolution_failed: {reason}; {SKILL_SETUP}")
+}
+
+pub(crate) fn skill_name(reference: &str) -> Result<String, String> {
+    let name = reference
+        .trim()
+        .split_once("::")
+        .map_or(reference.trim(), |(_, name)| name);
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('-')
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(skill_error("expected a skill name such as inbox-process"));
+    }
+    Ok(name.to_ascii_lowercase())
+}
+
+pub(crate) fn skills_root() -> Result<PathBuf, String> {
+    let home = host_fs::install_root_base().map_err(skill_error)?;
+    let override_home =
+        host_fs::test_maru_home_override().is_some() || cfg!(feature = "native-e2e");
+    let root = if override_home {
+        home.join(".agenthub")
+    } else {
+        std::env::var_os("AGENTHUB_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".agenthub"))
+    };
+    if !root.is_absolute() {
+        return Err(skill_error("AGENTHUB_HOME must be an absolute directory"));
+    }
+    Ok(root.join("skills"))
+}
+
+fn read_skill(path: &Path, directory: &Path) -> Result<(PathBuf, String), String> {
+    if !path.is_absolute() || path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md") {
+        return Err(skill_error("expected an absolute SKILL.md path"));
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|error| skill_error(format!("cannot resolve SKILL.md: {error}")))?;
+    if path.parent() != Some(directory)
+        || path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
+    {
+        return Err(skill_error(
+            "SKILL.md resolves outside the declared skill directory",
+        ));
+    }
+    let metadata = fs::metadata(&path)
+        .map_err(|error| skill_error(format!("cannot inspect SKILL.md: {error}")))?;
+    if !metadata.is_file() || metadata.len() > SKILL_CAP {
+        return Err(skill_error("SKILL.md must be a regular file up to 256 KiB"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options
+        .open(&path)
+        .map_err(|error| skill_error(format!("cannot open SKILL.md: {error}")))?;
+    let opened = file.metadata().map_err(skill_error)?;
+    if !opened.is_file() || opened.len() > SKILL_CAP {
+        return Err(skill_error(
+            "opened SKILL.md must be a regular file up to 256 KiB",
+        ));
+    }
+    let mut contents = String::new();
+    file.take(SKILL_CAP + 1)
+        .read_to_string(&mut contents)
+        .map_err(|error| skill_error(format!("cannot read UTF-8 SKILL.md: {error}")))?;
+    if contents.len() as u64 > SKILL_CAP {
+        return Err(skill_error("SKILL.md exceeds 256 KiB"));
+    }
+    Ok((path, contents))
+}
+
+fn active_skill(root: &Path, name: &str) -> Result<Option<(PathBuf, String)>, String> {
+    let directory = root.join("active").join(name);
+    let path = directory.join("SKILL.md");
+    match fs::symlink_metadata(&path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(skill_error(format!(
+                "cannot inspect active SKILL.md: {error}"
+            )))
+        }
+    }
+    let root = root.canonicalize().map_err(skill_error)?;
+    let directory = directory.canonicalize().map_err(skill_error)?;
+    if !directory.starts_with(root)
+        || directory.file_name().and_then(|part| part.to_str()) != Some(name)
+    {
+        return Err(skill_error(
+            "active skill directory resolves outside its catalog or has the wrong name",
+        ));
+    }
+    read_skill(&path, &directory).map(Some)
+}
+
+fn askill_skill(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
+    let bytes = run_askill(root, &["resolve", name, "--json"], 16 * 1024)?;
+    decode_askill_skill(&bytes, name)
+}
+
+fn run_askill(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
+    let home = host_fs::install_root_base().map_err(skill_error)?;
+    let (bun, entry) = crate::site_launcher::resolve_askill(&home).map_err(skill_error)?;
+    let hub_home = root
+        .parent()
+        .ok_or_else(|| skill_error("skills root has no parent"))?;
+    let mut command = Command::new(bun);
+    command
+        .arg(entry)
+        .args(args)
+        .current_dir(&home)
+        .env("AGENTHUB_HOME", hub_home)
+        .no_window();
+    let output = run_command_with_timeout_and_limits(
+        &mut command,
+        Duration::from_secs(3),
+        OutputLimits::new(limit, 4 * 1024),
+        |_, _| false,
+    )
+    .map_err(|error| skill_error(format!("cannot run askill {}: {error}", args[0])))?;
+    if output.termination != CommandTermination::Exited
+        || !output.status.success()
+        || output.stdout_truncated
+    {
+        return Err(skill_error(format!(
+            "askill {} did not return bounded JSON",
+            args[0]
+        )));
+    }
+    Ok(output.stdout)
+}
+
+fn decode_askill_skill(bytes: &[u8], name: &str) -> Result<(PathBuf, String), String> {
+    let reported: AskillResolution = serde_json::from_slice(bytes)
+        .map_err(|_| skill_error("askill returned invalid resolution JSON"))?;
+    if reported.name != name || !reported.dir.is_absolute() {
+        return Err(skill_error(
+            "askill returned a different skill or a relative directory",
+        ));
+    }
+    let dir = reported.dir.canonicalize().map_err(skill_error)?;
+    read_skill(&reported.skill_md, &dir)
+}
+
+pub(crate) fn resolve_skill(reference: &str) -> Result<ResolvedSkill, String> {
+    let name = skill_name(reference)?;
+    let root = skills_root()?;
+    let (skill_md, content) = match active_skill(&root, &name)? {
+        Some(skill) => skill,
+        None => askill_skill(&root, &name)?,
+    };
+    Ok(ResolvedSkill {
+        name,
+        skill_md,
+        content,
+        env_path: shared_env_path()?,
+    })
+}
+
+pub(crate) fn shared_env_path() -> Result<Option<PathBuf>, String> {
+    let env = skills_root()?.join("env");
+    let current = match env.join("current").canonicalize() {
+        Ok(path) => path,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(skill_error(format!(
+                "cannot inspect shared skill environment: {error}"
+            )))
+        }
+    };
+    if !current.is_dir() || !current.starts_with(env.canonicalize().map_err(skill_error)?) {
+        return Err(skill_error(
+            "shared skill environment resolves outside its environment store",
+        ));
+    }
+    Ok(Some(current))
+}
+
+pub(crate) fn env_vars_for_runs(work: Option<&Path>) -> Result<BTreeMap<String, String>, String> {
+    env_vars_for_path(shared_env_path()?.as_deref(), work)
+}
+
+pub(crate) fn env_vars_for_path(
+    env: Option<&Path>,
+    work: Option<&Path>,
+) -> Result<BTreeMap<String, String>, String> {
+    let mut vars = BTreeMap::new();
+    if let Some(root) = env {
+        let venv = root.join(".venv");
+        let bin = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
+        let path = crate::cli_path::augmented_path();
+        let merged = crate::cli_path::merge_path_env(Some(bin.as_os_str()), Some(&path));
+        vars.insert("PATH".into(), merged.to_string_lossy().into_owned());
+        vars.insert("MARU_SKILLS_ENV".into(), host_fs::display_path(root));
+        vars.insert("VIRTUAL_ENV".into(), host_fs::display_path(&venv));
+        let node_modules = root.join("node_modules");
+        let node_path = std::env::var_os("NODE_PATH");
+        let merged =
+            crate::cli_path::merge_path_env(Some(node_modules.as_os_str()), node_path.as_deref());
+        vars.insert("NODE_PATH".into(), merged.to_string_lossy().into_owned());
+        let lib = venv.join("lib");
+        let site_packages = if cfg!(windows) {
+            venv.join("Lib/site-packages")
+                .is_dir()
+                .then(|| venv.join("Lib/site-packages"))
+        } else {
+            fs::read_dir(lib)
+                .ok()
+                .into_iter()
+                .flatten()
+                .take(32)
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("python"))
+                .map(|entry| entry.path().join("site-packages"))
+                .find(|path| path.is_dir())
+        };
+        if let Some(site_packages) = site_packages {
+            let python_path = std::env::var_os("PYTHONPATH");
+            let merged = crate::cli_path::merge_path_env(
+                Some(site_packages.as_os_str()),
+                python_path.as_deref(),
+            );
+            vars.insert("PYTHONPATH".into(), merged.to_string_lossy().into_owned());
+        }
+    }
+    if let Some(work) = work {
+        crate::agent_runtime_env::reserve_btree_env(&mut vars, work)?;
+    }
+    Ok(vars)
+}
+
+/// Read-only inventory for existing dispatch selectors during the Skills UI transition.
+#[derive(Deserialize)]
+struct CatalogItem {
+    #[serde(flatten)]
+    resolution: AskillResolution,
+    description: Option<String>,
+    tier: String,
+}
+
+pub(crate) mod ipc {
+    use serde_json::{json, Value};
+
+    #[tauri::command]
+    pub async fn skills_list_skills() -> Result<Vec<Value>, String> {
+        tauri::async_runtime::spawn_blocking(|| {
+            let bytes = super::run_askill(&super::skills_root()?, &["list", "--json"], 512 * 1024)?;
+            let rows: Vec<super::CatalogItem> = serde_json::from_slice(&bytes)
+                .map_err(|_| super::skill_error("askill returned an invalid skill catalog"))?;
+            let mut skills = Vec::new();
+            for row in rows {
+                let skill = row.resolution;
+                if super::skill_name(&skill.name).as_deref() != Ok(skill.name.as_str())
+                    || !skill.skill_md.is_absolute()
+                {
+                    continue;
+                }
+                skills.push(json!({
+                    "id": skill.name,
+                    "sourceId": "askill",
+                    "name": skill.name,
+                    "title": skill.name,
+                    "description": row.description,
+                    "relPath": format!("skills/{}/SKILL.md", skill.name),
+                    "absPath": skill.skill_md,
+                    "tier": row.tier,
+                    "valid": true,
+                    "editable": false,
+                    "dirty": false,
+                }));
+            }
+            Ok(skills)
+        })
+        .await
+        .map_err(|error| super::skill_error(format!("skill catalog worker failed: {error}")))?
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn write_test_skill(name: &str, content: &str) -> PathBuf {
+    let dir = skills_root().unwrap().join("active").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("SKILL.md");
+    fs::write(&path, content).unwrap();
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_portable_names_and_legacy_registry_ids_without_path_traversal() {
+        assert_eq!(
+            skill_name("maru-builtin::inbox-process").unwrap(),
+            "inbox-process"
+        );
+        for value in [
+            "",
+            "../outside",
+            "..",
+            "src::../../x",
+            "--help",
+            "src::other::name",
+        ] {
+            assert!(skill_name(value).unwrap_err().contains(SKILL_SETUP));
+        }
+    }
+
+    #[test]
+    fn validates_the_active_file_type_and_read_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("active/inbox-process");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("SKILL.md");
+        assert!(active_skill(root.path(), "inbox-process")
+            .unwrap()
+            .is_none());
+        fs::create_dir(&path).unwrap();
+        assert!(active_skill(root.path(), "inbox-process").is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, vec![b'x'; SKILL_CAP as usize + 1]).unwrap();
+        assert!(active_skill(root.path(), "inbox-process").is_err());
+        fs::write(&path, "# Inbox").unwrap();
+        assert_eq!(
+            active_skill(root.path(), "inbox-process")
+                .unwrap()
+                .unwrap()
+                .1,
+            "# Inbox"
+        );
+    }
+
+    #[test]
+    fn validates_the_file_returned_by_askill() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("inbox-process");
+        fs::create_dir(&dir).unwrap();
+        let skill_md = dir.join("SKILL.md");
+        fs::write(&skill_md, "# Inbox").unwrap();
+        let report = |name, path: &Path, directory: &Path| {
+            serde_json::to_vec(&serde_json::json!({"name":name, "skillMd":path, "dir":directory}))
+                .unwrap()
+        };
+        assert!(
+            decode_askill_skill(&report("elsewhere", &skill_md, &dir), "inbox-process").is_err()
+        );
+        assert!(decode_askill_skill(
+            &report("inbox-process", &skill_md, root.path()),
+            "inbox-process"
+        )
+        .is_err());
+        assert_eq!(
+            decode_askill_skill(&report("inbox-process", &skill_md, &dir), "inbox-process")
+                .unwrap()
+                .1,
+            "# Inbox"
+        );
+    }
+}

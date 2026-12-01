@@ -97,7 +97,7 @@ mod profile_tests {
     }
 }
 const LOAD_INTERVAL: Duration = Duration::from_millis(2500);
-const LOAD_CONTROL_OPS: &[&str] = &["git_status", "scan_vault", "skills_sync_source"];
+const LOAD_CONTROL_OPS: &[&str] = &["git_status", "scan_vault"];
 
 static INSTALLED_RUNTIME: OnceLock<tauri::async_runtime::TokioRuntime> = OnceLock::new();
 
@@ -184,7 +184,6 @@ struct LoadControlState {
     windows: BTreeMap<String, Vec<(u64, u64)>>,
     totals: BTreeMap<String, u64>,
     max_concurrent: usize,
-    changed_source: Option<(String, String)>,
 }
 
 static LOAD_CONTROL: OnceLock<Mutex<LoadControlState>> = OnceLock::new();
@@ -249,23 +248,6 @@ fn canonical_fixture_path(root: &Path, raw: &str) -> Result<PathBuf, String> {
     Ok(canonical)
 }
 
-fn require_fixture_source(root: &Path, source_id: &str) -> Result<(), String> {
-    let source = crate::skill_host::store::native_e2e_find_source(source_id)?
-        .ok_or_else(|| format!("unknown_source: {source_id}"))?;
-    let raw = source
-        .path
-        .as_deref()
-        .filter(|path| !path.trim().is_empty())
-        .ok_or_else(|| format!("source_path_required: {source_id}"))?;
-    let canonical = PathBuf::from(raw)
-        .canonicalize()
-        .map_err(|err| format!("source_path_invalid: {err}"))?;
-    if !canonical.starts_with(root) {
-        return Err(format!("source_not_fixture_owned: {source_id}"));
-    }
-    Ok(())
-}
-
 fn validate_arm_op(root: &Path, op: &ArmOp) -> Result<ArmedControl, String> {
     if !LOAD_CONTROL_OPS.contains(&op.op.as_str()) {
         return Err(format!("load_control_op_not_allowed: {}", op.op));
@@ -273,13 +255,6 @@ fn validate_arm_op(root: &Path, op: &ArmOp) -> Result<ArmedControl, String> {
     let mut paths = Vec::with_capacity(op.paths.len());
     for raw in &op.paths {
         paths.push(canonical_fixture_path(root, raw)?);
-    }
-    if op.op == "skills_sync_source" {
-        let source_id = op
-            .source_id
-            .as_deref()
-            .ok_or_else(|| "load_control_source_id_required: skills_sync_source".to_string())?;
-        require_fixture_source(root, source_id)?;
     }
     Ok(ArmedControl {
         mode: LoadMode::Isolated,
@@ -397,7 +372,6 @@ fn reset_counters() {
         state.windows.clear();
         state.totals.clear();
         state.max_concurrent = 0;
-        state.changed_source = None;
     }
 }
 
@@ -424,7 +398,6 @@ fn control_status() -> Value {
         "totals": state.totals,
         "windows": state.windows,
         "maxConcurrent": state.max_concurrent,
-        "changedSource": state.changed_source.as_ref().map(|(source_id, _)| source_id.clone()),
     })
 }
 
@@ -446,8 +419,6 @@ pub struct LoadControlRequest {
     mode: Option<String>,
     #[serde(default)]
     ops: Vec<ArmOp>,
-    #[serde(default)]
-    source_id: Option<String>,
 }
 
 fn arm_load_control(mode: Option<String>, ops: Vec<ArmOp>) -> Result<Value, String> {
@@ -475,49 +446,7 @@ fn arm_load_control(mode: Option<String>, ops: Vec<ArmOp>) -> Result<Value, Stri
     Ok(control_status())
 }
 
-fn change_fixture_source(source_id: Option<String>) -> Result<Value, String> {
-    let source_id = source_id.ok_or_else(|| "source_id_required".to_string())?;
-    let root = fixture_root()?;
-    require_fixture_source(&root, &source_id)?;
-    let previous_subdir;
-    {
-        let mut state = load_control()
-            .lock()
-            .map_err(|_| "load_control_lock_poisoned".to_string())?;
-        if state.changed_source.is_some() {
-            return Err("source_change_pending: revert the previous change first".to_string());
-        }
-        let current = crate::skill_host::store::native_e2e_find_source(&source_id)?
-            .ok_or_else(|| format!("unknown_source: {source_id}"))?;
-        previous_subdir = current.skills_subdir.clone();
-        state.changed_source = Some((source_id.clone(), previous_subdir.clone()));
-    }
-    crate::skill_host::store::native_e2e_set_source_subdir(
-        &source_id,
-        &format!("{previous_subdir}-race"),
-    )?;
-    Ok(control_status())
-}
-
-fn revert_fixture_source() -> Result<Value, String> {
-    let (source_id, previous) = {
-        let mut state = load_control()
-            .lock()
-            .map_err(|_| "load_control_lock_poisoned".to_string())?;
-        state
-            .changed_source
-            .take()
-            .ok_or_else(|| "no_source_change_pending".to_string())?
-    };
-    crate::skill_host::store::native_e2e_set_source_subdir(&source_id, &previous)?;
-    Ok(control_status())
-}
-
-/// Feature-only load control: allowlisted operation IDs, fixture-root path
-/// validation, overlap counters, isolated/blocking_async modes, and
-/// change/revert of a fixture-owned source through the existing registry
-/// transaction seams. Every other action, operation, path or source is
-/// refused.
+/// Feature-only load control for fixture-owned path workload probes.
 #[tauri::command]
 pub async fn native_e2e_load_control(request: LoadControlRequest) -> Result<Value, String> {
     match request.action.as_str() {
@@ -536,8 +465,6 @@ pub async fn native_e2e_load_control(request: LoadControlRequest) -> Result<Valu
             Ok(control_status())
         }
         "status" => Ok(control_status()),
-        "changeSource" => change_fixture_source(request.source_id),
-        "revertSource" => revert_fixture_source(),
         other => Err(format!("load_control_action_not_allowed: {other}")),
     }
 }
@@ -659,7 +586,6 @@ mod phase08_native_harness {
         assert!(state.totals.is_empty());
         assert!(state.windows.is_empty());
         assert_eq!(state.max_concurrent, 0);
-        assert!(state.changed_source.is_none());
         // Armed operations survive a counter reset; disarm clears them.
         assert!(state.armed.contains_key("git_status"));
     }
@@ -691,7 +617,6 @@ mod phase08_native_harness {
                         paths: vec![repo_arg],
                         source_id: None,
                     }],
-                    source_id: None,
                 }));
             let _ = tx.send(result);
         });
@@ -708,7 +633,6 @@ mod phase08_native_harness {
             action: "status".to_string(),
             mode: None,
             ops: Vec::new(),
-            source_id: None,
         }))
         .expect("status request failed");
         let status_ops = status["armed"].as_array().expect("armed must be an array");
@@ -720,7 +644,6 @@ mod phase08_native_harness {
                 action: "disarm".to_string(),
                 mode: None,
                 ops: Vec::new(),
-                source_id: None,
             }))
             .expect("disarm request failed");
         assert!(disarmed["armed"]

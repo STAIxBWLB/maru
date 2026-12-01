@@ -8826,6 +8826,15 @@ export function MainApp() {
             >
               <AlertTriangle size={15} />
               <span>{error}</span>
+              {error.includes("skill_resolution_failed:") && (
+                <button
+                  type="button"
+                  className="button button-secondary button-sm"
+                  onClick={() => { setError(null); visualModeController.enqueueFamilyConsole("askill"); }}
+                >
+                  {t("skills.askill.open")}
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-button"
@@ -8885,10 +8894,6 @@ export function MainApp() {
                           })
                         : updateToast.kind === "ready"
                           ? t("updates.ready")
-                          : updateToast.kind === "skillsUpdated"
-                            ? t("updates.skillsUpdated", { version: updateToast.version })
-                            : updateToast.kind === "skillsAvailable"
-                              ? t("updates.skillsAvailable", { version: updateToast.version })
                               : t("updates.error", { message: updateToast.message })
               }
             >
@@ -8913,10 +8918,6 @@ export function MainApp() {
                           })
                         : updateToast.kind === "ready"
                           ? t("updates.ready")
-                          : updateToast.kind === "skillsUpdated"
-                            ? t("updates.skillsUpdated", { version: updateToast.version })
-                            : updateToast.kind === "skillsAvailable"
-                              ? t("updates.skillsAvailable", { version: updateToast.version })
                               : t("updates.error", { message: updateToast.message })}
               </span>
               {updateToast.kind === "available" ? (
@@ -8926,18 +8927,6 @@ export function MainApp() {
                   onClick={() => void installPendingUpdate()}
                 >
                   {t("updates.install")}
-                </button>
-              ) : null}
-              {updateToast.kind === "skillsAvailable" ? (
-                <button
-                  type="button"
-                  className="button button-ghost button-sm"
-                  onClick={() => {
-                    dismissUpdateToast();
-                    openSettings("skills");
-                  }}
-                >
-                  {t("updates.skillsOpen")}
                 </button>
               ) : null}
               {updateToast.kind === "ready" ? (

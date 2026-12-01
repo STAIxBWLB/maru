@@ -309,14 +309,6 @@ skills-doctor-json: ## Run Maru skills doctor and print JSON
 skills-dirty: ## List dirty Maru skills as JSON
 	$(CARGO) run --manifest-path $(TAURI_DIR)/Cargo.toml -p maru-cli --bin maru-cli -- skills dirty --json
 
-.PHONY: skills-bootstrap-verify
-skills-bootstrap-verify: ## Validate the embedded bootstrap snapshot against the OTA bundle schema
-	$(NODE) scripts/skills-bootstrap-refresh.mjs verify
-
-.PHONY: skills-bootstrap-refresh
-skills-bootstrap-refresh: ## Replace src-tauri/skills-bootstrap with the newest OTA bundle
-	$(NODE) scripts/skills-bootstrap-refresh.mjs refresh
-
 .PHONY: diff-check
 diff-check: ## Check working tree diff for whitespace errors
 	git diff --check

@@ -99,9 +99,11 @@ fn completes_claimed_background(approved: bool, exit_code: i32) {
     crate::task_completion::set_policy(&work, TASK, true, &crate::document::revision_for(&before))
         .unwrap();
     let request = request(&work);
-    let skill =
-        crate::skill_host::store::skills_create_skill("task-background-fixture".into(), None)
-            .unwrap();
+    let skill = "task-background-fixture";
+    crate::skill_resolver::write_test_skill(
+        skill,
+        "---\nname: task-background-fixture\ndescription: dispatch fixture\n---\n\n# Task background fixture\n",
+    );
     let marker = home.root.path().join("provider-calls");
     let cli = tests::write_fake_cli(
         home.root.path().join("provider"),
@@ -111,7 +113,7 @@ fn completes_claimed_background(approved: bool, exit_code: i32) {
         ),
     );
     let mut args = args(&work, &request);
-    args.skill_id = skill.id;
+    args.skill_id = skill.into();
     args.command_override = Some(cli.to_string_lossy().into_owned());
     args.metadata.as_mut().unwrap()["approvedExecution"] = serde_json::json!(approved);
     let app = tauri::test::mock_app();

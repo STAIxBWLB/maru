@@ -8,6 +8,7 @@ import {
   type SiteViewOpenRequest,
 } from "./siteView";
 import { ACON_SITE_LAUNCH, LOCAL_CONSOLE_PLACEHOLDER_URL } from "./siteLaunch";
+import { ACON_RESIDENT_CONNECTION } from "./sites";
 import type { GraphOpenTarget } from "./settings";
 
 export type VisualModeDomain = "diagram" | "graph" | "sites";
@@ -74,7 +75,7 @@ export interface VisualModeController {
   setGraphReferenceWalk(walk: GraphModeSlice["referenceWalk"]): void;
   enqueueSiteUrls(urls: unknown): void;
   enqueueSiteEntry(siteId: string): void;
-  enqueueFamilyConsole(): void;
+  enqueueFamilyConsole(panel?: "askill"): void;
   acknowledgeSiteUrls(ids: readonly number[]): void;
 }
 
@@ -138,9 +139,12 @@ export function createVisualModeController(): VisualModeController {
       state = { ...state, graph: { ...state.graph, referenceWalk } };
       notify("graph");
     },
-    enqueueFamilyConsole() {
+    enqueueFamilyConsole(panel) {
       const id = ++lastSiteRequestId;
-      state = { ...state, sites: { openedUrls: [...state.sites.openedUrls, { id, url: LOCAL_CONSOLE_PLACEHOLDER_URL, launch: ACON_SITE_LAUNCH }] } };
+      const request: SiteViewOpenRequest = panel
+        ? { id, url: LOCAL_CONSOLE_PLACEHOLDER_URL, connection: { ...ACON_RESIDENT_CONNECTION, route: "/#/local/askill" } }
+        : { id, url: LOCAL_CONSOLE_PLACEHOLDER_URL, launch: ACON_SITE_LAUNCH };
+      state = { ...state, sites: { openedUrls: [...state.sites.openedUrls, request] } };
       notify("sites");
     },
     enqueueSiteEntry(siteId) {

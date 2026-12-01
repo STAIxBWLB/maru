@@ -237,8 +237,8 @@ fn canonical_template(source: &str, key: &str) -> Result<(&'static str, &'static
 }
 
 /// Every place a released engine may live, each in `ahwp`-then-`hwp` order:
-/// the (augmented) PATH, then a binary bundled in the `hwp` skill directory.
-/// The skill keeps its `hwp` name; only the engine binary was renamed.
+/// the (augmented) PATH, an existing user-installed helper directory, and an
+/// askill-resolved hwp skill directory when that skill is available.
 fn hwp_candidates() -> Vec<PathBuf> {
     let mut candidates = hwp_engine_candidates();
     let mut skill_dirs = Vec::new();
@@ -246,7 +246,11 @@ fn hwp_candidates() -> Vec<PathBuf> {
         skill_dirs.push(home.join(".maru/skills/hwp"));
         skill_dirs.push(home.join(".maru/skills/_builtin/skills/hwp"));
     }
-    skill_dirs.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("skills-bootstrap/skills/hwp"));
+    if let Ok(skill) = crate::skill_resolver::resolve_skill("hwp") {
+        if let Some(dir) = skill.skill_md.parent() {
+            skill_dirs.push(dir.to_path_buf());
+        }
+    }
     for dir in skill_dirs {
         for name in HWP_ENGINE_NAMES {
             candidates.push(dir.join(name));
@@ -1135,7 +1139,7 @@ esac
             .filter(|path| path.parent().is_some_and(|dir| dir.ends_with("hwp")))
             .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
             .collect();
-        assert!(!skill_tail.is_empty());
+        assert!(candidates.len() >= HWP_ENGINE_NAMES.len());
         for pair in skill_tail.chunks(2) {
             assert_eq!(pair, ["ahwp", "hwp"], "{candidates:?}");
         }

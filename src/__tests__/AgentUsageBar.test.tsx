@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   agentsUsageStatus: vi.fn(),
   dotSyncOverview: vi.fn(),
-  skillsBundleStatus: vi.fn(),
+  enqueueFamilyConsole: vi.fn(),
   activeMissions: [] as Array<{
     id: string;
     status: "idle" | "running";
@@ -21,8 +21,8 @@ vi.mock("../lib/api", () => ({
   dotSyncOverview: mocks.dotSyncOverview,
 }));
 
-vi.mock("../lib/skills", () => ({
-  skillsBundleStatus: mocks.skillsBundleStatus,
+vi.mock("../lib/visualModeStore", () => ({
+  visualModeController: { enqueueFamilyConsole: mocks.enqueueFamilyConsole },
 }));
 
 vi.mock("../lib/useActiveMissions", () => ({
@@ -44,8 +44,7 @@ const t = (key: string, vars?: Record<string, string | number>) => {
   if (key === "agents.usage.state.unsupported") return "usage n/a";
   if (key === "agents.usage.state.unavailable") return "unavailable";
   if (key === "agents.usage.usageUnavailable") return "unavailable";
-  if (key === "agents.usage.skillsUnknown") return "Skills —";
-  if (key === "agents.usage.skillsVersion") return `Skills ${vars?.version ?? ""}`;
+  if (key === "skills.askill.shortcut") return "Skills";
   if (key === "agents.usage.sync.scheduled") return `${vars?.count ?? 0} jobs`;
   if (key.startsWith("system.agents.agent.")) return key.slice("system.agents.agent.".length);
   let result = key;
@@ -86,7 +85,7 @@ describe("AgentUsageBar", () => {
       mirror: null,
       peer: null,
     } satisfies DotSyncOverview);
-    mocks.skillsBundleStatus.mockResolvedValue(null);
+    mocks.enqueueFamilyConsole.mockReset();
     mocks.activeMissions = [];
   });
 
@@ -350,36 +349,12 @@ describe("AgentUsageBar", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("jobs");
   });
 
-  it("shows the skills version alongside usage chips", async () => {
-    mocks.agentsUsageStatus.mockResolvedValue([
-      usageEntry({
-        id: "claude",
-        windows: [{ label: "Session", usedPercent: 4, resetsAt: null }],
-      }),
-    ]);
-    mocks.skillsBundleStatus.mockResolvedValue({
-      active: { displayVersion: "2026.08.03" },
-      updateAvailable: true,
-    });
-    const onOpenSettings = vi.fn();
-    await render(onOpenSettings);
-
-    expect(container.querySelector(".agent-usage-chip")).not.toBeNull();
-    const skills = container.querySelector<HTMLButtonElement>(".agent-usage-skills");
-    expect(skills?.textContent).toContain("2026.08.03");
-    expect(skills?.querySelector(".agent-usage-skills-dot")).not.toBeNull();
-    await act(async () => {
-      skills?.click();
-    });
-    expect(onOpenSettings).toHaveBeenCalledWith("skills");
-  });
-
-  it("keeps a dimmed skills chip when the bundle status is unknown", async () => {
+  it("opens the Agent Console Skills panel from the status bar", async () => {
     await render();
-
-    const skills = container.querySelector(".agent-usage-skills");
-    expect(skills?.textContent).toBe("Skills —");
-    expect(skills?.classList.contains("dimmed")).toBe(true);
+    const skills = container.querySelector<HTMLButtonElement>(".agent-usage-skills");
+    expect(skills?.textContent).toBe("Skills");
+    await act(async () => skills?.click());
+    expect(mocks.enqueueFamilyConsole).toHaveBeenCalledWith("askill");
   });
 
   it("opens the settings Agents tab when a chip is clicked", async () => {

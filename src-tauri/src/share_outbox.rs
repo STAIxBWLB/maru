@@ -16,8 +16,7 @@ use crate::atomic_file::{
     with_path_transactions, write_atomic, PathTransactionLease, PathTransactionRequest,
 };
 use crate::inbox_settings::{expand_tilde, lexical_normalize_path, workspace_config_path};
-use crate::skill_host;
-use crate::skill_host::store::SkillRecord;
+use crate::skill_resolver::{env_vars_for_runs, resolve_skill, ResolvedSkill};
 use crate::vault::resolve_inside_vault;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use crate::win_process::NoWindow;
@@ -31,8 +30,7 @@ const REQUIRED_KEYS: [&str; 6] = [
     "filename",
     "paths",
 ];
-/// Mirrors the private `skill_host::store::BUILTIN_SOURCE_ID`.
-const BUILTIN_SOURCE_ID: &str = "maru-builtin";
+const SHARE_OUTBOX_SKILL: &str = "share-outbox";
 const SCAN_LIMIT: usize = 50;
 const DEFAULT_RECEIPTS: &str = "_state/index.jsonl";
 
@@ -488,15 +486,15 @@ fn prepare_share_outbox_files_in_transaction(
     }
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Share)?;
 
-    let skill = resolve_share_outbox_record()?;
+    let skill = resolve_share_outbox_skill()?;
     let script = resolve_prepare_script(&skill)?;
-    let (runner, uses_test_fixture) = share_outbox_runner()?;
+    let (runner, uses_test_fixture) = share_outbox_runner(&skill)?;
     #[cfg(not(test))]
     let _ = uses_test_fixture;
     if !runner.is_file() {
         return Err("share_outbox_python_missing".to_string());
     }
-    let env = skill_host::store::env_vars_for_runs(Some(&work))?;
+    let env = env_vars_for_runs(Some(&work))?;
     let config_path = workspace_config_path(&work);
     let mut results = Vec::with_capacity(sources.len());
     for src in &sources {
@@ -640,18 +638,16 @@ fn prepare_share_outbox_files_in_transaction(
     Ok(results)
 }
 
-fn share_outbox_runner() -> Result<(PathBuf, bool), String> {
+fn share_outbox_runner(skill: &ResolvedSkill) -> Result<(PathBuf, bool), String> {
     #[cfg(test)]
     if let Some(path) = std::env::var_os("MARU_PHASE08_10_SHARE_OUTBOX_PROGRAM") {
         return Ok((PathBuf::from(path), true));
     }
-    Ok((
-        skill_host::fs::env_root()?
-            .join(".venv")
-            .join("bin")
-            .join("python"),
-        false,
-    ))
+    let env_path = skill
+        .env_path
+        .as_ref()
+        .ok_or_else(|| "share_outbox_python_missing".to_string())?;
+    Ok((env_path.join(".venv").join("bin").join("python"), false))
 }
 
 fn extend_workspace_alias_paths(
@@ -1083,54 +1079,42 @@ fn sort_recent(receipts: &mut [Receipt]) {
     });
 }
 
-fn resolve_share_outbox_record() -> Result<SkillRecord, String> {
+fn resolve_share_outbox_skill() -> Result<ResolvedSkill, String> {
     #[cfg(test)]
     if let Some(abs_path) = std::env::var_os("MARU_PHASE08_10_SHARE_OUTBOX_SKILL_ROOT") {
-        return Ok(SkillRecord {
-            id: "phase08-10-share-outbox".to_string(),
-            source_id: BUILTIN_SOURCE_ID.to_string(),
-            name: "share-outbox".to_string(),
-            rel_path: "skills/share-outbox".to_string(),
-            abs_path: PathBuf::from(abs_path).to_string_lossy().to_string(),
-            title: "Phase 08 share outbox fixture".to_string(),
-            description: None,
-            runtime: Some("python".to_string()),
-            category: Some("test".to_string()),
-            tier: "core".to_string(),
-            valid: true,
-            validation_errors: Vec::new(),
-            editable: false,
-            dirty: false,
-            content_hash: None,
-            saved_hash: None,
+        return Ok(ResolvedSkill {
+            skill_md: PathBuf::from(abs_path).join("SKILL.md"),
+            content: String::new(),
+            env_path: None,
+            name: SHARE_OUTBOX_SKILL.to_string(),
         });
     }
-    let registry = skill_host::store::load_registry()?;
-    let mut matches: Vec<SkillRecord> = registry
-        .skills
-        .into_iter()
-        .filter(|skill| skill.name == "share-outbox")
-        .collect();
-    if matches.is_empty() {
+    let skill = resolve_skill(SHARE_OUTBOX_SKILL)
+        .map_err(|_| "share_outbox_skill_not_installed".to_string())?;
+    if skill.name != SHARE_OUTBOX_SKILL {
         return Err("share_outbox_skill_not_installed".to_string());
     }
-    // Prefer the builtin source, then valid records — disambiguates the
-    // builtin vs forked-public-mirror duplication.
-    matches.sort_by_key(|skill| (skill.source_id != BUILTIN_SOURCE_ID, !skill.valid));
-    Ok(matches.into_iter().next().unwrap())
+    Ok(skill)
 }
 
-fn resolve_prepare_script(skill: &SkillRecord) -> Result<PathBuf, String> {
-    let base = PathBuf::from(&skill.abs_path);
+fn resolve_prepare_script(skill: &ResolvedSkill) -> Result<PathBuf, String> {
+    let base = skill
+        .skill_md
+        .parent()
+        .ok_or_else(|| "share_outbox_script_missing".to_string())?
+        .canonicalize()
+        .map_err(|_| "share_outbox_script_missing".to_string())?;
     let candidate = base.join("scripts").join("prepare_share_file.py");
-    let normalized = lexical_normalize_path(&candidate);
-    if !normalized.starts_with(&base) {
+    let resolved = candidate
+        .canonicalize()
+        .map_err(|_| "share_outbox_script_missing".to_string())?;
+    if !resolved.starts_with(&base) {
         return Err("share_outbox_script_escapes_skill_root".to_string());
     }
-    if !normalized.is_file() {
+    if !resolved.is_file() {
         return Err("share_outbox_script_missing".to_string());
     }
-    Ok(normalized)
+    Ok(resolved)
 }
 
 fn parse_one(

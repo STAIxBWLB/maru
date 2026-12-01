@@ -73,6 +73,7 @@ mod site_launcher;
 mod site_view;
 mod sites;
 mod skill_host;
+mod skill_resolver;
 mod studio;
 mod system_jobs;
 mod task_completion;
@@ -178,7 +179,6 @@ use site_view::{
     site_view_navigate, site_view_reload, site_view_set_bounds, site_view_show, SiteOpenedUrlState,
 };
 use sites::ipc::{read_sites, save_sites, scan_work_sites};
-use skill_host::{skills_sync_all_sources, skills_sync_source};
 use studio::ipc::{
     studio_apply_body, studio_state_delete, studio_state_list, studio_state_read, studio_state_save,
 };
@@ -574,35 +574,7 @@ pub fn run() {
             secrets::ipc::secrets_read_text,
             secrets::ipc::secrets_write_text,
             secrets::ipc::secrets_delete_text,
-            skill_host::store::ipc::skills_list_sources,
-            skill_host::store::ipc::skills_add_source,
-            skill_host::store::ipc::skills_remove_source,
-            skills_sync_source,
-            skills_sync_all_sources,
-            skill_host::store::ipc::skills_rescan_source,
-            skill_host::store::ipc::skills_list_skills,
-            skill_host::store::ipc::skills_read_skill,
-            skill_host::store::ipc::skills_read_skill_file,
-            skill_host::store::ipc::skills_save_skill_file,
-            skill_host::store::ipc::skills_save_skill_as,
-            skill_host::store::ipc::skills_create_skill,
-            skill_host::store::ipc::skills_delete_skill,
-            skill_host::store::ipc::skills_list_installs,
-            skill_host::store::ipc::skills_install_skill,
-            skill_host::store::ipc::skills_uninstall_skill,
-            skill_host::store::ipc::skills_adopt_external_links,
-            skill_host::store::ipc::skills_reset_registry,
-            skill_host::store::ipc::skills_doctor,
-            skill_host::store::ipc::skills_list_dirty,
-            skill_host::store::ipc::skills_reconcile_skill,
-            skill_host::store::ipc::skills_import_external,
-            skill_host::store::ipc::skills_import_unmanage,
-            skill_host::env::ipc::skills_env_status,
-            skill_host::env::ipc::skills_env_bootstrap,
-            skill_host::env::ipc::skills_env_repair,
-            skill_host::store::ipc::skills_bundle_status,
-            skill_host::store::ipc::skills_check_bundle_update,
-            skill_host::store::ipc::skills_apply_bundle_update,
+            skill_resolver::ipc::skills_list_skills,
             skill_host::dispatch::ipc::skills_dispatch_compose,
             skill_host::dispatch::ipc::skills_dispatch_terminal,
             skill_host::dispatch::ipc::skills_dispatch_background,

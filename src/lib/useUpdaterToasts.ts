@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { LocaleState } from "./i18n";
-import { skillsApplyBundleUpdate, skillsCheckBundleUpdate } from "./skills";
 import {
   checkAppUpdate,
   installAppUpdate,
@@ -13,10 +12,9 @@ import {
 } from "./updater";
 
 // ---------------------------------------------------------------------------
-// App-update + skills-bundle toasts (extracted from MainApp in step 9). Owns
+// App-update toasts (extracted from MainApp in step 9). Owns
 // the updateToast state, the consent-first update flow (check -> available ->
-// explicit install -> explicit relaunch), the 1.5 s post-launch check, the
-// skills-bundle OTA check (3 s after launch, then every 6 h), and the
+// explicit install -> explicit relaunch), the 1.5 s post-launch check and the
 // check-updates menu listener. The toast JSX stays in MainApp, reading the
 // values returned here.
 // ---------------------------------------------------------------------------
@@ -27,8 +25,6 @@ export type UpdateToast =
   | { kind: "notAvailable" }
   | { kind: "downloading"; info: AppUpdateInfo; progress: AppUpdateProgress | null }
   | { kind: "ready"; info: AppUpdateInfo }
-  | { kind: "skillsUpdated"; version: string }
-  | { kind: "skillsAvailable"; version: string }
   | { kind: "error"; message: string };
 
 export interface UpdaterToasts {
@@ -113,67 +109,6 @@ export function useUpdaterToasts(t: LocaleState["t"]): UpdaterToasts {
     }, 1500);
     return () => window.clearTimeout(timer);
   }, [checkForUpdates]);
-
-  // Skills bundle OTA: a background check after launch and then every 6 h.
-  // Clean, runtime-compatible updates apply silently; an update that needs a
-  // human (env change, dirty builtin, app too old) surfaces as a toast with
-  // a jump to the skills settings tab. Network errors stay silent;
-  // signature/integrity failures surface as a security warning.
-  const skillsAvailableNotifiedRef = useRef<string | null>(null);
-  const checkSkillsBundle = useCallback(async () => {
-    try {
-      const status = await skillsCheckBundleUpdate();
-      if (!status?.updateAvailable) {
-        skillsAvailableNotifiedRef.current = null;
-        return;
-      }
-      if (!status.autoApplicable) {
-        const version = status.available?.displayVersion ?? "";
-        if (version && skillsAvailableNotifiedRef.current !== version) {
-          skillsAvailableNotifiedRef.current = version;
-          setUpdateToast({ kind: "skillsAvailable", version });
-        }
-        return;
-      }
-      const outcome = await skillsApplyBundleUpdate({ repairEnv: false });
-      if (outcome) {
-        skillsAvailableNotifiedRef.current = null;
-        setUpdateToast({
-          kind: "skillsUpdated",
-          version: outcome.current.displayVersion,
-        });
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      // Verification failures of any kind are security-relevant; only
-      // plain network/channel unavailability stays silent.
-      if (/signature|sha256_mismatch|size_mismatch|metadata_|archive_|bundle_path/.test(message)) {
-        setUpdateToast({
-          kind: "error",
-          message: t("updates.skillsSecurityError", { message }),
-        });
-      } else {
-        console.info("[maru] skills bundle check failed:", message);
-      }
-    }
-  }, [t]);
-
-  useEffect(() => {
-    if (!updaterAvailable()) return;
-    const timer = window.setTimeout(() => {
-      void checkSkillsBundle();
-    }, 3000);
-    const interval = window.setInterval(
-      () => {
-        void checkSkillsBundle();
-      },
-      6 * 60 * 60 * 1000,
-    );
-    return () => {
-      window.clearTimeout(timer);
-      window.clearInterval(interval);
-    };
-  }, [checkSkillsBundle]);
 
   useEffect(() => {
     let disposed = false;

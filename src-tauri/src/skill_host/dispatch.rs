@@ -29,7 +29,7 @@ use crate::atomic_file::{
 };
 use crate::mission_state;
 use crate::skill_host::fs as host_fs;
-use crate::skill_host::store::{env_vars_for_runs, get_skill};
+use crate::skill_resolver::{env_vars_for_path, resolve_skill};
 use crate::win_process::NoWindow;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,8 +43,6 @@ pub struct SkillContextItem {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DispatchComposition {
-    #[serde(skip)]
-    pub(crate) bundle_session: Option<super::session::BundleSession>,
     pub skill_id: String,
     pub skill_name: String,
     pub cwd: String,
@@ -93,7 +91,7 @@ pub fn skills_dispatch_compose(
     cwd: Option<String>,
     context: Option<Vec<SkillContextItem>>,
 ) -> Result<DispatchComposition, String> {
-    compose_with_binding(skill_id, prompt, cwd, context.unwrap_or_default(), false)
+    compose(skill_id, prompt, cwd, context.unwrap_or_default())
 }
 
 pub fn skills_dispatch_terminal(
@@ -329,13 +327,13 @@ pub(crate) fn skills_dispatch_background_with_parents<R: tauri::Runtime>(
         };
         let provider = CliProviderKind::parse(&runtime)?;
         let (mut cmd, stdin_payload, resolution) =
-            crate::agent_host::provider::build_cli_command_with_session(
+            crate::agent_host::provider::build_cli_command_with_skill_env(
                 provider,
                 &completion_request,
                 &add_dirs,
                 command_override.as_deref(),
                 &permission_mode,
-                composition.bundle_session.as_ref(),
+                Some(&composition.extra_env),
             )?;
         if let Some(resolution) = &resolution {
             if ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
@@ -450,55 +448,15 @@ pub(crate) fn compose(
     cwd: Option<String>,
     context: Vec<SkillContextItem>,
 ) -> Result<DispatchComposition, String> {
-    compose_with_binding(skill_id, prompt, cwd, context, true)
-}
-
-fn compose_with_binding(
-    skill_id: String,
-    prompt: String,
-    cwd: Option<String>,
-    context: Vec<SkillContextItem>,
-    bind: bool,
-) -> Result<DispatchComposition, String> {
     if prompt.trim().is_empty() {
         return Err("skill_prompt_required".to_string());
     }
-    let skill = get_skill(&skill_id)?;
-    if !skill.valid {
-        return Err(format!(
-            "skill_frontmatter_invalid: {}",
-            skill.validation_errors.join(", ")
-        ));
-    }
-    let bundle_session = if bind && skill.source_id == "maru-builtin" {
-        super::store::capture_bundle_session()?
-    } else {
-        None
-    };
-    let skill_root = if skill.source_id == "maru-builtin" {
-        bundle_session
-            .as_ref()
-            .map(|session| session.root.join(&skill.rel_path))
-            .unwrap_or_else(|| PathBuf::from(&skill.abs_path))
-    } else {
-        PathBuf::from(&skill.abs_path)
-    };
-    let skill_md = skill_root.join("SKILL.md");
-    let skill_content = std::fs::read_to_string(&skill_md)
-        .map_err(|err| format!("Cannot read {}: {err}", host_fs::display_path(&skill_md)))?;
+    // The resolver accepts a skill name or a legacy source-qualified id.
+    let skill = resolve_skill(&skill_id)?;
     let cwd = resolve_cwd(cwd.as_deref(), &context)?;
-    let prompt = build_prompt(&skill.name, &skill_content, &context, &prompt);
-    let prompt = bundle_session
-        .as_ref()
-        .map(|session| session.prompt(&prompt))
-        .transpose()?
-        .unwrap_or(prompt);
-    let extra_env = match &bundle_session {
-        Some(session) => session.env(Some(&cwd))?,
-        None => env_vars_for_runs(Some(&cwd))?,
-    };
+    let prompt = build_prompt(&skill.name, &skill.content, &context, &prompt);
+    let extra_env = env_vars_for_path(skill.env_path.as_deref(), Some(&cwd))?;
     Ok(DispatchComposition {
-        bundle_session,
         skill_id,
         skill_name: skill.name,
         cwd: host_fs::display_path(&cwd),
@@ -1928,8 +1886,16 @@ fn shell_quote(value: &str) -> String {
 mod task_execution_tests;
 
 #[cfg(test)]
+fn create_dispatch_test_skill(name: &str) -> String {
+    let content = format!("---\nname: {name}\ndescription: dispatch fixture\n---\n\n# {name}\n");
+    crate::skill_resolver::write_test_skill(name, &content);
+    name.to_string()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
     #[cfg(unix)]
     use std::fs;
     #[cfg(unix)]
@@ -1953,7 +1919,6 @@ mod tests {
 
     fn composition_for(prompt: &str) -> DispatchComposition {
         DispatchComposition {
-            bundle_session: None,
             skill_id: "src::demo".to_string(),
             skill_name: "demo".to_string(),
             cwd: "/tmp/work".to_string(),
@@ -2318,18 +2283,18 @@ mod phase08_04 {
             app.handle().clone(),
             missing,
         ));
-        assert_eq!(result.unwrap_err(), "unknown_skill: missing::denied");
+        assert!(result.unwrap_err().starts_with("skill_resolution_failed:"));
         assert!(!marker.exists());
         assert!(!root.path().join(".maru").exists());
     }
     #[test]
     fn successful_local_composition_preserves_plan_argv_and_owned_environment() {
         let _home = host_fs::test_home_for_bundle_tests();
-        let skill = crate::skill_host::store::skills_create_skill("phase04".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase04");
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().to_string_lossy().to_string();
         let composition = tauri::async_runtime::block_on(ipc::skills_dispatch_compose(
-            skill.id.clone(),
+            skill.clone(),
             "Summarize".into(),
             Some(cwd.clone()),
             None,
@@ -2338,7 +2303,7 @@ mod phase08_04 {
         assert!(composition.prompt.contains("Summarize"));
         assert!(!composition.extra_env.is_empty());
         let spec = tauri::async_runtime::block_on(ipc::skills_dispatch_terminal(
-            skill.id,
+            skill,
             "claude".into(),
             "Summarize".into(),
             Some(cwd),
@@ -2365,7 +2330,6 @@ mod phase08_04 {
             tx.send(()).unwrap();
         });
         let composition = DispatchComposition {
-            bundle_session: None,
             skill_id: "test::skill".into(),
             skill_name: "skill".into(),
             cwd: cwd.clone(),
@@ -2470,8 +2434,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_15_dispatch_caller_parents_reject_replacement_before_first_effect() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase15-first".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase15-first");
         for approved in [false, true] {
             for replace_maru in [false, true] {
                 let temp =
@@ -2492,7 +2455,7 @@ mod phase08_29_dispatch {
                         shell_quote(&text(&marker))
                     ),
                 );
-                let args = args(&skill.id, &workspace, &cli, approved);
+                let args = args(&skill, &workspace, &cli, approved);
                 let replaced = if replace_maru { &maru } else { &workspace };
                 fs::rename(replaced, root.join("original")).unwrap();
                 fs::create_dir_all(&maru).unwrap();
@@ -2513,8 +2476,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_15_dispatch_caller_parents_survive_into_real_proposal_callbacks() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase15-callback".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase15-callback");
         for replace_maru in [false, true] {
             let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let root = temp.path();
@@ -2541,7 +2503,7 @@ mod phase08_29_dispatch {
             });
             let id = skills_dispatch_background_with_parents(
                 app.handle().clone(),
-                args(&skill.id, &workspace, &cli, false),
+                args(&skill, &workspace, &cli, false),
                 parents,
             )
             .unwrap();
@@ -2590,8 +2552,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_29_dispatch_approved_wrapper_rename_trash_both_orders_and_alias() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase29-dispatch".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase29-dispatch");
         for trash in [false, true] {
             for child_first in [false, true] {
                 for alias in [false, true] {
@@ -2621,7 +2582,7 @@ mod phase08_29_dispatch {
                     let dispatch = || {
                         start(ipc::skills_dispatch_background(
                             app.handle().clone(),
-                            args(&skill.id, &cwd, &cli, true),
+                            args(&skill, &cwd, &cli, true),
                         ))
                     };
                     let (parent_rx, dispatch_rx) = if child_first {
@@ -2779,8 +2740,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_29_dispatch_real_proposal_callbacks_after_rename_trash_and_alias() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase29-proposal".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase29-proposal");
         for trash in [false, true] {
             for alias in [false, true] {
                 let temp =
@@ -2811,7 +2771,7 @@ mod phase08_29_dispatch {
                 });
                 let id = run(ipc::skills_dispatch_background(
                     app.handle().clone(),
-                    args(&skill.id, &cwd, &cli, false),
+                    args(&skill, &cwd, &cli, false),
                 ))
                 .unwrap();
                 output_rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2843,9 +2803,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_29_dispatch_runtime_error_flushes_streams_and_releases_roots() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase29-runtime-error".into(), None)
-                .unwrap();
+        let skill = create_dispatch_test_skill("phase29-runtime-error");
         let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let source = temp.path().join("work");
         fs::create_dir(&source).unwrap();
@@ -2861,7 +2819,7 @@ mod phase08_29_dispatch {
         });
         let id = run(ipc::skills_dispatch_background(
             app.handle().clone(),
-            args(&skill.id, &source, &cli, true),
+            args(&skill, &source, &cli, true),
         ))
         .unwrap();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -2888,8 +2846,7 @@ mod phase08_29_dispatch {
     #[test]
     fn phase08_29_dispatch_launch_error_and_unwind_release_owned_roots() {
         let _home = Home::new();
-        let skill =
-            crate::skill_host::store::skills_create_skill("phase29-failure".into(), None).unwrap();
+        let skill = create_dispatch_test_skill("phase29-failure");
         let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let source = temp.path().join("work");
         fs::create_dir(&source).unwrap();
@@ -2909,7 +2866,7 @@ mod phase08_29_dispatch {
         );
         let result = run(ipc::skills_dispatch_background(
             app.handle().clone(),
-            args(&skill.id, &source, &cli, true),
+            args(&skill, &source, &cli, true),
         ));
         assert!(result.unwrap_err().starts_with("cli_missing:"));
         let cwd = text(&source);
@@ -3170,7 +3127,7 @@ mod usage_receipts {
     struct Fixture {
         _home: Home,
         _temp: tempfile::TempDir,
-        skill: crate::skill_host::store::SkillRecord,
+        skill: String,
         cwd: PathBuf,
         cli: PathBuf,
         app: tauri::App<tauri::test::MockRuntime>,
@@ -3181,7 +3138,7 @@ mod usage_receipts {
     impl Fixture {
         fn new(name: &str, cli: PathBuf) -> Self {
             let home = Home::new();
-            let skill = crate::skill_host::store::skills_create_skill(name.into(), None).unwrap();
+            let skill = create_dispatch_test_skill(name);
             let temp = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
             let cwd = workspace(temp.path());
             let app = tauri::test::mock_app();
@@ -3213,7 +3170,7 @@ mod usage_receipts {
         fn start(&self, runtime: &str) -> String {
             run(ipc::skills_dispatch_background(
                 self.app.handle().clone(),
-                args(&self.skill.id, &self.cwd, &self.cli, runtime),
+                args(&self.skill, &self.cwd, &self.cli, runtime),
             ))
             .unwrap()
         }

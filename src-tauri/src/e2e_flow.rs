@@ -10,7 +10,6 @@ use std::time::Instant;
 use crate::agent_host::event_store::append_run_event_payload;
 use crate::atomic_file::{with_path_transactions, PathTransactionRequest};
 use crate::maru_dir::{ensure_maru_dir, read_maru_template, save_maru_template};
-use crate::skill_host::{skills_create_skill, skills_list_skills, skills_save_skill_file};
 use crate::vault::normalize_existing_dir;
 
 const SCHEMA_VERSION: &str = "maru_e2e_development_plan_v1";
@@ -181,7 +180,7 @@ pub fn maru_e2e_run(
 
     let skill_start = Instant::now();
     let run_id = format!("maru-e2e-{}", Utc::now().timestamp_millis());
-    let skill_id = ensure_sample_skill(&work_path)?;
+    let skill_id = format!("fixture::{SAMPLE_SKILL_NAME}");
     append_run_event_payload(
         &work_path,
         &run_id,
@@ -374,36 +373,6 @@ pub fn maru_e2e_read(work_path: String, run_id: String) -> Result<E2EFlowRun, St
         todos,
         timings,
     })
-}
-
-fn ensure_sample_skill(work_path: &str) -> Result<String, String> {
-    let existing = skills_list_skills(Some(work_path.to_string()), Some(true))?
-        .into_iter()
-        .find(|skill| skill.name == SAMPLE_SKILL_NAME);
-    let skill = match existing {
-        Some(skill) => skill,
-        None => skills_create_skill(
-            SAMPLE_SKILL_NAME.to_string(),
-            Some("Maru E2E Sample".to_string()),
-        )?,
-    };
-    let skill_doc = format!(
-        r#"# Maru E2E Sample
-
-Deterministic managed skill for the README-driven Maru E2E flow.
-
-## Instructions
-- Use `README.md` as source of truth.
-- Use local `.maru/e2e-runs` artifact storage.
-- Treat LLM/provider output as the fixture boundary for this flow.
-- Produce Markdown report and HTML slides.
-
-## Context
-Workspace: {work_path}
-"#
-    );
-    skills_save_skill_file(skill.id.clone(), "SKILL.md".to_string(), skill_doc)?;
-    Ok(skill.id)
 }
 
 fn ensure_report_template(work_path: &str) -> Result<String, String> {

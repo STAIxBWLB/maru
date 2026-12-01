@@ -12,7 +12,7 @@ import {
 } from "../lib/api";
 import { deriveDotSyncBadge } from "../lib/dotSync";
 import { useTranslation } from "../lib/i18n";
-import { skillsBundleStatus, type SkillBundleStatus } from "../lib/skills";
+import { visualModeController } from "../lib/visualModeStore";
 import { useActiveMissions } from "../lib/useActiveMissions";
 import { formatUsageWindowSegment } from "../lib/usageFormat";
 
@@ -37,7 +37,7 @@ function pathBasename(path: string): string {
 
 /**
  * Permanent main-window status bar. Agent quota chips scroll on the left;
- * running missions, workspace state, skills version, and refresh stay on the
+ * running missions, workspace state, Skills shortcut, and refresh stay on the
  * right as ambient application state.
  *
  * Every segment degrades in place rather than disappearing: an agent whose CLI
@@ -66,7 +66,6 @@ export function AgentUsageBar({
   const activeMissions = useActiveMissions();
   const [usage, setUsage] = useState<AgentUsageStatus[] | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
-  const [bundleStatus, setBundleStatus] = useState<SkillBundleStatus | null>(null);
   const [syncOverview, setSyncOverview] = useState<DotSyncOverview | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const chipsRef = useRef<HTMLDivElement | null>(null);
@@ -81,12 +80,11 @@ export function AgentUsageBar({
     async (force = false) => {
       setRefreshing(true);
       try {
-        const [nextUsage, nextBundleStatus, nextSyncOverview] = await Promise.all([
+        const [nextUsage, nextSyncOverview] = await Promise.all([
           agentsUsageStatus(commandOverrides, force).catch((error: unknown) => {
             if (mountedRef.current) setUsageError(String(error));
             return null;
           }),
-          skillsBundleStatus().catch(() => null),
           dotSyncOverview().catch(() => null),
         ]);
         if (!mountedRef.current) return;
@@ -95,7 +93,6 @@ export function AgentUsageBar({
           setUsageError(null);
           setNow(Date.now());
         }
-        setBundleStatus(nextBundleStatus);
         if (nextSyncOverview) setSyncOverview(nextSyncOverview);
       } finally {
         lastLoadedAtRef.current = Date.now();
@@ -141,7 +138,7 @@ export function AgentUsageBar({
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [usage, bundleStatus]);
+  }, [usage]);
 
   const openSettings = (tab: string) => {
     onOpenSettings?.(tab);
@@ -150,8 +147,6 @@ export function AgentUsageBar({
   // Every agent the backend reports keeps a chip, including cli_missing ones:
   // a hidden chip reads as "nothing to see", a dimmed one as "here is why".
   const entries = usage ?? [];
-  const skillsVersion = bundleStatus?.active?.displayVersion ?? null;
-  const skillsUpdateAvailable = bundleStatus?.updateAvailable ?? false;
   const syncBadge = deriveDotSyncBadge(syncOverview);
   const workspaceLabel =
     workspaceName ?? (workspacePath ? pathBasename(workspacePath) : null);
@@ -251,24 +246,11 @@ export function AgentUsageBar({
         </button>
         <button
           type="button"
-          className={skillsVersion ? "agent-usage-skills" : "agent-usage-skills dimmed"}
-          onClick={() => openSettings("skills")}
-          title={
-            !skillsVersion
-              ? t("agents.usage.skillsUnknownTitle")
-              : skillsUpdateAvailable
-                ? t("agents.usage.skillsUpdate")
-                : t("agents.usage.openSkillsSettings")
-          }
+          className="agent-usage-skills"
+          onClick={() => visualModeController.enqueueFamilyConsole("askill")}
+          title={t("skills.askill.open")}
         >
-          {skillsUpdateAvailable ? (
-            <span className="agent-usage-skills-dot" aria-hidden="true" />
-          ) : null}
-          <span>
-            {skillsVersion
-              ? t("agents.usage.skillsVersion", { version: skillsVersion })
-              : t("agents.usage.skillsUnknown")}
-          </span>
+          {t("skills.askill.shortcut")}
         </button>
         <button
           type="button"
