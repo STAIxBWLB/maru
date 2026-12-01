@@ -127,9 +127,7 @@ const CORE_TRACKS: E2ECoreTrack[] = [
 const UI_FLOW = [
   "sample-input-selection",
   "sample-input-confirmation",
-  "skill-registration",
-  "skill-editing",
-  "skill-execution",
+  "skill-fixture-dispatch",
   "report-preview-download",
   "slide-preview-download",
   "local-save-status-id",
@@ -267,7 +265,7 @@ export function buildE2EFlowFixture(input: {
     verificationEvidence: [
       "baseline: Playwright smoke average 4019.88ms over 3 runs",
       "unit: deterministic artifact builders",
-      "rust: local storage and real skill/template paths",
+      "rust: fixture dispatch, workspace template and local artifact storage",
       "playwright: single-screen flow",
       "mcp: artifact.read returns metadata JSON",
     ],
@@ -407,7 +405,7 @@ function buildSlidesHtml(): string {
   <main>
     <h1>Maru E2E Flow</h1>
     <section><h2>1. Sample</h2><p>Meeting-notes requirements input is confirmed in one screen.</p></section>
-    <section><h2>2. Skills</h2><p>Registration, editing, and execution use Maru-managed paths.</p></section>
+    <section><h2>2. Fixture Skill Dispatch</h2><p>The flow records a deterministic skill dispatch fixture.</p></section>
     <section><h2>3. Artifacts</h2><p>Report and slides are saved locally and re-queried as JSON metadata.</p></section>
   </main>
 </body>

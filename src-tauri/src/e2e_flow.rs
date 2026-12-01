@@ -441,7 +441,7 @@ fn build_slides_html(sample: &str) -> String {
   <main>
     <h1>Maru E2E Flow</h1>
     <section><h2>1. Sample</h2><p>{}</p></section>
-    <section><h2>2. Skills</h2><p>Registration, editing, and execution use Maru-managed paths.</p></section>
+    <section><h2>2. Fixture Skill Dispatch</h2><p>The flow records a deterministic skill dispatch fixture.</p></section>
     <section><h2>3. Artifacts</h2><p>Report and slides are saved locally and re-queried as JSON metadata.</p></section>
   </main>
 </body>
@@ -499,9 +499,7 @@ fn build_metadata(
         ui_flow: vec![
             "sample-input-selection".to_string(),
             "sample-input-confirmation".to_string(),
-            "skill-registration".to_string(),
-            "skill-editing".to_string(),
-            "skill-execution".to_string(),
+            "skill-fixture-dispatch".to_string(),
             "report-preview-download".to_string(),
             "slide-preview-download".to_string(),
             "local-save-status-id".to_string(),
@@ -510,7 +508,7 @@ fn build_metadata(
         verification_evidence: vec![
             "baseline: Playwright smoke average 4019.88ms over 3 runs".to_string(),
             "unit: deterministic artifact builders".to_string(),
-            "rust: local storage and real skill/template paths".to_string(),
+            "rust: fixture dispatch, workspace template and local artifact storage".to_string(),
             "playwright: single-screen flow".to_string(),
             "mcp: artifact.read returns metadata JSON".to_string(),
         ],
@@ -740,6 +738,27 @@ mod tests {
             .report_markdown
             .contains("Maru E2E Development Report"));
         assert!(result.slides_html.contains("<!doctype html>"));
+        assert!(result
+            .slides_html
+            .contains("deterministic skill dispatch fixture"));
+        assert!(!result.slides_html.contains("Registration, editing"));
+        assert!(!result
+            .metadata
+            .ui_flow
+            .iter()
+            .any(|step| step == "skill-registration"));
+        assert_eq!(
+            result.metadata.ui_flow,
+            [
+                "sample-input-selection",
+                "sample-input-confirmation",
+                "skill-fixture-dispatch",
+                "report-preview-download",
+                "slide-preview-download",
+                "local-save-status-id",
+                "saved-result-requery",
+            ]
+        );
         assert!(workspace
             .path()
             .join(&result.metadata.local_storage_result.metadata_path)

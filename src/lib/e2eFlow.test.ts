@@ -33,6 +33,18 @@ describe("buildE2EFlowFixture", () => {
     expect(result.reportMarkdown).toContain("# Maru E2E Development Report");
     expect(result.reportMarkdown).toContain("Maru 사업 주간 점검 회의");
     expect(result.slidesHtml).toContain("<!doctype html>");
+    expect(result.slidesHtml).toContain("deterministic skill dispatch fixture");
+    expect(result.slidesHtml).not.toContain("Registration, editing");
+    expect(result.metadata.uiFlow).not.toContain("skill-registration");
+    expect(result.metadata.uiFlow).toEqual([
+      "sample-input-selection",
+      "sample-input-confirmation",
+      "skill-fixture-dispatch",
+      "report-preview-download",
+      "slide-preview-download",
+      "local-save-status-id",
+      "saved-result-requery",
+    ]);
     expect(result.slidesHtml).toContain("Maru E2E Flow");
     expect(result.metadata.localStorageResult.id).toMatch(/^maru-e2e-/);
     expect(result.todos).toContainEqual(
