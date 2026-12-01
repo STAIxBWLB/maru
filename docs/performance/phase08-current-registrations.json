@@ -35,12 +35,6 @@
     },
     {
       "surface": "app",
-      "name": "agent_export_redacted_run_summary",
-      "registrationPath": "src-tauri/src/lib.rs::agent_host::cloud_dashboard::ipc::agent_export_redacted_run_summary",
-      "sourcePath": "src-tauri/src/agent_host/cloud_dashboard.rs"
-    },
-    {
-      "surface": "app",
       "name": "agent_parse_skill_proposal",
       "registrationPath": "src-tauri/src/lib.rs::agent_host::proposal::ipc::agent_parse_skill_proposal",
       "sourcePath": "src-tauri/src/agent_host/proposal.rs"
@@ -62,12 +56,6 @@
       "name": "agent_run_structured_loop",
       "registrationPath": "src-tauri/src/lib.rs::agent_host::structured_loop::ipc::agent_run_structured_loop",
       "sourcePath": "src-tauri/src/agent_host/structured_loop.rs"
-    },
-    {
-      "surface": "app",
-      "name": "agent_write_redacted_run_summary",
-      "registrationPath": "src-tauri/src/lib.rs::agent_host::cloud_dashboard::ipc::agent_write_redacted_run_summary",
-      "sourcePath": "src-tauri/src/agent_host/cloud_dashboard.rs"
     },
     {
       "surface": "app",
@@ -686,36 +674,6 @@
       "name": "graph_link_preview",
       "registrationPath": "src-tauri/src/lib.rs::graph_authoring::ipc::graph_link_preview",
       "sourcePath": "src-tauri/src/graph_authoring.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_fetch_catalog",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_fetch_catalog",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_poll_gate",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_poll_gate",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_queue_drain",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_queue_drain",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_status",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_status",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_submit_gate",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_submit_gate",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
     },
     {
       "surface": "app",
@@ -2219,9 +2177,9 @@
     }
   ],
   "counts": {
-    "app": 361,
+    "app": 354,
     "plugin": 8,
-    "total": 369
+    "total": 362
   },
   "sourceFiles": [
     {
@@ -2234,7 +2192,7 @@
     },
     {
       "path": "src-tauri/capabilities/default.json",
-      "sha256": "64e078f0f3bdac449ceb33b6e308aeb50b45e7ced09abc098ed551bd6b135a9c"
+      "sha256": "38c5fad231ffc2cc824c78c54936a60fbc087113737702675db5aa98d42c990a"
     },
     {
       "path": "src-tauri/capabilities/diagram-render.json",
@@ -2255,10 +2213,6 @@
     {
       "path": "src-tauri/crates/tauri-plugin-maru-diagram/src/lib.rs",
       "sha256": "eb8f2a630fc81ef121ab3e87319cf6bfa7166a165040a7ec0a87a906f0bc6539"
-    },
-    {
-      "path": "src-tauri/src/agent_host/cloud_dashboard.rs",
-      "sha256": "9f02b46cc2b26a3eeea0f990c9950e0d0c395ce1896e0777b4492033f551bf98"
     },
     {
       "path": "src-tauri/src/agent_host/event_store.rs",
@@ -2369,10 +2323,6 @@
       "sha256": "36dd18cc88dc8579088e909f8b0cc0535b47abbbd5bb7e0f7d39b68621972ed5"
     },
     {
-      "path": "src-tauri/src/hub_client/mod.rs",
-      "sha256": "7c456ecb56d5c7b5c5a3e85e658ce5b16f61290008bb5f50047fdc5e27736cce"
-    },
-    {
       "path": "src-tauri/src/hwp_cli_template.rs",
       "sha256": "7e62d8cb655d3269f7ec3f8caeab4ffb828e7846488a9c5475df09c5c8370edb"
     },
@@ -2418,7 +2368,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "364b51e4496f9a26a0a8f7278d5d2071f841976cc561d5193778db33f5dcc217"
+      "sha256": "bede94c47be041b84894a48cf004bc542dbdea1ef0869782c018c9965068fd7f"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2426,7 +2376,7 @@
     },
     {
       "path": "src-tauri/src/maru_dir.rs",
-      "sha256": "44f2fff5874ac86b2aa72251c5a4048839b8fc91f1fb1596400164554a1e42d7"
+      "sha256": "447bdd5e29488b0810b1caad251e70ff7a593c8e0bfd853db5d5f1ddcdcbebec"
     },
     {
       "path": "src-tauri/src/meeting_sources.rs",
@@ -2597,5 +2547,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "a6daa5cc69a31ad29625382f63f5704a1bead629"
+  "sourceCommit": "6822386d8acbffa84d42c7fd827d132abe746763"
 }
