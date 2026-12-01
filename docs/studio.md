@@ -7,24 +7,25 @@ and M4 export subsystems. Shipped in Phase 4 W11–W12.
 ## The 7 steps
 
 1. **Source** — start from an existing document or a blank draft.
-2. **Template** — pick a Hub/workspace template (reuses `src/lib/hubLibrary.ts`).
-3. **Guideline** — attach writing guidelines (multi-select).
+2. **Template** — pick a Markdown template from the workspace's
+   `.maru/templates/` using `src/lib/officeLibrary.ts`.
+3. **Guideline** — attach enabled writing rules from the workspace's
+   `.maru/rules/` using the same local library.
 4. **Sections** — edit section drafts in Rich or Source mode. Runs a debounced
    (350 ms) 개조식 (gaejosik) lint: violations underline via CodeMirror
    decorations (source) or a BlockNote `gaejosikLint` mark (rich). Dismissals
    persist under workspace-state `composer.lintDismissals` with a per-document
    Studio fallback.
-5. **HWP fields** — HWPX `{{field}}` placeholder map. Hub records with
-   `source: hwp_cli_skill` keep the compatibility `hwpx_template_key` field,
-   but its value is one of the six released Korean aliases. They resolve only
-   through `hwp new --template`, then native slot scan/fill and `hwp validate`;
-   output is staged and validated before it is published to
-   `.maru/studio/filled/`. Legacy `hwpx_skill` records take the same native
-   path: `hwp_cli_template` maps their key (the retired skill's template stem,
-   such as `사업계획서_기본`, or a Hub seed key such as `business_plan_default`,
-   with or without `.hwpx`) onto the matching alias. A workspace template path
-   typed in the step overrides an `hwpx_skill` key and goes through
-   `template_get_fields` / `template_fill_hwpx`, also on the released `hwp`:
+5. **HWP fields** — HWPX `{{field}}` placeholder map. Enter a workspace-relative
+   HWPX path to scan and fill a local template. Existing Studio state with
+   `source: hwp_cli_skill` can still use one of the six released Korean aliases
+   as its template key. Existing `hwpx_skill` keys, including template stems
+   such as `사업계획서_기본` and compatibility keys such as
+   `business_plan_default`, with or without `.hwpx`, map to the same aliases
+   in `hwp_cli_template.rs`. The native alias path runs `hwp new --template`,
+   scans and fills slots, and validates the staged file before publication to
+   `.maru/studio/filled/`. A workspace template path overrides a legacy
+   `hwpx_skill` key and uses `template_get_fields` / `template_fill_hwpx`:
    fields come from `hwp slots --forms --json`, whose `fields` list merges
    every `{{slot}}` (under its normalized key) with the Korean form labels:
    label cells (`formLabel`) and inline `라벨:` text (`inlineLabel`). The fill
