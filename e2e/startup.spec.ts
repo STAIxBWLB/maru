@@ -25,3 +25,32 @@ test("keeps the full terminal renderer out of the collapsed startup path", async
   expect(marks).toContain("workspace:first-usable");
   expect(marks).not.toContain("terminal:full-mount-request");
 });
+
+for (const [legacyMode, expectedMode] of [
+  ["agents", "dashboard"],
+  ["gap", "drafts"],
+] as const) {
+  test(`restores legacy ${legacyMode} state on the supported surface`, async ({ page }) => {
+    await page.addInitScript((mode) => {
+      window.localStorage.setItem(
+        "maru:settings:fallback:v1:mock://maru-sample-workspace",
+        JSON.stringify({ ui: { activeAppMode: mode } }),
+      );
+    }, legacyMode);
+    await page.goto("/");
+
+    const surface = expectedMode === "dashboard" ? ".dashboard-pane" : ".drafts-pane";
+    await expect(page.locator(surface)).toBeVisible();
+    if (legacyMode === "gap") {
+      await expect(
+        page
+          .locator(".drafts-pane")
+          .getByRole("group", { name: "초안 보기" })
+          .getByRole("button", { name: "승격 갭 분석" }),
+      ).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    }
+  });
+}

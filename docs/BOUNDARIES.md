@@ -1,59 +1,58 @@
-# Maru / dotfiles Boundary
+# Maru / agent-skills / dotfiles Boundary
 
-Maru owns skills and runtime federation. `dotfiles` owns environment and
-tool settings. This file mirrors the workspace policy in
-`~/workspace/work/_meta/rules/skills-ssot.md`.
+Maru owns its office workspace app state. Agent Skills (`askill`) owns
+generic skill sources, deployment, and the shared helper environment.
+`dotfiles` owns environment and tool settings and delegates selected skill
+deployment to askill. This file mirrors the workspace policy and the dotfiles
+boundary document.
 
 ## Maru Owns
 
-- `~/.maru/**`
-- `~/.maru/skills/registry.json`
-- `~/.maru/skills/_builtin`, `_sources`, `_managed`
-- Vault note reads are direct; writes go only through `vmem` or `vault_guard`
+- `~/.maru/**`, including office workspace app state, settings, and
+  `sites.json`. Dotfiles' explicit AI backup and restore may write the two
+  portable files `settings.json` and `sites.json`.
+- Legacy data under `~/.maru/skills/**`. Existing legacy data and links keep
+  their ownership through the transition to askill.
+- Vault note reads are direct. Writes go only through `vmem` or `vault_guard`
   managed writes. Unattended knowledge grants exclude vmem move/delete.
-- `~/.maru/env`
-- `~/.maru/skills/<name>` runtime symlinks
-- Generic skill symlinks created through Maru install actions in Claude,
-  Codex, Kimi, Qwen, Grok, and OpenCode skill roots; runtime environment overrides
-  and recorded root ownership are respected (see README selected-agent federation)
-- Existing external/native plugin skill directories remain owned by their
-  installers and are never replaced by federation
 
-Maru must not write:
-
-- `~/.claude/CLAUDE.md`
-- `~/.claude/settings.json`
-- `~/.claude/settings.local.json`
-- `~/.claude/hooks/**`
-- non-skill global tool settings owned by `dotfiles`
+Maru resolves skills and the shared helper environment read-only. It must not
+write to the askill catalog or deploy generic skills into agent roots. Maru
+must also leave global tool settings untouched, including
+`~/.claude/CLAUDE.md`, `~/.claude/settings.json`,
+`~/.claude/settings.local.json`, and `~/.claude/hooks/**`.
 
 Maru may read `dot ai policy resolve --json` and apply its typed decision to
-one invocation. The opt-in lives in Maru settings; native model, permission,
-and profile configuration remains owned by dotfiles. Policy resolution never
-accepts an arbitrary executable or unvalidated launch arguments.
+one invocation. The opt-in lives in Maru settings. Native model, permission,
+and profile configuration remains owned by dotfiles. Policy resolution uses
+validated launch arguments and fixed executables.
+
+## Agent Skills Owns
+
+- `$AGENTHUB_HOME/skills/**` (default `~/.agenthub/skills/**`), including source
+  configuration, active links, deployment receipts, and the shared helper
+  environment.
+- Generic skill symlinks for explicitly selected hosts advertised by
+  `askill capabilities --json`. Native, plugin, and system bundles remain
+  installer-owned.
 
 ## dotfiles Owns
 
-- AGENTS fan-out and global instruction targets
-- Claude/Codex/Antigravity settings and status line integration
-- shell setup and package/environment bootstrap
-- Read-only skill inventory reports and agent/tool/skill selection UI
-- Orchestration of selected generic skill deployment through Maru's versioned
-  CLI capability contract; Maru retains the actual write operations
-- Agent CLI installation and updates, instructions, and native add-on installers;
-  their native skill packages are separate from Maru-owned generic federation
+- AGENTS fan-out, global instruction targets, native tool settings, and
+  shell and policy integration.
+- Versioned tool installation and updates, selected agent and add-on
+  orchestration, and read-only skill inventory diagnostics.
 
-`dotfiles` must not directly copy or rewrite generic skill trees in any agent
-root as skill deployment. Explicit operator-selected peer filesystem transport
-is a separate exception defined by dotfiles `docs/BOUNDARIES.md` (read when
-configuring peer home paths); it does not transfer source, installer, registry
-or per-target ownership to dotfiles. For generic skill deployment, dot calls
-`maru skills capabilities --json` and selected `skills sync`;
-unsupported Maru releases are reported as pending. Native installers may manage
-their own plugin packages; federation and installation must not overwrite the
-other side's entries.
-Global instructions, authentication, trust, hooks and unrelated runtime settings
-remain outside Maru federation.
+Dot checks `askill capabilities --json` before delegating selected skill
+deployment through `askill setup <host> --skills <csv>`. Missing capabilities
+defer deployment. Selection preserves foreign entries and applies only to the
+chosen skills and hosts, with no implicit retarget.
+
+Dotfiles backups and restores exclude skill trees. Dotfiles must leave
+`$AGENTHUB_HOME/skills/**`, legacy app skill data, and tool skill roots
+untouched. The dotfiles boundary document defines the separate exception for
+explicitly selected peer filesystem transport and the contract for configuring
+peer home paths. Transport preserves existing ownership.
 
 ## Diagram engine boundary
 
@@ -68,5 +67,6 @@ engine interface.
 
 ## Conflict Rule
 
-If a change needs to alter this ownership table, update both repositories'
-boundary documents in the same change set.
+When this ownership boundary changes, update this file, the
+[dotfiles boundary document](https://github.com/STAIxBWLB/dotfiles/blob/main/docs/BOUNDARIES.md),
+and the workspace rule at `~/workspace/work/_meta/rules/skills-ssot.md` together.

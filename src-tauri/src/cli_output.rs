@@ -645,11 +645,6 @@ pub(crate) fn stderr_style() -> Style {
     style_for(Stream::Stderr, std::io::stderr().is_terminal())
 }
 
-/// Print `✓ <what was done>` to stdout.
-pub(crate) fn done(message: &str) {
-    println!("{}", stdout_style().done_line(message));
-}
-
 /// Print `maru: <message>` to stderr; returns 1, the failure exit.
 pub(crate) fn fail(message: &str) -> i32 {
     eprintln!("{}", stderr_style().error_line(message));

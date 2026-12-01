@@ -138,8 +138,7 @@ cli-smoke: cli-build ## Smoke test standalone Maru CLI with an isolated HOME und
 	mkdir -p "$(CLI_SMOKE_HOME)"; \
 	smoke_home="$$(cd "$(CLI_SMOKE_HOME)" && pwd)"; \
 	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" --version; \
-	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" doctor --quiet; \
-	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" skills dirty --json
+	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" help doctor
 
 .PHONY: cli-smoke-debug
 cli-smoke-debug: $(ICON_PATH) ## Smoke a debug CLI after test compilation, avoiding a second release build in CI
@@ -149,8 +148,7 @@ cli-smoke-debug: $(ICON_PATH) ## Smoke a debug CLI after test compilation, avoid
 	mkdir -p "$(CLI_SMOKE_HOME)"; \
 	smoke_home="$$(cd "$(CLI_SMOKE_HOME)" && pwd)"; \
 	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" --version; \
-	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" doctor --quiet; \
-	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" skills dirty --json
+	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" help doctor
 
 # ---------------------------------------------------------------------------
 # Test / quality
@@ -198,8 +196,8 @@ check-csp-blob: ## Static guard: the shipped CSP script-src carries no blob: (SE
 # the reconciled additions in docs/performance/phase08-registration-changes.json.
 # Hermetic - source and recorded evidence only, no binary or browser needed.
 .PHONY: check-command-isolation
-check-command-isolation: ## Phase 08 closure gate: 397 production commands carry final justified evidence
-	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 397
+check-command-isolation: ## Phase 08 closure gate: 360 production commands carry final justified evidence
+	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 360
 
 # The type scale is the single source of truth (PR #137). A raw px font-size in
 # styles.css silently opts that rule out of any future --type-* retune, so the
@@ -304,18 +302,6 @@ skills-doctor: ## Run Maru skills doctor in quiet mode
 .PHONY: skills-doctor-json
 skills-doctor-json: ## Run Maru skills doctor and print JSON
 	$(CARGO) run --manifest-path $(TAURI_DIR)/Cargo.toml -p maru-cli --bin maru-cli -- doctor --json
-
-.PHONY: skills-dirty
-skills-dirty: ## List dirty Maru skills as JSON
-	$(CARGO) run --manifest-path $(TAURI_DIR)/Cargo.toml -p maru-cli --bin maru-cli -- skills dirty --json
-
-.PHONY: skills-bootstrap-verify
-skills-bootstrap-verify: ## Validate the embedded bootstrap snapshot against the OTA bundle schema
-	$(NODE) scripts/skills-bootstrap-refresh.mjs verify
-
-.PHONY: skills-bootstrap-refresh
-skills-bootstrap-refresh: ## Replace src-tauri/skills-bootstrap with the newest OTA bundle
-	$(NODE) scripts/skills-bootstrap-refresh.mjs refresh
 
 .PHONY: diff-check
 diff-check: ## Check working tree diff for whitespace errors

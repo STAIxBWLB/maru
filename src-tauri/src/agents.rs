@@ -277,6 +277,14 @@ $MARU_DRAFTS 아래 하루 브리핑 초안으로 작성. 확정 트리 수정 �
     },
 ];
 
+pub(crate) fn builtin_skill_names() -> impl Iterator<Item = &'static str> {
+    let mut seen = BTreeSet::new();
+    SEEDS
+        .iter()
+        .map(|seed| seed.skill_name.trim())
+        .filter(move |name| !name.is_empty() && seen.insert(*name))
+}
+
 fn seed_record(seed: &AgentSeed) -> AgentRecord {
     AgentRecord {
         id: seed.id.to_string(),
@@ -558,10 +566,12 @@ fn agents_upsert_in_transaction(
     Ok(next)
 }
 
+#[cfg(test)]
 pub fn agents_delete(id: String) -> Result<Vec<AgentRecord>, String> {
     agents_transaction(|lease| agents_delete_in_transaction(id, lease))
 }
 
+#[cfg(test)]
 fn agents_delete_in_transaction(
     id: String,
     lease: &PathTransactionLease,
@@ -584,10 +594,12 @@ fn agents_delete_in_transaction(
 }
 
 /// Drops a builtin's override patch, restoring every seed default.
+#[cfg(test)]
 pub fn agents_reset(id: String) -> Result<AgentRecord, String> {
     agents_transaction(|lease| agents_reset_in_transaction(id, lease))
 }
 
+#[cfg(test)]
 fn agents_reset_in_transaction(
     id: String,
     lease: &PathTransactionLease,
@@ -629,32 +641,6 @@ pub mod ipc {
         })
         .await
         .map_err(|err| format!("agents_upsert_task_failed: {err}"))?
-    }
-
-    #[tauri::command]
-    pub async fn agents_delete(id: String) -> Result<Vec<AgentRecord>, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Ok(path) = super::agents_path() {
-                PathTransactionLease::test_stage(&[path], "worker:agents_delete");
-            }
-            super::agents_delete(id)
-        })
-        .await
-        .map_err(|err| format!("agents_delete_task_failed: {err}"))?
-    }
-
-    #[tauri::command]
-    pub async fn agents_reset(id: String) -> Result<AgentRecord, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            if let Ok(path) = super::agents_path() {
-                PathTransactionLease::test_stage(&[path], "worker:agents_reset");
-            }
-            super::agents_reset(id)
-        })
-        .await
-        .map_err(|err| format!("agents_reset_task_failed: {err}"))?
     }
 }
 
@@ -1014,7 +1000,7 @@ mod phase08_16 {
     }
 
     #[test]
-    fn phase08_16_agents_all_wrappers_round_trip_and_legacy_rejections() {
+    fn phase08_16_agents_list_and_upsert_wrappers_round_trip() {
         let home = Home::new();
         let listed = run(ipc::agents_list()).unwrap();
         assert_eq!(listed.len(), SEEDS.len());
@@ -1044,31 +1030,11 @@ mod phase08_16 {
             run(ipc::agents_upsert(no_label)).unwrap_err(),
             "agent_label_required"
         );
-        assert_eq!(
-            run(ipc::agents_delete("git-sync".into())).unwrap_err(),
-            "agent_builtin_not_deletable"
-        );
-        assert_eq!(
-            run(ipc::agents_delete("missing".into())).unwrap_err(),
-            "agent_not_found: missing"
-        );
-        assert_eq!(
-            run(ipc::agents_reset("not-a-builtin".into())).unwrap_err(),
-            "agent_not_builtin: not-a-builtin"
-        );
-
-        let restored = run(ipc::agents_reset("git-sync".into())).unwrap();
-        assert!(!restored.enabled);
-        assert_eq!(restored.runtime, "inherit");
-        assert!(load_file().unwrap().overrides.is_empty());
-
-        let remaining = run(ipc::agents_delete("doc-convert".into())).unwrap();
-        assert_eq!(remaining.len(), SEEDS.len());
         assert!(agents_file(home.root.path()).is_file());
     }
 
     #[test]
-    fn phase08_16_agents_each_wrapper_yields_same_poll_and_maps_join_failure() {
+    fn phase08_16_agents_list_and_upsert_wrappers_yield_same_poll_and_map_join_failure() {
         let home = Home::new();
         let file = agents_file(home.root.path());
         boundary(file.clone(), "agents_list", ipc::agents_list());
@@ -1078,12 +1044,6 @@ mod phase08_16 {
             ipc::agents_upsert(user_agent("doc-convert")),
         );
         run(ipc::agents_upsert(user_agent("doc-convert"))).unwrap();
-        boundary(
-            file.clone(),
-            "agents_delete",
-            ipc::agents_delete("doc-convert".into()),
-        );
-        boundary(file, "agents_reset", ipc::agents_reset("git-sync".into()));
     }
 
     #[cfg(unix)]
@@ -1188,21 +1148,6 @@ mod phase08_16 {
         let root = home.root.path();
         let file = agents_file(root);
         fs::create_dir_all(root.join(".maru")).unwrap();
-
-        // A domain error after admission (missing id) releases the lease: a
-        // competing real Files rename of the same parent proceeds afterwards.
-        assert_eq!(
-            run(ipc::agents_delete("missing".into())).unwrap_err(),
-            "agent_not_found: missing"
-        );
-        run(files_ipc::rename_workspace_entry(
-            text(root),
-            ".maru".into(),
-            "maru-moved".into(),
-        ))
-        .unwrap();
-        assert!(root.join("maru-moved").is_dir());
-        fs::rename(root.join("maru-moved"), root.join(".maru")).unwrap();
 
         // An unwinding worker releases the whole admitted set.
         {

@@ -28,8 +28,9 @@
       },
       "tests": [
         {
-          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_16",
-          "passed": 18,
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_16_agents",
+          "commit": "45485fe5a7fec15bd2bc9133448d22b122e3f257",
+          "passed": 4,
           "failed": 0,
           "ignored": 0,
           "exitCode": 0
@@ -50,8 +51,8 @@
       },
       "evidence": {
         "behaviorCases": [
-          "phase08_16_agents_all_wrappers_round_trip_and_legacy_rejections",
-          "phase08_16_agents_each_wrapper_yields_same_poll_and_maps_join_failure"
+          "phase08_16_agents_list_and_upsert_wrappers_round_trip",
+          "phase08_16_agents_list_and_upsert_wrappers_yield_same_poll_and_map_join_failure"
         ],
         "workerProof": "Each agents_* command future is held at spawn_blocking worker entry (worker:agents_list stage), manually polled on the same async task and yields before release; a panicked or cancelled worker maps to the display-only agents_*_task_failed String while Ok payloads pass through unchanged.",
         "platformScope": "macOS and synthetic fixtures only: disposable MARU_TEST_HOME/MARU_TEST_CONFIG_DIR under the shared Home lock; no real user agent registry is touched.",
@@ -90,8 +91,9 @@
       },
       "tests": [
         {
-          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_16",
-          "passed": 18,
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_16_agents",
+          "commit": "45485fe5a7fec15bd2bc9133448d22b122e3f257",
+          "passed": 4,
           "failed": 0,
           "ignored": 0,
           "exitCode": 0
@@ -112,8 +114,8 @@
       },
       "evidence": {
         "behaviorCases": [
-          "phase08_16_agents_all_wrappers_round_trip_and_legacy_rejections",
-          "phase08_16_agents_each_wrapper_yields_same_poll_and_maps_join_failure",
+          "phase08_16_agents_list_and_upsert_wrappers_round_trip",
+          "phase08_16_agents_list_and_upsert_wrappers_yield_same_poll_and_map_join_failure",
           "phase08_16_agents_files_parent_both_orders_and_aliases_no_recreation",
           "phase08_16_agents_error_and_unwind_release_admission"
         ],
@@ -288,10 +290,11 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/lib/agentChat.ts"
+          "src/lib/aiInvoke.ts",
+          "src/lib/diagram/generationHost.ts"
         ],
-        "payload": "startClaude/startAgent own the headless invocation call: they await the wrapper for the immediate ai-* id, keep polling list_ai_missions for completion and surface the terminal error string on failure.",
-        "terminalNoticeOwner": "SkillRunsPanel and the agents settings pane own current completion and error display for these flows. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "The one-shot runner awaits the returned invocation ID and resolves subsequent mission and output events.",
+        "terminalNoticeOwner": "The initiating runner owns the output and terminal error."
       ,
         "classifier": "mission terminal state from stream/done events; proposal callbacks re-validate caller parents before applying",
         "successRetention": "mission record retained in the tracked-missions store; per-workspace grouping by origin",
@@ -350,11 +353,10 @@
       ],
       "processingCaller": {
         "path": [
-          "src/lib/api.ts",
-          "src/lib/agentChat.ts"
+          "src/lib/api.ts"
         ],
-        "payload": "The legacy startClaude call sites own the immediate id and keep polling list_ai_missions for completion; the empty-prompt rejection stays a caller-side form guard.",
-        "terminalNoticeOwner": "SkillRunsPanel and the agents settings pane own current completion and error display for these flows. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "The legacy wrapper still returns an immediate invocation ID or an error. Current callers use the generic start-agent command.",
+        "terminalNoticeOwner": "The retained wrapper rejects with the original error to its caller."
       ,
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",

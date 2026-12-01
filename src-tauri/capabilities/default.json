@@ -3,8 +3,7 @@
   "identifier": "default",
   "description": "Main window permissions for Maru",
   "windows": [
-    "main",
-    "skill-editor"
+    "main"
   ],
   "permissions": [
     "core:default",

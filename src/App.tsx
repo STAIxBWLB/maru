@@ -16,11 +16,9 @@ import {
 import type React from "react";
 import {
   AlertTriangle,
-  Bot,
   CalendarCheck,
   Clock3,
   Command,
-  Diff,
   FileText,
   FolderOpen,
   Globe,
@@ -126,7 +124,6 @@ import {
   ComposeDialog,
   type ComposeDialogSeed,
 } from "./components/skills/ComposeDialog";
-import { SkillEditorWindowRoot } from "./components/skills/SkillEditorWindow";
 import { SkillRunsPanel } from "./components/skills/SkillRunsPanel";
 import { SkillsQuickPane } from "./components/skills/SkillsQuickPane";
 import {
@@ -138,6 +135,7 @@ import {
   checkGwsAuth,
   checkMsoAuth,
   checkTelegramAuth,
+  prepareTelegramLogin,
   createDocument,
   createVersion,
   DEFAULT_INBOX_RUNTIME_CONFIG,
@@ -793,8 +791,6 @@ const ActivityRail = memo(function ActivityRail({
         ["today", CalendarCheck],
         ["tasks", ListTodo],
         ["drafts", PenLine],
-        ["gap", Diff],
-        ["agents", Bot],
         ["catalog", LayoutGrid],
         ["studio", Workflow],
         ["sites", Globe],
@@ -958,16 +954,6 @@ function relativePathForWorkspace(workspacePath: string, targetPath: string): st
 
 export default function App() {
   useSuppressNativeContextMenu();
-  const params =
-    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-  if (params?.get("window") === "skill-editor") {
-    return (
-      <SkillEditorWindowRoot
-        workPath={params.get("workPath")}
-        skillId={params.get("skillId")}
-      />
-    );
-  }
   return <MainApp />;
 }
 
@@ -5058,16 +5044,20 @@ export function MainApp() {
   }, []);
 
   const startTelegramLogin = useCallback(() => {
-    const command = telegramLoginCommand(effectiveCommsSettings.telegram);
-    setTerminalPanelRequest({
-      kind: "shell",
-      nonce: Date.now(),
-      title: "Telegram Login",
-      cwd: inboxWorkspacePath,
-      command: command.command,
-      extraArgs: command.args,
-    });
-    updateLayoutSettings({ terminalOpen: true, toolPanelSurface: "terminal" });
+    void prepareTelegramLogin(telegramFetchOptions(inboxWorkspacePath, effectiveCommsSettings.telegram))
+      .then((paths) => {
+        const command = telegramLoginCommand(paths);
+        setTerminalPanelRequest({
+          kind: "shell",
+          nonce: Date.now(),
+          title: "Telegram Login",
+          cwd: inboxWorkspacePath,
+          command: command.command,
+          extraArgs: command.args,
+        });
+        updateLayoutSettings({ terminalOpen: true, toolPanelSurface: "terminal" });
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   }, [effectiveCommsSettings.telegram, inboxWorkspacePath, updateLayoutSettings]);
 
   const startGwsAuth = useCallback(() => {
@@ -6209,9 +6199,6 @@ export function MainApp() {
         case "sites":
           openSites();
           break;
-        case "gap":
-          setPersistedAppMode("gap");
-          break;
         case "graph":
           openGraphWorkspace();
           break;
@@ -6233,7 +6220,6 @@ export function MainApp() {
   const openWorkbenchModeRight = useCallback(
     (mode: RightWorkbenchMode) => guardHwpxEditorNavigation(() => {
       if (mode === "inbox") setInboxFocusTick((value) => value + 1);
-      if (mode === "gap") knowledgeModeController.clearGapDraft();
       if (mode === "graph" && layoutSettings.toolPanelSurface === "graph") {
         updateLayoutSettings({
           terminalOpen: false,
@@ -7183,8 +7169,6 @@ export function MainApp() {
     files: " files-mode",
     drafts: " drafts-mode",
     scratchpad: " scratchpad-mode",
-    gap: " gap-mode",
-    agents: " agents-mode",
   };
   // Graph discovers the nested vault and drives its watcher inside
   // GraphModeAdapter. MainApp only retains this lightweight source hint for
@@ -7802,9 +7786,15 @@ export function MainApp() {
     () => ({ ...tasksProps, layout: layoutSettings, onLayoutChange: updateLayoutSettings }),
     [tasksProps, layoutSettings, updateLayoutSettings],
   );
+  const openRunningAgents = useCallback(() => guardHwpxEditorNavigation(() => {
+    // The outline exposes Skills only in Documents, with the split closed.
+    if (visibleAppMode !== "pkm") setPersistedAppMode("pkm");
+    updateLayoutSettings({ outlineOpen: true, editorSplitOpen: false, terminalMaximized: false });
+    setPersistedRightPaneTab("skills");
+  }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
   const dashboardModeHost = useMemo(
-    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings }),
-    [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument],
+    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings, onOpenRunningAgents: openRunningAgents }),
+    [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument, openRunningAgents],
   );
   const communicationsModeHost = useMemo(
     () => ({ inbox: inboxModeProps, comms: commsModeProps }),
@@ -8664,7 +8654,11 @@ export function MainApp() {
               refreshCurrent: () => void refreshCurrent(),
               updateSettings,
               translate: t,
-              openPrimaryMode: (mode) => openPrimaryWorkbenchMode(mode),
+              openOfficeAi: () => openSettings("ai"),
+              draftsTab: maruSettings.ui.draftsTab,
+              onDraftsTabChange: (draftsTab) => {
+                updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab } }));
+              },
               openGraphPanel,
             }}
           />
@@ -8826,6 +8820,15 @@ export function MainApp() {
             >
               <AlertTriangle size={15} />
               <span>{error}</span>
+              {error.includes("skill_resolution_failed:") && (
+                <button
+                  type="button"
+                  className="button button-secondary button-sm"
+                  onClick={() => { setError(null); visualModeController.enqueueFamilyConsole("askill"); }}
+                >
+                  {t("skills.askill.open")}
+                </button>
+              )}
               <button
                 type="button"
                 className="icon-button"
@@ -8885,10 +8888,6 @@ export function MainApp() {
                           })
                         : updateToast.kind === "ready"
                           ? t("updates.ready")
-                          : updateToast.kind === "skillsUpdated"
-                            ? t("updates.skillsUpdated", { version: updateToast.version })
-                            : updateToast.kind === "skillsAvailable"
-                              ? t("updates.skillsAvailable", { version: updateToast.version })
                               : t("updates.error", { message: updateToast.message })
               }
             >
@@ -8913,10 +8912,6 @@ export function MainApp() {
                           })
                         : updateToast.kind === "ready"
                           ? t("updates.ready")
-                          : updateToast.kind === "skillsUpdated"
-                            ? t("updates.skillsUpdated", { version: updateToast.version })
-                            : updateToast.kind === "skillsAvailable"
-                              ? t("updates.skillsAvailable", { version: updateToast.version })
                               : t("updates.error", { message: updateToast.message })}
               </span>
               {updateToast.kind === "available" ? (
@@ -8926,18 +8921,6 @@ export function MainApp() {
                   onClick={() => void installPendingUpdate()}
                 >
                   {t("updates.install")}
-                </button>
-              ) : null}
-              {updateToast.kind === "skillsAvailable" ? (
-                <button
-                  type="button"
-                  className="button button-ghost button-sm"
-                  onClick={() => {
-                    dismissUpdateToast();
-                    openSettings("skills");
-                  }}
-                >
-                  {t("updates.skillsOpen")}
                 </button>
               ) : null}
               {updateToast.kind === "ready" ? (
@@ -8967,7 +8950,7 @@ export function MainApp() {
         <AgentUsageBar
           commandOverrides={terminalRuntimeCommands}
           onOpenSettings={openSettings}
-          onOpenAgents={() => setPersistedAppMode("agents")}
+          onOpenRunningAgents={openRunningAgents}
           workspaceName={explorerWorkspace?.label ?? null}
           workspacePath={explorerWorkspacePath ?? null}
           workspaceFileCount={
@@ -9109,6 +9092,7 @@ export function MainApp() {
               settings={maruSettings}
               onSettingsChange={(next) => updateSettings(next, { flush: true })}
               onInboxRuntimeConfigChange={setInboxRuntimeConfig}
+              onConfirmApproval={approvalGate.confirmApproval}
             />
           </Suspense>
         ) : null}

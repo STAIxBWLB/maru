@@ -107,9 +107,8 @@ search.
 
 ## Scheduler
 
-Recurring runs are managed from the **Agents** mode
-(`src/components/agents/AgentsPane.tsx`), not from Drafts — see
-[agents.md](agents.md). A schedule has a name, `skillId`, AI runtime,
+Manage recurring runs in Settings > **Office AI & Automation**
+(`src/components/settings/tabs/OfficeAiTab.tsx`). See [agents.md](agents.md). A schedule has a name, `skillId`, AI runtime,
 free-form prompt, local time (hour/minute), optional weekdays (empty means
 daily), an enabled flag, and an optional `agentId` whose agent supplies the
 live configuration at dispatch.

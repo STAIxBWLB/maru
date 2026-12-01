@@ -15,7 +15,6 @@ import type {
   DocCategory,
 } from "../../lib/catalog";
 import { catalogQuery, catalogScan } from "../../lib/catalog";
-import { hubQueueDrain, hubStatus } from "../../lib/hubClient";
 import { useTranslation } from "../../lib/i18n";
 import {
   CompactSelect,
@@ -48,8 +47,6 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [drilldownEntry, setDrilldownEntry] = useState<CatalogEntry | null>(null);
-  const [hubQueueDepth, setHubQueueDepth] = useState<number | null>(null);
-  const [hubDrainBusy, setHubDrainBusy] = useState(false);
   const refreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const refresh = useCallback(
@@ -67,30 +64,9 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
       } finally {
         setLoading(false);
       }
-      // Hub queue depth is best-effort: workspaces without hub config simply
-      // never show the indicator.
-      try {
-        const status = await hubStatus(workspaceRoot);
-        setHubQueueDepth(status.queue_depth);
-      } catch {
-        setHubQueueDepth(null);
-      }
     },
     [workspaceRoot],
   );
-
-  const drainHubQueue = useCallback(async () => {
-    if (!workspaceRoot) return;
-    setHubDrainBusy(true);
-    try {
-      const result = await hubQueueDrain(workspaceRoot);
-      setHubQueueDepth(result.remaining);
-    } catch {
-      // Drain errors are non-fatal; the depth re-reads on the next refresh.
-    } finally {
-      setHubDrainBusy(false);
-    }
-  }, [workspaceRoot]);
 
   useEffect(() => {
     if (!workspaceRoot) return;
@@ -225,20 +201,6 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
             <span className="catalog-pane__warnings">
               {" "}
               {t("catalog.footer.warnings", { count: report.warnings.length })}
-            </span>
-          )}
-          {hubQueueDepth != null && hubQueueDepth > 0 && (
-            <span className="catalog-pane__hub-queue">
-              {" · "}
-              {t("catalog.hubQueue", { count: hubQueueDepth })}{" "}
-              <button
-                type="button"
-                className="button button-ghost button-sm"
-                disabled={hubDrainBusy}
-                onClick={() => void drainHubQueue()}
-              >
-                {t("catalog.hubQueueRetry")}
-              </button>
             </span>
           )}
         </footer>

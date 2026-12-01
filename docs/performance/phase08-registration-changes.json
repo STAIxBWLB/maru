@@ -204,5 +204,15 @@
       "originalDisposition": "ISOLATED",
       "reason": "Issue #429: main-window-only completion policy, reviewed evidence and fresh acceptance run in an awaited worker with revision-bound shared admission."
     }
+  ],
+  "relocations": [
+    {
+      "name": "skills_list_skills",
+      "fromModule": "src-tauri/src/skill_host/store.rs",
+      "fromOwner": "08-03",
+      "module": "src-tauri/src/skill_resolver.rs",
+      "owner": "08-24",
+      "reason": "Maru #668 retains the read-only catalog wire name. The obsolete registry writer is retired and an awaited bounded askill worker serves the current catalog."
+    }
   ]
 }

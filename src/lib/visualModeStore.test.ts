@@ -3,6 +3,24 @@ import { describe, expect, it } from "vitest";
 import { createVisualModeController } from "./visualModeStore";
 
 describe("visualModeStore", () => {
+  it("queues the Agent Console Skills route with a managed fallback", () => {
+    const controller = createVisualModeController();
+    controller.enqueueFamilyConsole("askill");
+    expect(controller.getSitesModeSlice().openedUrls).toEqual([
+      {
+        id: 1,
+        url: "http://127.0.0.1",
+        connection: {
+          kind: "resident-loopback",
+          origin: "http://127.0.0.1:8790",
+          route: "/#/local/askill",
+          healthPath: "/healthz",
+          fallbackPreset: "acon-local",
+        },
+      },
+    ]);
+  });
+
   it("publishes Diagram updates only to Diagram subscribers", () => {
     const controller = createVisualModeController();
     let diagramUpdates = 0;

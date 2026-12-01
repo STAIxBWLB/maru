@@ -285,8 +285,8 @@ export function sanitizeSiteViewOpenedUrls(urls: unknown): string[] {
 }
 
 export type SiteViewOpenRequest =
-  | { id: number; url: string; launch?: string; siteId?: never }
-  | { id: number; siteId: string; url?: never; launch?: never };
+  | { id: number; url: string; launch?: string; connection?: SiteLaunchConnection; siteId?: never }
+  | { id: number; siteId: string; url?: never; launch?: never; connection?: never };
 
 /** Assigns frontend-lifetime identities after validation. Equal URLs remain
  *  separate requests, which preserves two deliberate OS opens while letting

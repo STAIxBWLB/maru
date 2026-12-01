@@ -1270,6 +1270,58 @@
         "workerProof": "src-tauri/src/family_tools.rs::tests::family_registry_worker_yields_and_maps_join_failure uses the existing same-poll boundary fixture and passed with all five family_registry tests in hosted run 41793696764 at 508f23c2c3c44dd1c1c94c340eeffaa81f638ed6 (2034 passed, 0 failed, 3 ignored overall).",
         "platformScope": "Synthetic Rust fixtures; no personal home mutation, installs or live service starts. Native fixture execution and real platform proof remain unverified."
       }
+    },
+    {
+      "name": "skills_list_skills",
+      "module": "src-tauri/src/skill_resolver.rs",
+      "registrationPath": "src-tauri/src/lib.rs::skill_resolver::ipc::skills_list_skills",
+      "originalDisposition": "CONVERT",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/skill_resolver.rs::ipc::skills_list_skills calls run_askill with fixed list arguments and bounds stdout before decoding the catalog."
+      ],
+      "workerBoundary": "src-tauri/src/skill_resolver.rs::ipc::skills_list_skills awaits spawn_blocking. The test worker hook proves progress on the same polling task and contextual JoinError.",
+      "syncCallers": [
+        "The app invokes the async wrapper through src/lib/skills.ts. The worker owns the only subprocess and filesystem probes for this request."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "reason": "Read-only askill catalog query. No registry, helper environment, host deployment or workspace mutation."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib catalog_worker_yields_and_maps_join_failure",
+          "actualCommand": "cargo test --manifest-path src-tauri/Cargo.toml --lib skill_resolver::tests::catalog",
+          "resultSelection": "Worker-boundary case selected from two observed passing catalog cases.",
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0,
+          "commit": "45485fe5a7fec15bd2bc9133448d22b122e3f257"
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/skills.ts",
+          "src/lib/agentRuntimeModeStore.ts"
+        ],
+        "payload": "A read-only list of installable skill records. The registry slice fences results by workspace and request identity.",
+        "terminalNoticeOwner": "AgentRuntimeModeStore owns catalog loading and error reporting.",
+        "classifier": "Read-only list resolved by the invoke promise.",
+        "successRetention": "Current registry slice.",
+        "failureReasons": "Catalog error mapped once and reported by the calling store.",
+        "singleTerminalNoticeOwner": true,
+        "closureSource": "docs/performance/phase08-processing-callers.json rows[].command=skills_list_skills"
+      },
+      "evidence": {
+        "behaviorCases": [
+          "catalog_worker_yields_and_maps_join_failure",
+          "catalog_lists_installable_askill_skills_without_creating_state"
+        ],
+        "bounds": "Fixed askill list invocation, 3-second process deadline, 512 KiB stdout, 4 KiB stderr. Synthetic npm-package fixture checks filtering and absence of state writes."
+      }
     }
   ]
 }

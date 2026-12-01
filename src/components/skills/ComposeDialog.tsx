@@ -480,7 +480,7 @@ export function ComposeDialog({
                   className="compose-runtime-status"
                   data-state={runtimeStatusState(selectedRuntimeStatus, runtimeStatusLoading)}
                 >
-                  {policyActive ? <span>{t("agents.chat.policySelection")}</span> : runtimeStatusLoading && !selectedRuntimeStatus ? (
+                  {policyActive ? <span>{t("skills.compose.policySelection")}</span> : runtimeStatusLoading && !selectedRuntimeStatus ? (
                     <>
                       <Loader2 size={12} className="spin" />
                       <span>{t("skills.runtime.checking")}</span>

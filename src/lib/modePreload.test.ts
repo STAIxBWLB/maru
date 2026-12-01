@@ -53,7 +53,7 @@ beforeEach(() => {
 
 describe("scheduleModePreload", () => {
   it("defaults to the six split modes only (D-03 as amended in #340)", async () => {
-    expect(PRELOAD_MODE_IDS).toEqual(["today", "tasks", "meetings", "drafts", "gap", "agents"]);
+    expect(PRELOAD_MODE_IDS).toEqual(["today", "tasks", "meetings", "drafts"]);
     scheduleModePreload();
     for (let i = 0; i < PRELOAD_MODE_IDS.length; i += 1) await runIdle();
     expect(loads).toEqual([...PRELOAD_MODE_IDS]);

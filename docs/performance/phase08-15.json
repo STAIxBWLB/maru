@@ -506,10 +506,10 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/agents/AgentsPane.tsx"
+          "src/components/settings/tabs/OfficeAiTab.tsx"
         ],
-        "payload": "AgentsPane loadSchedules owns the schedule list refresh (including the empty state for no workspace) and re-runs it on scheduler://changed; errors keep the existing pane-level error surface.",
-        "terminalNoticeOwner": "AgentsPane owns current completion and error display. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "OfficeAiTab refreshes workspace schedule rows on mount and after explicit mutations.",
+        "terminalNoticeOwner": "OfficeAiTab owns list state and inline errors."
       ,
         "classifier": "n/a: read; data returned to the caller",
         "successRetention": "result stored in caller component state",
@@ -572,10 +572,10 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/agents/AgentsPane.tsx"
+          "src/components/settings/tabs/OfficeAiTab.tsx"
         ],
-        "payload": "AgentsPane schedule-add form prepares the scheduler.add approval, awaits addSchedule and refreshes the list on scheduler://changed; the approval denial path keeps the existing pane error surface.",
-        "terminalNoticeOwner": "AgentsPane owns current completion and error display. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "OfficeAiTab obtains scheduler.add approval before adding a schedule and refreshing the list.",
+        "terminalNoticeOwner": "OfficeAiTab owns completion and inline errors."
       ,
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",
@@ -640,10 +640,10 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/agents/AgentsPane.tsx"
+          "src/components/settings/tabs/OfficeAiTab.tsx"
         ],
-        "payload": "AgentsPane schedule removal confirms, awaits removeSchedule and refreshes the list on scheduler://changed; removal of an accepted run leaves sibling schedules runnable.",
-        "terminalNoticeOwner": "AgentsPane owns current completion and error display. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "OfficeAiTab confirms removal and refreshes the rows after a successful command.",
+        "terminalNoticeOwner": "OfficeAiTab owns completion and inline errors."
       ,
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",
@@ -708,10 +708,10 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/agents/AgentsPane.tsx"
+          "src/components/settings/tabs/OfficeAiTab.tsx"
         ],
-        "payload": "AgentsPane enable toggle awaits setScheduleEnabled and refreshes the row from the returned schedule on scheduler://changed; disabling an agent-owned schedule keeps the existing paused-state display.",
-        "terminalNoticeOwner": "AgentsPane owns current completion and error display. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "OfficeAiTab awaits the explicit toggle and refreshes the rows.",
+        "terminalNoticeOwner": "OfficeAiTab owns completion and inline errors."
       ,
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",
@@ -778,11 +778,10 @@
       ],
       "processingCaller": {
         "path": [
-          "src/lib/api.ts",
-          "src/components/agents/AgentsPane.tsx"
+          "src/lib/api.ts"
         ],
-        "payload": "AgentsPane 지금 실행 awaits runScheduleNow and shows the returned invocation id; scheduler://fired and scheduler://error drive the existing run status and pane refresh surfaces.",
-        "terminalNoticeOwner": "AgentsPane owns current completion and error display. Navigation-safe terminal notices and fulfilled-payload classifiers remain the explicit Plan25/26 frontend handoff; this shard claims backend isolation only."
+        "payload": "The API preserves the historical run-now wire contract. Office AI lists, adds, toggles, and removes schedules.",
+        "terminalNoticeOwner": "The retained wrapper returns an invocation ID or a command error to its caller."
       ,
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",

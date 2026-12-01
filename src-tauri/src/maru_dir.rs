@@ -39,6 +39,7 @@ const SCHEMA_VERSION: u32 = 1;
 
 const GLOBAL_SETTINGS_PATHS: &[&[&str]] = &[
     &["ui", "activeAppMode"],
+    &["ui", "draftsTab"],
     &["ui", "activeWorkspaceVisibility"],
     &["ui", "editorViewMode"],
     &["ui", "editorPaneViewModes"],

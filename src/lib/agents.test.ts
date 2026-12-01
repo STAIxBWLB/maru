@@ -30,7 +30,6 @@ vi.mock("./skills", () => ({
 }));
 
 import {
-  agentCanRunStandalone,
   agentIdOf,
   agentLabel,
   agentRunStatus,
@@ -39,12 +38,10 @@ import {
   inlineAgentRuntime,
   classifierAdaptivePolicy,
   findSkill,
-  missionsForAgent,
   MOCK_BUILTIN_AGENTS,
   resolveAgentPermissionMode,
   resolveAgentRuntime,
   runAgentDetailed,
-  slugifyAgentId,
   type AgentRecord,
 } from "./agents";
 import RUST_AGENT_SEEDS from "../../src-tauri/src/agents.rs?raw";
@@ -127,26 +124,6 @@ describe("resolution helpers", () => {
 
   it("puts the preferred runtime first and keeps the rest as fallbacks", () => {
     expect(agentRuntimeFallbackOrder("kimi")).toEqual(["kimi", "claude", "codex", "kiro"]);
-  });
-
-  it("treats an empty prompt as feature-bound, not standalone", () => {
-    expect(agentCanRunStandalone(agent())).toBe(false);
-    expect(agentCanRunStandalone(agent({ prompt: "  " }))).toBe(false);
-    expect(agentCanRunStandalone(agent({ prompt: "점검" }))).toBe(true);
-    expect(agentCanRunStandalone(agent({ kind: "inline", prompt: "x" }))).toBe(false);
-  });
-
-  it("derives an id that satisfies the Rust id rule, or nothing", () => {
-    expect(slugifyAgentId("Weekly report draft")).toBe("weekly-report-draft");
-    expect(slugifyAgentId("  주간 보고서 ")).toBe("");
-    expect(slugifyAgentId("2026 리포트")).toBe("2026");
-    expect(slugifyAgentId("--Docs--")).toBe("docs");
-    expect(slugifyAgentId("!!!")).toBe("");
-    // Truncation must not leave a trailing hyphen, which the Rust rule allows
-    // but reads as an unfinished id.
-    const long = slugifyAgentId(`${"a".repeat(47)} b`);
-    expect(long).toHaveLength(47);
-    expect(long.endsWith("-")).toBe(false);
   });
 
   it("renders a builtin through i18n and a user agent through its literal label", () => {
@@ -328,7 +305,7 @@ describe("agentIdOf", () => {
       mission("b", { origin: "meetingNotesExternalRefine" }),
       mission("c", { origin: "inboxProcess" }),
     ];
-    expect(missionsForAgent(missions, "inbox-triage").map((m) => m.id)).toEqual(["a", "c"]);
+    expect(missions.filter((item) => agentIdOf(item) === "inbox-triage").map((item) => item.id)).toEqual(["a", "c"]);
   });
 });
 

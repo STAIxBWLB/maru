@@ -281,6 +281,24 @@ export function applyRegistrationAdditions(rows, owners, changes) {
   }
 }
 
+// A command can keep its wire name while its implementation and owner move.
+// Keep the archived row identifiable so only that exact row is filtered.
+export function applyRegistrationRelocations(rows, owners, relocations = []) {
+  insist(Array.isArray(relocations), "Registration relocations must be an array");
+  const archivedLocations = new Map();
+  for (const { name, fromModule, fromOwner, module, owner, reason } of relocations) {
+    const old = owners.get(name);
+    insist(!archivedLocations.has(name) && old && old.module === fromModule && old.plan === fromOwner
+      && rows.get(name)?.module === fromModule && module !== fromModule
+      && nonempty(module) && /^08-(?:0[1-9]|1[0-9]|2[0-4])$/.test(owner)
+      && nonempty(reason), `Invalid explicit relocation for ${name}`);
+    archivedLocations.set(name, old);
+    rows.set(name, { ...rows.get(name), module });
+    owners.set(name, { plan: owner, module });
+  }
+  return archivedLocations;
+}
+
 function validateTests(row, sources, label) {
   insist(Array.isArray(row.tests) && row.tests.length, `${label}: missing tests`);
   const successful = row.tests.filter((test) => {
@@ -415,9 +433,9 @@ function validateRow(row, shard, state) {
 // crossDomainConsumers in shard 07 carries {integration,selector,testCases} results.
 const WRITERS = ["skills_save_skill_file", "skills_sync_source", "git_sync_pull_rebase"];
 const DOCUMENTS = ["save_document", "create_document"];
-function requirePairs(cases, right, label, actual, sources) {
+function requirePairs(cases, writers, right, label, actual, sources) {
   insist(Array.isArray(cases) && cases.length, `${label}: missing test cases/pairs`);
-  for (const writer of WRITERS) for (const target of right) {
+  for (const writer of writers) for (const target of right) {
     const record = cases.find((entry) => Array.isArray(entry.entryPair) && entry.entryPair.length === 2 && entry.entryPair[0].split("::").at(-1) === writer && entry.entryPair[1].split("::").at(-1) === target);
     insist(record, `${label}: missing ${writer}/${target} pair`);
     insist(Array.isArray(record.orders) && record.orders.length === 2 && new Set(record.orders).size === 2 && record.orders.includes("writer-first") && record.orders.includes("other-first"), `${label}: missing both admission orders`);
@@ -430,7 +448,9 @@ function requirePairs(cases, right, label, actual, sources) {
   }
 }
 function validateOverlay(overlay, state) {
-  const { sources, owners, rows, all } = state;
+  const { sources, owners, historicalOwners, archivalNames, all } = state;
+  const archived = new Set(archivalNames);
+  const activeWriters = WRITERS.filter((writer) => !archived.has(writer));
   insist(overlay.plan === "08-29" && overlay.commandCount === state.historicalRowsCount, "08-29 overlay: wrong archival commandCount");
   insist(!("commands" in overlay), "08-29 overlay cannot inject commands");
   insist(Array.isArray(overlay.integrations) && overlay.integrations.length === 7, "08-29 overlay requires exactly seven module integrations");
@@ -441,6 +461,21 @@ function validateOverlay(overlay, state) {
     insist(!("commands" in entry), "08-29 integration cannot inject commands");
     insist(entry.stageOwner === "08-29" && entry.finalModuleOwner === INTEGRATIONS.get(entry.module), `08-29 conflicting ownership: ${entry.module}`);
     for (const field of ["entrySymbols", "commandRefs", "admissionEntry", "pathSources", "lexicalPaths", "aliasPaths", "parentPreconditions", "sourceReservationOrder", "domainLockOrder", "lifetime", "networkRegistryAvailability", "testCases", "evidence"]) insist(nonempty(entry[field]), `08-29 ${entry.module}: missing ${field}`);
+    const references = entry.commandRefs;
+    insist(Array.isArray(references), "08-29 commandRefs must be an array");
+    for (const ref of references) {
+      insist(historicalOwners.get(ref.name)?.module === ref.module && ref.module === entry.module,
+        `08-29 invalid command reference ${ref.name} in historical ownership`);
+    }
+    // The two retired Skills integrations still carry their original
+    // evidence. Only an absent source with no current command owner can
+    // leave live validation, and only for these named retired modules.
+    if (["src-tauri/src/skill_host/store.rs", "src-tauri/src/skill_host/env.rs"].includes(entry.module)
+      && !existsSync(resolve(sources.root, entry.module))
+      && ![...owners.values()].some((owner) => owner.module === entry.module)
+      && references.every((ref) => archived.has(ref.name) || owners.get(ref.name)?.module !== entry.module)) {
+      continue;
+    }
     sources.refs(entry.entrySymbols, "08-29 entrySymbols"); sources.refs(entry.admissionEntry, "08-29 admissionEntry"); sources.refs(entry.pathSources, "08-29 pathSources");
     insist(/before/i.test(textOf(entry.domainLockOrder)), `08-29 ${entry.module}: missing admission-before-domain-lock order`);
     concrete(entry, `08-29 ${entry.module}`);
@@ -461,10 +496,9 @@ function validateOverlay(overlay, state) {
     if (entry.module.endsWith("/store.rs") || entry.module.endsWith("/git.rs")) {
       for (const field of ["wholeCheckout", "gitDirectory", "gitCommonDirectory", "stagingRollback", "registrySidecars"]) insist(entry.writeSetCoverage?.[field] === true, `08-29 abbreviated write set: ${field}`);
     }
-    insist(Array.isArray(entry.commandRefs), "08-29 commandRefs must be an array");
     const referencedCommands = new Set();
     for (const ref of entry.commandRefs) {
-      insist(rows.has(ref.name) && owners.get(ref.name)?.module === ref.module && ref.module === entry.module, `08-29 invalid command reference ${ref.name}`);
+      insist(owners.get(ref.name)?.module === ref.module && ref.module === entry.module, `08-29 invalid command reference ${ref.name}`);
       insist(!referencedCommands.has(ref.name), `08-29 duplicate command reference ${ref.name}`);
       referencedCommands.add(ref.name);
     }
@@ -491,15 +525,15 @@ function validateOverlay(overlay, state) {
       validateTests(record, sources, "08-29 final handoff");
     }
   }
-  requirePairs(overlay.integrations.flatMap((entry) => entry.testCases), ["rename_workspace_entry", "trash_workspace_entries"], "08-29 parent races", true, sources);
+  requirePairs(overlay.integrations.flatMap((entry) => entry.testCases), activeWriters, ["rename_workspace_entry", "trash_workspace_entries"], "08-29 parent races", true, sources);
   const consumer = overlay.documentRaceConsumer;
   insist(consumer?.plan === "08-07" && consumer.selector === "phase08_07_earlier_writer_document_races", "08-29 missing exact 07 document consumer obligation");
-  requirePairs(consumer.requiredPairs, DOCUMENTS, "08-29 document obligation", false, sources);
+  requirePairs(consumer.requiredPairs, activeWriters, DOCUMENTS, "08-29 document obligation", false, sources);
   if (all) {
     const consumers = state.shards.find((shard) => shard.plan === "08-07")?.crossDomainConsumers;
     const result = consumers?.find((entry) => entry.integration === "08-29" && entry.selector === consumer.selector);
     insist(result, "Missing actual 07 crossDomainConsumers evidence");
-    requirePairs(result.testCases, DOCUMENTS, "07 document consumer", true, sources);
+    requirePairs(result.testCases, activeWriters, DOCUMENTS, "07 document consumer", true, sources);
   }
 }
 function cfgFeatureEnabled(expression, enabledFeatures) {
@@ -517,7 +551,7 @@ function cfgFeatureEnabled(expression, enabledFeatures) {
   return enabledFeatures.has(feature[1]);
 }
 export function parseArgs(argv) {
-  const options = { expectedCount: 397 };
+  const options = { expectedCount: 360 };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--all") { insist(!options.all, "Duplicate --all"); options.all = true; }
@@ -782,12 +816,11 @@ export function checkIsolation(options, root = process.cwd()) {
   let rows = inventory(sources), owners = ownership(sources);
   const readJson = (path) => JSON.parse(sources.read(path));
   const changesPath = "docs/performance/phase08-registration-changes.json";
-  if (existsSync(resolve(root, changesPath))) {
-    const changes = readJson(changesPath);
-    applyRegistrationAdditions(rows, owners, changes);
-  }
+  const changes = existsSync(resolve(root, changesPath)) ? readJson(changesPath) : null;
+  if (changes) applyRegistrationAdditions(rows, owners, changes);
   const historicalRowsCount = rows.size;
-  const historicalOwners = owners;
+  const historicalOwners = new Map(owners);
+  const relocated = applyRegistrationRelocations(rows, owners, changes?.relocations);
   const nativePath = "docs/performance/phase08-native-allowlist.json";
   const native = existsSync(resolve(root, nativePath)) ? readJson(nativePath).commands : [];
   insist(Array.isArray(native), "Native allowlist commands must be an array");
@@ -813,7 +846,7 @@ export function checkIsolation(options, root = process.cwd()) {
     manifest = readCurrentRegistrationManifest(root, sources);
     const activeNames = new Set(manifest.commands.filter((command) => command.surface === "app").map((command) => command.name));
     insist(activeNames.size === liveApp.size && [...liveApp.keys()].every((name) => activeNames.has(name)), "Current manifest app command set differs from live app registrations");
-    ({ rows, owners, archivalNames } = filterHistoricalRegistrations(rows, historicalOwners, activeNames));
+    ({ rows, owners, archivalNames } = filterHistoricalRegistrations(rows, owners, activeNames));
   } else if (useCurrentManifest) {
     const stale = [...rows.keys()].filter((name) => !liveApp.has(name));
     insist(!stale.length, `Current registration manifest is required to distinguish ${stale.length} historical inactive app rows; run --refresh-current-manifest`);
@@ -833,11 +866,14 @@ export function checkIsolation(options, root = process.cwd()) {
     insist(shard.plan === `08-${file.slice(8, 10)}` && Array.isArray(shard.commands), `Invalid shard identity/schema: ${file}`);
     if (manifest) {
       const active = new Set(rows.keys());
-      return { ...shard, commands: shard.commands.filter((row) => active.has(row.name)) };
+      return { ...shard, commands: shard.commands.filter((row) => {
+        const old = relocated.get(row.name);
+        return active.has(row.name) && !(old?.plan === shard.plan && old.module === row.module);
+      }) };
     }
     return shard;
   });
-  const state = { sources, rows, owners, registered, shards, all: Boolean(options.all), historicalRowsCount, archivalNames };
+  const state = { sources, rows, owners, historicalOwners, registered, shards, all: Boolean(options.all), historicalRowsCount, archivalNames };
   if (options.all || options.integration) {
     state.overlay = readJson("docs/performance/phase08-29-integration.json");
     validateOverlay(state.overlay, state);
@@ -848,7 +884,9 @@ export function checkIsolation(options, root = process.cwd()) {
   for (const shard of selected) {
     insist(nonempty(shard.moduleIntegrationOwner), `${shard.plan}: missing moduleIntegrationOwner`);
     const expected = [...owners].filter(([, owner]) => owner.plan === shard.plan).map(([name]) => name);
-    insist(shard.commands.length === expected.length && expected.length > 0, `${shard.plan}: missing/extra exact owned commands (expected ${expected.length}, got ${shard.commands.length})`);
+    const retiredShard = manifest && expected.length === 0 &&
+      [...historicalOwners].some(([name, owner]) => owner.plan === shard.plan && (archivalNames.includes(name) || relocated.has(name)));
+    insist(shard.commands.length === expected.length && (expected.length > 0 || retiredShard), `${shard.plan}: missing/extra exact owned commands (expected ${expected.length}, got ${shard.commands.length})`);
     for (const row of shard.commands) {
       insist(!seen.has(row.name), `Duplicate evidence command ${row.name}`); seen.add(row.name);
       validateRow(row, shard, state);

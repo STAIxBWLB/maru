@@ -35,12 +35,6 @@
     },
     {
       "surface": "app",
-      "name": "agent_export_redacted_run_summary",
-      "registrationPath": "src-tauri/src/lib.rs::agent_host::cloud_dashboard::ipc::agent_export_redacted_run_summary",
-      "sourcePath": "src-tauri/src/agent_host/cloud_dashboard.rs"
-    },
-    {
-      "surface": "app",
       "name": "agent_parse_skill_proposal",
       "registrationPath": "src-tauri/src/lib.rs::agent_host::proposal::ipc::agent_parse_skill_proposal",
       "sourcePath": "src-tauri/src/agent_host/proposal.rs"
@@ -65,32 +59,14 @@
     },
     {
       "surface": "app",
-      "name": "agent_write_redacted_run_summary",
-      "registrationPath": "src-tauri/src/lib.rs::agent_host::cloud_dashboard::ipc::agent_write_redacted_run_summary",
-      "sourcePath": "src-tauri/src/agent_host/cloud_dashboard.rs"
-    },
-    {
-      "surface": "app",
       "name": "agents_account_status",
       "registrationPath": "src-tauri/src/lib.rs::agent_host::status::ipc::agents_account_status",
       "sourcePath": "src-tauri/src/agent_host/status.rs"
     },
     {
       "surface": "app",
-      "name": "agents_delete",
-      "registrationPath": "src-tauri/src/lib.rs::agents::ipc::agents_delete",
-      "sourcePath": "src-tauri/src/agents.rs"
-    },
-    {
-      "surface": "app",
       "name": "agents_list",
       "registrationPath": "src-tauri/src/lib.rs::agents::ipc::agents_list",
-      "sourcePath": "src-tauri/src/agents.rs"
-    },
-    {
-      "surface": "app",
-      "name": "agents_reset",
-      "registrationPath": "src-tauri/src/lib.rs::agents::ipc::agents_reset",
       "sourcePath": "src-tauri/src/agents.rs"
     },
     {
@@ -686,36 +662,6 @@
       "name": "graph_link_preview",
       "registrationPath": "src-tauri/src/lib.rs::graph_authoring::ipc::graph_link_preview",
       "sourcePath": "src-tauri/src/graph_authoring.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_fetch_catalog",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_fetch_catalog",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_poll_gate",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_poll_gate",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_queue_drain",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_queue_drain",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_status",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_status",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
-    },
-    {
-      "surface": "app",
-      "name": "hub_submit_gate",
-      "registrationPath": "src-tauri/src/lib.rs::hub_client::ipc::hub_submit_gate",
-      "sourcePath": "src-tauri/src/hub_client/mod.rs"
     },
     {
       "surface": "app",
@@ -1631,48 +1577,6 @@
     },
     {
       "surface": "app",
-      "name": "skills_add_source",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_add_source",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_adopt_external_links",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_adopt_external_links",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_apply_bundle_update",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_apply_bundle_update",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_bundle_status",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_bundle_status",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_check_bundle_update",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_check_bundle_update",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_create_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_create_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_delete_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_delete_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
       "name": "skills_dispatch_background",
       "registrationPath": "src-tauri/src/lib.rs::skill_host::dispatch::ipc::skills_dispatch_background",
       "sourcePath": "src-tauri/src/skill_host/dispatch.rs"
@@ -1691,141 +1595,15 @@
     },
     {
       "surface": "app",
-      "name": "skills_doctor",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_doctor",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_env_bootstrap",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::env::ipc::skills_env_bootstrap",
-      "sourcePath": "src-tauri/src/skill_host/env.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_env_repair",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::env::ipc::skills_env_repair",
-      "sourcePath": "src-tauri/src/skill_host/env.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_env_status",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::env::ipc::skills_env_status",
-      "sourcePath": "src-tauri/src/skill_host/env.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_import_external",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_import_external",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_import_unmanage",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_import_unmanage",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_install_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_install_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_list_dirty",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_list_dirty",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_list_installs",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_list_installs",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
       "name": "skills_list_skills",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_list_skills",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_list_sources",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_list_sources",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_read_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_read_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_read_skill_file",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_read_skill_file",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_reconcile_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_reconcile_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_remove_source",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_remove_source",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_rescan_source",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_rescan_source",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_reset_registry",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_reset_registry",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
+      "registrationPath": "src-tauri/src/lib.rs::skill_resolver::ipc::skills_list_skills",
+      "sourcePath": "src-tauri/src/skill_resolver.rs"
     },
     {
       "surface": "app",
       "name": "skills_runtime_status",
       "registrationPath": "src-tauri/src/lib.rs::skill_host::dispatch::ipc::skills_runtime_status",
       "sourcePath": "src-tauri/src/skill_host/dispatch.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_save_skill_as",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_save_skill_as",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_save_skill_file",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_save_skill_file",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_sync_all_sources",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::skills_sync_all_sources",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_sync_source",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::skills_sync_source",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
-    },
-    {
-      "surface": "app",
-      "name": "skills_uninstall_skill",
-      "registrationPath": "src-tauri/src/lib.rs::skill_host::store::ipc::skills_uninstall_skill",
-      "sourcePath": "src-tauri/src/skill_host/store.rs"
     },
     {
       "surface": "app",
@@ -2387,14 +2165,14 @@
     }
   ],
   "counts": {
-    "app": 389,
+    "app": 352,
     "plugin": 8,
-    "total": 397
+    "total": 360
   },
   "sourceFiles": [
     {
       "path": "scripts/check-command-isolation.mjs",
-      "sha256": "8523e1f2d6061631f9b69acbdf937b26c9fa73a0cd05e9be843140ae4a44ce4e"
+      "sha256": "f94c34f8e43d6d15f067420ec611212bf54e515ea373e8384ca66f7681bbd7ab"
     },
     {
       "path": "src-tauri/Cargo.toml",
@@ -2402,7 +2180,7 @@
     },
     {
       "path": "src-tauri/capabilities/default.json",
-      "sha256": "64e078f0f3bdac449ceb33b6e308aeb50b45e7ced09abc098ed551bd6b135a9c"
+      "sha256": "38c5fad231ffc2cc824c78c54936a60fbc087113737702675db5aa98d42c990a"
     },
     {
       "path": "src-tauri/capabilities/diagram-render.json",
@@ -2425,10 +2203,6 @@
       "sha256": "eb8f2a630fc81ef121ab3e87319cf6bfa7166a165040a7ec0a87a906f0bc6539"
     },
     {
-      "path": "src-tauri/src/agent_host/cloud_dashboard.rs",
-      "sha256": "9f02b46cc2b26a3eeea0f990c9950e0d0c395ce1896e0777b4492033f551bf98"
-    },
-    {
       "path": "src-tauri/src/agent_host/event_store.rs",
       "sha256": "20d8f723d2b00d701a533fe594003dae6baa361802d7fbf34d46a0eaae6ff1af"
     },
@@ -2442,11 +2216,11 @@
     },
     {
       "path": "src-tauri/src/agent_host/structured_loop.rs",
-      "sha256": "1f281d66361363f0f53844a4b5a044fdd2bd205857cfdfaf76bb52ceaac66a36"
+      "sha256": "f735abe94f2d52657da277aeec0a42e890eff317ce6faad12b94b4d8529dc3d3"
     },
     {
       "path": "src-tauri/src/agents.rs",
-      "sha256": "beee3738e2a3f7691f4eb7211c85b17172272b7ca038419cc55c162f62df9dc9"
+      "sha256": "8361d8673aca2fca2657f3f9ff90afe03f685d0c4a48c2c1cf40ee1df3448056"
     },
     {
       "path": "src-tauri/src/ai_router.rs",
@@ -2482,7 +2256,7 @@
     },
     {
       "path": "src-tauri/src/document.rs",
-      "sha256": "bcb2493b1a7cea83fcfa14037b75fedd0d213aaee600b3c20a2a50efc626956c"
+      "sha256": "18fc11cefc217f37529bda17691e2a9b97074accbff9284492cfad7700f52089"
     },
     {
       "path": "src-tauri/src/dot_sync.rs",
@@ -2494,7 +2268,7 @@
     },
     {
       "path": "src-tauri/src/e2e_flow.rs",
-      "sha256": "e8acc328b26101c74c4ec159515fc46305fdc54bd47037dbf46df587cf8f2041"
+      "sha256": "c8a515efb00f2dc1c804599c40129baad42c9bb79bd09990d9c9d51e64f23046"
     },
     {
       "path": "src-tauri/src/evidence_binder.rs",
@@ -2537,12 +2311,8 @@
       "sha256": "36dd18cc88dc8579088e909f8b0cc0535b47abbbd5bb7e0f7d39b68621972ed5"
     },
     {
-      "path": "src-tauri/src/hub_client/mod.rs",
-      "sha256": "7c456ecb56d5c7b5c5a3e85e658ce5b16f61290008bb5f50047fdc5e27736cce"
-    },
-    {
       "path": "src-tauri/src/hwp_cli_template.rs",
-      "sha256": "3fdc95e19e4fd2f35ccd86e8a50f9c75b222728d8ff66b7bddfcdd5fd53bde13"
+      "sha256": "7e62d8cb655d3269f7ec3f8caeab4ffb828e7846488a9c5475df09c5c8370edb"
     },
     {
       "path": "src-tauri/src/hwped.rs",
@@ -2586,7 +2356,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "65560af66c52da03ba57b898d0cac9e8147c30afb3f1f187d4cb4b40f3a68a0b"
+      "sha256": "e321b4ac05633767e7eb61c9d5cb370f0d1d923c9b6bb7993af07e39c25ce405"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2594,7 +2364,7 @@
     },
     {
       "path": "src-tauri/src/maru_dir.rs",
-      "sha256": "44f2fff5874ac86b2aa72251c5a4048839b8fc91f1fb1596400164554a1e42d7"
+      "sha256": "447bdd5e29488b0810b1caad251e70ff7a593c8e0bfd853db5d5f1ddcdcbebec"
     },
     {
       "path": "src-tauri/src/meeting_sources.rs",
@@ -2626,7 +2396,7 @@
     },
     {
       "path": "src-tauri/src/scheduler.rs",
-      "sha256": "5fb6ae5200b267a5698bc083cc751568d301a55af25ca7bccbcd97e0c1219aee"
+      "sha256": "e6ae7443d0d234156582ac6b0dbb2b0887204d2fcc100a9fb63b40de73fb728c"
     },
     {
       "path": "src-tauri/src/scratchpad.rs",
@@ -2642,7 +2412,7 @@
     },
     {
       "path": "src-tauri/src/share_outbox.rs",
-      "sha256": "7e0c2555f4e947fec52557f6db0513d615415d40607900b495cc2a0a1a5f4aba"
+      "sha256": "b5cea4c13726abdf93db2848b1ae5b5f94e047e94f8472ae779a81caaef78120"
     },
     {
       "path": "src-tauri/src/shelf.rs",
@@ -2658,15 +2428,11 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "851bf0081c6a5462c1035f4d1fac3672ed676db4c1e991e946b7cf32e08b55fb"
+      "sha256": "573fd261ec1229b5f9e26a7e5fb936d0b87f343ba6ed751502d8fd2230702380"
     },
     {
-      "path": "src-tauri/src/skill_host/env.rs",
-      "sha256": "9320a582c5431c6174ae90f6278b72827887218a657324cdc33b1817376f2308"
-    },
-    {
-      "path": "src-tauri/src/skill_host/store.rs",
-      "sha256": "47f46595cebc00ac4a7cc2faac93b25927a70ee2e7f6b7f8faca1b2e64779553"
+      "path": "src-tauri/src/skill_resolver.rs",
+      "sha256": "04a71f4b13a99afb08ed124e2387b531572e1c3fd9b7d2bd1504b198b12101c1"
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
@@ -2690,7 +2456,7 @@
     },
     {
       "path": "src-tauri/src/telegram_io.rs",
-      "sha256": "00a7a93920414559351f0a8136f4ab27e943e3911c00fdf0f0ad5ba714a33564"
+      "sha256": "947dbbe51ac63569240db637f8dadf20fb6891dd75ffb380889bbdc62081edd4"
     },
     {
       "path": "src-tauri/src/template_fill.rs",
@@ -2734,7 +2500,7 @@
     },
     {
       "path": "src-tauri/src/vault.rs",
-      "sha256": "40f9d731ad173e49c8b78ddd136f02a83bf411fec585400eddf991e1532622e7"
+      "sha256": "bc0085a5feac1d3ac43f917b6c4092fb3783d9329e058f9f3c40ce3302c58abc"
     },
     {
       "path": "src-tauri/src/vault_graph.rs",
@@ -2769,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "d427acb155d36c57fd3debc37e6961de90318ee2"
+  "sourceCommit": "59511683542ff8c4083bcbdfa2ae7bac92dd733b"
 }

@@ -6,6 +6,7 @@ import {
   SETTINGS_NAV,
   SETTINGS_NAV_GROUPS,
   isSettingsTabId,
+  resolveSettingsTabId,
 } from "../components/settings/settingsNav";
 
 describe("settingsNav", () => {
@@ -32,7 +33,16 @@ describe("settingsNav", () => {
     expect(isSettingsTabId("not-a-tab")).toBe(false);
     expect(isSettingsTabId(null)).toBe(false);
     expect(isSettingsTabId(undefined)).toBe(false);
+    expect(isSettingsTabId("agents")).toBe(false);
+    expect(isSettingsTabId("skills")).toBe(false);
+    expect(isSettingsTabId("ai")).toBe(true);
     // No duplicates: the accepted set is exactly the array's ids.
     expect(new Set(SETTINGS_NAV.map((item) => item.id)).size).toBe(SETTINGS_NAV.length);
+  });
+
+  it("routes retired tab deep links to their surviving surfaces", () => {
+    expect(resolveSettingsTabId("agents")).toBe("ai");
+    expect(resolveSettingsTabId("skills")).toBe("family-tools");
+    expect(resolveSettingsTabId("not-a-tab")).toBe("preferences");
   });
 });

@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.globalListen }));
 vi.mock("@tauri-apps/api/webviewWindow", () => ({
-  getCurrentWebviewWindow: () => ({ label: "skill-editor", listen: mocks.windowListen }),
+  getCurrentWebviewWindow: () => ({ label: "main", listen: mocks.windowListen }),
 }));
 
 import { clampMenuPosition, listenForMenuCommand, MENU_COMMAND_EVENT } from "./menu";
@@ -50,11 +50,7 @@ describe("listenForMenuCommand", () => {
     vi.clearAllMocks();
   });
 
-  // Review finding #2, round 3 (owner-observed): a global listen() registers
-  // target Any, and Tauri delivers every event to an Any listener no matter
-  // which label emit_to named, so app.quit routed to "main" also reached the
-  // skill editor's main-is-gone fallback and stacked a second confirm sheet
-  // on the editor window. Only a window-scoped listener honors the routing.
+  // Window-scoped listeners keep menu commands routed to the main window.
   it("listens on the current window only, so emit_to routing holds", async () => {
     vi.stubGlobal("window", { __TAURI_INTERNALS__: {} });
     const off = vi.fn();

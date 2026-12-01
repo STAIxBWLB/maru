@@ -8,11 +8,11 @@
 //      documents created by the Phase 3 W5 implementation, before W7
 //      promoted the metadata to frontmatter.
 // Frontmatter IDs always come first; comment IDs are appended only if
-// they aren't already present. Each ID is then fetched from the Hub
-// Library and rendered in a multi-tab body viewer.
+// they aren't already present. Each ID resolves to a local `.maru/rules/<id>.md` document
+// and is rendered in a multi-tab body viewer.
 
 import { useEffect, useMemo, useState } from "react";
-import { fetchGuideline, type Guideline } from "../../lib/hubLibrary";
+import { fetchGuideline, type Guideline } from "../../lib/officeLibrary";
 import { useTranslation } from "../../lib/i18n";
 
 interface WritingGuidelineSidebarProps {

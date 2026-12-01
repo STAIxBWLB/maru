@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SiteEntry } from "../../lib/sites";
@@ -56,6 +56,7 @@ import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import { siteViewCloseAll, siteViewTabRuntime } from "../../lib/siteView";
 import { ACON_SITE_LAUNCH } from "../../lib/siteLaunch";
 import { SitesPane } from "./SitesPane";
+import { SitesOpenRequestBridge, useSitesModeSlice, visualModeController } from "../../lib/visualModeStore";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const site: SiteEntry = {
@@ -127,6 +128,36 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(mocks.invoke).toHaveBeenCalledWith(command, { url: "https://example.com/" });
     expect(mocks.invoke.mock.calls.some(([name]) => name === "site_view_open")).toBe(false);
     expect(container.querySelectorAll(".sites-tab")).toHaveLength(tabCount);
+  });
+
+  it("mounts Sites and opens the Agent Console Skills request from Documents", async () => {
+    const openRight = vi.fn();
+    function Shell() {
+      const [mode, setMode] = useState<"pkm" | "sites">("pkm");
+      const { openedUrls } = useSitesModeSlice();
+      return <>
+        <SitesOpenRequestBridge booting={false} visibleMode={mode} rightWorkbenchMode={null}
+          openPrimary={setMode} openRight={openRight} />
+        {mode === "sites" ? <SitesPane overlayOpen={false} openedUrls={openedUrls}
+          onOpenedUrlsHandled={visualModeController.acknowledgeSiteUrls} /> : (
+          <button data-console onClick={() => visualModeController.enqueueFamilyConsole("askill")}>Skills</button>
+        )}
+      </>;
+    }
+
+    root = createRoot(container);
+    await act(async () => root!.render(<LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key) => key }}>
+      <Shell />
+    </LocaleContext.Provider>));
+    expect(container.querySelector(".sites-pane")).toBeNull();
+    await click("[data-console]");
+    await frame();
+    expect(openRight).not.toHaveBeenCalled();
+    expect(container.querySelector(".sites-pane")).not.toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
+      connection: expect.objectContaining({ route: "/#/local/askill" }),
+    }));
+    expect(visualModeController.getSitesModeSlice().openedUrls).toEqual([]);
   });
 
   it("refreshes the resident badge on focus and after opening a resident entry", async () => {

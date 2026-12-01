@@ -38,7 +38,7 @@ export const NATIVE_FILES = [
   "package.json", "pnpm-lock.yaml", "src/App.tsx", "src/lib/menu.ts", "src/lib/windowLayout.ts",
   "src/lib/useDestructiveActionGuard.ts", "src/lib/siteView.ts", ...ENGINE_E3_ARTIFACT_PATHS,
   "src/components/NativeTerminalView.tsx", "src/components/TerminalPanel.tsx",
-  "src/components/skills/SkillEditorWindow.tsx", ".github/workflows/ci.yml",
+  ".github/workflows/ci.yml",
   ".github/workflows/native-e2e.yml", "scripts/ci-policy.mjs",
   "scripts/diagram-engine-e0.mjs", "scripts/diagram-engine-e0-cache.mjs", "rust-toolchain.toml",
   "scripts/diagram-engine-e0-paths.mjs", "scripts/diagram-engine-e3-integration-coverage.mjs",

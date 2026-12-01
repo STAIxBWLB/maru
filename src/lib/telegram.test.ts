@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { normalizeMaruSettings } from "./settings";
 import {
   gwsAuthCommand,
   isTelegramMonitorConfigOutsideMaru,
@@ -8,36 +7,20 @@ import {
 } from "./telegram";
 
 describe("telegramLoginCommand", () => {
-  it("runs through the user shell and expands tilde paths before quoting", () => {
-    const settings = normalizeMaruSettings({
-      comms: {
-        telegram: {
-          pythonPath: "~/.maru/env/.venv/bin/python",
-          scriptPath:
-            "~/.maru/skills/_builtin/skills/io-telegram/scripts/telegram_monitor.py",
-          sessionFile: "~/.maru/telegram/monitor.session",
-          monitorConfigPath:
-            "~/workspace/work/.maru/secrets/services/telegram-monitor.config.yaml",
-        },
-      },
-    }).comms.telegram;
-
-    const command = telegramLoginCommand(settings);
-
-    expect(command.command).toBeNull();
-    expect(command.args[0]).toBe("-lc");
-    expect(command.args[1]).toContain(
-      '"$HOME/.maru/env/.venv/bin/python"',
-    );
-    expect(command.args[1]).toContain(
-      '"$HOME/.maru/skills/_builtin/skills/io-telegram/scripts/auth.py"',
-    );
-    expect(command.args[1]).toContain(
-      '--session-file "$HOME/.maru/telegram/monitor.session"',
-    );
-    expect(command.args[1]).toContain(
-      '--config-file "$HOME/workspace/work/.maru/secrets/services/telegram-monitor.config.yaml"',
-    );
+  it("runs the backend-selected tools and quotes every path literally", () => {
+    const command = telegramLoginCommand({
+      pythonPath: "/home/fixture/.agenthub/skills/env/current/.venv/bin/python",
+      authPath: "/opt/Agent Skills/io-telegram/scripts/auth.py",
+      sessionFile: "/home/fixture/Telegram's session",
+      monitorConfigPath: "/home/fixture/$profile.yaml",
+    });
+    expect(command).toEqual({
+      command: null,
+      args: [
+        "-lc",
+        "exec '/home/fixture/.agenthub/skills/env/current/.venv/bin/python' '/opt/Agent Skills/io-telegram/scripts/auth.py' --session-file '/home/fixture/Telegram'\\''s session' --config-file '/home/fixture/$profile.yaml'",
+      ],
+    });
   });
 });
 

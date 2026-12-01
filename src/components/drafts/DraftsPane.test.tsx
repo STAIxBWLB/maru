@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleContext, t as translate, type Locale } from "../../lib/i18n";
+import "../../lib/i18n/testing";
 import type { DraftDocument, DraftEntry, VaultEntry } from "../../lib/types";
 import type { DraftGraphFocusRequest } from "../../lib/draftGraphRelations";
 import { DraftsPane } from "./DraftsPane";
@@ -83,6 +84,8 @@ let container: HTMLElement | null = null;
 
 async function render(options: {
   entries?: VaultEntry[];
+  activeTab?: "ideas" | "gap";
+  onTabChange?: (tab: "ideas" | "gap") => void;
   onOpenInGraph?: (request: DraftGraphFocusRequest) => void;
   onExitReferenceFocus?: () => void;
   layout?: { draftsListWidth: number };
@@ -111,7 +114,10 @@ async function render(options: {
           taskIngestMinImportance="low"
           onTaskIngestMinImportanceChange={() => {}}
           onConfirmApproval={async () => "approval-1"}
-          onOpenAgents={() => {}}
+          onOpenOfficeAi={() => {}}
+          activeTab={options.activeTab ?? "ideas"}
+          onTabChange={options.onTabChange ?? (() => {})}
+          gapPane={<section aria-label="Fixture promotion report" />}
           onOpenInGraph={options.onOpenInGraph}
           onExitReferenceFocus={options.onExitReferenceFocus}
           layout={options.layout}
@@ -196,6 +202,17 @@ afterEach(() => {
   container = null;
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("renders an existing promotion report when the Drafts gap tab is selected", async () => {
+  const onTabChange = vi.fn();
+  const host = await render({ activeTab: "gap", onTabChange });
+  expect(host.querySelector('[aria-label="Fixture promotion report"]')).not.toBeNull();
+  const ideas = [...host.querySelectorAll<HTMLButtonElement>(".drafts-tabs button")]
+    .find((button) => button.textContent === "아이디어·초안");
+  expect(ideas?.getAttribute("aria-pressed")).toBe("false");
+  await act(async () => ideas?.click());
+  expect(onTabChange).toHaveBeenCalledExactlyOnceWith("ideas");
 });
 
 describe("DraftsPane unsaved-edit guards", () => {

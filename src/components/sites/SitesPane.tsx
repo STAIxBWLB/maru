@@ -536,7 +536,7 @@ export function SitesPane({
     for (const request of candidates) {
       const normalized = normalizeSiteUrl(request.url ?? "");
       if (!normalized) continue;
-      if (!openInNewTab(normalized, null, request.launch)) continue;
+      if (!openInNewTab(normalized, null, request.launch, request.connection)) continue;
       handledOpenedUrlIdsRef.current.add(request.id);
       handledIds.push(request.id);
     }

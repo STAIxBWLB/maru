@@ -8,11 +8,60 @@ mod ops;
 mod ops_update_tests;
 mod yaml;
 
+use serde_yaml::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
 pub use ops::update_frontmatter_content;
 pub use yaml::{format_yaml_field, FrontmatterValue};
+
+pub(crate) fn split_yaml(content: &str) -> Result<(&str, &str), &'static str> {
+    let after_open = content.strip_prefix("---\n").ok_or("frontmatter_missing")?;
+    let (yaml, body) = after_open
+        .split_once("\n---")
+        .ok_or("frontmatter_unclosed")?;
+    Ok((yaml, body))
+}
+
+pub(crate) fn parse_yaml_mapping(yaml: &str) -> Result<BTreeMap<String, Value>, serde_yaml::Error> {
+    serde_yaml::from_str::<BTreeMap<String, Value>>(yaml).map(|meta| {
+        meta.into_iter()
+            .map(|(key, value)| (key, json_safe_value(value)))
+            .collect()
+    })
+}
+
+/// YAML mappings may carry non-string keys — template placeholders like
+/// `date: {{date}}` parse as a flow mapping keyed by another mapping. JSON
+/// (the Tauri IPC wire format) requires string keys, so one such entry made
+/// the whole `scan_vault` response fail with "key must be a string" and the
+/// document list render empty. Coerce every mapping key to a string (and
+/// unwrap tags) so frontmatter is always JSON-serializable.
+fn json_safe_value(value: Value) -> Value {
+    match value {
+        Value::Mapping(map) => {
+            let mut out = serde_yaml::Mapping::new();
+            for (key, val) in map {
+                let key = match key {
+                    Value::String(s) => s,
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    Value::Null => "null".to_string(),
+                    other => serde_yaml::to_string(&other)
+                        .unwrap_or_else(|_| "invalid-key".to_string())
+                        .trim()
+                        .to_string(),
+                };
+                out.insert(Value::String(key), json_safe_value(val));
+            }
+            Value::Mapping(out)
+        }
+        Value::Sequence(seq) => Value::Sequence(seq.into_iter().map(json_safe_value).collect()),
+        Value::Tagged(tagged) => json_safe_value(tagged.value),
+        other => other,
+    }
+}
 
 /// Helper to read a file, apply a frontmatter transformation, and write back.
 pub fn with_frontmatter<F>(path: &str, transform: F) -> Result<String, String>

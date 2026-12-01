@@ -383,17 +383,7 @@ pub(crate) fn resolve_tool_at_for_platform(
             format!("{tool} does not match the installed package's contained bin entry"),
         ));
     }
-    let bin = home.join(".bun/bin");
-    let candidates = [
-        bin.join(if windows { "bun.exe" } else { "bun" }),
-        #[cfg(unix)]
-        PathBuf::from("/opt/homebrew/bin/bun"),
-        #[cfg(unix)]
-        PathBuf::from("/usr/local/bin/bun"),
-        #[cfg(unix)]
-        PathBuf::from("/usr/bin/bun"),
-    ];
-    let bun = resolve_bun_from(&home, &candidates)?;
+    let bun = trusted_bun(&home, windows)?;
     verify_permissions(&entry, &home)?;
     Ok(TrustedTool {
         bun,
@@ -435,6 +425,101 @@ fn locate_other_package(
         ));
     }
     Err(install_failure("identify active tool ownership", format!("{tool} does not match a supported contained package bin: {} is outside installer roots; inspect its owning installer without replacing it", program.display())))
+}
+
+fn trusted_bun(home: &Path, windows: bool) -> Result<PathBuf, String> {
+    let bin = home.join(".bun/bin");
+    let candidates = [
+        bin.join(if windows { "bun.exe" } else { "bun" }),
+        #[cfg(unix)]
+        PathBuf::from("/opt/homebrew/bin/bun"),
+        #[cfg(unix)]
+        PathBuf::from("/usr/local/bin/bun"),
+        #[cfg(unix)]
+        PathBuf::from("/usr/bin/bun"),
+    ];
+    resolve_bun_from(home, &candidates)
+}
+
+pub(crate) fn resolve_askill(home: &Path) -> Result<(PathBuf, PathBuf), String> {
+    const PACKAGE: &str = "@staix/agent-skills";
+    if let Ok(tool) = resolve_tool(home, "askill", PACKAGE) {
+        return Ok((tool.bun, tool.entry));
+    }
+    let home = home
+        .canonicalize()
+        .map_err(|error| install_failure("resolve askill home", error))?;
+    let fnm = home.join(".local/share/fnm");
+    let fnm_versions = fnm.join("node-versions");
+    let mut roots = vec![
+        home.join(".npm-global/lib/node_modules"),
+        PathBuf::from("/opt/homebrew/lib/node_modules"),
+        PathBuf::from("/usr/local/lib/node_modules"),
+    ];
+    // Finder does not load fnm's shell setup. Prefer the installer-owned
+    // default Node prefix, then honor a PATH prefix only within fnm's store.
+    let fnm_default = fnm.join("aliases/default/lib/node_modules");
+    let path_root = crate::cli_path::resolve_program("askill").and_then(|alias| {
+        alias
+            .parent()?
+            .parent()
+            .map(|prefix| prefix.join("lib/node_modules"))
+    });
+    for candidate in [Some(fnm_default), path_root].into_iter().flatten() {
+        if let Ok(root) = candidate.canonicalize() {
+            if root.starts_with(&fnm_versions) {
+                roots.insert(0, root);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.starts_with(&home))
+    {
+        roots.push(root.join("npm/node_modules"));
+    }
+    for root in roots {
+        let (Ok(root), Ok(package)) = (root.canonicalize(), root.join(PACKAGE).canonicalize())
+        else {
+            continue;
+        };
+        if package != root.join(PACKAGE) {
+            continue;
+        }
+        let manifest = package.join("package.json");
+        verify_permissions(&manifest, &home)?;
+        let metadata: serde_json::Value = serde_json::from_slice(&read_small(&manifest)?)
+            .map_err(|error| install_failure("parse askill package metadata", error))?;
+        if metadata["name"].as_str() != Some(PACKAGE) {
+            return Err(install_failure(
+                "validate askill identity",
+                "npm package name does not match",
+            ));
+        }
+        let entry = metadata["bin"]["askill"].as_str().ok_or_else(|| {
+            install_failure(
+                "validate askill entry",
+                "npm package does not define bin.askill",
+            )
+        })?;
+        let entry = package
+            .join(entry)
+            .canonicalize()
+            .map_err(|error| install_failure("resolve askill entry", error))?;
+        if !entry.is_file() || !entry.starts_with(package) {
+            return Err(install_failure(
+                "validate askill entry",
+                "entry must be a regular file inside the npm package",
+            ));
+        }
+        verify_permissions(&entry, &home)?;
+        return Ok((trusted_bun(&home, cfg!(windows))?, entry));
+    }
+    Err(install_failure(
+        "locate trusted askill",
+        "npm package is missing from the supported install roots",
+    ))
 }
 
 fn resolve_bun_from(home: &Path, candidates: &[PathBuf]) -> Result<PathBuf, String> {
@@ -1650,6 +1735,30 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
             .err()
             .unwrap()
             .contains("regular, non-symlink file"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_npm_askill_from_fnm_default_without_an_alias_on_path() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let fnm = home.join(".local/share/fnm");
+        let prefix = fnm.join("node-versions/v24.18.1/installation");
+        let package = prefix.join("lib/node_modules/@staix/agent-skills");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::create_dir_all(fnm.join("aliases")).unwrap();
+        std::os::unix::fs::symlink(&prefix, fnm.join("aliases/default")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"@staix/agent-skills","bin":{"askill":"bin/askill.ts"}}"#,
+        )
+        .unwrap();
+        let entry = package.join("bin/askill.ts");
+        fs::write(&entry, "#!/usr/bin/env bun\n").unwrap();
+        let bun = home.join(".bun/bin/bun");
+        fs::create_dir_all(bun.parent().unwrap()).unwrap();
+        crate::test_support::write_executable_fixture(&bun, "#!/bin/sh\nexit 0\n", 0o700).unwrap();
+        assert_eq!(resolve_askill(&home).unwrap(), (bun, entry));
     }
 
     #[test]

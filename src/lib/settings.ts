@@ -42,9 +42,8 @@ export type MaruAppMode =
   | "diagram"
   | "sites"
   | "graph"
-  | "drafts"
-  | "gap"
-  | "agents";
+  | "drafts";
+export type DraftsTab = "ideas" | "gap";
 export type RightWorkbenchMode = Exclude<MaruAppMode, "pkm" | "scratchpad">;
 export type RightWorkbenchSurface = "editor" | RightWorkbenchMode;
 export type WorkspaceVisibilitySetting = "private" | "public";
@@ -199,6 +198,7 @@ export interface MaruSettings {
   version: 1;
   ui: {
     activeAppMode: MaruAppMode;
+    draftsTab: DraftsTab;
     activeWorkspaceVisibility: WorkspaceVisibilitySetting;
     /** Legacy mirror of the left pane mode for downgrade compatibility. */
     editorViewMode: EditorViewModeSetting;
@@ -516,6 +516,7 @@ export const DEFAULT_MARU_SETTINGS: MaruSettings = {
   version: 1,
   ui: {
     activeAppMode: "pkm",
+    draftsTab: "ideas",
     activeWorkspaceVisibility: "private",
     editorViewMode: "source",
     editorPaneViewModes: {
@@ -745,6 +746,9 @@ export function normalizeMaruSettings(value: unknown): MaruSettings {
     version: 1,
     ui: {
       activeAppMode: normalizeActiveAppMode(ui),
+      draftsTab: ui.activeAppMode === "gap" || ui.rightWorkbenchSurface === "gap" || ui.draftsTab === "gap"
+        ? "gap"
+        : "ideas",
       activeWorkspaceVisibility:
         parseWorkspaceVisibilitySetting(ui.activeWorkspaceVisibility) ?? "private",
       // Legacy mirror always equals the normalized left pane so both fields
@@ -1961,10 +1965,11 @@ function parseBrowserMode(value: unknown): DocumentBrowserMode | null {
 
 export function parseMaruAppMode(value: unknown): MaruAppMode | null {
   if (value === "architecture") return "diagram";
+  if (value === "agents") return "dashboard";
+  if (value === "gap") return "drafts";
   return value === "pkm" || value === "scratchpad" || value === "files" || value === "inbox" || value === "comms" || value === "meetings"
     || value === "today" || value === "tasks" || value === "dashboard" || value === "catalog" || value === "studio" || value === "e2e"
     || value === "diagram" || value === "sites" || value === "graph" || value === "drafts"
-    || value === "gap" || value === "agents"
     ? value
     : null;
 }

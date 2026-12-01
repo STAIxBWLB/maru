@@ -4,9 +4,8 @@
 // around real IPC promises (the async probe and the unrelated production
 // parse_korean_date_cmd), never around WDIO calls: a WebDriver round trip
 // measures the driver, not the app's main-thread responsiveness. The loaded
-// window is created by four real registered commands (git_status x2,
-// scan_vault over a 2000-file tree, skills_sync_source against a local bare
-// remote) whose deterministic pre-work intervals are held inside their real
+// window is created by three real registered commands (git_status x2 and
+// scan_vault over a 2000-file tree) whose deterministic pre-work intervals are held inside their real
 // blocking closures by the feature-gated load control.
 //
 // Webview-callback hygiene: executeAsync serializes ONLY the callback
@@ -50,7 +49,6 @@ export interface OpOutcome {
   settleMs?: number;
   entries?: number;
   modified?: number;
-  skills?: number;
 }
 
 export interface RoundResult {
@@ -89,15 +87,6 @@ export interface HarnessBridge {
   loadControl(request: Record<string, unknown>): Promise<Record<string, unknown>>;
   gitStatus(vaultPath: string): Promise<{ isRepo: boolean; modified: number; staged: number; untracked: number; clean: boolean }>;
   scanVault(vaultPath: string): Promise<Array<{ relPath: string }>>;
-  skillsSyncSource(sourceId: string): Promise<Array<{ title: string }>>;
-  skillsSyncAllSources(): Promise<{
-    total: number;
-    succeeded: number;
-    failed: number;
-    skipped: number;
-    results: Array<{ sourceId: string; kind: string; ok: boolean; skipped: boolean; skills: number; lastSyncedAt: string | null; error: string | null; errorCode: string | null }>;
-  }>;
-  skillsRemoveSource(sourceId: string): Promise<void>;
   parseKoreanDate(input: string, nowIso: string): Promise<string | null>;
   menuCommand(id: string): void;
 }
@@ -106,7 +95,6 @@ export interface SaturationOpsConfig {
   repoA: string;
   repoB: string;
   tree: string;
-  sourceA: string;
   expectedEntries: number;
 }
 
@@ -121,7 +109,6 @@ function opsConfigFor(config: SaturationOpsConfig): OpConfigEntry[] {
     { op: "git_status_a", method: "gitStatus", args: [config.repoA] },
     { op: "git_status_b", method: "gitStatus", args: [config.repoB] },
     { op: "scan_vault", method: "scanVault", args: [config.tree] },
-    { op: "skills_sync_source", method: "skillsSyncSource", args: [config.sourceA] },
   ];
 }
 
@@ -278,13 +265,12 @@ function opOutcomeFrom(op: OpConfigEntry, outcome: FiredOutcome): OpOutcome {
     settleMs: outcome.settleMs,
     entries: typeof value?.length === "number" ? value.length : undefined,
     modified: typeof value?.modified === "number" ? value.modified : undefined,
-    skills: typeof value?.length === "number" ? value.length : undefined,
   };
 }
 
 /**
  * One full idle/load/recovery round, chunked into per-window driver scripts
- * so no single executeAsync outlives the WebKit script timeout. The four
+ * so no single executeAsync outlives the WebKit script timeout. The three
  * real operations are fired from the runner between the idle and loaded
  * windows and settle on the webview-global keyed slots; the recovery window
  * opens only after every operation has settled. Sample counts are fixed; a
@@ -365,7 +351,7 @@ export async function runIsolatedRound(config: SaturationOpsConfig, label: strin
 }
 
 /**
- * Negative-control round: the same four operations are routed back onto the
+ * Negative-control round: the same three operations are routed back onto the
  * async workers (blocking_async mode) so both runtime workers stall. Probe
  * and parse calls are fired as concurrent bursts whose promise arrays stay
  * on a webview global until a follow-up script collects them: awaiting each
