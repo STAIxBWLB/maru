@@ -211,7 +211,7 @@ brew upgrade maru-cli
 
 Sites loads ordinary HTTP(S) entries in native top-level child webviews, with
 no remote IPC grants. Application command dispatch centrally requires both a
-first-party `main` or `skill-editor` label and the current native webview URL:
+the first-party `main` label and an allowed current native webview URL:
 `tauri://localhost` or `http://tauri.localhost`, or the configured development
 server origin in debug builds only. Other callers receive the same refusal.
 Caller-supplied headers are not authentication. This checks the current top-level
