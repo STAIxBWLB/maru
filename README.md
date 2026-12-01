@@ -535,7 +535,8 @@ editing; unsupported or undecodable files are rejected without lossy conversion.
 - The application has no default telemetry, Maru account, cloud-sync engine,
   multi-user CRDT, or autonomous-write default. Maru stores local surface-open
   counts in `<workspace>/.maru/usage/YYYY-MM.json`. Each file contains dates,
-  surface IDs and counts. Maru does not send these counts over the network.
+  surface IDs and counts. The usage directory excludes its files from Git
+  by default. Maru does not send these counts over the network.
 - Signed update metadata is mandatory. Unsigned or ad-hoc updater feeds are not
   accepted.
 

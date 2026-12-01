@@ -9,7 +9,8 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
 use crate::atomic_file::{
-    with_path_transactions, write_atomic_checked, PathTransactionParent, PathTransactionRequest,
+    with_path_transactions, write_atomic_checked, write_atomic_create, PathTransactionParent,
+    PathTransactionRequest,
 };
 use crate::vault_list::{assert_document_write_readonly, WorkspaceWriteAction};
 
@@ -53,7 +54,7 @@ fn allowed_surface(surface: &str) -> bool {
             | "sites"
             | "graph"
             | "drafts"
-    ) || surface == "terminal"
+    ) || matches!(surface, "terminal" | "right:editor")
 }
 
 fn date_month(day: &str) -> Option<&str> {
@@ -118,17 +119,18 @@ fn read_usage(path: &Path, month: &str) -> Result<UsageFile, String> {
     if bytes.len() as u64 > MAX_BYTES {
         return Err(invalid.into());
     }
-    let usage: UsageFile = serde_json::from_slice(&bytes).map_err(|_| invalid.to_string())?;
+    let mut usage: UsageFile = serde_json::from_slice(&bytes).map_err(|_| invalid.to_string())?;
     if usage.version != 1
         || usage.days.iter().any(|(day, entries)| {
-            date_month(day) != Some(month)
-                || entries
-                    .iter()
-                    .any(|(surface, count)| !allowed_surface(surface) || *count == 0)
+            date_month(day) != Some(month) || entries.values().any(|count| *count == 0)
         })
     {
         return Err(invalid.into());
     }
+    for entries in usage.days.values_mut() {
+        entries.retain(|surface, _| allowed_surface(surface));
+    }
+    usage.days.retain(|_, entries| !entries.is_empty());
     Ok(usage)
 }
 
@@ -139,12 +141,14 @@ fn record_usage(work_path: &str, increments: &[Increment]) -> Result<(), String>
     let maru = work.join(".maru");
     let directory = maru.join("usage");
     let path = directory.join(format!("{month}.json"));
-    let request =
-        PathTransactionRequest::new([directory.clone(), path.clone()])?.require_parent(&work)?;
+    let ignore = directory.join(".gitignore");
+    let request = PathTransactionRequest::new([directory.clone(), path.clone(), ignore.clone()])?
+        .require_parent(&work)?;
     with_path_transactions(request, |lease| {
         let validate_paths = || {
             reject_unsafe_path(&maru, true)?;
             reject_unsafe_path(&directory, true)?;
+            reject_unsafe_path(&ignore, false)?;
             reject_unsafe_path(&path, false)
         };
         lease.before_effect()?;
@@ -155,6 +159,13 @@ fn record_usage(work_path: &str, increments: &[Increment]) -> Result<(), String>
             WorkspaceWriteAction::Create
         };
         assert_document_write_readonly(&work.to_string_lossy(), &path, action)?;
+        if !ignore.exists() {
+            assert_document_write_readonly(
+                &work.to_string_lossy(),
+                &ignore,
+                WorkspaceWriteAction::Create,
+            )?;
+        }
         fs::create_dir_all(&directory).map_err(|error| {
             format!("usage_directory_failed: {error}; check .maru/usage permissions")
         })?;
@@ -162,6 +173,11 @@ fn record_usage(work_path: &str, increments: &[Increment]) -> Result<(), String>
             format!("usage_directory_failed: {error}; check .maru/usage permissions")
         })?;
         validate_paths()?;
+        if !ignore.exists() {
+            write_atomic_create(&ignore, b"*\n").map_err(|error| {
+                format!("usage_ignore_failed: {error}; check .maru/usage/.gitignore")
+            })?;
+        }
         let mut usage = read_usage(&path, month)?;
         for entry in increments {
             let count = usage
@@ -277,6 +293,28 @@ mod tests {
                 .days["2026-12-01"]["terminal"],
             1
         );
+    }
+
+    #[test]
+    fn usage_log_ignores_git_and_drops_obsolete_surface_ids() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path().to_string_lossy();
+        let dir = work.path().join(".maru/usage");
+        record_usage(&root, &[entry("2026-12-02", "right:editor", 1)]).unwrap();
+        assert_eq!(fs::read(dir.join(".gitignore")).unwrap(), b"*\n");
+        let file = dir.join("2026-12.json");
+        fs::write(
+            &file,
+            r#"{"version":1,"days":{"2026-12-02":{"old-mode":7,"files":2}}}"#,
+        )
+        .unwrap();
+        record_usage(&root, &[entry("2026-12-02", "files", 1)]).unwrap();
+        assert_eq!(
+            read_usage(&file, "2026-12").unwrap().days,
+            serde_json::from_str(r#"{"2026-12-02":{"files":3}}"#).unwrap()
+        );
+        assert!(!fs::read_to_string(file).unwrap().contains("old-mode"));
     }
 
     #[cfg(unix)]

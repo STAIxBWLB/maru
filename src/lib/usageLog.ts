@@ -60,17 +60,16 @@ export function createUsageLog(write = writeUsage, now = () => new Date()) {
 
 export const recordSurfaceOpen = createUsageLog();
 
-/** Record committed activations, including a workspace change. The ref also
- * keeps development Strict Mode's effect replay from counting twice. */
+/** Record a surface transition or remount once. Workspace or tab changes
+ * cannot reopen an already active surface. */
 export function useSurfaceOpen(workPath: string | null | undefined, surface: string | null) {
-  const previous = useRef<{ workPath: string; surface: string } | null>(null);
+  const active = useRef<{ surface: string | null; recorded: boolean }>({ surface: null, recorded: false });
   useEffect(() => {
-    if (!workPath || !surface) {
-      previous.current = null;
-      return;
+    if (active.current.surface !== surface) {
+      active.current = { surface, recorded: false };
     }
-    if (previous.current?.workPath === workPath && previous.current.surface === surface) return;
-    previous.current = { workPath, surface };
+    if (!workPath || !surface || active.current.recorded) return;
+    active.current.recorded = true;
     recordSurfaceOpen(workPath, surface);
   }, [workPath, surface]);
 }

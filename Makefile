@@ -199,14 +199,14 @@ check-csp-blob: ## Static guard: the shipped CSP script-src carries no blob: (SE
 check-command-isolation: ## Phase 08 closure gate: 361 production commands carry final justified evidence
 	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 361
 
-# The type scale is the single source of truth (PR #137). A raw px font-size in
-# styles.css silently opts that rule out of any future --type-* retune, so the
-# pane drifts away from the rest of the app. graph.css/diagram.css still carry
-# pre-existing raw values and are not gated yet.
 .PHONY: check-shell-size
 check-shell-size: ## Enforce App.tsx and styles.css line ceilings
 	$(NODE) scripts/check-shell-size.mjs
 
+# The type scale is the single source of truth (PR #137). A raw px font-size in
+# styles.css silently opts that rule out of any future --type-* retune, so the
+# pane drifts away from the rest of the app. graph.css/diagram.css still carry
+# pre-existing raw values and are not gated yet.
 .PHONY: check-type-tokens
 check-type-tokens: ## Static guard: styles.css font sizes must use the --type-*/--read-* scale
 	@! grep -nE 'font-size: *[0-9.]+px' src/styles.css \
