@@ -963,15 +963,18 @@ mod quit_acl_tests {
                 expected
             );
         }
-        let editor_id: JavaScriptChannelId = "__CHANNEL__:42".parse().unwrap();
+        let retired_id: JavaScriptChannelId = "__CHANNEL__:42".parse().unwrap();
         let retired_secondary_channel: Channel<crate::terminal::TerminalStreamMessage> =
-            editor_id.channel_on(retired_secondary.as_ref().clone());
+            retired_id.channel_on(retired_secondary.as_ref().clone());
         retired_secondary_channel.send(frame.clone()).unwrap();
-        assert_eq!(delivered.lock().unwrap().len(), 2);
-        assert_eq!(delivered.lock().unwrap()[1].0, "retired-secondary");
+        assert_eq!(
+            delivered.lock().unwrap().len(),
+            1,
+            "a retired secondary window must not receive inline terminal frames"
+        );
         fail_eval.store(true, Ordering::Release);
         channel.send(frame.clone()).unwrap(); // consumed despite injected eval error
-        assert_eq!(delivered.lock().unwrap().len(), 2);
+        assert_eq!(delivered.lock().unwrap().len(), 1);
         fail_eval.store(false, Ordering::Release);
         let foreign_id: JavaScriptChannelId = "__CHANNEL__:43".parse().unwrap();
         let foreign: Channel<crate::terminal::TerminalStreamMessage> =
@@ -982,7 +985,7 @@ mod quit_acl_tests {
             .unwrap();
         channel.send(frame).unwrap();
         main.navigate(own_url).unwrap();
-        assert_eq!(delivered.lock().unwrap().len(), 2);
+        assert_eq!(delivered.lock().unwrap().len(), 1);
         let malformed_id: JavaScriptChannelId = "__CHANNEL__:44".parse().unwrap();
         let malformed: Channel<InvokeResponseBody> = malformed_id.channel_on(main.as_ref().clone());
         let malformed_body = "invalid JSON".repeat(1024);
@@ -990,12 +993,12 @@ mod quit_acl_tests {
         malformed
             .send(InvokeResponseBody::Json(malformed_body))
             .unwrap();
-        assert_eq!(delivered.lock().unwrap().len(), 2);
+        assert_eq!(delivered.lock().unwrap().len(), 1);
         let raw_id: JavaScriptChannelId = "__CHANNEL__:45".parse().unwrap();
         let raw: Channel<InvokeResponseBody> = raw_id.channel_on(main.as_ref().clone());
         raw.send(InvokeResponseBody::Raw(vec![255; 2048])).unwrap();
-        assert_eq!(delivered.lock().unwrap().len(), 3);
-        assert_eq!(delivered.lock().unwrap()[2].0, "main");
+        assert_eq!(delivered.lock().unwrap().len(), 2);
+        assert_eq!(delivered.lock().unwrap()[1].0, "main");
         for view in [&main, &retired_secondary, &observer] {
             let mut request = invoke_request("plugin:__TAURI_CHANNEL__|fetch");
             request.url = view.as_ref().url().unwrap();
