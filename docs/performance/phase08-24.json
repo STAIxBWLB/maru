@@ -3,6 +3,63 @@
   "moduleIntegrationOwner": "08-24",
   "commands": [
     {
+      "name": "usage_record",
+      "module": "src-tauri/src/usage_log.rs",
+      "registrationPath": "src-tauri/src/lib.rs::usage_log::ipc::usage_record",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/usage_log.rs::ipc::usage_record awaits record_usage in spawn_blocking.",
+        "src-tauri/src/usage_log.rs::record_usage validates one monthly batch, calls read_usage under shared admission, and commits through write_atomic_checked."
+      ],
+      "workerBoundary": "src-tauri/src/usage_log.rs::ipc::usage_record owns its typed batch and awaits spawn_blocking; a join failure names the operation and retry step.",
+      "syncCallers": [
+        "The app invokes this async command through src/lib/usageLog.ts; no synchronous production caller."
+      ],
+      "mutationKey": {
+        "lexicalPaths": [
+          "Workspace .maru/usage ancestor and month JSON target."
+        ],
+        "aliasPaths": [
+          "PathTransactionRequest covers the canonical workspace and physical aliases of output directory and file."
+        ],
+        "sharedAdmissionEntry": "src-tauri/src/usage_log.rs::record_usage uses with_path_transactions before loading or replacing the ledger.",
+        "postAdmissionPreconditions": [
+          "Validate regular paths, workspace write policy and the bounded versioned ledger. Revalidate the pinned usage directory and write policy before replacing the file."
+        ],
+        "domainLockOrder": "Shared path admission before reading or writing the ledger; no separate domain lock."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib usage_log",
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0,
+          "commit": "7e55e3fc63b5"
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/usageLog.ts"
+        ],
+        "payload": "One workspace target and positive date and surface count increments for a single month.",
+        "terminalNoticeOwner": "The usage store settles the background invoke without a notification.",
+        "classifier": "Promise resolved or rejected by the local write; no scheduler or network.",
+        "successRetention": "Counts are kept in the workspace monthly ledger only.",
+        "failureReasons": "Invalid batch, unsafe path, denied edits and local I/O or worker failure drop the best-effort batch.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "usage_log_merges_windows_without_losing_counts",
+          "usage_log_refuses_a_symlinked_usage_directory",
+          "usage_log_refuses_invalid_batches_and_keeps_other_months_separate"
+        ],
+        "bounds": "One Gregorian month, at most 1024 input increments, 64 KiB input file, known surface IDs and saturating 32-bit counts."
+      }
+    },
+    {
       "name": "prepare_html_editor_assets",
       "module": "src-tauri/src/html_editor.rs",
       "registrationPath": "src-tauri/src/lib.rs::html_editor::ipc::prepare_html_editor_assets",

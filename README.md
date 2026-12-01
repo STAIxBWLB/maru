@@ -585,8 +585,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (360 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 360
+# Phase 08 evidence closure gate alone (361 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 361
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -637,9 +637,9 @@ promotion and Gap analysis remain Maru workspace features.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 360-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 360`).
-  The current source manifest records 352 app handlers
+  mutation-admission and processing-caller evidence against the 361-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 361`).
+  The current source manifest records 353 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.
