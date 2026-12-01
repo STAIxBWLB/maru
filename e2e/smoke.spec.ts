@@ -671,12 +671,12 @@ test("opens meetings mode with list, detail, and calendar views", async ({ page 
     meetingsPane.getByRole("button", { name: /Maru 사업 주간 점검/ }),
   ).toBeVisible();
 
-  await meetingsPane.getByRole("button", { name: /Skills 관리/ }).click();
-  await expect(page.locator(".meetings-detail-pane")).toContainText("Skills 관리");
+  await meetingsPane.getByRole("button", { name: /Maru 사업 주간 점검/ }).click();
+  await expect(page.locator(".meetings-detail-pane")).toContainText("Maru 사업 주간 점검");
 
   await meetingsPane.getByRole("button", { name: "캘린더" }).click();
   await expect(page.locator(".unified-calendar")).toBeVisible();
-  await expect(page.locator(".unified-calendar")).toContainText("Skills 관리");
+  await expect(page.locator(".unified-calendar")).toContainText("Maru 사업 주간 점검");
 
   // The transcript intake entry moved from an actions-bar button to a sidebar
   // nav item ("녹취록", hint "녹취록·메모를 회의록으로"). Match the label.

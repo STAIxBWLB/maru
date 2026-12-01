@@ -210,6 +210,15 @@ describe("native app-state reader", () => {
 });
 
 describe("native channel-evaluation measurements", () => {
+  it("does not expose retired Skills synchronization commands", () => {
+    vi.stubEnv("VITE_NATIVE_E2E", "1");
+    installNativeE2eHarness();
+    expect(bridge()).toBeDefined();
+    expect(bridge()).not.toHaveProperty("skillsSyncSource");
+    expect(bridge()).not.toHaveProperty("skillsSyncAllSources");
+    expect(bridge()).not.toHaveProperty("skillsRemoveSource");
+  });
+
   it("does not install the measurement bridge without the runner flag", () => {
     vi.stubEnv("VITE_NATIVE_E2E", "");
     installNativeE2eHarness();

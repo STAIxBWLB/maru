@@ -197,11 +197,16 @@ function seedBackend(page: import("@playwright/test").Page) {
   });
 }
 
-async function openGapMode(page: import("@playwright/test").Page) {
+async function openPromotionGap(page: import("@playwright/test").Page) {
   await page.goto("/");
   await page
     .locator(".activity-rail")
-    .getByRole("button", { name: "갭 분석", exact: true })
+    .getByRole("button", { name: "아이디어", exact: true })
+    .click();
+  await page
+    .locator(".drafts-pane")
+    .getByRole("group", { name: "초안 보기" })
+    .getByRole("button", { name: "승격 갭 분석" })
     .click();
   const pane = page.locator(".gap-pane");
   await expect(pane).toBeVisible();
@@ -230,7 +235,7 @@ test.beforeEach(async ({ page }) => {
 });
 
 test("lists analyzable documents and renders the diff with type badges", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
 
   const list = pane.locator(".gap-list");
   await expect(list.getByText("주간 보고서 검토")).toBeVisible();
@@ -275,7 +280,7 @@ test("lists analyzable documents and renders the diff with type badges", async (
 });
 
 test("filters hunks by type with the toggle chips", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
   await pane.locator(".gap-list-item", { hasText: "주간 보고서 검토" }).click();
   const diff = pane.locator(".gap-diff-table");
   await expect(diff.locator(".gap-type-direct-edit")).toHaveCount(1);
@@ -300,7 +305,7 @@ test("filters hunks by type with the toggle chips", async ({ page }) => {
 });
 
 test("offers a relink flow for a missing promoted document", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
   const missing = pane.locator(".gap-list-item", { hasText: "파서 리팩터링" });
   await missing.click();
 
@@ -322,7 +327,7 @@ test("offers a relink flow for a missing promoted document", async ({ page }) =>
 });
 
 test("shows distribution, trend, and day-grouped log entries", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
   await pane.locator(".gap-list-item", { hasText: "주간 보고서 검토" }).click();
 
   const log = pane.locator(".gap-log-col");
@@ -346,7 +351,7 @@ test("shows distribution, trend, and day-grouped log entries", async ({ page }) 
 });
 
 test("saves the viewed analysis to the log and refreshes the log zone", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
   await pane.locator(".gap-list-item", { hasText: "주간 보고서 검토" }).click();
   await expect(pane.locator(".gap-diff-table")).toBeVisible();
 
@@ -364,7 +369,7 @@ test("saves the viewed analysis to the log and refreshes the log zone", async ({
   await expect(log.locator(".gap-log-entry-lines").first()).toHaveText("+4 / -1");
 });
 
-test("navigates from the drafts pane to gap mode with the draft preselected", async ({ page }) => {
+test("opens Promotion Gap from an accepted draft with that draft preselected", async ({ page }) => {
   await page.goto("/");
   await page
     .locator(".activity-rail")
@@ -379,6 +384,11 @@ test("navigates from the drafts pane to gap mode with the draft preselected", as
 
   const gapPane = page.locator(".gap-pane");
   await expect(gapPane).toBeVisible();
+  await expect(
+    draftsPane
+      .getByRole("group", { name: "초안 보기" })
+      .getByRole("button", { name: "승격 갭 분석" }),
+  ).toHaveAttribute("aria-pressed", "true");
   // The handed-over draft is selected and analyzed without another click.
   await expect(gapPane.locator(".gap-list-item.active")).toContainText("주간 보고서 검토");
   await expect(gapPane.locator(".gap-diff-table")).toBeVisible();
@@ -390,7 +400,7 @@ test("navigates from the drafts pane to gap mode with the draft preselected", as
 });
 
 test("overlays a selected report's resolved relations on the graph", async ({ page }) => {
-  const pane = await openGapMode(page);
+  const pane = await openPromotionGap(page);
   await pane.locator(".gap-list-item", { hasText: "주간 보고서 검토" }).click();
 
   await pane.getByRole("button", { name: "그래프에 관계 표시", exact: true }).click();

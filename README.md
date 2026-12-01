@@ -14,7 +14,7 @@ identifier and on-disk migration to Maru.
 |------|-------|----------|
 | Product release | v1.1.33 | Signed desktop bundles for macOS, Windows, and Linux; the standalone CLI ships for macOS only |
 | Planning milestone | v1.1 Felt Quality and Native Proof, closed | Closed 2026-09-27: phases 6-11 (56 plans), audit `tech_debt` with the debt accepted |
-| Application shell | Complete | 18 lazy modes; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
+| Application shell | Complete | 15 production modes; 18 lazy mode adapters including supporting and flag-gated surfaces; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
 | Verification | Passing | Typecheck, ESLint, unit tests, Rust fmt/clippy, E2E, build, and bundle budgets |
 | Typed IPC | ERR-06 closed | Every conflict-emitting command preserves `{ code, message }`; recursive source guard active |
 | Main-thread isolation | PERF-01/02 closed | Phase 08 baseline classified 388 production commands: 379 isolated off the UI thread, 9 kept on it for main-thread affinity; Phase 08 baseline native load proof keeps loaded p95 at 2ms with the negative control at 4789ms |
@@ -108,7 +108,7 @@ brew upgrade maru-cli
 +---------------------------------------------------------------+
 | Tauri WebView: React 19 + TypeScript                          |
 |                                                               |
-| 18 typed lazy mode adapters                                   |
+| 15 production modes + supporting lazy surfaces                |
 | BlockNote / CodeMirror / DOMPurify / Radix UI                 |
 | Sigma WebGL / Graphology / diagram canvas / terminal canvas   |
 +-------------------------------+-------------------------------+
@@ -125,7 +125,7 @@ brew upgrade maru-cli
 +---------------+-------------------------------+---------------+
                 | stdio                         | fixed argv
 +---------------v--------------+  +-------------v---------------+
-| Local MCP sidecar (Node)     |  | External CLIs and skills    |
+| Local MCP sidecar (Node)     |  | External CLIs and askill skills |
 | Read-first workspace tools   |  | Claude/Codex/Kimi/Kiro/hwp  |
 +------------------------------+  +-----------------------------+
 ```
@@ -133,7 +133,7 @@ brew upgrade maru-cli
 ### Module Boundaries
 
 - Rust owns workspace filesystem access, cache, git operations, frontmatter,
-  provider bridges, terminal sessions, skill ownership, agent execution,
+  provider bridges, terminal sessions, Office AI workflow orchestration, agent execution,
   catalog, Studio, export, Diagram, Graph storage, and write enforcement.
 - `src/lib/` owns frontend domain logic and module stores.
 - React components own rendering, editors, user interaction, graph layout, and
@@ -146,7 +146,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  397-command inventory, worker-boundary, and admission evidence are gated by
+  360-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -579,8 +579,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (397 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 397
+# Phase 08 evidence closure gate alone (360 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 360
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -600,17 +600,20 @@ make coverage
 MARU_MCP_WORKSPACE="$PWD" node sidecars/maru-mcp/index.mjs
 ```
 
-Office skill readiness:
+Office AI readiness:
 
 ```bash
 cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- --version
 cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- doctor --json
 ```
 
-Install the catalog with `npm i -g @staix/agent-skills` and build its helper
-environment with `askill env sync --apply`. Use Agent Console · Skills to
-manage skills. Maru reads the catalog and helper environment and dispatches
-office skills with the current workspace's runtime policy and approvals.
+Agent Skills (`askill`) owns the generic skill catalog, selected skill
+deployment, and shared helper environment. Maru's Agent Console · Skills is a
+local read-only catalog view and dispatch surface. Maru resolves skills and the
+helper environment read-only (or performs a bounded `askill resolve` lookup),
+then applies workspace runtime policy and approval gates for Office AI runs.
+Office workflows own prompt construction, review, and document effects. Drafts
+promotion and Gap analysis remain Maru workspace features.
 
 ## Verification and CI
 
@@ -626,8 +629,8 @@ office skills with the current workspace's runtime policy and approvals.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 397-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 397`).
+  mutation-admission and processing-caller evidence against the 360-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 360`).
   The current source manifest records 389 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
@@ -977,6 +980,8 @@ Maru v1.1.0 intentionally does not include:
 Human-facing explanation. Agent instructions: [AGENTS.md](AGENTS.md).
 
 ### Change history
+
+- 2026-12-01: Office workspace consolidation retired the legacy Skills and Hub registrations. The current isolation inventory verifies 360 production commands while retaining the original Phase 08 records for retired commands.
 
 - 2026-11-15: Scratchpad migration recovery copies and Archify candidate files also crossed default-permission staging directories. Migration keeps its unique temp prefix and explicit keep lifecycle through the shared creator; Archify keeps its transaction-bound fixed job path through in-place private directory creation.
 

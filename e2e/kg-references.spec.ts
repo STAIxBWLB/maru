@@ -238,7 +238,12 @@ test("a late editor reference response cannot replace a newer gap overlay", asyn
 
   await page
     .locator(".activity-rail")
-    .getByRole("button", { name: "갭 분석", exact: true })
+    .getByRole("button", { name: "아이디어", exact: true })
+    .click();
+  await page
+    .locator(".drafts-pane")
+    .getByRole("group", { name: "초안 보기" })
+    .getByRole("button", { name: "승격 갭 분석" })
     .click();
   const gapPane = page.locator(".gap-pane");
   await expect(gapPane).toBeVisible();

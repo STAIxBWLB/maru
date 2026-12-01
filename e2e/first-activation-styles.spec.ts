@@ -25,8 +25,6 @@ const MODES = [
   { label: "태스크", root: ".tasks-pane" },
   { label: "대시보드", root: ".dashboard-pane" },
   { label: "아이디어", root: ".drafts-pane" },
-  { label: "갭 분석", root: ".gap-pane" },
-  { label: "에이전트", root: ".agents-pane" },
   { label: "카탈로그", root: ".catalog-pane" },
   { label: "스튜디오", root: ".studio-pane" },
   { label: "사이트", root: ".sites-pane" },
@@ -98,6 +96,18 @@ test.describe("colorScheme: light", () => {
     });
   }
 
+  test("Promotion Gap paints on first activation inside Drafts", async ({ page }) => {
+    await page.goto("/");
+    await activateMode(page, "아이디어");
+    await page
+      .locator(".drafts-pane")
+      .getByRole("group", { name: "초안 보기" })
+      .getByRole("button", { name: "승격 갭 분석" })
+      .click();
+    await expect(page.locator(".gap-pane")).toBeAttached();
+    await expectModeSurfaceStyled(page, ".gap-pane");
+  });
+
   test("e2e 플로우 paints on first activation via its enablement hook", async ({ page }) => {
     await page.goto("/?maru-e2e=1");
     await activateMode(page, "E2E 플로우");
@@ -148,7 +158,12 @@ test.describe("colorScheme: light", () => {
 
   test("empty-state stays single-homed in styles.css on first activation", async ({ page }) => {
     await page.goto("/");
-    await activateMode(page, "갭 분석");
+    await activateMode(page, "아이디어");
+    await page
+      .locator(".drafts-pane")
+      .getByRole("group", { name: "초안 보기" })
+      .getByRole("button", { name: "승격 갭 분석" })
+      .click();
 
     await expect
       .poll(
@@ -193,6 +208,18 @@ test.describe("colorScheme: dark", () => {
       await expectModeSurfaceStyled(page, mode.root);
     });
   }
+
+  test("Promotion Gap paints on first activation inside Drafts in dark", async ({ page }) => {
+    await page.goto("/");
+    await activateMode(page, "아이디어");
+    await page
+      .locator(".drafts-pane")
+      .getByRole("group", { name: "초안 보기" })
+      .getByRole("button", { name: "승격 갭 분석" })
+      .click();
+    await expect(page.locator(".gap-pane")).toBeAttached();
+    await expectModeSurfaceStyled(page, ".gap-pane");
+  });
 
   test("first activation ships the .mode-loading fallback rule in dark", async ({ page }) => {
     await page.goto("/");

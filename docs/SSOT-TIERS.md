@@ -1,47 +1,46 @@
 # Skills SSOT Tiers
 
-Maru treats skills as a federated catalog with one owner per skill name.
+Maru presents a local catalog view and resolves skills for Office AI workflows.
+Agent Skills (`askill`) owns generic skill sources, deployment, and the shared
+helper environment. Legacy `~/.maru/skills/**` data remains Maru-owned until it
+is migrated explicitly; Maru must not write the askill catalog or agent roots.
 
 ## Source ownership classes
 
 | Class | Registry kind / source | Ownership | Maru sync behavior |
 |------|-------------------------|-----------|--------------------|
-| Bundled | `builtin` / `maru-builtin` | Maru release | Installable |
-| Owned catalog | `linked` or `cloned` / public, private, managed | Catalog repository or local Maru owner | Installable |
-| Imported | `imported` / `maru-imported` | Explicit local import | Installable |
+| Legacy bundled | `builtin` / `maru-builtin` | Existing Maru-managed data during transition | Legacy runtime only |
+| Legacy owned catalog | `linked` or `cloned` / public, private, managed | Existing source or local Maru owner during transition | Legacy runtime only |
+| Legacy imported | `imported` / `maru-imported` | Existing explicit local import during transition | Legacy runtime only |
 | External managed | `external-managed` | `~/.agents` or another manager | Inventory only, never copied or installed |
 | Tool native | `tool-native` | Agent-tool plugin or built-in runtime | Inventory only, never copied or installed |
 
-The default owned catalog is 48 skills: 39 bundled, 5 public, and 4 private.
-A full unfiltered sync records 48 Maru installs per requested target (96 for
-the historical `claude,codex` pair, up to 288 for all six). Tool
-native/plugin skills remain owned by their tool and are excluded from that
-count. Maru nevertheless inventories `~/.agents/skills` as `external-managed`
-and `$CODEX_HOME/skills/.system` as `tool-native` when `CODEX_HOME` is set,
-falling back to `~/.codex/skills/.system`. These inventory-only skill counts
-appear in the registry and doctor output, but never increase the 48 managed
-skills or the install count. Only Maru-owned (bundled, owned-catalog,
-imported) entries are deployable; `maru skills list --json` marks everything
-else `installable: false` with a reason.
+The historical Maru catalog counts and sync commands below describe the
+legacy implementation and are not the current deployment contract. The Agent
+Skills catalog is managed and deployed by askill. Maru's local catalog view
+may inspect available skills, but it does not install generic skills or own
+their sources. Office workflow state, prompts, approvals, and document effects
+remain Maru-owned.
 
 | Tier | Location | Identity | Change Path |
 |------|----------|----------|-------------|
-| T1 Core | `STAIxBWLB/skills` repo, `skills/<name>/` | Maru-bundled skill, deployed via the `skills-channel` OTA bundle (no app release needed) | `STAIxBWLB/skills` PR → auto-published bundle |
-| T2 Public | `~/.maru/skills/_sources/skills-public/skills/<name>/` | Public reusable skill | frozen on the `archive/legacy-catalog` branch of `STAIxBWLB/skills` (that repo is now the T1 bundle source) |
-| T3 Private | `~/.maru/skills/_sources/skills-private/skills/<name>/` | Private or identity-bearing skill | `entelecheia/skills` push |
-| T4 Imported | `~/.maru/skills/_imported/skills/<name>/` | Explicitly imported external skill | `maru skills import` |
-| T5 Managed Local | `~/.maru/skills/_managed/<name>/` | Local-only managed skill | Maru local registry |
+| T1 Core | Agent Skills repository, `skills/<name>/` | Generic reusable skill source | Agent Skills repository PR and release |
+| T2 Public | Agent Skills public source | Public reusable skill | Agent Skills source workflow |
+| T3 Private | Private Agent Skills source | Private or identity-bearing skill | Private source workflow |
+| T4 Imported | Existing `~/.maru/skills/_imported/skills/<name>/` | Legacy explicit local import | Preserve existing Maru ownership during migration |
+| T5 Managed Local | Existing `~/.maru/skills/_managed/<name>/` | Legacy local-only skill | Preserve existing Maru ownership during migration |
 
 ## Invariants
 
-- One skill name belongs to one tier only.
-- Duplicate names across registered sources are registry validation errors.
-- Duplicate or misplaced skills are visible for repair but cannot install or dispatch.
-- `public` and `private` tiers are valid only in their matching `_sources/skills-public` or `_sources/skills-private` checkouts.
-- Runtime edits are allowed, but the owner tier determines the reconcile path.
-- External legacy skills remain outside Maru management unless explicitly imported.
+- askill owns generic skill source configuration, deployment receipts, and its
+  shared helper environment under `$AGENTHUB_HOME/skills/**`.
+- Maru's local catalog is read-only for generic skill sources and deployment.
+- Existing legacy data and links under `~/.maru/skills/**` retain their
+  ownership through migration; do not silently retarget or remove them.
+- Office workflow prompts, review surfaces, approval gates, and document
+  effects remain Maru-owned, including Drafts promotion and Gap analysis.
 
-## T1 deployment
+## Legacy T1 deployment
 
 T1 skills ship as signed immutable bundles on the fixed `skills-channel`
 prerelease of `STAIxBWLB/skills` (see that repo's README). The app applies

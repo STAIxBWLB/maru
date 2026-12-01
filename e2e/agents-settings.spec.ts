@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const SETTINGS_URL = "/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=agents";
+const SETTINGS_URL = "/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=ai";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -10,12 +10,12 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("deep link selects the agents tab and shows the four agent sub-tabs", async ({
+test("deep link selects Office AI and shows the four runtime account tabs", async ({
   page,
 }) => {
   await page.goto(SETTINGS_URL);
 
-  await expect(page.getByRole("tab", { name: "AI 런타임" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "업무 AI 및 자동화" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -30,6 +30,14 @@ test("deep link selects the agents tab and shows the four agent sub-tabs", async
   await expect(subtabs.getByRole("tab", { name: "Codex" })).toBeVisible();
   await expect(subtabs.getByRole("tab", { name: "Kimi" })).toBeVisible();
   await expect(subtabs.getByRole("tab", { name: "Kiro" })).toBeVisible();
+});
+
+test("Office AI keeps automation controls available beside runtime settings", async ({ page }) => {
+  await page.goto(SETTINGS_URL);
+
+  await expect(page.getByText("업무 자동화", { exact: true })).toBeVisible();
+  await expect(page.locator(".office-ai-automation")).toHaveCount(6);
+  await expect(page.locator(".office-ai-controls .toggle-switch").first()).toBeVisible();
 });
 
 test("claude sub-tab shows the connected badge and account details from the mock", async ({
@@ -108,7 +116,7 @@ test("launch command override persists across reload via the settings fallback",
     });
 
   await page.reload();
-  await expect(page.getByRole("tab", { name: "AI 런타임" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "업무 AI 및 자동화" })).toHaveAttribute(
     "aria-selected",
     "true",
   );

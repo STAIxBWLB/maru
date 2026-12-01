@@ -1,5 +1,11 @@
 # Agents
 
+Maru owns Office AI workflow behavior and workspace effects. Generic skill
+sources, selected deployment, and the shared helper environment belong to Agent
+Skills (`askill`). Maru's local Skills catalog is a read-only view and dispatch
+surface; it does not edit sources or deploy skill links. See
+[`BOUNDARIES.md`](BOUNDARIES.md) and [`SSOT-TIERS.md`](SSOT-TIERS.md).
+
 An **agent** is a named preset for one AI dispatch: a skill binding, a backend
 runtime, a permission mode and a prompt. It is not a schedule (timing lives in
 `<work>/.maru/schedules.json`) and it is not a skill (a skill has no backend).
@@ -113,7 +119,9 @@ shipping a JSON file must not bypass that gate.
 
 A background agent with an empty prompt is **feature-bound**: the surface that
 owns it (Inbox, Meetings, Tasks, Drafts) builds a prompt per run from what the
-user selected. "지금 실행" is disabled for it, because dispatching an empty
+user selected. Office workflow ownership includes prompt construction, review,
+approval, and document effects; a generic skill provides reusable instructions
+within that boundary. "지금 실행" is disabled for it, because dispatching an empty
 prompt would just fail. Attaching a schedule supplies a prompt, which re-enables
 it.
 
