@@ -391,7 +391,7 @@ type: report
 {{sample_excerpt}}
 
 ## 산출물
-- Skill lifecycle: registered, edited, executed through real Maru paths
+- Skill dispatch: deterministic fixture
 - Report artifact: deterministic Markdown
 - Slide artifact: deterministic HTML
 - Local storage: queryable `.maru/e2e-runs` metadata
@@ -477,8 +477,8 @@ fn build_metadata(
         },
         skill_lifecycle: E2EFlowSkillLifecycle {
             skill_name: SAMPLE_SKILL_NAME.to_string(),
-            registered: true,
-            edited: true,
+            registered: false,
+            edited: false,
             executed: true,
             run_id: run_id.to_string(),
         },
@@ -728,6 +728,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.metadata.source_of_truth, "README.md");
+        assert!(!result.metadata.skill_lifecycle.registered);
+        assert!(!result.metadata.skill_lifecycle.edited);
+        assert!(result.metadata.skill_lifecycle.executed);
+        assert!(result
+            .report_markdown
+            .contains("Skill dispatch: deterministic fixture"));
         assert_eq!(result.metadata.report_artifact.format, "markdown");
         assert_eq!(result.metadata.slide_artifact.format, "html");
         assert!(result

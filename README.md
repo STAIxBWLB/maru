@@ -765,6 +765,21 @@ add an N-1 release-note line.
 
 Skill catalog and helper environment releases are owned by `askill`.
 
+Releases only increment the patch. The major and minor change only when the
+owner opens a new release line, which is planned as an agent-hub release train;
+until then releases stay on 1.1.x. There is one tag namespace and it belongs to
+releases.
+
+Version sources must remain synchronized:
+
+```text
+package.json
+src-tauri/tauri.conf.json
+src-tauri/Cargo.toml
+src-tauri/maru-cli/Cargo.toml
+src-tauri/Cargo.lock (maru and maru-cli package entries)
+```
+
 Release sequence:
 
 1. Merge a version PR after release checks and Playwright E2E pass.

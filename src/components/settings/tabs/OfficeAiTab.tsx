@@ -108,7 +108,7 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
         kind: SCHEDULE_ADD_APPROVAL_KIND,
         summary: t("agents.schedule.approval", { name: t(agent.labelKey ?? "agents.builtin.inboxTriage") }),
         target: workPath,
-        payloadPreview: `${formatScheduleTime(when.hour, when.minute)} · ${agent.skillName}`,
+        payloadPreview: `${formatScheduleTime(when.hour, when.minute)} · ${agent.skillName}\n\n${agent.prompt}`,
       });
       if (!approvalId) return;
       await addSchedule(workPath, {
@@ -159,6 +159,13 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
                 </CompactSelect>
               </div>}
             />
+            <AutomationPrompt
+              key={agent.prompt}
+              name={t(agent.labelKey ?? agent.id)}
+              savedPrompt={agent.prompt}
+              disabled={busyId !== null}
+              onSave={(prompt) => void updateAgent(agent, { prompt })}
+            />
             {canSchedule(agent) ? <ScheduleEditor agent={agent} value={scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] }}
               disabled={busyId !== null} onChange={(value) => setScheduleDrafts((current) => ({ ...current, [agent.id]: value }))}
               onAdd={() => void addAutomationSchedule(agent)} /> : null}
@@ -177,6 +184,27 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
             </div>} />
         ))}
       </SettingsSection>
+    </div>
+  );
+}
+
+function AutomationPrompt({ name, savedPrompt, disabled, onSave }: {
+  name: string;
+  savedPrompt: string;
+  disabled: boolean;
+  onSave: (prompt: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [prompt, setPrompt] = useState(savedPrompt);
+  return (
+    <div className="field">
+      <label className="field">
+        <span>{t("system.officeAi.prompt", { name })}</span>
+        <textarea value={prompt} rows={2} disabled={disabled} onChange={(event) => setPrompt(event.target.value)} />
+      </label>
+      <Button size="sm" variant="secondary" disabled={disabled || prompt === savedPrompt} onClick={() => onSave(prompt)}>
+        {t("system.officeAi.savePrompt")}
+      </Button>
     </div>
   );
 }

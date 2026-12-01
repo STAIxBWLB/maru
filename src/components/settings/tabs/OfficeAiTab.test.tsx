@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { agentRuntimeController } from "../../../lib/agentRuntimeModeStore";
-import type { AgentRecord } from "../../../lib/agents";
+import { MOCK_BUILTIN_AGENTS, type AgentRecord } from "../../../lib/agents";
 import { LocaleContext } from "../../../lib/i18n";
 import { DEFAULT_MARU_SETTINGS } from "../../../lib/settings";
 import { unmountReactRoot } from "../../../lib/testing/unmountReactRoot";
@@ -38,22 +38,7 @@ describe("Office AI automations", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    const inbox: AgentRecord = {
-      id: "inbox-triage",
-      skillName: "inbox-process",
-      permissionMode: "inherit",
-      prompt: "",
-      kind: "background",
-      runtime: "inherit",
-      enabled: true,
-      builtin: true,
-      customized: false,
-    };
-    agents = [
-      inbox,
-      { ...inbox, id: "task-extract", skillName: "task-management", prompt: "   " },
-      { ...inbox, id: "ideation-draft", skillName: "ideation-drafts", prompt: "Draft a weekly ideas roundup.", customized: true },
-    ];
+    agents = MOCK_BUILTIN_AGENTS.map((agent) => ({ ...agent }));
     mocks.listAgents.mockImplementation(async () => agents);
     mocks.upsertAgent.mockImplementation(async (next: AgentRecord) => {
       agents = agents.map((agent) => agent.id === next.id ? next : agent);
@@ -87,16 +72,40 @@ describe("Office AI automations", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("offers approval only for a standalone automation with a nonblank prompt", async () => {
-    const buttons = [...container.querySelectorAll("button")].filter((button) => button.textContent === "agents.schedule.add");
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0].closest(".office-ai-automation")?.textContent).toContain("ideation-draft");
+  it("schedules a built-in only after its default blank prompt is edited and saved", async () => {
+    const scheduleButtons = () => [...container.querySelectorAll("button")]
+      .filter((button) => button.textContent === "agents.schedule.add");
+    const row = [...container.querySelectorAll(".office-ai-automation")]
+      .find((candidate) => candidate.textContent?.includes("agents.builtin.ideationDraft"))!;
+    const input = row.querySelector("textarea")!;
+    const save = [...row.querySelectorAll("button")]
+      .find((button) => button.textContent === "system.officeAi.savePrompt")!;
+    const prompt = "Draft a weekly ideas roundup.";
+
+    expect(input.value).toBe("");
+    expect(save.disabled).toBe(true);
+    expect(scheduleButtons()).toHaveLength(0);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, prompt);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(scheduleButtons()).toHaveLength(0);
     expect(approve).not.toHaveBeenCalled();
+    await act(async () => save.click());
+
+    const buttons = scheduleButtons();
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].closest(".office-ai-automation")).toBe(row);
+    expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "ideation-draft", prompt }));
+    expect(mocks.addSchedule).not.toHaveBeenCalled();
     await act(async () => buttons[0].click());
-    expect(approve).toHaveBeenCalledOnce();
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      kind: "scheduler.add",
+      payloadPreview: expect.stringContaining(prompt),
+    }));
     expect(mocks.addSchedule).toHaveBeenCalledWith(
       "/workspace",
-      expect.objectContaining({ agentId: "ideation-draft", prompt: "Draft a weekly ideas roundup." }),
+      expect.objectContaining({ agentId: "ideation-draft", prompt }),
       "approval-id",
     );
   });

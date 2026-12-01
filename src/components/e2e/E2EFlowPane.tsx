@@ -28,8 +28,6 @@ interface E2EFlowPaneProps {
 const stepLabels = [
   "e2e.step.sample",
   "e2e.step.confirm",
-  "e2e.step.register",
-  "e2e.step.edit",
   "e2e.step.execute",
   "e2e.step.report",
   "e2e.step.slides",

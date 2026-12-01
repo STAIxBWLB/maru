@@ -239,8 +239,8 @@ export function buildE2EFlowFixture(input: {
     },
     skillLifecycle: {
       skillName: "maru-e2e-sample",
-      registered: true,
-      edited: true,
+      registered: false,
+      edited: false,
       executed: true,
       runId: id,
     },
@@ -377,7 +377,7 @@ function buildReportMarkdown(): string {
 - Goal: single-screen user-facing E2E flow
 
 ## 주요 추진 실적
-- Skill lifecycle: registered, edited, executed through Maru-managed paths
+- Skill dispatch: deterministic fixture
 - Report artifact: deterministic Markdown
 - Slide artifact: deterministic HTML
 - Local storage: queryable .maru/e2e-runs metadata

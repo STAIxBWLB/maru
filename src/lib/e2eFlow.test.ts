@@ -28,6 +28,8 @@ describe("buildE2EFlowFixture", () => {
       "local-server-storage-integration",
       "presentation-slide-generation",
     ]);
+    expect(result.metadata.skillLifecycle).toMatchObject({ registered: false, edited: false, executed: true });
+    expect(result.reportMarkdown).toContain("Skill dispatch: deterministic fixture");
     expect(result.reportMarkdown).toContain("# Maru E2E Development Report");
     expect(result.reportMarkdown).toContain("Maru 사업 주간 점검 회의");
     expect(result.slidesHtml).toContain("<!doctype html>");
