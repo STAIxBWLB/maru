@@ -264,7 +264,7 @@ pub struct TelegramLoginPaths {
 }
 
 fn prepare_telegram_login(options: &TelegramFetchOptions) -> Result<ProviderAuthStatus, String> {
-    let config = resolve_telegram_command_config(options)?;
+    let config = resolve_telegram_config(options, true)?;
     let directory = config.script_path.parent()
         .ok_or("telegram_login_script_missing: set the Telegram monitor path in Comms settings")?
         .canonicalize()
@@ -851,6 +851,13 @@ struct TelegramCommandConfig {
 fn resolve_telegram_command_config(
     options: &TelegramFetchOptions,
 ) -> Result<TelegramCommandConfig, String> {
+    resolve_telegram_config(options, false)
+}
+
+fn resolve_telegram_config(
+    options: &TelegramFetchOptions,
+    allow_missing_default_config: bool,
+) -> Result<TelegramCommandConfig, String> {
     let work = options
         .work_path
         .as_deref()
@@ -932,12 +939,15 @@ fn resolve_telegram_command_config(
                 .or_else(|| {
                     work.as_deref()
                         .map(secrets::default_telegram_monitor_config)
+                        // Interactive auth can also read credentials from its
+                        // environment. Explicit config paths must still exist.
+                        .filter(|path| !allow_missing_default_config || path.is_file())
                 })
         });
     if let Some(path) = &monitor_config_path {
         if !path.is_file() {
             return Err(format!(
-                "config_missing: Telegram monitor config not found at {}",
+                "config_missing: Telegram monitor config not found at {}; save the monitor configuration or correct its path in Comms settings",
                 path.to_string_lossy()
             ));
         }
@@ -1314,7 +1324,7 @@ mod tests {
         )
         .unwrap();
         let options = TelegramFetchOptions {
-            work_path: None,
+            work_path: Some(home._dir.path().to_string_lossy().into_owned()),
             max: None,
             python_path: None,
             script_path: None,
@@ -1331,6 +1341,7 @@ mod tests {
             login.session_file,
             home._dir.path().join(".maru/telegram/monitor.session")
         );
+        assert!(login.monitor_config_path.is_none());
         assert!(!marker.exists());
         assert!(!login.session_file.exists());
     }

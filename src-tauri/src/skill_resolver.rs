@@ -101,7 +101,7 @@ pub(crate) fn skill_name(reference: &str) -> Result<String, String> {
 }
 
 pub(crate) fn skills_root() -> Result<PathBuf, String> {
-    let home = host_fs::install_root_base().map_err(skill_error)?;
+    let home = host_fs::install_root_base().map_err(skill_location_error)?;
     let override_home =
         host_fs::test_maru_home_override().is_some() || cfg!(feature = "native-e2e");
     let root = if override_home {
