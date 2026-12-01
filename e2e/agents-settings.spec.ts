@@ -36,8 +36,13 @@ test("Office AI keeps automation controls available beside runtime settings", as
   await page.goto(SETTINGS_URL);
 
   await expect(page.getByText("업무 자동화", { exact: true })).toBeVisible();
-  await expect(page.locator(".office-ai-automation")).toHaveCount(6);
-  await expect(page.locator(".office-ai-controls .toggle-switch").first()).toBeVisible();
+  const automations = page.locator(".office-ai-automation");
+  await expect(automations).toHaveCount(11);
+  await expect(automations.first().getByRole("switch")).toBeVisible();
+  await expect(automations.filter({ hasText: "Git 자동 동기화" }).getByRole("switch"))
+    .toHaveAttribute("aria-checked", "false");
+  await expect(automations.filter({ hasText: "지식 그래프 정합성 점검" }).getByRole("button", { name: "일정 추가" }))
+    .toBeVisible();
 });
 
 test("claude sub-tab shows the connected badge and account details from the mock", async ({
