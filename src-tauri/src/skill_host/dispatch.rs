@@ -317,31 +317,16 @@ pub(crate) fn skills_dispatch_background_with_parents<R: tauri::Runtime>(
         };
         let mut run_request =
             build_agent_run_request(&composition, &runtime, "background", metadata.clone())?;
-        let completion_request = CompletionRequest {
-            schema_version: COMPLETION_REQUEST_SCHEMA_VERSION.to_string(),
-            provider: runtime.clone(),
-            prompt: composition.prompt.clone(),
-            cwd: composition.cwd.clone(),
-            mode: "background".to_string(),
-            metadata: metadata.clone(),
-        };
         let provider = CliProviderKind::parse(&runtime)?;
-        let (mut cmd, stdin_payload, resolution) =
-            crate::agent_host::provider::build_cli_command_with_skill_env(
-                provider,
-                &completion_request,
-                &add_dirs,
-                command_override.as_deref(),
-                &permission_mode,
-                Some(&composition.extra_env),
-            )?;
+        let (mut cmd, stdin_payload, resolution) = prepare_background_command(
+            &composition,
+            provider,
+            &add_dirs,
+            command_override.as_deref(),
+            &permission_mode,
+            metadata.clone(),
+        )?;
         if let Some(resolution) = &resolution {
-            if ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-                .iter()
-                .any(|key| env.contains_key(*key))
-            {
-                return Err("adaptive_policy_environment_override_forbidden".into());
-            }
             run_request.runtime_provider = resolution.agent.clone();
             let effective_permission = if permission_mode == "plan" {
                 "plan"
@@ -440,6 +425,152 @@ pub(crate) fn skills_dispatch_background_with_parents<R: tauri::Runtime>(
         }
     }
     result
+}
+
+type BackgroundCommand = (
+    Command,
+    Option<String>,
+    Option<crate::agent_host::runtime_policy::Resolution>,
+);
+
+fn prepare_background_command(
+    composition: &DispatchComposition,
+    provider: CliProviderKind,
+    add_dirs: &[String],
+    command_override: Option<&str>,
+    permission_mode: &str,
+    metadata: Option<JsonValue>,
+) -> Result<BackgroundCommand, String> {
+    let request = CompletionRequest {
+        schema_version: COMPLETION_REQUEST_SCHEMA_VERSION.to_string(),
+        provider: provider.id().to_string(),
+        prompt: composition.prompt.clone(),
+        cwd: composition.cwd.clone(),
+        mode: "background".to_string(),
+        metadata,
+    };
+    let result = crate::agent_host::provider::build_cli_command_with_skill_env(
+        provider,
+        &request,
+        add_dirs,
+        command_override,
+        permission_mode,
+        Some(&composition.extra_env),
+    )?;
+    if result.2.is_some()
+        && ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .iter()
+            .any(|key| composition.extra_env.contains_key(*key))
+    {
+        return Err("adaptive_policy_environment_override_forbidden".into());
+    }
+    Ok(result)
+}
+
+/// Runs a saved agent without Tauri. The agent registry supplies intent and
+/// permission, while compose and the provider builder apply the same skill
+/// and argv contracts as an app background dispatch.
+pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> {
+    let agent = crate::agents::get_agent(id).ok_or_else(|| {
+        format!("agent_not_found: {id}; choose a configured agent in Office AI & Automation")
+    })?;
+    if !agent.enabled {
+        return Err(format!(
+            "agent_disabled: {id}; enable it in Settings > Office AI & Automation"
+        ));
+    }
+    if agent.kind != "background" || agent.skill_name.trim().is_empty() {
+        return Err(format!(
+            "agent_feature_bound: {id}; run it from its workspace feature instead"
+        ));
+    }
+    if agent.prompt.trim().is_empty() {
+        return Err(format!(
+            "agent_prompt_required: {id}; save a standalone prompt in Office AI & Automation"
+        ));
+    }
+    let work = crate::vault::normalize_existing_dir(work_path).map_err(|error| {
+        format!("dispatch_cwd_invalid: {error}; pass an existing workspace to --work")
+    })?;
+    let ai = crate::agents::global_ai_settings();
+    let runtime = if agent.runtime == "inherit" {
+        ai.default_runtime.as_deref().unwrap_or("claude")
+    } else {
+        agent.runtime.as_str()
+    };
+    let provider = CliProviderKind::parse(runtime)?;
+    let mut composition = compose(
+        agent.skill_name,
+        agent.prompt,
+        Some(work.to_string_lossy().into_owned()),
+        Vec::new(),
+    )?;
+    let source_review = composition.skill_name == "meeting-source-review";
+    let permission_mode = if source_review || agent.permission_mode == "inherit" {
+        "plan"
+    } else {
+        normalize_permission_mode(&agent.permission_mode)
+    };
+    composition.prompt = append_background_contract(&composition.prompt, false, source_review);
+    let mut metadata = serde_json::json!({
+        "origin": "agentRun",
+        "agentId": id,
+        "skillName": composition.skill_name,
+        "workspacePath": composition.cwd,
+        "runtime": runtime,
+        "permissionMode": permission_mode,
+    });
+    let command_override = ai.command_override_for(runtime);
+    let (mut command, input, policy) = prepare_background_command(
+        &composition,
+        provider,
+        &[],
+        command_override.as_deref(),
+        permission_mode,
+        Some(metadata.clone()),
+    )?;
+    if let Some(policy) = policy {
+        metadata["runtime"] = serde_json::json!(policy.agent);
+        metadata["adaptivePolicyResolution"] =
+            serde_json::to_value(policy).map_err(|error| error.to_string())?;
+        if permission_mode != "plan" {
+            metadata["permissionMode"] = serde_json::json!("auto-review");
+        }
+    }
+    command
+        .current_dir(&composition.cwd)
+        .envs(&composition.extra_env)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .no_window();
+    let run_id = format!("ai-{}", Uuid::new_v4());
+    mission_state::run_headless_mission(&run_id, metadata, || {
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "{}; check the runtime command in Office AI & Automation",
+                format_spawn_error(&error)
+            )
+        })?;
+        let result = (|| {
+            if let Some(input) = input {
+                let mut stdin = child.stdin.take().ok_or("agent_stdin_missing")?;
+                stdin
+                    .write_all(input.as_bytes())
+                    .map_err(|error| error.to_string())?;
+            }
+            child.wait().map_err(|error| error.to_string())
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result.map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))
+    })
 }
 
 pub(crate) fn compose(

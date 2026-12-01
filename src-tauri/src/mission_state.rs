@@ -862,6 +862,27 @@ fn spawn_idle_watch<R: tauri::Runtime>(app: AppHandle<R>, id: String) {
     });
 }
 
+/// Persist a headless run with the same mission format and admission as the
+/// desktop. The CLI owns the subprocess and writes no desktop events.
+pub(crate) fn run_headless_mission(
+    id: &str,
+    metadata: JsonValue,
+    run: impl FnOnce() -> Result<std::process::ExitStatus, String>,
+) -> Result<i32, String> {
+    let state = MissionState::default();
+    state.start_logical(id, "skill", Some(metadata))?;
+    match run() {
+        Ok(status) => {
+            state.finish(id, status.code(), status.success())?;
+            Ok(status.code().unwrap_or(1))
+        }
+        Err(error) => {
+            state.fail(id, &error)?;
+            Err(error)
+        }
+    }
+}
+
 fn emit_update<R: tauri::Runtime>(app: &AppHandle<R>, record: &MissionRecord) {
     let _ = app.emit("ai://mission_update", record);
 }

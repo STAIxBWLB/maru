@@ -33,6 +33,7 @@ pub fn run_cli(args: Vec<String>) -> i32 {
         "secrets" => run_secrets(&args[1..]),
         "skills" => run_skills(&args[1..]),
         "jobs" => run_jobs(&args[1..]),
+        "agent" => run_agent(&args[1..]),
         "calendar-sync" => crate::calendar_sync::run_calendar_sync(&args[1..]),
         "terminal-hook" => crate::terminal_hooks::run_terminal_hook(&args[1..]),
         other => usage_error(&format!("unknown command: {other}"), USAGE, ""),
@@ -89,6 +90,11 @@ const COMMANDS: &[(&str, &str, &str)] = &[
     ("skills", "Manage skills with askill", SKILLS_USAGE),
     ("jobs", "Manage the workspace's launchd jobs", JOBS_USAGE),
     (
+        "agent",
+        "Run a saved agent without the desktop app",
+        AGENT_USAGE,
+    ),
+    (
         "calendar-sync",
         "Sync tasks to calendars (the daily job)",
         crate::calendar_sync::CALENDAR_SYNC_USAGE,
@@ -133,6 +139,7 @@ const FLAG_DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "migrate: limit to one workspace path",
     ),
     ("jobs", "--json", "Print job status as JSON (stable schema)"),
+    ("agent", "--work <path>", "Set the workspace for the run"),
     (
         "jobs",
         "--if-missed",
@@ -181,6 +188,10 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("doctor", "maru doctor --quiet"),
     ("secrets", "maru secrets migrate --dry-run"),
     ("jobs", "maru jobs status"),
+    (
+        "agent",
+        "maru agent run vault-hygiene --work /path/to/workspace",
+    ),
     ("calendar-sync", "maru calendar-sync --dry-run"),
     ("help", "maru help skills"),
 ];
@@ -771,6 +782,27 @@ fn current_work_path() -> Option<String> {
         .map(|path| path.to_string_lossy().to_string())
 }
 
+fn run_agent(args: &[String]) -> i32 {
+    let [verb, id, flag, work] = args else {
+        return usage_error(
+            "expected run <agent-id> --work <path>",
+            AGENT_USAGE,
+            "agent",
+        );
+    };
+    if verb != "run" || flag != "--work" || id.starts_with('-') || work.trim().is_empty() {
+        return usage_error(
+            "expected run <agent-id> --work <path>",
+            AGENT_USAGE,
+            "agent",
+        );
+    }
+    match crate::skill_host::dispatch::run_saved_agent(id, work) {
+        Ok(code) => code,
+        Err(error) => fail(&error),
+    }
+}
+
 fn run_jobs(args: &[String]) -> i32 {
     let Some(subcommand) = args.first().map(String::as_str) else {
         return usage_error("jobs: subcommand required", JOBS_USAGE, "jobs");
@@ -1006,6 +1038,8 @@ fn yes_no(value: bool) -> &'static str {
     }
 }
 
+const AGENT_USAGE: &str = "maru agent run <agent-id> --work <path>";
+
 const DOCTOR_USAGE: &str = "maru doctor [--json] [--quiet]";
 
 const SECRETS_USAGE: &str = "maru secrets scan [--json]
@@ -1059,6 +1093,94 @@ mod tests {
                 .collect::<Vec<_>>(),
             expected
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn headless_agent_refuses_invalid_intents_and_records_provider_exit() {
+        use std::fs;
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let work = home.root.path().join("work");
+        fs::create_dir(&work).unwrap();
+        let marker = home.root.path().join("provider-called");
+        let prompt = home.root.path().join("provider-prompt");
+        let exit = home.root.path().join("provider-exit");
+        let provider = home.root.path().join("fake-codex");
+        let quote =
+            |path: &std::path::Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
+        crate::test_support::write_executable_fixture(
+            &provider,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\ncat > {}\nexit \"$(cat {})\"\n",
+                quote(&marker),
+                quote(&prompt),
+                quote(&exit)
+            ),
+            0o700,
+        )
+        .unwrap();
+        fs::create_dir(home.root.path().join(".maru")).unwrap();
+        fs::write(
+            home.root.path().join(".maru/settings.json"),
+            serde_json::json!({
+                "ai": {
+                    "defaultRuntime": "codex",
+                    "permissionMode": "bypassPermissions",
+                    "commandOverrides": { "codex": provider },
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let run = |id: &str| {
+            run_cli(vec![
+                "agent".into(),
+                "run".into(),
+                id.into(),
+                "--work".into(),
+                work.to_string_lossy().into_owned(),
+            ])
+        };
+        let skill = crate::skill_resolver::write_test_skill("vault-lint", "# Missing frontmatter");
+        for id in [
+            "daily-digest",
+            "commit-message",
+            "inbox-triage",
+            "vault-hygiene",
+        ] {
+            assert_eq!(run(id), 1, "{id}");
+            assert!(!marker.exists());
+            assert!(!crate::mission_state::mission_dir().unwrap().exists());
+        }
+        fs::write(
+            skill,
+            "---\nname: vault-lint\ndescription: Headless fixture\n---\n# Vault lint",
+        )
+        .unwrap();
+        fs::write(&exit, "7").unwrap();
+        assert_eq!(run("vault-hygiene"), 7);
+        fs::write(&exit, "0").unwrap();
+        assert_eq!(run("vault-hygiene"), 0);
+        assert!(fs::read_to_string(marker)
+            .unwrap()
+            .contains("--sandbox\nread-only\n"));
+        assert!(fs::read_to_string(prompt).unwrap().contains("# Vault lint"));
+        let records: Vec<crate::mission_state::MissionRecord> =
+            fs::read_dir(crate::mission_state::mission_dir().unwrap())
+                .unwrap()
+                .filter_map(|entry| {
+                    let path = entry.unwrap().path();
+                    (path.extension()?.to_str()? == "json")
+                        .then(|| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+                })
+                .collect();
+        assert_eq!(records.len(), 2);
+        assert!(records.iter().all(|record| {
+            let metadata = record.metadata.as_ref().unwrap();
+            metadata["origin"] == "agentRun" && metadata["agentId"] == "vault-hygiene"
+        }));
+        assert!(records.iter().any(|record| record.exit_code == Some(7)));
+        assert!(records.iter().any(|record| record.exit_code == Some(0)));
     }
 
     fn style(color: bool, ascii: bool) -> Style {
