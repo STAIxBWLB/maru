@@ -2374,7 +2374,7 @@
     },
     {
       "path": "src-tauri/src/hwp_cli_template.rs",
-      "sha256": "d49cbc9bb89619ba2cc59a9481327106bafdd9d11db203ce4db01292d692803c"
+      "sha256": "7e62d8cb655d3269f7ec3f8caeab4ffb828e7846488a9c5475df09c5c8370edb"
     },
     {
       "path": "src-tauri/src/hwped.rs",
@@ -2597,5 +2597,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "2724e644a52a9c1bb03f43710568020ca20bc702"
+  "sourceCommit": "a6daa5cc69a31ad29625382f63f5704a1bead629"
 }
