@@ -492,7 +492,10 @@ fn prepare_share_outbox_files_in_transaction(
     #[cfg(not(test))]
     let _ = uses_test_fixture;
     if !runner.is_file() {
-        return Err("share_outbox_python_missing".to_string());
+        return Err(format!(
+            "share_outbox_python_missing: {}",
+            crate::skill_resolver::SKILL_SETUP
+        ));
     }
     let env = env_vars_for_runs(Some(&work))?;
     let config_path = workspace_config_path(&work);
@@ -643,10 +646,12 @@ fn share_outbox_runner(skill: &ResolvedSkill) -> Result<(PathBuf, bool), String>
     if let Some(path) = std::env::var_os("MARU_PHASE08_10_SHARE_OUTBOX_PROGRAM") {
         return Ok((PathBuf::from(path), true));
     }
-    let env_path = skill
-        .env_path
-        .as_ref()
-        .ok_or_else(|| "share_outbox_python_missing".to_string())?;
+    let env_path = skill.env_path.as_ref().ok_or_else(|| {
+        format!(
+            "share_outbox_python_missing: {}",
+            crate::skill_resolver::SKILL_SETUP
+        )
+    })?;
     Ok((env_path.join(".venv").join("bin").join("python"), false))
 }
 
@@ -1089,10 +1094,17 @@ fn resolve_share_outbox_skill() -> Result<ResolvedSkill, String> {
             name: SHARE_OUTBOX_SKILL.to_string(),
         });
     }
-    let skill = resolve_skill(SHARE_OUTBOX_SKILL)
-        .map_err(|_| "share_outbox_skill_not_installed".to_string())?;
+    let skill = resolve_skill(SHARE_OUTBOX_SKILL).map_err(|_| {
+        format!(
+            "share_outbox_skill_not_installed: {}",
+            crate::skill_resolver::SKILL_SETUP
+        )
+    })?;
     if skill.name != SHARE_OUTBOX_SKILL {
-        return Err("share_outbox_skill_not_installed".to_string());
+        return Err(format!(
+            "share_outbox_skill_not_installed: {}",
+            crate::skill_resolver::SKILL_SETUP
+        ));
     }
     Ok(skill)
 }

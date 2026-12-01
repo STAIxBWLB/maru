@@ -138,6 +138,7 @@ import {
   checkGwsAuth,
   checkMsoAuth,
   checkTelegramAuth,
+  prepareTelegramLogin,
   createDocument,
   createVersion,
   DEFAULT_INBOX_RUNTIME_CONFIG,
@@ -5058,16 +5059,20 @@ export function MainApp() {
   }, []);
 
   const startTelegramLogin = useCallback(() => {
-    const command = telegramLoginCommand(effectiveCommsSettings.telegram);
-    setTerminalPanelRequest({
-      kind: "shell",
-      nonce: Date.now(),
-      title: "Telegram Login",
-      cwd: inboxWorkspacePath,
-      command: command.command,
-      extraArgs: command.args,
-    });
-    updateLayoutSettings({ terminalOpen: true, toolPanelSurface: "terminal" });
+    void prepareTelegramLogin(telegramFetchOptions(inboxWorkspacePath, effectiveCommsSettings.telegram))
+      .then((paths) => {
+        const command = telegramLoginCommand(paths);
+        setTerminalPanelRequest({
+          kind: "shell",
+          nonce: Date.now(),
+          title: "Telegram Login",
+          cwd: inboxWorkspacePath,
+          command: command.command,
+          extraArgs: command.args,
+        });
+        updateLayoutSettings({ terminalOpen: true, toolPanelSurface: "terminal" });
+      })
+      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
   }, [effectiveCommsSettings.telegram, inboxWorkspacePath, updateLayoutSettings]);
 
   const startGwsAuth = useCallback(() => {

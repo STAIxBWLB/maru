@@ -5,6 +5,7 @@ import {
   checkGwsAuth,
   checkMsoAuth,
   checkTelegramAuth,
+  prepareTelegramLogin,
   readInboxRuntimeConfig,
   readTelegramMonitorConfig,
   saveTelegramMonitorConfig,
@@ -28,7 +29,7 @@ import type {
   TelegramMonitorConfigView,
   WorkspaceConfig,
 } from "../../../lib/types";
-import { gwsAuthCommand, m365LoginCommand, telegramLoginCommand } from "../../../lib/telegram";
+import { gwsAuthCommand, m365LoginCommand, telegramFetchOptions, telegramLoginCommand } from "../../../lib/telegram";
 import {
   normalizeTelegramMonitorConfig,
   telegramMonitorConfigToSave,
@@ -344,7 +345,9 @@ export function CommsSettingsSystemTab({
           );
         }}
         onTelegramLogin={() => {
-          void launchTerminalCommand(telegramLoginCommand(effectiveDraftComms.telegram));
+          void prepareTelegramLogin(telegramFetchOptions(workPath, effectiveDraftComms.telegram))
+            .then((paths) => launchTerminalCommand(telegramLoginCommand(paths)))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
         }}
         onOpenSkillsEnvSettings={onOpenSkills}
       />

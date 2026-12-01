@@ -1,5 +1,5 @@
 import type { InboxDecision } from "./inbox";
-import type { TelegramFetchOptions, TelegramMessage } from "./types";
+import type { TelegramFetchOptions, TelegramLoginPaths, TelegramMessage } from "./types";
 import type { CommsSettings } from "./settings";
 
 export interface TelegramMessageState {
@@ -37,23 +37,18 @@ export function telegramFetchOptions(
   };
 }
 
-export function telegramLoginCommand(settings: CommsSettings["telegram"]): {
+export function telegramLoginCommand(paths: TelegramLoginPaths): {
   command: string | null;
   args: string[];
 } {
-  const python = settings.pythonPath?.trim() || "$HOME/.maru/env/.venv/bin/python";
-  const script = settings.scriptPath?.trim()
-    ? settings.scriptPath.replace(/telegram_monitor\.py$/, "auth.py")
-    : "$HOME/.maru/skills/_builtin/skills/io-telegram/scripts/auth.py";
-  const session = settings.sessionFile?.trim() || "$HOME/.maru/telegram/monitor.session";
-  const configArg = settings.monitorConfigPath?.trim()
-    ? ` --config-file ${quoteShell(settings.monitorConfigPath.trim())}`
+  const configArg = paths.monitorConfigPath
+    ? ` --config-file ${quoteShellLiteral(paths.monitorConfigPath)}`
     : "";
   return {
     command: null,
     args: [
       "-lc",
-      `exec ${quoteShell(python)} ${quoteShell(script)} --session-file ${quoteShell(session)}${configArg}`,
+      `exec ${quoteShellLiteral(paths.pythonPath)} ${quoteShellLiteral(paths.authPath)} --session-file ${quoteShellLiteral(paths.sessionFile)}${configArg}`,
     ],
   };
 }

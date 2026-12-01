@@ -28,6 +28,8 @@ pub struct ProviderAuthStatus {
     pub detail: Option<String>,
     pub cli_path: Option<String>,
     pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub telegram_login: Option<crate::telegram_io::TelegramLoginPaths>,
 }
 
 pub fn stage_message_json<T: Serialize>(
@@ -196,6 +198,7 @@ pub fn auth_status(
         detail,
         cli_path: cli_path.map(|path| path.to_string_lossy().to_string()),
         account,
+        telegram_login: None,
     }
 }
 

@@ -79,6 +79,10 @@ fn skill_error(reason: impl std::fmt::Display) -> String {
     format!("{SKILL_RESOLUTION_FAILED}: {reason}; {SKILL_SETUP}")
 }
 
+fn skill_location_error(reason: impl std::fmt::Display) -> String {
+    format!("{SKILL_RESOLUTION_FAILED}: {reason}; check AGENTHUB_HOME and the permissions and links in the skills directory")
+}
+
 pub(crate) fn skill_name(reference: &str) -> Result<String, String> {
     let name = reference
         .trim()
@@ -108,7 +112,9 @@ pub(crate) fn skills_root() -> Result<PathBuf, String> {
             .unwrap_or_else(|| home.join(".agenthub"))
     };
     if !root.is_absolute() {
-        return Err(skill_error("AGENTHUB_HOME must be an absolute directory"));
+        return Err(skill_location_error(
+            "AGENTHUB_HOME must be an absolute directory",
+        ));
     }
     Ok(root.join("skills"))
 }
@@ -119,7 +125,7 @@ fn read_skill(path: &Path, directory: &Path) -> Result<(PathBuf, String), String
     }
     let path = path
         .canonicalize()
-        .map_err(|error| skill_error(format!("cannot resolve SKILL.md: {error}")))?;
+        .map_err(|error| skill_location_error(format!("cannot resolve SKILL.md: {error}")))?;
     if path.parent() != Some(directory)
         || path.file_name().and_then(|name| name.to_str()) != Some("SKILL.md")
     {
@@ -175,8 +181,8 @@ fn active_skill(root: &Path, name: &str) -> Result<Option<ActiveSkill>, String> 
             )))
         }
     }
-    let root = root.canonicalize().map_err(skill_error)?;
-    let directory = alias.canonicalize().map_err(skill_error)?;
+    let root = root.canonicalize().map_err(skill_location_error)?;
+    let directory = alias.canonicalize().map_err(skill_location_error)?;
     if directory.starts_with(root) {
         if directory.file_name().and_then(|part| part.to_str()) != Some(name) {
             return Err(skill_error("active skill directory has the wrong name"));
@@ -263,7 +269,7 @@ fn decode_askill_skill(bytes: &[u8], name: &str) -> Result<(PathBuf, String), St
             "askill reports that {name} is unavailable for setup"
         )));
     }
-    let dir = reported.dir.canonicalize().map_err(skill_error)?;
+    let dir = reported.dir.canonicalize().map_err(skill_location_error)?;
     read_skill(&reported.skill_md, &dir)
 }
 
@@ -285,13 +291,14 @@ pub(crate) fn shared_env_path() -> Result<Option<PathBuf>, String> {
         Ok(path) => path,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(skill_error(format!(
+            return Err(skill_location_error(format!(
                 "cannot inspect shared skill environment: {error}"
             )))
         }
     };
-    if !current.is_dir() || !current.starts_with(env.canonicalize().map_err(skill_error)?) {
-        return Err(skill_error(
+    if !current.is_dir() || !current.starts_with(env.canonicalize().map_err(skill_location_error)?)
+    {
+        return Err(skill_location_error(
             "shared skill environment resolves outside its environment store",
         ));
     }

@@ -233,6 +233,7 @@ fn stage_telegram_items_blocking(
 #[tauri::command]
 pub async fn check_telegram_auth(
     options: TelegramFetchOptions,
+    prepare_login: Option<bool>,
 ) -> Result<ProviderAuthStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(test)]
@@ -244,10 +245,49 @@ pub async fn check_telegram_auth(
                 .unwrap_or_else(std::env::temp_dir)],
             "worker:check_telegram_auth",
         );
+        if prepare_login.unwrap_or_default() {
+            return prepare_telegram_login(&options);
+        }
         check_telegram_auth_now(options)
     })
     .await
     .map_err(|err| format!("telegram_probe_task_failed: {err}"))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramLoginPaths {
+    python_path: PathBuf,
+    auth_path: PathBuf,
+    session_file: PathBuf,
+    monitor_config_path: Option<PathBuf>,
+}
+
+fn prepare_telegram_login(options: &TelegramFetchOptions) -> Result<ProviderAuthStatus, String> {
+    let config = resolve_telegram_command_config(options)?;
+    let directory = config.script_path.parent()
+        .ok_or("telegram_login_script_missing: set the Telegram monitor path in Comms settings")?
+        .canonicalize()
+        .map_err(|error| format!("telegram_login_script_missing: cannot read the Telegram scripts directory: {error}; check the monitor path in Comms settings"))?;
+    let auth_path = directory.join("auth.py").canonicalize()
+        .map_err(|error| format!("telegram_login_script_missing: cannot resolve auth.py beside the monitor: {error}; check the monitor path or reinstall Agent Skills"))?;
+    if auth_path.parent() != Some(directory.as_path()) || !auth_path.is_file() {
+        return Err("telegram_login_script_invalid: auth.py must be a regular file beside the Telegram monitor; check the monitor path or reinstall Agent Skills".into());
+    }
+    let mut status = auth_status(
+        "telegram",
+        "auth_required",
+        None,
+        Some(config.python_path.clone()),
+        None,
+    );
+    status.telegram_login = Some(TelegramLoginPaths {
+        python_path: config.python_path,
+        auth_path,
+        session_file: config.session_file,
+        monitor_config_path: config.monitor_config_path,
+    });
+    Ok(status)
 }
 
 fn check_telegram_auth_now(options: TelegramFetchOptions) -> Result<ProviderAuthStatus, String> {
@@ -1252,6 +1292,49 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn prepares_login_with_the_shared_env_and_active_telegram_skill() {
+        let home = isolated_maru_home();
+        let skill = crate::skill_resolver::write_test_skill("io-telegram", "# Telegram");
+        let scripts = skill.parent().unwrap().join("scripts");
+        fs::create_dir(&scripts).unwrap();
+        fs::write(scripts.join("telegram_monitor.py"), "# monitor").unwrap();
+        let auth = scripts.join("auth.py");
+        fs::write(&auth, "# auth").unwrap();
+        let python = crate::skill_resolver::skills_root()
+            .unwrap()
+            .join("env/current/.venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        let marker = home._dir.path().join("launched");
+        crate::test_support::write_executable_fixture(
+            &python,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            0o700,
+        )
+        .unwrap();
+        let options = TelegramFetchOptions {
+            work_path: None,
+            max: None,
+            python_path: None,
+            script_path: None,
+            session_file: None,
+            monitor_config_path: None,
+            legacy_auto_drop: None,
+        };
+        let status =
+            tauri::async_runtime::block_on(check_telegram_auth(options, Some(true))).unwrap();
+        let login = status.telegram_login.unwrap();
+        assert_eq!(login.python_path, python.canonicalize().unwrap());
+        assert_eq!(login.auth_path, auth.canonicalize().unwrap());
+        assert_eq!(
+            login.session_file,
+            home._dir.path().join(".maru/telegram/monitor.session")
+        );
+        assert!(!marker.exists());
+        assert!(!login.session_file.exists());
+    }
+
     #[test]
     fn parses_noisy_telegram_output() {
         let raw = r#"login ok
@@ -1443,7 +1526,7 @@ mod phase08_14 {
     ) -> Result<serde_json::Value, String> {
         let work = options.work_path.clone().unwrap();
         match command {
-            "check_telegram_auth" => check_telegram_auth(options)
+            "check_telegram_auth" => check_telegram_auth(options, None)
                 .await
                 .map(|v| serde_json::to_value(v).unwrap()),
             "fetch_telegram_recent" => ipc::fetch_telegram_recent(app.state(), options)
@@ -1515,7 +1598,7 @@ mod phase08_14 {
             PathBuf::from(options.work_path.as_ref().unwrap()),
             "check_telegram_auth",
             async move {
-                check_telegram_auth(options).await.map_err(|error| {
+                check_telegram_auth(options, None).await.map_err(|error| {
                     assert!(error.starts_with("telegram_probe_task_failed:"));
                     error.replacen(
                         "telegram_probe_task_failed:",
@@ -1542,7 +1625,9 @@ mod phase08_14 {
             "hello"
         );
         assert_eq!(
-            run(check_telegram_auth(options.clone())).unwrap().state,
+            run(check_telegram_auth(options.clone(), None))
+                .unwrap()
+                .state,
             "ok"
         );
         for (command, kind) in [

@@ -239,24 +239,24 @@ fn canonical_template(source: &str, key: &str) -> Result<(&'static str, &'static
 /// Every place a released engine may live, each in `ahwp`-then-`hwp` order:
 /// the (augmented) PATH, an existing user-installed helper directory, and an
 /// askill-resolved hwp skill directory when that skill is available.
-fn hwp_candidates() -> Vec<PathBuf> {
-    let mut candidates = hwp_engine_candidates();
-    let mut skill_dirs = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        skill_dirs.push(home.join(".maru/skills/hwp"));
-        skill_dirs.push(home.join(".maru/skills/_builtin/skills/hwp"));
-    }
-    if let Ok(skill) = crate::skill_resolver::resolve_skill("hwp") {
-        if let Some(dir) = skill.skill_md.parent() {
-            skill_dirs.push(dir.to_path_buf());
-        }
-    }
-    for dir in skill_dirs {
-        for name in HWP_ENGINE_NAMES {
-            candidates.push(dir.join(name));
-        }
-    }
-    candidates
+fn hwp_candidates() -> impl Iterator<Item = PathBuf> {
+    let installed_helpers = dirs::home_dir().into_iter().flat_map(|home| {
+        [
+            home.join(".maru/skills/hwp"),
+            home.join(".maru/skills/_builtin/skills/hwp"),
+        ]
+    });
+    let resolved_helper = std::iter::once_with(|| {
+        crate::skill_resolver::resolve_skill("hwp")
+            .ok()
+            .and_then(|skill| skill.skill_md.parent().map(Path::to_path_buf))
+    })
+    .flatten();
+    hwp_engine_candidates().into_iter().chain(
+        installed_helpers
+            .chain(resolved_helper)
+            .flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))),
+    )
 }
 
 fn select_compatible_hwp(candidates: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {

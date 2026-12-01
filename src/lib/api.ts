@@ -2717,6 +2717,13 @@ export async function checkTelegramAuth(
   return invoke<ProviderAuthStatus>("check_telegram_auth", { options });
 }
 
+export async function prepareTelegramLogin(options: TelegramFetchOptions) {
+  if (!isTauri()) throw new Error("Telegram login requires the desktop app. Open Maru and try again.");
+  const status = await invoke<ProviderAuthStatus>("check_telegram_auth", { options, prepareLogin: true });
+  if (!status.telegramLogin) throw new Error("Telegram login paths are unavailable. Check Telegram in Comms settings.");
+  return status.telegramLogin;
+}
+
 export async function readTelegramMonitorConfig(
   workPath: string | null,
   monitorConfigPath?: string | null,
