@@ -1,15 +1,15 @@
 import { useCallback, useEffect } from "react";
 
 import { DraftsPane } from "../../components/drafts/DraftsPane";
+import { GapPane } from "../../components/gap/GapPane";
 import { useAgentRegistrySlice } from "../agentRuntimeModeStore";
-import { knowledgeModeController, useDraftsModeSlice } from "../knowledgeModeStore";
+import { knowledgeModeController, useDraftsModeSlice, useGapModeSlice } from "../knowledgeModeStore";
 import type { ModeAdapterProps } from "../modeRegistry";
 import { useShellAiSlice, useShellLayoutSlice } from "../shellSettingsStore";
 import { useWorkspaceEntries, useWorkspaceRegistry } from "../workspaceStore";
 
 /** Dedicated lazy Drafts surface composed from canonical workspace, agent, and visual owners. */
 export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
-  const { openPrimaryMode } = commands;
   const workspaceRegistry = useWorkspaceRegistry();
   const workPath =
     workspaceRegistry.activeByVisibility.private ??
@@ -22,6 +22,7 @@ export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
   const ai = useShellAiSlice();
   const { layout } = useShellLayoutSlice();
   const slice = useDraftsModeSlice();
+  const gapSlice = useGapModeSlice();
   // DraftsPane resets its selection when this callback changes because a
   // graph-focus change is a new workspace context. Keep the adapter bridge
   // stable across its own store publications so opening an item cannot reset
@@ -29,14 +30,25 @@ export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
   const exitReferenceFocus = useCallback(() => {
     knowledgeModeController.clearGraphReference("drafts");
   }, []);
+  const exitGapReferenceFocus = useCallback(() => {
+    knowledgeModeController.clearGraphReference("gap");
+  }, []);
   const openGapAnalysis = useCallback((draftId: string) => {
     knowledgeModeController.requestGapDraft(draftId);
-    openPrimaryMode?.("gap");
-  }, [openPrimaryMode]);
+    commands.onDraftsTabChange?.("gap");
+  }, [commands]);
 
   useEffect(() => {
     knowledgeModeController.setDraftsWorkspace(workPath);
   }, [workPath]);
+
+  useEffect(() => {
+    knowledgeModeController.setGapWorkspace(workPath);
+  }, [workPath]);
+
+  const consumeInitialDraft = useCallback(() => {
+    knowledgeModeController.consumeGapDraft(gapSlice.initialDraftRequest);
+  }, [gapSlice.initialDraftRequest]);
 
   if (slice.workspacePath !== null && slice.workspacePath !== workPath) return null;
   return (
@@ -53,8 +65,25 @@ export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
         ai: { ...current.ai, taskIngestMinImportance },
       }))}
       onConfirmApproval={(input) => commands.confirmApproval?.(input) ?? Promise.resolve(null)}
-      onOpenAgents={() => commands.openPrimaryMode?.("agents")}
+      onOpenOfficeAi={() => commands.openOfficeAi?.()}
+      activeTab={commands.draftsTab ?? "ideas"}
+      onTabChange={(tab) => commands.onDraftsTabChange?.(tab)}
       onOpenGapAnalysis={openGapAnalysis}
+      gapPane={
+        <GapPane
+          workPath={workPath}
+          entries={entries}
+          initialDraftId={gapSlice.initialDraftId}
+          initialDraftRequest={gapSlice.initialDraftRequest}
+          onConsumeInitialDraftId={consumeInitialDraft}
+          onOpenInGraph={(request) => {
+            if (knowledgeModeController.openGraphReference("gap", request, workPath)) {
+              commands.openGraphPanel?.();
+            }
+          }}
+          onExitReferenceFocus={exitGapReferenceFocus}
+        />
+      }
       onOpenInGraph={(request) => {
         if (knowledgeModeController.openGraphReference("drafts", request, workPath)) {
           commands.openGraphPanel?.();

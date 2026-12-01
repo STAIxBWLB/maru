@@ -2,7 +2,7 @@ import "./drafts.css";
 
 import { listen } from "@tauri-apps/api/event";
 import { Check, FileDiff, Lightbulb, PenLine, RefreshCcw, Sparkles, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import {
   createScratchpadIdea,
@@ -47,6 +47,7 @@ import { useTranslation } from "../../lib/i18n";
 import { renderMarkdown } from "../../lib/markdown";
 import {
   DRAFTS_LIST_WIDTH,
+  type DraftsTab,
   type AiRuntime,
   type AiSettings,
   type AiTaskIngestMinImportance,
@@ -84,9 +85,15 @@ interface DraftsPaneProps {
   taskIngestMinImportance: AiTaskIngestMinImportance;
   onTaskIngestMinImportanceChange: (value: AiTaskIngestMinImportance) => void;
   onConfirmApproval: (input: ApprovalInput) => Promise<string | null>;
-  /** Switches to the Agents mode, which now owns schedules. */
-  onOpenAgents: () => void;
-  /** Switches to gap-analysis mode with this draft preselected. */
+  /** Opens the Office AI & Automation settings tab. */
+  onOpenOfficeAi: () => void;
+  /** Current persisted Drafts sub-tab. */
+  activeTab: DraftsTab;
+  /** Persists the selected Drafts sub-tab. */
+  onTabChange: (tab: DraftsTab) => void;
+  /** Filesystem-backed gap surface, mounted when the gap sub-tab is active. */
+  gapPane?: ReactNode;
+  /** Selects a draft for gap analysis before activating the gap sub-tab. */
   onOpenGapAnalysis?: (draftId: string) => void;
   /** Opens the existing graph panel in reference-focus mode. */
   onOpenInGraph?: (request: DraftGraphFocusRequest) => void;
@@ -130,7 +137,10 @@ export function DraftsPane({
   taskIngestMinImportance,
   onTaskIngestMinImportanceChange,
   onConfirmApproval,
-  onOpenAgents,
+  onOpenOfficeAi,
+  activeTab,
+  onTabChange,
+  gapPane,
   onOpenGapAnalysis,
   onOpenInGraph,
   onExitReferenceFocus,
@@ -644,6 +654,28 @@ export function DraftsPane({
         }
       />
 
+      <div className="drafts-tabs" role="group" aria-label={t("drafts.tab.label")}>
+        <button
+          type="button"
+          className={activeTab === "ideas" ? "drafts-tab active" : "drafts-tab"}
+          aria-pressed={activeTab === "ideas"}
+          onClick={() => onTabChange("ideas")}
+        >
+          {t("drafts.tab.ideas")}
+        </button>
+        <button
+          type="button"
+          className={activeTab === "gap" ? "drafts-tab active" : "drafts-tab"}
+          aria-pressed={activeTab === "gap"}
+          onClick={() => onTabChange("gap")}
+        >
+          {t("drafts.tab.gap")}
+        </button>
+      </div>
+
+      {activeTab === "gap" ? gapPane : (
+      <>
+
       <div className="drafts-ingest-bar">
         <label className="drafts-ingest-threshold">
           <span>{t("drafts.automation.minImportance")}</span>
@@ -673,8 +705,8 @@ export function DraftsPane({
                 })
               : ""}
         </span>
-        <Button variant="ghost" size="sm" onClick={onOpenAgents}>
-          {t("drafts.automation.openAgents")}
+        <Button variant="ghost" size="sm" onClick={onOpenOfficeAi}>
+          {t("drafts.automation.openOfficeAi")}
         </Button>
       </div>
 
@@ -1127,6 +1159,9 @@ export function DraftsPane({
           )}
         </div>
       </div>
+
+      </>
+      )}
 
       <NewDraftDialog
         open={createOpen}

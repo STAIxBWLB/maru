@@ -111,7 +111,9 @@ async function render(options: {
           taskIngestMinImportance="low"
           onTaskIngestMinImportanceChange={() => {}}
           onConfirmApproval={async () => "approval-1"}
-          onOpenAgents={() => {}}
+          onOpenOfficeAi={() => {}}
+          activeTab="ideas"
+          onTabChange={() => {}}
           onOpenInGraph={options.onOpenInGraph}
           onExitReferenceFocus={options.onExitReferenceFocus}
           layout={options.layout}
