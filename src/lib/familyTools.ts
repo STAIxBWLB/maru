@@ -1,9 +1,25 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { SiteLaunchConnection } from "./siteLaunch";
 export const FAMILY_PACKAGES = {
-  ahub: "@staix/agent-hub", amem: "@staix/agent-mem", vmem: "@staix/vault-mem", acon: "@staix/agent-console",
+  ahub: "@staix/agent-hub",
+  amem: "@staix/agent-mem",
+  vmem: "@staix/vault-mem",
+  "vmem-ui": "@staix/vault-mem-ui",
+  acon: "@staix/agent-console",
+  ares: "@staix/agent-research",
+  adec: "@staix/agent-decide",
+  arev: "@staix/agent-review",
+  atex: "@staix/agent-tex",
+  askill: "@staix/agent-skills",
 } as const;
 export type FamilyToolId = keyof typeof FAMILY_PACKAGES;
 export type FamilyToolOwnership = "dot-family" | "ahub-upgrade" | "bun-global" | "external";
+export interface FamilyUiCandidate {
+  providerKey: string;
+  label: string;
+  connection: SiteLaunchConnection;
+}
+
 export interface FamilyToolStatus {
   id: FamilyToolId;
   package: string;
@@ -15,7 +31,14 @@ export interface FamilyToolStatus {
   commands: string[];
   canLaunch: boolean;
   detail: string[];
+  residentState?: "online" | "offline";
+  uiCandidates?: FamilyUiCandidate[];
 }
+export type FamilyResidentState = NonNullable<FamilyToolStatus["residentState"]>;
+
+export const familyResidentStatus = (): Promise<FamilyResidentState> =>
+  invoke("family_tools_status", { residentOnly: true });
+
 export const familyToolsStatus = (): Promise<FamilyToolStatus[]> => invoke("family_tools_status");
 /** Display/copy only: package installers remain externally owned. */
 export function familyPackageCommand(id: FamilyToolId, version: string | null, ownership: FamilyToolOwnership): string | null {

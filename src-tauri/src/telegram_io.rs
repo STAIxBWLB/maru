@@ -20,7 +20,7 @@ use crate::inbox_drop::{
     ProviderAuthStatus, StageOutcome,
 };
 use crate::secrets;
-use crate::skill_host::{fs as host_fs, store};
+use crate::skill_host::fs as host_fs;
 use crate::vault::resolve_inside_vault;
 use crate::win_process::NoWindow;
 
@@ -233,6 +233,7 @@ fn stage_telegram_items_blocking(
 #[tauri::command]
 pub async fn check_telegram_auth(
     options: TelegramFetchOptions,
+    prepare_login: Option<bool>,
 ) -> Result<ProviderAuthStatus, String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(test)]
@@ -244,10 +245,49 @@ pub async fn check_telegram_auth(
                 .unwrap_or_else(std::env::temp_dir)],
             "worker:check_telegram_auth",
         );
+        if prepare_login.unwrap_or_default() {
+            return prepare_telegram_login(&options);
+        }
         check_telegram_auth_now(options)
     })
     .await
     .map_err(|err| format!("telegram_probe_task_failed: {err}"))?
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramLoginPaths {
+    python_path: PathBuf,
+    auth_path: PathBuf,
+    session_file: PathBuf,
+    monitor_config_path: Option<PathBuf>,
+}
+
+fn prepare_telegram_login(options: &TelegramFetchOptions) -> Result<ProviderAuthStatus, String> {
+    let config = resolve_telegram_config(options, true)?;
+    let directory = config.script_path.parent()
+        .ok_or("telegram_login_script_missing: set the Telegram monitor path in Comms settings")?
+        .canonicalize()
+        .map_err(|error| format!("telegram_login_script_missing: cannot read the Telegram scripts directory: {error}; check the monitor path in Comms settings"))?;
+    let auth_path = directory.join("auth.py").canonicalize()
+        .map_err(|error| format!("telegram_login_script_missing: cannot resolve auth.py beside the monitor: {error}; check the monitor path or reinstall Agent Skills"))?;
+    if auth_path.parent() != Some(directory.as_path()) || !auth_path.is_file() {
+        return Err("telegram_login_script_invalid: auth.py must be a regular file beside the Telegram monitor; check the monitor path or reinstall Agent Skills".into());
+    }
+    let mut status = auth_status(
+        "telegram",
+        "auth_required",
+        None,
+        Some(config.python_path.clone()),
+        None,
+    );
+    status.telegram_login = Some(TelegramLoginPaths {
+        python_path: config.python_path,
+        auth_path,
+        session_file: config.session_file,
+        monitor_config_path: config.monitor_config_path,
+    });
+    Ok(status)
 }
 
 fn check_telegram_auth_now(options: TelegramFetchOptions) -> Result<ProviderAuthStatus, String> {
@@ -578,7 +618,7 @@ fn fetch_telegram_recent_inner(
         .as_deref()
         .map(|work| PathTransactionParent::capture(Path::new(work)))
         .transpose()?;
-    // Setup admits its own registry paths before the session reservation.
+    // Capture the workspace parent before reading the helper configuration.
     let config = resolve_telegram_command_config(&options)?;
     let mut snapshots = Vec::new();
     if let Some(work) = options.work_path.as_deref() {
@@ -685,6 +725,13 @@ fn fetch_telegram_recent_inner(
         if let Some(parent) = &parent {
             session_request = session_request.require_parent_snapshot(parent)?;
         }
+    }
+    #[cfg(test)]
+    if let Some(work) = options.work_path.as_deref() {
+        PathTransactionLease::test_stage(
+            &[Path::new(work).join("workspace.config.yaml")],
+            "telegram:before-provider-lock",
+        );
     }
     let (active, ready) = &**run_lock;
     let mut running = active
@@ -804,12 +851,21 @@ struct TelegramCommandConfig {
 fn resolve_telegram_command_config(
     options: &TelegramFetchOptions,
 ) -> Result<TelegramCommandConfig, String> {
+    resolve_telegram_config(options, false)
+}
+
+fn resolve_telegram_config(
+    options: &TelegramFetchOptions,
+    allow_missing_default_config: bool,
+) -> Result<TelegramCommandConfig, String> {
     let work = options
         .work_path
         .as_deref()
         .and_then(|raw| resolve_inside_vault(raw, ".").ok());
-    let _ = store::default_public_env_setup(options.work_path.as_deref());
-    let env_root = host_fs::env_root()?;
+    let env_root = match crate::skill_resolver::shared_env_path()? {
+        Some(path) => path,
+        None => crate::skill_resolver::skills_root()?.join("env/current"),
+    };
     let python_path = options
         .python_path
         .as_deref()
@@ -822,11 +878,12 @@ fn resolve_telegram_command_config(
         .unwrap_or_else(|| env_root.join(".venv").join("bin").join("python"));
     if !is_executable(&python_path) {
         return Err(format!(
-            "env_missing: Telegram requires {}. Bootstrap ~/.maru/env first.",
-            python_path.to_string_lossy()
+            "env_missing: Telegram requires {}. {}",
+            python_path.to_string_lossy(),
+            crate::skill_resolver::SKILL_SETUP
         ));
     }
-    let script_path = options
+    let configured_script = options
         .script_path
         .as_deref()
         .and_then(non_empty_path)
@@ -834,8 +891,11 @@ fn resolve_telegram_command_config(
             work.as_deref()
                 .and_then(|path| workspace_provider_string(path, "telegram", &["script_path"]))
                 .map(PathBuf::from)
-        })
-        .unwrap_or_else(default_telegram_script_path);
+        });
+    let script_path = match configured_script {
+        Some(path) => path,
+        None => default_telegram_script_path()?,
+    };
     if !script_path.is_file() {
         return Err(format!(
             "script_missing: Telegram script not found at {}",
@@ -879,12 +939,15 @@ fn resolve_telegram_command_config(
                 .or_else(|| {
                     work.as_deref()
                         .map(secrets::default_telegram_monitor_config)
+                        // Interactive auth can also read credentials from its
+                        // environment. Explicit config paths must still exist.
+                        .filter(|path| !allow_missing_default_config || path.is_file())
                 })
         });
     if let Some(path) = &monitor_config_path {
         if !path.is_file() {
             return Err(format!(
-                "config_missing: Telegram monitor config not found at {}",
+                "config_missing: Telegram monitor config not found at {}; save the monitor configuration or correct its path in Comms settings",
                 path.to_string_lossy()
             ));
         }
@@ -944,14 +1007,18 @@ fn parse_telegram_output(raw: &str) -> Result<Vec<TelegramMessage>, String> {
     Ok(output.messages)
 }
 
-fn default_telegram_script_path() -> PathBuf {
-    host_fs::skills_root()
-        .unwrap_or_else(|_| PathBuf::from(".maru/skills"))
-        .join("_builtin")
-        .join("skills")
-        .join("io-telegram")
-        .join("scripts")
-        .join("telegram_monitor.py")
+fn default_telegram_script_path() -> Result<PathBuf, String> {
+    let skill = crate::skill_resolver::resolve_skill("io-telegram")?;
+    let dir = skill
+        .skill_md
+        .parent()
+        .ok_or("script_missing: io-telegram has no skill directory; reinstall Agent Skills")?;
+    let script = dir.join("scripts/telegram_monitor.py").canonicalize()
+        .map_err(|error| format!("script_missing: cannot resolve the io-telegram monitor: {error}; reinstall Agent Skills"))?;
+    if !script.starts_with(dir) || !script.is_file() {
+        return Err("script_missing: io-telegram monitor must be a regular file inside its skill; reinstall Agent Skills".into());
+    }
+    Ok(script)
 }
 
 fn default_telegram_session_path() -> PathBuf {
@@ -1235,6 +1302,53 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn prepares_login_with_the_shared_env_and_active_telegram_skill() {
+        let home = isolated_maru_home();
+        let skill = crate::skill_resolver::write_test_skill(
+            "io-telegram",
+            "---\nname: io-telegram\ndescription: Telegram fixture\n---\n# Telegram",
+        );
+        let scripts = skill.parent().unwrap().join("scripts");
+        fs::create_dir(&scripts).unwrap();
+        fs::write(scripts.join("telegram_monitor.py"), "# monitor").unwrap();
+        let auth = scripts.join("auth.py");
+        fs::write(&auth, "# auth").unwrap();
+        let python = crate::skill_resolver::skills_root()
+            .unwrap()
+            .join("env/current/.venv/bin/python");
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        let marker = home._dir.path().join("launched");
+        crate::test_support::write_executable_fixture(
+            &python,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+            0o700,
+        )
+        .unwrap();
+        let options = TelegramFetchOptions {
+            work_path: Some(home._dir.path().to_string_lossy().into_owned()),
+            max: None,
+            python_path: None,
+            script_path: None,
+            session_file: None,
+            monitor_config_path: None,
+            legacy_auto_drop: None,
+        };
+        let status =
+            tauri::async_runtime::block_on(check_telegram_auth(options, Some(true))).unwrap();
+        let login = status.telegram_login.unwrap();
+        assert_eq!(login.python_path, python.canonicalize().unwrap());
+        assert_eq!(login.auth_path, auth.canonicalize().unwrap());
+        assert_eq!(
+            login.session_file,
+            home._dir.path().join(".maru/telegram/monitor.session")
+        );
+        assert!(login.monitor_config_path.is_none());
+        assert!(!marker.exists());
+        assert!(!login.session_file.exists());
+    }
+
     #[test]
     fn parses_noisy_telegram_output() {
         let raw = r#"login ok
@@ -1247,8 +1361,7 @@ mod tests {
 
     #[test]
     fn rejects_relative_session_files() {
-        // resolve_telegram_command_config calls store::default_public_env_setup,
-        // which writes the skill registry under MARU_TEST_HOME; isolate it.
+        // Isolate the environment lookup and any Telegram setup paths.
         let _home = isolated_maru_home();
         let options = TelegramFetchOptions {
             work_path: None,
@@ -1427,7 +1540,7 @@ mod phase08_14 {
     ) -> Result<serde_json::Value, String> {
         let work = options.work_path.clone().unwrap();
         match command {
-            "check_telegram_auth" => check_telegram_auth(options)
+            "check_telegram_auth" => check_telegram_auth(options, None)
                 .await
                 .map(|v| serde_json::to_value(v).unwrap()),
             "fetch_telegram_recent" => ipc::fetch_telegram_recent(app.state(), options)
@@ -1499,7 +1612,7 @@ mod phase08_14 {
             PathBuf::from(options.work_path.as_ref().unwrap()),
             "check_telegram_auth",
             async move {
-                check_telegram_auth(options).await.map_err(|error| {
+                check_telegram_auth(options, None).await.map_err(|error| {
                     assert!(error.starts_with("telegram_probe_task_failed:"));
                     error.replacen(
                         "telegram_probe_task_failed:",
@@ -1526,7 +1639,9 @@ mod phase08_14 {
             "hello"
         );
         assert_eq!(
-            run(check_telegram_auth(options.clone())).unwrap().state,
+            run(check_telegram_auth(options.clone(), None))
+                .unwrap()
+                .state,
             "ok"
         );
         for (command, kind) in [
@@ -1616,8 +1731,8 @@ mod phase08_14 {
         let options_copy = options.clone();
         let state_copy = state.clone();
         let held = Held::new(
-            host_fs::skills_root().unwrap().join("registry.json"),
-            "admitted",
+            work.join("workspace.config.yaml"),
+            "telegram:before-provider-lock",
         );
         let worker = thread::spawn(move || {
             tx.send(fetch_telegram_recent_blocking(state_copy, options_copy))
@@ -1813,8 +1928,8 @@ mod phase08_14 {
         let app = app();
         let work = PathBuf::from(options.work_path.as_ref().unwrap());
         let held = Held::new(
-            host_fs::skills_root().unwrap().join("registry.json"),
-            "admitted",
+            work.join("workspace.config.yaml"),
+            "telegram:before-provider-lock",
         );
         let handle = app.handle().clone();
         let next = options.clone();

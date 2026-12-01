@@ -10,7 +10,6 @@ use std::time::Instant;
 use crate::agent_host::event_store::append_run_event_payload;
 use crate::atomic_file::{with_path_transactions, PathTransactionRequest};
 use crate::maru_dir::{ensure_maru_dir, read_maru_template, save_maru_template};
-use crate::skill_host::{skills_create_skill, skills_list_skills, skills_save_skill_file};
 use crate::vault::normalize_existing_dir;
 
 const SCHEMA_VERSION: &str = "maru_e2e_development_plan_v1";
@@ -181,7 +180,7 @@ pub fn maru_e2e_run(
 
     let skill_start = Instant::now();
     let run_id = format!("maru-e2e-{}", Utc::now().timestamp_millis());
-    let skill_id = ensure_sample_skill(&work_path)?;
+    let skill_id = format!("fixture::{SAMPLE_SKILL_NAME}");
     append_run_event_payload(
         &work_path,
         &run_id,
@@ -376,36 +375,6 @@ pub fn maru_e2e_read(work_path: String, run_id: String) -> Result<E2EFlowRun, St
     })
 }
 
-fn ensure_sample_skill(work_path: &str) -> Result<String, String> {
-    let existing = skills_list_skills(Some(work_path.to_string()), Some(true))?
-        .into_iter()
-        .find(|skill| skill.name == SAMPLE_SKILL_NAME);
-    let skill = match existing {
-        Some(skill) => skill,
-        None => skills_create_skill(
-            SAMPLE_SKILL_NAME.to_string(),
-            Some("Maru E2E Sample".to_string()),
-        )?,
-    };
-    let skill_doc = format!(
-        r#"# Maru E2E Sample
-
-Deterministic managed skill for the README-driven Maru E2E flow.
-
-## Instructions
-- Use `README.md` as source of truth.
-- Use local `.maru/e2e-runs` artifact storage.
-- Treat LLM/provider output as the fixture boundary for this flow.
-- Produce Markdown report and HTML slides.
-
-## Context
-Workspace: {work_path}
-"#
-    );
-    skills_save_skill_file(skill.id.clone(), "SKILL.md".to_string(), skill_doc)?;
-    Ok(skill.id)
-}
-
 fn ensure_report_template(work_path: &str) -> Result<String, String> {
     let template = r#"---
 title: Maru E2E Development Report
@@ -422,7 +391,7 @@ type: report
 {{sample_excerpt}}
 
 ## 산출물
-- Skill lifecycle: registered, edited, executed through real Maru paths
+- Skill dispatch: deterministic fixture
 - Report artifact: deterministic Markdown
 - Slide artifact: deterministic HTML
 - Local storage: queryable `.maru/e2e-runs` metadata
@@ -472,7 +441,7 @@ fn build_slides_html(sample: &str) -> String {
   <main>
     <h1>Maru E2E Flow</h1>
     <section><h2>1. Sample</h2><p>{}</p></section>
-    <section><h2>2. Skills</h2><p>Registration, editing, and execution use Maru-managed paths.</p></section>
+    <section><h2>2. Fixture Skill Dispatch</h2><p>The flow records a deterministic skill dispatch fixture.</p></section>
     <section><h2>3. Artifacts</h2><p>Report and slides are saved locally and re-queried as JSON metadata.</p></section>
   </main>
 </body>
@@ -508,8 +477,8 @@ fn build_metadata(
         },
         skill_lifecycle: E2EFlowSkillLifecycle {
             skill_name: SAMPLE_SKILL_NAME.to_string(),
-            registered: true,
-            edited: true,
+            registered: false,
+            edited: false,
             executed: true,
             run_id: run_id.to_string(),
         },
@@ -530,9 +499,7 @@ fn build_metadata(
         ui_flow: vec![
             "sample-input-selection".to_string(),
             "sample-input-confirmation".to_string(),
-            "skill-registration".to_string(),
-            "skill-editing".to_string(),
-            "skill-execution".to_string(),
+            "skill-fixture-dispatch".to_string(),
             "report-preview-download".to_string(),
             "slide-preview-download".to_string(),
             "local-save-status-id".to_string(),
@@ -541,7 +508,7 @@ fn build_metadata(
         verification_evidence: vec![
             "baseline: Playwright smoke average 4019.88ms over 3 runs".to_string(),
             "unit: deterministic artifact builders".to_string(),
-            "rust: local storage and real skill/template paths".to_string(),
+            "rust: fixture dispatch, workspace template and local artifact storage".to_string(),
             "playwright: single-screen flow".to_string(),
             "mcp: artifact.read returns metadata JSON".to_string(),
         ],
@@ -759,12 +726,39 @@ mod tests {
         .unwrap();
 
         assert_eq!(result.metadata.source_of_truth, "README.md");
+        assert!(!result.metadata.skill_lifecycle.registered);
+        assert!(!result.metadata.skill_lifecycle.edited);
+        assert!(result.metadata.skill_lifecycle.executed);
+        assert!(result
+            .report_markdown
+            .contains("Skill dispatch: deterministic fixture"));
         assert_eq!(result.metadata.report_artifact.format, "markdown");
         assert_eq!(result.metadata.slide_artifact.format, "html");
         assert!(result
             .report_markdown
             .contains("Maru E2E Development Report"));
         assert!(result.slides_html.contains("<!doctype html>"));
+        assert!(result
+            .slides_html
+            .contains("deterministic skill dispatch fixture"));
+        assert!(!result.slides_html.contains("Registration, editing"));
+        assert!(!result
+            .metadata
+            .ui_flow
+            .iter()
+            .any(|step| step == "skill-registration"));
+        assert_eq!(
+            result.metadata.ui_flow,
+            [
+                "sample-input-selection",
+                "sample-input-confirmation",
+                "skill-fixture-dispatch",
+                "report-preview-download",
+                "slide-preview-download",
+                "local-save-status-id",
+                "saved-result-requery",
+            ]
+        );
         assert!(workspace
             .path()
             .join(&result.metadata.local_storage_result.metadata_path)

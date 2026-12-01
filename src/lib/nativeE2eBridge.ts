@@ -128,9 +128,6 @@ export interface MaruNativeE2eBridge {
   /** Plan 08-27: fixed production-command calls (real registrations). */
   gitStatus(vaultPath: string): Promise<NativeE2eGitStatus>;
   scanVault(vaultPath: string): Promise<Array<{ relPath: string }>>;
-  skillsSyncSource(sourceId: string): Promise<Array<{ title: string }>>;
-  skillsSyncAllSources(): Promise<NativeE2eSyncAllOutcome>;
-  skillsRemoveSource(sourceId: string): Promise<void>;
   parseKoreanDate(input: string, nowIso: string): Promise<string | null>;
   recordChannelEval(sample: NativeE2eChannelEvalSample): void;
   channelEvals(): ReadonlyArray<NativeE2eChannelEvalSample>;
@@ -316,18 +313,15 @@ export interface NativeE2eProbeResult {
 }
 
 export interface NativeE2eLoadControlArmOp {
-  op: "git_status" | "scan_vault" | "skills_sync_source";
+  op: "git_status" | "scan_vault";
   paths?: string[];
-  sourceId?: string;
 }
 
 export type NativeE2eLoadControlRequest =
   | { action: "arm"; mode: "isolated" | "blockingAsync"; ops: NativeE2eLoadControlArmOp[] }
   | { action: "disarm" }
   | { action: "reset" }
-  | { action: "status" }
-  | { action: "changeSource"; sourceId: string }
-  | { action: "revertSource" };
+  | { action: "status" };
 
 export interface NativeE2eLoadControlStatus {
   hook: string;
@@ -338,7 +332,6 @@ export interface NativeE2eLoadControlStatus {
   totals: Record<string, number>;
   windows: Record<string, Array<[number, number]>>;
   maxConcurrent: number;
-  changedSource: string | null;
 }
 
 export interface NativeE2eGitStatus {
@@ -351,22 +344,6 @@ export interface NativeE2eGitStatus {
   branch: string | null;
 }
 
-export interface NativeE2eSyncAllOutcome {
-  total: number;
-  succeeded: number;
-  failed: number;
-  skipped: number;
-  results: Array<{
-    sourceId: string;
-    kind: string;
-    ok: boolean;
-    skipped: boolean;
-    skills: number;
-    lastSyncedAt: string | null;
-    error: string | null;
-    errorCode: string | null;
-  }>;
-}
 
 declare global {
   interface Window {
@@ -502,14 +479,6 @@ function bridgeNamespace(): MaruNativeE2eBridge {
       gitStatus: (vaultPath) => invoke<NativeE2eGitStatus>("git_status", { vaultPath }),
       scanVault: (vaultPath) =>
         invoke<Array<{ relPath: string }>>("scan_vault", { vaultPath }),
-      skillsSyncSource: (sourceId) =>
-        invoke<Array<{ title: string }>>("skills_sync_source", { sourceId, progressId: null }),
-      skillsSyncAllSources: () =>
-        invoke<NativeE2eSyncAllOutcome>("skills_sync_all_sources", {
-          workPath: null,
-          progressId: null,
-        }),
-      skillsRemoveSource: (sourceId) => invoke("skills_remove_source", { sourceId }),
       parseKoreanDate: (input, nowIso) =>
         invoke<string | null>("parse_korean_date_cmd", { input, nowIso }),
       recordChannelEval: (sample) => {

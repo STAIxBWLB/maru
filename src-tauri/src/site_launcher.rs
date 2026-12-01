@@ -11,20 +11,75 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
-    mpsc,
+    mpsc, Arc, Mutex, OnceLock, Weak,
 };
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::Url;
 
 pub(crate) const ACON_LAUNCH: &str = "acon ui --no-open --json";
+pub(crate) const ACON_RESIDENT_ORIGIN: &str = "http://127.0.0.1:8790";
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum LauncherPreset {
+    AconLocal,
+    AhubAll,
+    AhubWorkspace,
+    VmemUi,
+}
+
+impl LauncherPreset {
+    fn startup_failure(self, operation: &str, error: impl std::fmt::Display) -> String {
+        let (tool, package, args) = self.invocation();
+        let args = args.join(" ");
+        format!("site_launch_failed: {operation} ({tool}): {error}; run `{tool} {args}` in a terminal to diagnose, or update {package} with its owning installer and retry")
+    }
+
+    fn invocation(self) -> (&'static str, &'static str, &'static [&'static str]) {
+        match self {
+            Self::AconLocal => (
+                "acon",
+                "@staix/agent-console",
+                &["ui", "--no-open", "--json"],
+            ),
+            Self::AhubAll => (
+                "ahub",
+                "@staix/agent-hub",
+                &["ui", "--all", "--no-open", "--json"],
+            ),
+            Self::AhubWorkspace => ("ahub", "@staix/agent-hub", &["ui", "--no-open", "--json"]),
+            Self::VmemUi => ("vmem-ui", "@staix/vault-mem-ui", &["--no-open", "--json"]),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum SiteLaunchConnection {
+    ResidentLoopback {
+        origin: String,
+        route: Option<String>,
+        health_path: String,
+        fallback_preset: Option<LauncherPreset>,
+    },
+    ManagedLauncher {
+        preset: LauncherPreset,
+        route: Option<String>,
+    },
+}
+
 const MAX_JSON: usize = 32 * 1024;
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 
 fn failure(operation: &str, error: impl std::fmt::Display) -> String {
-    format!("site_launch_failed: {operation}: {error}; run `acon ui --no-open --json` in a terminal to inspect the console, or reinstall with `bun add -g @staix/agent-console`; a manual URL site remains available")
+    format!("site_launch_failed: {operation}: {error}; retry opening the site")
 }
 
 fn install_failure(operation: &str, error: impl std::fmt::Display) -> String {
@@ -102,9 +157,9 @@ pub(crate) fn verify_permissions(path: &Path, home: &Path) -> Result<(), String>
     Ok(())
 }
 
+#[cfg(test)]
 fn resolve_console(home: &Path) -> Result<TrustedTool, String> {
     resolve_tool(home, "acon", "@staix/agent-console")
-        .map_err(|error| failure("resolve installed console", error))
 }
 
 /// Resolve the same active executable for inventory and launch. Production
@@ -168,7 +223,9 @@ pub(crate) fn resolve_tool(
     let alias = active_program(home, tool, cfg!(windows)).ok_or_else(|| {
         install_failure(
             "resolve active tool executable",
-            format!("{tool} was not found on PATH or in its supported install aliases"),
+            format!(
+                "{tool} was not found on PATH or in its supported install aliases; install {package_name} with your installer, or run `bun add -g {package_name}` for a Bun-global install"
+            ),
         )
     })?;
     resolve_tool_at(home, tool, package_name, &alias)
@@ -326,17 +383,7 @@ pub(crate) fn resolve_tool_at_for_platform(
             format!("{tool} does not match the installed package's contained bin entry"),
         ));
     }
-    let bin = home.join(".bun/bin");
-    let candidates = [
-        bin.join(if windows { "bun.exe" } else { "bun" }),
-        #[cfg(unix)]
-        PathBuf::from("/opt/homebrew/bin/bun"),
-        #[cfg(unix)]
-        PathBuf::from("/usr/local/bin/bun"),
-        #[cfg(unix)]
-        PathBuf::from("/usr/bin/bun"),
-    ];
-    let bun = resolve_bun_from(&home, &candidates)?;
+    let bun = trusted_bun(&home, windows)?;
     verify_permissions(&entry, &home)?;
     Ok(TrustedTool {
         bun,
@@ -380,6 +427,101 @@ fn locate_other_package(
     Err(install_failure("identify active tool ownership", format!("{tool} does not match a supported contained package bin: {} is outside installer roots; inspect its owning installer without replacing it", program.display())))
 }
 
+fn trusted_bun(home: &Path, windows: bool) -> Result<PathBuf, String> {
+    let bin = home.join(".bun/bin");
+    let candidates = [
+        bin.join(if windows { "bun.exe" } else { "bun" }),
+        #[cfg(unix)]
+        PathBuf::from("/opt/homebrew/bin/bun"),
+        #[cfg(unix)]
+        PathBuf::from("/usr/local/bin/bun"),
+        #[cfg(unix)]
+        PathBuf::from("/usr/bin/bun"),
+    ];
+    resolve_bun_from(home, &candidates)
+}
+
+pub(crate) fn resolve_askill(home: &Path) -> Result<(PathBuf, PathBuf), String> {
+    const PACKAGE: &str = "@staix/agent-skills";
+    if let Ok(tool) = resolve_tool(home, "askill", PACKAGE) {
+        return Ok((tool.bun, tool.entry));
+    }
+    let home = home
+        .canonicalize()
+        .map_err(|error| install_failure("resolve askill home", error))?;
+    let fnm = home.join(".local/share/fnm");
+    let fnm_versions = fnm.join("node-versions");
+    let mut roots = vec![
+        home.join(".npm-global/lib/node_modules"),
+        PathBuf::from("/opt/homebrew/lib/node_modules"),
+        PathBuf::from("/usr/local/lib/node_modules"),
+    ];
+    // Finder does not load fnm's shell setup. Prefer the installer-owned
+    // default Node prefix, then honor a PATH prefix only within fnm's store.
+    let fnm_default = fnm.join("aliases/default/lib/node_modules");
+    let path_root = crate::cli_path::resolve_program("askill").and_then(|alias| {
+        alias
+            .parent()?
+            .parent()
+            .map(|prefix| prefix.join("lib/node_modules"))
+    });
+    for candidate in [Some(fnm_default), path_root].into_iter().flatten() {
+        if let Ok(root) = candidate.canonicalize() {
+            if root.starts_with(&fnm_versions) {
+                roots.insert(0, root);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .filter(|path| path.starts_with(&home))
+    {
+        roots.push(root.join("npm/node_modules"));
+    }
+    for root in roots {
+        let (Ok(root), Ok(package)) = (root.canonicalize(), root.join(PACKAGE).canonicalize())
+        else {
+            continue;
+        };
+        if package != root.join(PACKAGE) {
+            continue;
+        }
+        let manifest = package.join("package.json");
+        verify_permissions(&manifest, &home)?;
+        let metadata: serde_json::Value = serde_json::from_slice(&read_small(&manifest)?)
+            .map_err(|error| install_failure("parse askill package metadata", error))?;
+        if metadata["name"].as_str() != Some(PACKAGE) {
+            return Err(install_failure(
+                "validate askill identity",
+                "npm package name does not match",
+            ));
+        }
+        let entry = metadata["bin"]["askill"].as_str().ok_or_else(|| {
+            install_failure(
+                "validate askill entry",
+                "npm package does not define bin.askill",
+            )
+        })?;
+        let entry = package
+            .join(entry)
+            .canonicalize()
+            .map_err(|error| install_failure("resolve askill entry", error))?;
+        if !entry.is_file() || !entry.starts_with(package) {
+            return Err(install_failure(
+                "validate askill entry",
+                "entry must be a regular file inside the npm package",
+            ));
+        }
+        verify_permissions(&entry, &home)?;
+        return Ok((trusted_bun(&home, cfg!(windows))?, entry));
+    }
+    Err(install_failure(
+        "locate trusted askill",
+        "npm package is missing from the supported install roots",
+    ))
+}
+
 fn resolve_bun_from(home: &Path, candidates: &[PathBuf]) -> Result<PathBuf, String> {
     let mut problems = Vec::new();
     for candidate in candidates {
@@ -408,21 +550,20 @@ struct Readiness {
     pid: u32,
 }
 
-fn parse_readiness(bytes: &[u8], pid: u32) -> Result<Url, String> {
+fn parse_readiness(preset: LauncherPreset, bytes: &[u8], pid: u32) -> Result<Url, String> {
     if bytes.len() > MAX_JSON {
-        return Err(failure(
-            "read console readiness",
-            "JSON response exceeds 32 KiB",
-        ));
+        return Err(
+            preset.startup_failure("read console readiness", "JSON response exceeds 32 KiB")
+        );
     }
     let ready: Readiness = serde_json::from_slice(bytes).map_err(|_| {
-        failure(
+        preset.startup_failure(
             "parse console readiness",
             "expected one JSON object with url, origin and pid",
         )
     })?;
     let url = Url::parse(&ready.url)
-        .map_err(|_| failure("validate console URL", "malformed readiness URL"))?;
+        .map_err(|_| preset.startup_failure("validate console URL", "malformed readiness URL"))?;
     let loopback = url
         .host_str()
         .and_then(|host| {
@@ -438,10 +579,13 @@ fn parse_readiness(bytes: &[u8], pid: u32) -> Result<Url, String> {
         || !url.username().is_empty()
         || url.password().is_some()
     {
-        return Err(failure("validate console URL", "acon must report an HTTP literal-loopback URL with a non-default port and no credentials"));
+        return Err(preset.startup_failure(
+            "validate console URL",
+            "expected an HTTP literal-loopback URL with a non-default port and no credentials",
+        ));
     }
     if ready.origin != url.origin().ascii_serialization() || ready.pid != pid {
-        return Err(failure(
+        return Err(preset.startup_failure(
             "validate console readiness identity",
             "origin or pid does not match the local launched console",
         ));
@@ -466,6 +610,34 @@ fn probe_error_detail(error: reqwest::Error) -> String {
         source = cause.source();
     }
     detail
+}
+
+fn probe_origin(url: &Url, preset: LauncherPreset) -> Result<(), String> {
+    let client = probe_client(PROBE_TIMEOUT)
+        .map_err(|error| preset.startup_failure("prepare loopback readiness probe", error))?;
+    let origin = url.origin().ascii_serialization();
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    let get = |path: &str| {
+        client
+            .get(format!("{origin}{path}"))
+            .timeout(deadline.saturating_duration_since(Instant::now()))
+            .send()
+            .map(|response| response.status())
+            .map_err(|error| {
+                preset.startup_failure("probe local UI origin", probe_error_detail(error))
+            })
+    };
+    let mut status = get("/healthz")?;
+    if preset == LauncherPreset::AconLocal && matches!(status.as_u16(), 404 | 405) {
+        status = get("/")?;
+    }
+    if !status.is_success() {
+        return Err(preset.startup_failure(
+            "probe local UI origin",
+            format!("local server returned {status}"),
+        ));
+    }
+    Ok(())
 }
 
 struct Permit;
@@ -506,10 +678,26 @@ pub(crate) struct LaunchedSite {
     pub url: Url,
     keep: Option<mpsc::Sender<()>>,
     monitor: Option<JoinHandle<()>>,
+    owned: Option<Arc<OwnedConsole>>,
+    acon_route: Option<Url>,
 }
 impl LaunchedSite {
-    pub(crate) fn keep_alive(mut self) -> Result<(), String> {
-        self.keep
+    fn direct(url: Url) -> Self {
+        Self {
+            url,
+            keep: None,
+            monitor: None,
+            owned: None,
+            acon_route: None,
+        }
+    }
+
+    pub(crate) fn keep_alive(self) -> Result<Option<(Arc<OwnedConsole>, Url)>, String> {
+        let mut this = self;
+        let Some(owned) = this.owned.take() else {
+            return Ok(None);
+        };
+        this.keep
             .take()
             .ok_or_else(|| failure("retain console", "launch monitor is unavailable"))?
             .send(())
@@ -519,10 +707,23 @@ impl LaunchedSite {
                     "launch monitor stopped before the navigation handoff",
                 )
             })?;
-        self.monitor.take();
-        Ok(())
+        this.monitor.take();
+        if let Some(route) = this.acon_route.take() {
+            return Ok(Some((owned, route)));
+        }
+        owned.finish_authentication(true);
+        Ok(None)
     }
 }
+
+impl OwnedConsole {
+    pub(crate) fn finish_authentication(&self, authenticated: bool) {
+        let _ = self
+            .authentication
+            .set(authenticated.then_some(self.session_reuse_until));
+    }
+}
+
 impl Drop for LaunchedSite {
     fn drop(&mut self) {
         if let Some(keep) = self.keep.take() {
@@ -534,31 +735,300 @@ impl Drop for LaunchedSite {
     }
 }
 
+pub(crate) struct OwnedConsole {
+    origin: String,
+    // Unset while the exchange is pending, None after an unsuccessful exchange.
+    authentication: OnceLock<Option<SystemTime>>,
+    session_reuse_until: SystemTime,
+    running: AtomicBool,
+}
+
+static OWNED_ACON: Mutex<Weak<OwnedConsole>> = Mutex::new(Weak::new());
+
+pub(crate) fn resident_online(origin: &str) -> bool {
+    // Native fixtures have their own profile and must never attach to the user's resident tool.
+    if cfg!(any(test, feature = "native-e2e")) && origin == ACON_RESIDENT_ORIGIN {
+        return false;
+    }
+    crate::sites::validate_loopback_origin(origin).is_ok()
+        && probe_client(Duration::from_millis(300))
+            .ok()
+            .and_then(|client| client.get(format!("{origin}/healthz")).send().ok())
+            .is_some_and(|response| response.status() == reqwest::StatusCode::NO_CONTENT)
+}
+
+fn probe_client(timeout: Duration) -> Result<reqwest::blocking::Client, reqwest::Error> {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(timeout)
+        .build()
+}
+
+fn routed_url(origin: &str, route: Option<&str>) -> Result<Url, String> {
+    let route = route.unwrap_or("/");
+    crate::sites::validate_loopback_origin(origin)?;
+    crate::sites::validate_local_route(route)?;
+    Url::parse(&format!("{origin}{route}")).map_err(|_| {
+        failure(
+            "resolve local panel route",
+            "correct the connection route in sites.json",
+        )
+    })
+}
+
+pub(crate) fn resolve_site_connection(
+    connection: SiteLaunchConnection,
+    workspace: Option<&Path>,
+    cancelled: &AtomicBool,
+) -> Result<LaunchedSite, String> {
+    resolve_connection_with(connection, |preset, route| {
+        launch_preset(preset, route, workspace, cancelled)
+    })
+}
+
+fn resolve_connection_with(
+    connection: SiteLaunchConnection,
+    launch: impl FnOnce(LauncherPreset, Option<&str>) -> Result<LaunchedSite, String>,
+) -> Result<LaunchedSite, String> {
+    match connection {
+        SiteLaunchConnection::ResidentLoopback {
+            origin,
+            route,
+            health_path,
+            fallback_preset,
+        } => {
+            let target = routed_url(&origin, route.as_deref())?;
+            if health_path != "/healthz" {
+                return Err(failure(
+                    "validate resident health path",
+                    "set healthPath to /healthz in sites.json",
+                ));
+            }
+            if resident_online(&origin) {
+                return Ok(LaunchedSite::direct(target));
+            }
+            let preset = fallback_preset.ok_or_else(|| {
+                failure(
+                    "reach resident UI",
+                    "start the local server or configure a fallback preset in sites.json",
+                )
+            })?;
+            launch(preset, route.as_deref())
+        }
+        SiteLaunchConnection::ManagedLauncher { preset, route } => launch(preset, route.as_deref()),
+    }
+}
+
 pub(crate) fn launch_site(launch: &str, cancelled: &AtomicBool) -> Result<LaunchedSite, String> {
     validate_launch(launch)?;
-    start_console(
-        resolve_console(&host_fs::install_root_base()?)?,
-        READY_TIMEOUT,
+    resolve_site_connection(
+        SiteLaunchConnection::ResidentLoopback {
+            origin: ACON_RESIDENT_ORIGIN.into(),
+            route: Some("/#/local/inbox".into()),
+            health_path: "/healthz".into(),
+            fallback_preset: Some(LauncherPreset::AconLocal),
+        },
+        None,
         cancelled,
     )
 }
 
-fn start_console(
-    trusted: TrustedTool,
-    timeout: Duration,
+fn launch_preset(
+    preset: LauncherPreset,
+    route: Option<&str>,
+    workspace: Option<&Path>,
     cancelled: &AtomicBool,
 ) -> Result<LaunchedSite, String> {
-    let permit = Permit::acquire()?;
+    if let Some(route) = route {
+        crate::sites::validate_local_route(route)?;
+    }
+    let (tool, package, _) = preset.invocation();
+    let resolve = || resolve_tool(&host_fs::install_root_base()?, tool, package);
+    match preset {
+        LauncherPreset::AconLocal => launch_or_reuse_acon(&OWNED_ACON, route, cancelled, resolve),
+        LauncherPreset::VmemUi => start_owned(resolve()?, preset, READY_TIMEOUT, cancelled),
+        LauncherPreset::AhubAll | LauncherPreset::AhubWorkspace => {
+            let workspace = if preset == LauncherPreset::AhubWorkspace {
+                let selected = workspace.and_then(Path::to_str).ok_or(
+                    "site_launch_workspace_missing: select an available workspace before opening Agent Hub",
+                )?;
+                Some(crate::vault_list::registered_workspace_root(selected).map_err(|error| {
+                    format!("site_launch_workspace_missing: {error}; select a registered workspace and retry")
+                })?)
+            } else {
+                None
+            };
+            launch_daemon_ticket(&resolve()?, preset, workspace.as_deref(), cancelled)
+                .map(LaunchedSite::direct)
+        }
+    }
+}
+
+fn launch_or_reuse_acon(
+    cache: &Mutex<Weak<OwnedConsole>>,
+    route: Option<&str>,
+    cancelled: &AtomicBool,
+    resolve: impl FnOnce() -> Result<TrustedTool, String>,
+) -> Result<LaunchedSite, String> {
+    let deadline = Instant::now() + READY_TIMEOUT + PROBE_TIMEOUT + Duration::from_secs(10);
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("site_open_cancelled: this tab was closed or superseded; open the site again if needed".into());
+        }
+        let mut slot = cache
+            .lock()
+            .map_err(|_| failure("reuse local console", "restart Maru"))?;
+        if let Some(current) = slot
+            .upgrade()
+            .filter(|current| current.running.load(Ordering::Acquire))
+        {
+            match current.authentication.get() {
+                Some(Some(until)) if SystemTime::now() < *until => {
+                    return routed_url(&current.origin, route.or(Some("/#/local/inbox")))
+                        .map(LaunchedSite::direct);
+                }
+                None if Instant::now() < deadline => {
+                    drop(slot);
+                    thread::sleep(Duration::from_millis(25));
+                    continue;
+                }
+                _ => *slot = Weak::new(),
+            }
+        }
+        let mut console = start_owned(
+            resolve()?,
+            LauncherPreset::AconLocal,
+            READY_TIMEOUT,
+            cancelled,
+        )?;
+        if let Some(owned) = &console.owned {
+            console.acon_route = Some(routed_url(&owned.origin, route.or(Some("/#/local/inbox")))?);
+            *slot = Arc::downgrade(owned);
+        }
+        return Ok(console);
+    }
+}
+
+#[derive(Deserialize)]
+struct DaemonTicket {
+    ok: bool,
+    url: String,
+    origin: String,
+    mode: String,
+}
+
+fn launch_daemon_ticket(
+    trusted: &TrustedTool,
+    preset: LauncherPreset,
+    workspace: Option<&Path>,
+    cancelled: &AtomicBool,
+) -> Result<Url, String> {
+    use crate::command_output::{
+        run_command_with_timeout_and_limits, CommandTermination, OutputLimits,
+    };
+    let inspect = match preset {
+        LauncherPreset::AhubWorkspace => {
+            "check `ahub status` in the selected workspace and retry opening the site"
+        }
+        _ => "check the dashboard manager with `ahub ui --all` and retry opening the site",
+    };
+    let refusal = |cause: &str| format!("site_launch_failed: ahub UI: {cause}; {inspect}");
+    let upgrade = || {
+        "site_launch_failed: ahub UI: this release does not support `ahub ui --no-open --json`; upgrade Agent Hub with its installer and retry opening the site".to_string()
+    };
+    let cancelled_error = || {
+        "site_open_cancelled: this tab was closed or superseded; open the site again if needed"
+            .to_string()
+    };
+    if cancelled.load(Ordering::Acquire) {
+        return Err(cancelled_error());
+    }
+    let directory = if preset == LauncherPreset::AhubWorkspace {
+        workspace.filter(|path| path.is_absolute() && path.is_dir()).ok_or(
+            "site_launch_workspace_missing: select an available workspace before opening Agent Hub",
+        )?
+    } else {
+        &trusted.home
+    };
+    let mut command = preset_command(trusted, preset, directory);
+    let output = run_command_with_timeout_and_limits(
+        &mut command,
+        READY_TIMEOUT,
+        OutputLimits::new(MAX_JSON, MAX_JSON),
+        |_, _| cancelled.load(Ordering::Acquire),
+    )
+    .map_err(|_| refusal("could not run the trusted binary"))?;
+    match output.termination {
+        CommandTermination::Aborted => return Err(cancelled_error()),
+        CommandTermination::TimedOut => return Err(refusal("ticket request timed out")),
+        CommandTermination::Exited => {}
+    }
+    if !output.status.success() {
+        // Recognize the supported CLI diagnostics without returning child output.
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if preset == LauncherPreset::AhubWorkspace && stderr.contains("no hub running for ") {
+            return Err("site_launch_failed: ahub UI: the workspace hub is stopped; run `ahub up` in the selected workspace, then retry opening the site".into());
+        }
+        if stderr.lines().any(|line| {
+            (line.contains("usage: ahub ui") && !line.contains("--json"))
+                || (line.contains("--json")
+                    && ["unknown option", "unknown flag", "unknown argument"]
+                        .iter()
+                        .any(|reason| line.contains(reason)))
+        }) {
+            return Err(upgrade());
+        }
+        return Err(refusal("ticket command exited unsuccessfully"));
+    }
+    if output.stdout_truncated {
+        return Err(refusal("JSON response exceeds 32 KiB"));
+    }
+    let ready: DaemonTicket = serde_json::from_slice(&output.stdout)
+        .map_err(|_| refusal("expected JSON with ok, url, origin and mode"))?;
+    let expected_mode = if preset == LauncherPreset::AhubAll {
+        "manager"
+    } else {
+        "hub"
+    };
+    if !ready.ok || ready.mode != expected_mode {
+        return Err(refusal("Agent Hub did not issue a UI ticket"));
+    }
+    let origin = routed_url(&ready.origin, None)
+        .map_err(|_| refusal("Agent Hub reported an invalid literal-loopback origin"))?;
+    let url =
+        Url::parse(&ready.url).map_err(|_| refusal("Agent Hub returned a malformed UI URL"))?;
+    if url.origin() != origin.origin() || !url.username().is_empty() || url.password().is_some() {
+        return Err(refusal(
+            "UI URL did not match the declared literal-loopback origin",
+        ));
+    }
+    let status = probe_client(PROBE_TIMEOUT)
+        .map_err(|_| refusal("could not configure the local daemon probe"))?
+        .get(origin)
+        .send()
+        .map_err(|error| {
+            refusal(if error.is_timeout() {
+                "the local daemon probe timed out"
+            } else {
+                "the local daemon did not respond"
+            })
+        })?
+        .status();
+    if !status.is_success() {
+        return Err(refusal("the local daemon refused a direct origin probe"));
+    }
+    Ok(url)
+}
+
+fn preset_command(trusted: &TrustedTool, preset: LauncherPreset, directory: &Path) -> Command {
+    let (_, _, argv) = preset.invocation();
     let mut command = Command::new(&trusted.bun);
     command
         .arg(&trusted.entry)
-        .args(["ui", "--no-open", "--json"])
-        .current_dir(&trusted.home)
-        .env("PATH", crate::cli_path::augmented_path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .no_window();
+        .args(argv)
+        .current_dir(directory)
+        .env("PATH", crate::cli_path::augmented_path());
     #[cfg(any(test, feature = "native-e2e"))]
     command
         .env_remove("BASH_ENV")
@@ -568,28 +1038,59 @@ fn start_console(
         .env("CODEX_HOME", trusted.home.join(".codex"))
         .env("XDG_CONFIG_HOME", trusted.home.join(".config"))
         .env("AGENTHUB_HOME", trusted.home.join(".agenthub"));
+    command
+}
+
+#[cfg(test)]
+fn start_console(
+    trusted: TrustedTool,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<LaunchedSite, String> {
+    start_owned(trusted, LauncherPreset::AconLocal, timeout, cancelled)
+}
+
+fn start_owned(
+    trusted: TrustedTool,
+    preset: LauncherPreset,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+) -> Result<LaunchedSite, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err(
+            "site_open_cancelled: this tab was closed or superseded; open the site again if needed"
+                .into(),
+        );
+    }
+    let permit = Permit::acquire()?;
+    let mut command = preset_command(&trusted, preset, &trusted.home);
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .no_window();
     configure_process_tree(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| failure(&format!("execute trusted {}", trusted.bun.display()), error))?;
+    // acon 0.2.0 expires the session one hour after ticket exchange. Measure
+    // from spawn to leave time for navigation. Use wall time as acon does,
+    // so the reuse window also advances while the machine is asleep.
+    let session_reuse_until = SystemTime::now() + Duration::from_secs(59 * 60);
+    let mut child = command.spawn().map_err(|error| {
+        preset.startup_failure(&format!("execute trusted {}", trusted.bun.display()), error)
+    })?;
     let tree = ProcessTree::attach(&mut child)
-        .map_err(|error| failure("own console process tree", error))?;
+        .map_err(|error| preset.startup_failure("own console process tree", error))?;
     let mut owned = ConsoleChild {
         child,
         tree,
         reaped: false,
         _permit: permit,
     };
-    let stdout = owned
-        .child
-        .stdout
-        .take()
-        .ok_or_else(|| failure("read console readiness", "stdout pipe unavailable"))?;
-    let mut stderr = owned
-        .child
-        .stderr
-        .take()
-        .ok_or_else(|| failure("read console diagnostics", "stderr pipe unavailable"))?;
+    let stdout = owned.child.stdout.take().ok_or_else(|| {
+        preset.startup_failure("read console readiness", "stdout pipe unavailable")
+    })?;
+    let mut stderr = owned.child.stderr.take().ok_or_else(|| {
+        preset.startup_failure("read console diagnostics", "stderr pipe unavailable")
+    })?;
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("acon-readiness".into())
@@ -604,13 +1105,13 @@ fn start_console(
             let _ = tx.send(result);
             let _ = std::io::copy(&mut reader, &mut std::io::sink());
         })
-        .map_err(|error| failure("start console output reader", error))?;
+        .map_err(|error| preset.startup_failure("start console output reader", error))?;
     thread::Builder::new()
         .name("acon-diagnostics".into())
         .spawn(move || {
             let _ = std::io::copy(&mut stderr, &mut std::io::sink());
         })
-        .map_err(|error| failure("start console diagnostic drain", error))?;
+        .map_err(|error| preset.startup_failure("start console diagnostic drain", error))?;
     let deadline = Instant::now() + timeout;
     let bytes = loop {
         if cancelled.load(Ordering::Acquire) {
@@ -619,67 +1120,58 @@ fn start_console(
         if let Some(status) = owned
             .child
             .try_wait()
-            .map_err(|error| failure("check console startup", error))?
+            .map_err(|error| preset.startup_failure("check console startup", error))?
         {
-            return Err(failure(
+            return Err(preset.startup_failure(
                 "start console",
                 format!("process exited with {status} before readiness"),
             ));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(failure("start console", "readiness deadline expired"));
+            return Err(preset.startup_failure("start console", "readiness deadline expired"));
         }
         match rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
             Ok(result) => {
-                break result.map_err(|error| failure("read console readiness", error))?
+                break result
+                    .map_err(|error| preset.startup_failure("read console readiness", error))?
             }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(_) => {
-                return Err(failure(
-                    "read console readiness",
-                    "output stream ended without JSON",
-                ))
+                return Err(preset
+                    .startup_failure("read console readiness", "output stream ended without JSON"))
             }
         }
     };
     if let Some(status) = owned
         .child
         .try_wait()
-        .map_err(|error| failure("check console readiness process", error))?
+        .map_err(|error| preset.startup_failure("check console readiness process", error))?
     {
-        return Err(failure(
+        return Err(preset.startup_failure(
             "start console",
             format!("process exited with {status} before navigation"),
         ));
     }
-    let url = parse_readiness(&bytes, owned.child.id())?;
+    let url = parse_readiness(preset, &bytes, owned.child.id())?;
     // Never consume the one-time URL/ticket. Probe only the declared origin,
     // without redirects or environment proxies, then recheck process status.
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(PROBE_TIMEOUT)
-        .build()
-        .map_err(|error| failure("prepare loopback readiness probe", error))?;
-    let response = client
-        .get(format!("{}/", url.origin().ascii_serialization()))
-        .send()
-        .map_err(|error| failure("probe console origin", probe_error_detail(error)))?;
-    if !response.status().is_success() {
-        return Err(failure(
-            "probe console origin",
-            format!("local server returned {}", response.status()),
-        ));
-    }
+    probe_origin(&url, preset)?;
     if owned
         .child
         .try_wait()
-        .map_err(|error| failure("check console handoff", error))?
+        .map_err(|error| preset.startup_failure("check console handoff", error))?
         .is_some()
     {
-        return Err(failure("start console", "process exited before navigation"));
+        return Err(preset.startup_failure("start console", "process exited before navigation"));
     }
+    let live = Arc::new(OwnedConsole {
+        origin: url.origin().ascii_serialization(),
+        authentication: OnceLock::new(),
+        session_reuse_until,
+        running: AtomicBool::new(true),
+    });
+    let monitored = Arc::clone(&live);
     let (keep, kept) = mpsc::channel();
     let monitor = thread::Builder::new()
         .name("acon-lifetime".into())
@@ -687,12 +1179,15 @@ fn start_console(
             if kept.recv().is_ok() && owned.child.wait().is_ok() {
                 owned.mark_reaped();
             }
+            monitored.running.store(false, Ordering::Release);
         })
-        .map_err(|error| failure("start console lifetime monitor", error))?;
+        .map_err(|error| preset.startup_failure("start console lifetime monitor", error))?;
     Ok(LaunchedSite {
         url,
         keep: Some(keep),
         monitor: Some(monitor),
+        owned: Some(live),
+        acon_route: None,
     })
 }
 
@@ -814,6 +1309,7 @@ mod tests {
     #[test]
     fn readiness_is_bounded_literal_loopback_and_bound_to_own_origin_and_pid() {
         parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness(
                 "http://127.0.0.1:43211/#ticket",
                 "http://127.0.0.1:43211",
@@ -823,6 +1319,7 @@ mod tests {
         )
         .unwrap();
         parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://[::1]:43211/#ticket", "http://[::1]:43211", 7),
             7,
         )
@@ -837,8 +1334,12 @@ mod tests {
             "http://127.0.0.1:0/#secret",
             "file:///tmp/secret",
         ] {
-            let error =
-                parse_readiness(&readiness(bad, "http://127.0.0.1:43211", 7), 7).unwrap_err();
+            let error = parse_readiness(
+                LauncherPreset::AconLocal,
+                &readiness(bad, "http://127.0.0.1:43211", 7),
+                7,
+            )
+            .unwrap_err();
             assert!(
                 !error.contains("#secret"),
                 "readiness tickets must not reach diagnostics"
@@ -846,18 +1347,23 @@ mod tests {
             assert!(error.contains("site_launch_failed"));
         }
         assert!(parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://127.0.0.1:43211/", "http://127.0.0.1:43212", 7),
             7
         )
         .is_err());
         assert!(parse_readiness(
+            LauncherPreset::AconLocal,
             &readiness("http://127.0.0.1:43211/", "http://127.0.0.1:43211", 8),
             7
         )
         .is_err());
-        assert!(parse_readiness(b"not JSON", 7).is_err());
-        assert!(parse_readiness(&vec![b' '; MAX_JSON + 1], 7).is_err());
+        assert!(parse_readiness(LauncherPreset::AconLocal, b"not JSON", 7).is_err());
+        assert!(parse_readiness(LauncherPreset::AconLocal, &vec![b' '; MAX_JSON + 1], 7).is_err());
     }
+
+    #[cfg(unix)]
+    static OWNED_FIXTURE_LOCK: Mutex<()> = Mutex::new(());
 
     #[cfg(unix)]
     fn fixture(mode: &str) -> tempfile::TempDir {
@@ -889,7 +1395,14 @@ if mode == 'oversize': print('x' * 40000, flush=True); time.sleep(10)
 if mode == 'invalid': print('not-json', flush=True); time.sleep(10)
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(302 if mode == 'redirect' else 200)
+        if self.path == '/stop' and mode == 'reuse':
+            self.send_response(200)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            import threading
+            threading.Thread(target=self.server.shutdown).start()
+            return
+        self.send_response(302 if mode == 'redirect' else (204 if self.path == '/healthz' and mode == 'reuse' else 200))
         self.send_header('Content-Length', '0')
         self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
         if mode == 'redirect': self.send_header('Location', 'http://192.0.2.1/')
@@ -898,12 +1411,286 @@ class Handler(http.server.BaseHTTPRequestHandler):
 server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
 origin = 'http://127.0.0.1:' + str(server.server_port)
 print(json.dumps({'url': origin + '/#one-time-ticket', 'origin': origin, 'pid': os.getpid(), 'plugins': []}), flush=True)
+if mode == 'reuse':
+    import threading
+    timer = threading.Timer(15, server.shutdown)
+    timer.daemon = True
+    timer.start()
 server.serve_forever()
 "#.replace("FIXTURE_MODE", mode);
         crate::test_support::write_executable_fixture(&package.join("bin/acon.js"), &source, 0o755)
             .unwrap();
         std::os::unix::fs::symlink(package.join("bin/acon.js"), bin.join("acon")).unwrap();
         home
+    }
+
+    fn health_server(status: u16) -> (String, JoinHandle<String>) {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let worker = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("wait for health probe: {error}"),
+                }
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut line = String::new();
+            BufReader::new(&socket).read_line(&mut line).unwrap();
+            write!(socket, "HTTP/1.1 {status} Fixture\r\nContent-Length: 0\r\nLocation: /never-follow\r\nConnection: close\r\n\r\n").unwrap();
+            line
+        });
+        (origin, worker)
+    }
+
+    fn resident_connection(origin: String) -> SiteLaunchConnection {
+        SiteLaunchConnection::ResidentLoopback {
+            origin,
+            route: Some("/#/local/space".into()),
+            health_path: "/healthz".into(),
+            fallback_preset: Some(LauncherPreset::AconLocal),
+        }
+    }
+
+    #[test]
+    fn resident_204_opens_the_panel_without_spawning_and_redirect_uses_fallback() {
+        let (origin, worker) = health_server(204);
+        let resolved = resolve_connection_with(resident_connection(origin.clone()), |_, _| {
+            panic!("healthy resident should never spawn")
+        })
+        .unwrap();
+        assert_eq!(resolved.url.as_str(), format!("{origin}/#/local/space"));
+        assert_eq!(worker.join().unwrap(), "GET /healthz HTTP/1.1\r\n");
+
+        let (origin, worker) = health_server(302);
+        let fallback =
+            resolve_connection_with(resident_connection(origin.clone()), |preset, route| {
+                assert_eq!(preset, LauncherPreset::AconLocal);
+                assert_eq!(route, Some("/#/local/space"));
+                Ok(LaunchedSite::direct(routed_url(&origin, route)?))
+            })
+            .unwrap();
+        assert_eq!(fallback.url.as_str(), format!("{origin}/#/local/space"));
+        assert_eq!(worker.join().unwrap(), "GET /healthz HTTP/1.1\r\n");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn offline_resident_falls_back_to_one_owned_console_and_reuses_its_authenticated_origin() {
+        let _serial = OWNED_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let home = fixture("reuse");
+        let cache = Mutex::new(Weak::new());
+        let cancelled = AtomicBool::new(false);
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let offline = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let first = resolve_connection_with(resident_connection(offline), |preset, route| {
+            assert_eq!(preset, LauncherPreset::AconLocal);
+            launch_or_reuse_acon(&cache, route, &cancelled, || resolve_console(home.path()))
+        })
+        .unwrap();
+        let origin = first.url.origin().ascii_serialization();
+        assert_eq!(first.url.fragment(), Some("one-time-ticket"));
+        let (owned, requested_route) = first.keep_alive().unwrap().unwrap();
+        assert_eq!(requested_route.as_str(), format!("{origin}/#/local/space"));
+        owned.finish_authentication(true);
+        let second = launch_or_reuse_acon(&cache, Some("/#/local/vmem"), &cancelled, || {
+            panic!("authenticated console should be reused")
+        })
+        .unwrap();
+        assert_eq!(second.url.as_str(), format!("{origin}/#/local/vmem"));
+        stop_owned_fixture(&owned);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn expired_or_failed_acon_authentication_replaces_the_live_cache_entry() {
+        let _serial = OWNED_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let home = fixture("reuse");
+        let cancelled = AtomicBool::new(false);
+        for expired in [true, false] {
+            let cache = Mutex::new(Weak::new());
+            let launch = || {
+                launch_or_reuse_acon(&cache, None, &cancelled, || resolve_console(home.path()))
+                    .unwrap()
+            };
+            let first = launch();
+            let (owned, _) = first.keep_alive().unwrap().unwrap();
+            if expired {
+                // Model expiry without waiting an hour or stopping the child.
+                owned.authentication.set(Some(SystemTime::now())).unwrap();
+            } else {
+                owned.finish_authentication(false);
+            }
+            let replacement = launch();
+            assert_eq!(replacement.url.fragment(), Some("one-time-ticket"));
+            assert_ne!(replacement.url.origin().ascii_serialization(), owned.origin);
+            assert!(owned.running.load(Ordering::Acquire));
+            assert!(probe_client(PROBE_TIMEOUT)
+                .unwrap()
+                .get(format!("{}/healthz", owned.origin))
+                .send()
+                .unwrap()
+                .status()
+                .is_success());
+            let (replacement, _) = replacement.keep_alive().unwrap().unwrap();
+            assert!(Arc::ptr_eq(
+                &cache.lock().unwrap().upgrade().unwrap(),
+                &replacement
+            ));
+            stop_owned_fixture(&replacement);
+            stop_owned_fixture(&owned);
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_owned_fixture(owned: &OwnedConsole) {
+        probe_client(Duration::from_secs(2))
+            .unwrap()
+            .get(format!("{}/stop", owned.origin))
+            .send()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while owned.running.load(Ordering::Acquire) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!owned.running.load(Ordering::Acquire));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn ahub_presets_use_fixed_argv_and_workspace_and_probe_without_consuming_ticket() {
+        let home = fixture("valid");
+        let trusted = resolve_console(home.path()).unwrap();
+        let workspace = home.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        let cancel = AtomicBool::new(false);
+        for (preset, flags, directory, mode) in [
+            (
+                LauncherPreset::AhubAll,
+                "ui --all --no-open --json",
+                home.path(),
+                "manager",
+            ),
+            (
+                LauncherPreset::AhubWorkspace,
+                "ui --no-open --json",
+                workspace.as_path(),
+                "hub",
+            ),
+        ] {
+            let (origin, worker) = health_server(204);
+            let script = format!(
+                r#"#!/bin/sh
+[ "$*" = '{flags}' ] && [ "$(basename "$PWD")" = '{}' ] || exit 7
+echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}'
+"#,
+                directory.file_name().unwrap().to_str().unwrap()
+            );
+            crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+            let url = launch_daemon_ticket(&trusted, preset, Some(&workspace), &cancel).unwrap();
+            assert_eq!(url.as_str(), format!("{origin}/#ticket"));
+            assert_eq!(worker.join().unwrap(), "GET / HTTP/1.1\r\n");
+        }
+        for (diagnostic, next_step) in [
+            ("ahub: usage: ahub ui [--no-open]", "upgrade Agent Hub"),
+            (
+                "ahub: no hub running for /private/hub (run: ahub up)",
+                "run `ahub up` in the selected workspace",
+            ),
+        ] {
+            let script = format!("#!/bin/sh\necho 'http://127.0.0.1:1234/#private-ticket'\necho '{diagnostic}' >&2\nexit 1\n");
+            crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+            let error = launch_daemon_ticket(
+                &trusted,
+                LauncherPreset::AhubWorkspace,
+                Some(&workspace),
+                &cancel,
+            )
+            .unwrap_err();
+            assert!(error.contains(next_step), "{error}");
+            assert!(!error.contains("private"), "{error}");
+        }
+
+        let (origin, worker) = health_server(503);
+        let script = format!("#!/bin/sh\necho '{{\"ok\":true,\"url\":\"{origin}/#private-ticket\",\"origin\":\"{origin}\",\"mode\":\"hub\"}}'\n");
+        crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+        let error = launch_daemon_ticket(
+            &trusted,
+            LauncherPreset::AhubWorkspace,
+            Some(&workspace),
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(error.contains("refused a direct origin probe"), "{error}");
+        assert!(error.contains("ahub status"), "{error}");
+        assert!(!error.contains("private-ticket"), "{error}");
+        worker.join().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn vmem_ui_owned_preset_uses_its_own_argv_and_readiness_contract() {
+        let _serial = OWNED_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        let home = fixture("reuse");
+        let trusted = resolve_console(home.path()).unwrap();
+        let script = fs::read_to_string(&trusted.entry)
+            .unwrap()
+            .replace("['ui', '--no-open', '--json']", "['--no-open', '--json']");
+        crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+        let launched = start_owned(
+            trusted,
+            LauncherPreset::VmemUi,
+            Duration::from_secs(30),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(launched.url.fragment(), Some("one-time-ticket"));
+        drop(launched);
+
+        for mode in ["exit", "timeout", "invalid", "redirect"] {
+            let home = fixture(mode);
+            let trusted = resolve_console(home.path()).unwrap();
+            let script = fs::read_to_string(&trusted.entry)
+                .unwrap()
+                .replace("['ui', '--no-open', '--json']", "['--no-open', '--json']");
+            crate::test_support::write_executable_fixture(&trusted.entry, &script, 0o755).unwrap();
+            let error = start_owned(
+                trusted,
+                LauncherPreset::VmemUi,
+                if mode == "timeout" {
+                    Duration::from_millis(100)
+                } else {
+                    Duration::from_secs(10)
+                },
+                &AtomicBool::new(false),
+            )
+            .err()
+            .expect("failed readiness must not open the site");
+            assert!(error.contains("vmem-ui --no-open --json"), "{error}");
+            assert!(error.contains("@staix/vault-mem-ui"), "{error}");
+            assert!(
+                !error.contains("acon") && !error.contains("one-time-ticket"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -948,6 +1735,30 @@ server.serve_forever()
             .err()
             .unwrap()
             .contains("regular, non-symlink file"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_npm_askill_from_fnm_default_without_an_alias_on_path() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let fnm = home.join(".local/share/fnm");
+        let prefix = fnm.join("node-versions/v24.18.1/installation");
+        let package = prefix.join("lib/node_modules/@staix/agent-skills");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::create_dir_all(fnm.join("aliases")).unwrap();
+        std::os::unix::fs::symlink(&prefix, fnm.join("aliases/default")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"@staix/agent-skills","bin":{"askill":"bin/askill.ts"}}"#,
+        )
+        .unwrap();
+        let entry = package.join("bin/askill.ts");
+        fs::write(&entry, "#!/usr/bin/env bun\n").unwrap();
+        let bun = home.join(".bun/bin/bun");
+        fs::create_dir_all(bun.parent().unwrap()).unwrap();
+        crate::test_support::write_executable_fixture(&bun, "#!/bin/sh\nexit 0\n", 0o700).unwrap();
+        assert_eq!(resolve_askill(&home).unwrap(), (bun, entry));
     }
 
     #[test]
@@ -1110,6 +1921,9 @@ server.serve_forever()
     #[test]
     #[cfg(unix)]
     fn readiness_works_while_console_is_resident_and_failures_do_not_handoff_a_url() {
+        let _serial = OWNED_FIXTURE_LOCK
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let cancel = AtomicBool::new(false);
         let home = fixture("valid");
         let before = LIVE.load(Ordering::Acquire);

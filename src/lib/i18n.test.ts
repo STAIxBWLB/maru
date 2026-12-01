@@ -30,17 +30,10 @@ describe("i18n", () => {
     );
   });
 
-  it("localizes skill install-mode and sync-all strings in both locales", () => {
-    expect(t("ko", "system.skills.installMode.copy")).toBe("복사");
-    expect(t("en", "system.skills.installMode.copy")).toBe("Copy");
-    expect(t("ko", "system.skills.syncAll")).toBe("전체 동기화");
-    expect(t("en", "system.skills.syncAll")).toBe("Sync all");
-    expect(t("en", "system.skills.neverSynced")).toBe("Never synced");
-    expect(
-      t("en", "system.skills.syncAllComplete", { succeeded: 2, failed: 1, skipped: 3 }),
-    ).toBe("Sync all complete: 2 ok, 1 failed, 3 skipped");
-    expect(t("en", "system.skills.installConfirm", { count: 1, target: "Claude", mode: "Copy" })).toBe(
-      "Proceed with 1 Claude install task(s) (Copy)?",
-    );
+  it("localizes the Office AI settings and schedule controls in both locales", () => {
+    expect(t("ko", "system.tab.ai")).toBe("업무 AI 및 자동화");
+    expect(t("en", "system.tab.ai")).toBe("Office AI & Automation");
+    expect(t("ko", "system.officeAi.scheduleEnabled", { name: "Inbox" })).toBe("Inbox 일정 사용");
+    expect(t("en", "system.officeAi.scheduleEnabled", { name: "Inbox" })).toBe("Enable schedule Inbox");
   });
 });

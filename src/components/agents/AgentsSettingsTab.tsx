@@ -109,7 +109,7 @@ export function AgentsSettingsTab({
   return (
     <div className="settings-tab">
       <ModeHeader
-        title={t("system.tab.agents")}
+        title={t("system.officeAi.accounts")}
         actions={
           <Button
             size="sm"

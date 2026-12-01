@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const SETTINGS_URL = "/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=agents";
+const SETTINGS_URL = "/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=ai";
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
@@ -10,12 +10,12 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-test("deep link selects the agents tab and shows the four agent sub-tabs", async ({
+test("deep link selects Office AI and shows the four runtime account tabs", async ({
   page,
 }) => {
   await page.goto(SETTINGS_URL);
 
-  await expect(page.getByRole("tab", { name: "AI 런타임" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "업무 AI 및 자동화" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -30,6 +30,19 @@ test("deep link selects the agents tab and shows the four agent sub-tabs", async
   await expect(subtabs.getByRole("tab", { name: "Codex" })).toBeVisible();
   await expect(subtabs.getByRole("tab", { name: "Kimi" })).toBeVisible();
   await expect(subtabs.getByRole("tab", { name: "Kiro" })).toBeVisible();
+});
+
+test("Office AI keeps automation controls available beside runtime settings", async ({ page }) => {
+  await page.goto(SETTINGS_URL);
+
+  await expect(page.getByText("업무 자동화", { exact: true })).toBeVisible();
+  const automations = page.locator(".office-ai-automation");
+  await expect(automations).toHaveCount(11);
+  await expect(automations.first().getByRole("switch")).toBeVisible();
+  await expect(automations.filter({ hasText: "Git 자동 동기화" }).getByRole("switch"))
+    .toHaveAttribute("aria-checked", "false");
+  await expect(automations.filter({ hasText: "지식 그래프 정합성 점검" }).getByRole("button", { name: "일정 추가" }))
+    .toBeVisible();
 });
 
 test("claude sub-tab shows the connected badge and account details from the mock", async ({
@@ -108,7 +121,7 @@ test("launch command override persists across reload via the settings fallback",
     });
 
   await page.reload();
-  await expect(page.getByRole("tab", { name: "AI 런타임" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "업무 AI 및 자동화" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -133,4 +146,16 @@ test("main window footer renders agent usage chips from the mock", async ({ page
   await expect(
     bar.getByRole("button", { name: "사용량 새로고침" }),
   ).toBeVisible();
+});
+
+test("the status-bar Agents stat opens the runs panel from Files", async ({ page }) => {
+  await page.goto("/");
+  const rail = page.locator(".activity-rail");
+  await rail.getByRole("button", { name: "파일", exact: true }).click();
+  await expect(page.locator(".files-workbench")).toBeVisible();
+  await expect(page.locator(".skill-runs-panel")).toHaveCount(0);
+
+  await page.locator(".agent-usage-bar").getByTitle("실행 중인 에이전트 열기").click();
+  await expect(page.locator(".skill-runs-panel")).toBeVisible();
+  await expect(rail.getByRole("button", { name: "문서", exact: true })).toHaveClass(/\bactive\b/);
 });

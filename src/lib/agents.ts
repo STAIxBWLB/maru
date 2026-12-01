@@ -176,24 +176,6 @@ export async function upsertAgent(agent: AgentRecord): Promise<AgentRecord> {
   return invoke<AgentRecord>("agents_upsert", { agent });
 }
 
-export async function deleteAgent(id: string): Promise<AgentRecord[]> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<AgentRecord[]>("agents_delete", { id });
-    if (override) return override;
-    return [];
-  }
-  return invoke<AgentRecord[]>("agents_delete", { id });
-}
-
-export async function resetAgent(id: string): Promise<AgentRecord> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<AgentRecord>("agents_reset", { id });
-    if (override) return override;
-    throw new Error(`agent_not_builtin: ${id}`);
-  }
-  return invoke<AgentRecord>("agents_reset", { id });
-}
-
 // === Resolution ===
 
 /**
@@ -234,35 +216,10 @@ export function agentRuntimeFallbackOrder(preferred: AiRuntime): AiRuntime[] {
   ];
 }
 
-/**
- * True when the agent carries everything a standalone run needs. A background
- * agent with an empty prompt is feature-bound: the surface that owns it builds
- * the prompt per run, so "지금 실행" from the pane would dispatch nothing.
- */
-export function agentCanRunStandalone(agent: AgentRecord): boolean {
-  return agent.kind === "background" && agent.prompt.trim().length > 0;
-}
-
 export function agentLabel(agent: AgentRecord, t: (key: string) => string): string {
   if (agent.labelKey) return t(agent.labelKey);
   const label = agent.label?.trim();
   return label && label.length > 0 ? label : agent.id;
-}
-
-/**
- * Kebab-case id derived from a user agent's name. Mirrors the Rust id rule
- * (`^[a-z0-9][a-z0-9-]{0,47}$`) so the editor can reject a bad name before the
- * round trip; returns "" when the name yields nothing valid.
- */
-export function slugifyAgentId(name: string): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48)
-    .replace(/-+$/, "");
-  return /^[a-z0-9]/.test(slug) ? slug : "";
 }
 
 /**
@@ -403,7 +360,7 @@ export async function runAgent(agent: AgentRecord, ctx: RunAgentContext): Promis
  * fallback that is. Throws the preferred runtime's own diagnosis when nothing
  * is available, because that is the one the user chose and wants told about.
  */
-export async function resolveAvailableRuntime(
+async function resolveAvailableRuntime(
   preferred: AiRuntime,
   ai: AiSettings,
 ): Promise<{
@@ -510,13 +467,6 @@ export function scheduleIdOf(mission: MissionRecord): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
-export function missionsForAgent(
-  missions: MissionRecord[],
-  agentId: string,
-): MissionRecord[] {
-  return missions.filter((mission) => agentIdOf(mission) === agentId);
-}
-
 // === Pane rows ===
 
 export type AgentRunStatus = "running" | "idle" | "failed" | "stopped" | "done" | "never";
@@ -525,9 +475,7 @@ export interface AgentRow {
   agent: AgentRecord;
   /**
    * Every schedule attached to this agent, soonest first. A list, not a single
-   * schedule: this pane is the only `listSchedules` consumer now, so anything
-   * it does not render keeps firing in the Rust ticker while being impossible
-   * to inspect, pause or remove.
+   * schedule: all matching schedules are needed to summarize the recurring runs.
    */
   schedules: SchedulerSchedule[];
   /** This agent's missions, newest first. */

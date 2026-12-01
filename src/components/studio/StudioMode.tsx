@@ -34,7 +34,7 @@ import {
   type DocumentCategory,
   type GuidelineSummary,
   type TemplateSummary,
-} from "../../lib/hubLibrary";
+} from "../../lib/officeLibrary";
 import {
   exportDispatch,
   exportPlan,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { familyPackageCommand, familyRollbackCommand, familyToolsStatus, type FamilyToolId, type FamilyToolStatus } from "../../../lib/familyTools";
+import { FAMILY_PACKAGES, familyPackageCommand, familyRollbackCommand, familyToolsStatus, type FamilyToolId, type FamilyToolStatus } from "../../../lib/familyTools";
 import { closeSettings } from "../../../lib/appOverlayStore";
 import { visualModeController } from "../../../lib/visualModeStore";
 import { useTranslation } from "../../../lib/i18n";
@@ -36,9 +36,10 @@ export function FamilyToolsTab() {
     <SettingsSection title={t("family.title")} description={t("family.boundary")} padded actions={<Button size="sm" disabled={busy} onClick={() => void refresh()}>{t("family.refresh")}</Button>}>
       {busy ? <p role="status">{t("family.loading")}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      <label>{t("family.select")}<select value={selected} onChange={(event) => setSelected(event.target.value as FamilyToolId)}>{["ahub", "amem", "vmem", "acon"].map((id) => <option key={id} value={id}>{id}</option>)}</select></label>
+      <label>{t("family.select")}<select value={selected} onChange={(event) => setSelected(event.target.value as FamilyToolId)}>{Object.keys(FAMILY_PACKAGES).map((id) => <option key={id} value={id}>{id}</option>)}</select></label>
       {tool ? <>
         <p>{tool.package}</p>
+        {tool.residentState ? <p>{t(`sites.resident.${tool.residentState}`)}</p> : null}
         <dl><dt>{t("family.state")}</dt><dd>{t(`family.state.${tool.state}`)}</dd><dt>{t("family.installed")}</dt><dd>{tool.installedVersion ?? t("family.unknown")}</dd><dt>{t("family.available")}</dt><dd>{tool.availableVersion ?? t("family.unknown")}</dd><dt>{t("family.ownership")}</dt><dd>{t(`family.owner.${tool.ownership}`)}</dd></dl>
         {tool.detail.map((detail) => <p key={detail} role="status">{detail}</p>)}
         {tool.commands.length ? <p>{t("family.commands")}: {tool.commands.join(", ")}</p> : <p>{t("family.noManifest")}</p>}

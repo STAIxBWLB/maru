@@ -360,9 +360,10 @@ mod native_ipc {
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        let skill_editor = WebviewWindowBuilder::new(&app, "skill-editor", Default::default())
-            .build()
-            .unwrap();
+        let retired_secondary =
+            WebviewWindowBuilder::new(&app, "retired-secondary", Default::default())
+                .build()
+                .unwrap();
         let local_child = main
             .as_ref()
             .window()
@@ -372,7 +373,7 @@ mod native_ipc {
                 tauri::Size::Logical(tauri::LogicalSize::new(100.0, 100.0)),
             )
             .unwrap();
-        for view in [skill_editor.as_ref().clone(), local_child] {
+        for view in [retired_secondary.as_ref().clone(), local_child] {
             let result = get_ipc_response(&ChildIpc(&view), request(&approval.id));
             assert!(
                 result.is_err(),
@@ -412,7 +413,7 @@ mod native_ipc {
     }
 
     #[test]
-    fn ordinary_record_ipc_keeps_existing_skill_editor_window_behavior() {
+    fn ordinary_record_ipc_is_available_from_main_window() {
         let state = ApprovalState::default();
         let approval = state
             .prepare(
@@ -423,10 +424,10 @@ mod native_ipc {
             )
             .unwrap();
         let app = app(state.clone());
-        let skill_editor = WebviewWindowBuilder::new(&app, "skill-editor", Default::default())
+        let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        get_ipc_response(&skill_editor, request(&approval.id)).unwrap();
+        get_ipc_response(&main, request(&approval.id)).unwrap();
         state
             .consume_any(Some(&approval.id), &["inbox.file.accept"])
             .unwrap();

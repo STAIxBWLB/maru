@@ -15,8 +15,6 @@ use crate::atomic_file::{
     PathTransactionRequest,
 };
 #[cfg(not(test))]
-use crate::skill_host::store::resolve_skill_id;
-#[cfg(not(test))]
 use crate::skill_host::SkillDispatchBackgroundArgs;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
@@ -435,7 +433,7 @@ fn is_builtin_inbox_process(skill_id: &str) -> bool {
 /// and the user-global AI settings have been folded in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DispatchPlan {
-    /// Skill name or registry id; `resolve_skill_id` accepts either.
+    /// Skill name or persisted legacy id; the resolver accepts either.
     skill_ref: String,
     runtime: String,
     prompt: String,
@@ -482,8 +480,9 @@ fn resolve_dispatch(
         Some("inherit") | None => None,
         Some(explicit) => Some(explicit.to_string()),
     };
-    // An agent names its skill portably; the schedule stores the machine-local
-    // registry id it was created with. Either is accepted by `resolve_skill_id`.
+    // An agent names its skill portably; schedules may still carry a persisted
+    // source-qualified id. Keep that original id through dispatch for approval
+    // and task guard identity.
     let skill_ref = agent
         .map(|agent| agent.skill_name.clone())
         .unwrap_or_else(|| schedule.skill_id.clone());
@@ -564,7 +563,7 @@ fn dispatch_schedule<R: tauri::Runtime>(
     {
         let agent = schedule.agent_id.as_deref().and_then(get_agent);
         let plan = resolve_dispatch(schedule, agent.as_ref(), &global_ai_settings())?;
-        let skill_id = resolve_skill_id(&plan.skill_ref)?;
+        let skill_id = plan.skill_ref.clone();
         let metadata = dispatch_metadata(schedule, &plan, &skill_id, work);
         crate::skill_host::dispatch::skills_dispatch_background_with_parents(
             app.clone(),

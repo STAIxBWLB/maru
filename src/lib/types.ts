@@ -104,6 +104,7 @@ export type WorkspaceProvider =
 export const IPC_ERROR_CODES = [
   "skills_source_busy",
   "skills_source_stale",
+  "skill_resolution_failed",
   "hwped_feature_requires_version",
   "today_conflict",
   "task_conflict",
@@ -358,12 +359,20 @@ export type ProviderAuthState =
   | "env_missing"
   | "error";
 
+export interface TelegramLoginPaths {
+  pythonPath: string;
+  authPath: string;
+  sessionFile: string;
+  monitorConfigPath: string | null;
+}
+
 export interface ProviderAuthStatus {
   provider: "gws" | "mso" | "telegram" | string;
   state: ProviderAuthState | string;
   detail: string | null;
   cliPath: string | null;
   account: string | null;
+  telegramLogin?: TelegramLoginPaths;
 }
 
 export interface TelegramPollingConfig {

@@ -947,12 +947,13 @@
             "symlink",
             "ancestor"
           ],
-          "failureRelease": "Actual writer failure releases waiting document; original parent moved/recreated while waiter is captured is rejected. Network-held healthy list and metadata removal complete before checkout release.",
-          "outcome": "Exactly one existing conflict for overlapping Skills/document bytes, otherwise complete serial local Git/document result. Original parent remains absent or replacement untouched; complete body bytes, no temporary sidecars and successful siblings preserved.",
+          "failureRelease": "Git failure releases the waiting document; replacement of its captured parent is refused.",
+          "outcome": "Git and document effects serialize in both admission orders, including aliases. Parent replacement is preserved and complete body bytes remain readable without sidecars.",
           "tests": [
             {
-              "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_07",
-              "passed": 23,
+              "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_07_git_pull_document",
+              "actualCommand": "make test-rust on 67ca554d; selector identifies five observed Git/document cases",
+              "passed": 5,
               "failed": 0,
               "ignored": 0,
               "exitCode": 0
@@ -961,10 +962,9 @@
           "evidence": {
             "behaviorCases": [
               "phase08_07_git_pull_document_save_both_orders",
-              "phase08_07_all_earlier_writer_document_pairs_symlink_and_ancestor_both_orders",
-              "phase08_07_all_earlier_writer_document_pairs_parent_replacement_while_waiting",
-              "phase08_07_all_earlier_writer_document_pairs_injected_failure_releases_waiter",
-              "phase08_07_network_held_registry_list_and_metadata_removal_document_waiter_release"
+              "phase08_07_git_pull_document_pairs_symlink_and_ancestor_both_orders",
+              "phase08_07_git_pull_document_parent_replacement_while_waiting",
+              "phase08_07_git_pull_document_injected_failure_releases_waiter"
             ]
           }
         },
@@ -983,12 +983,13 @@
             "symlink",
             "ancestor"
           ],
-          "failureRelease": "Actual writer failure releases waiting document; original parent moved/recreated while waiter is captured is rejected. Network-held healthy list and metadata removal complete before checkout release.",
-          "outcome": "Exactly one existing conflict for overlapping Skills/document bytes, otherwise complete serial local Git/document result. Original parent remains absent or replacement untouched; complete body bytes, no temporary sidecars and successful siblings preserved.",
+          "failureRelease": "Git failure releases the waiting document; replacement of its captured parent is refused.",
+          "outcome": "Git and document effects serialize in both admission orders, including aliases. Parent replacement is preserved and complete body bytes remain readable without sidecars.",
           "tests": [
             {
-              "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_07",
-              "passed": 23,
+              "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib phase08_07_git_pull_document",
+              "actualCommand": "make test-rust on 67ca554d; selector identifies five observed Git/document cases",
+              "passed": 5,
               "failed": 0,
               "ignored": 0,
               "exitCode": 0
@@ -997,10 +998,9 @@
           "evidence": {
             "behaviorCases": [
               "phase08_07_git_pull_document_create_both_orders",
-              "phase08_07_all_earlier_writer_document_pairs_symlink_and_ancestor_both_orders",
-              "phase08_07_all_earlier_writer_document_pairs_parent_replacement_while_waiting",
-              "phase08_07_all_earlier_writer_document_pairs_injected_failure_releases_waiter",
-              "phase08_07_network_held_registry_list_and_metadata_removal_document_waiter_release"
+              "phase08_07_git_pull_document_pairs_symlink_and_ancestor_both_orders",
+              "phase08_07_git_pull_document_parent_replacement_while_waiting",
+              "phase08_07_git_pull_document_injected_failure_releases_waiter"
             ]
           }
         }

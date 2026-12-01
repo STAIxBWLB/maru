@@ -1,17 +1,16 @@
 // SettingsTabBody — maru's `.maru/` operations surface.
 //
 // One pane for workspace settings and `.maru/` operations. Workspace-local
-// JSON stays under `<work>/.maru/`; skill management also talks to the
-// global `~/.maru/skills` registry.
+// JSON stays under `<work>/.maru/`. Skill management opens Agent Console.
 
 import { lazy, Suspense } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type { MaruSettings } from "../../lib/settings";
 import type { SettingsTabId } from "./settingsNav";
 import type { InboxRuntimeConfig } from "../../lib/types";
-import { AgentsSettingsTab } from "../agents/AgentsSettingsTab";
+import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import { JobsTab } from "../jobs/JobsTab";
-import { AiSettingsTab } from "./tabs/AiSettingsTab";
+import { OfficeAiTab } from "./tabs/OfficeAiTab";
 import { AppearanceTab } from "./tabs/AppearanceTab";
 import { CommsSettingsSystemTab } from "./tabs/CommsSettingsSystemTab";
 import { ConnectorsTab } from "./tabs/ConnectorsTab";
@@ -23,7 +22,8 @@ import { McpTab } from "./tabs/McpTab";
 import { ProjectsTab } from "./tabs/ProjectsTab";
 import { RulesTab } from "./tabs/RulesTab";
 import { SecretsTab } from "./tabs/SecretsTab";
-import { SkillsTab } from "./tabs/SkillsTab";
+import { closeSettings } from "../../lib/appOverlayStore";
+import { visualModeController } from "../../lib/visualModeStore";
 import { TasksSettingsSystemTab } from "./tabs/TasksSettingsSystemTab";
 import { TemplatesTab } from "./tabs/TemplatesTab";
 import { TerminalTab } from "./tabs/TerminalTab";
@@ -37,6 +37,7 @@ interface SettingsTabBodyProps {
   settings: MaruSettings;
   onSettingsChange: (settings: MaruSettings) => void;
   onInboxRuntimeConfigChange?: (config: InboxRuntimeConfig) => void;
+  onConfirmApproval: (input: ApprovalInput) => Promise<string | null>;
   tab: SettingsTabId;
   onTabChange: (tab: SettingsTabId) => void;
 }
@@ -46,8 +47,8 @@ export function SettingsTabBody({
   settings,
   onSettingsChange,
   onInboxRuntimeConfigChange,
+  onConfirmApproval,
   tab,
-  onTabChange,
 }: SettingsTabBodyProps) {
   const { t } = useTranslation();
 
@@ -76,13 +77,12 @@ export function SettingsTabBody({
           <AppearanceTab settings={settings} onSettingsChange={onSettingsChange} />
         ) : null}
         {tab === "ai" ? (
-          <AiSettingsTab settings={settings} onSettingsChange={onSettingsChange} />
-        ) : null}
-        {tab === "agents" ? (
-          <AgentsSettingsTab
+          <OfficeAiTab
+            key={workPath}
             workPath={workPath}
             settings={settings}
             onSettingsChange={onSettingsChange}
+            onConfirmApproval={onConfirmApproval}
           />
         ) : null}
         {tab === "terminal" ? (
@@ -94,7 +94,10 @@ export function SettingsTabBody({
             settings={settings}
             onSettingsChange={onSettingsChange}
             onSaved={onInboxRuntimeConfigChange}
-            onOpenSkills={() => onTabChange("skills")}
+            onOpenSkills={() => {
+              visualModeController.enqueueFamilyConsole("askill");
+              closeSettings();
+            }}
           />
         ) : null}
         {tab === "meetings" ? (
@@ -128,7 +131,6 @@ export function SettingsTabBody({
         {tab === "templates" ? <TemplatesTab workPath={workPath} /> : null}
         {tab === "mcp" ? <McpTab workPath={workPath} /> : null}
         {tab === "projects" ? <ProjectsTab workPath={workPath} /> : null}
-        {tab === "skills" ? <SkillsTab workPath={workPath} /> : null}
         {tab === "jobs" ? <JobsTab workPath={workPath} /> : null}
       </section>
   );

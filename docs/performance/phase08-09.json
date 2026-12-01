@@ -158,11 +158,10 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/tasks/TasksPane.tsx",
-          "src/components/agents/AgentChatTab.tsx"
+          "src/components/tasks/TasksPane.tsx"
         ],
-        "payload": "TasksPane createTask awaits create then reload; AgentChatTab handoff owns returned row and local state.",
-        "terminalNoticeOwner": "Existing initiating component/hook and existing error surface retain completion ownership. Metadata cancellation remains local; durable workspace-scoped lifetime/terminal notices and stale refresh closure remain Plans25/26. Workers complete independently of UI polling; no new service or final D04 claim.",
+        "payload": "TasksPane awaits creation and reloads the workspace task list.",
+        "terminalNoticeOwner": "TasksPane owns completion and error display.",
         "classifier": "n/a: bounded synchronous write, not a file-processing batch",
         "successRetention": "updated record retained in component state",
         "failureReasons": "call-site catch error message (single publisher)",

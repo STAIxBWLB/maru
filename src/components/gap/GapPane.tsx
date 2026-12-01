@@ -342,7 +342,7 @@ export function GapPane({
   };
 
   return (
-    <section className="gap-pane" aria-label={t("mode.gap")}>
+    <section className="gap-pane" aria-label={t("drafts.tab.gap")}>
       <ModeHeader
         eyebrow={t("gap.header.eyebrow")}
         title={t("gap.header.title")}

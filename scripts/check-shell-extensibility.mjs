@@ -49,7 +49,7 @@ async function runAddStateDrill() {
       "DocumentList local state insertion",
     );
     await writeFile(documentListPath, next);
-    run("pnpm", ["test", "--", "src/lib/shellDecomposition.test.ts"]);
+    run("node", ["scripts/run-vitest.mjs", "src/lib/shellDecomposition.test.ts"]);
   });
 }
 
@@ -58,16 +58,16 @@ async function runAddModeDrill() {
     const settings = await readFile(settingsPath, "utf8");
     await writeFile(settingsPath, replaceOnce(
       settings,
-      '  | "agents";',
-      '  | "agents"\n  | "phase5-drill";',
+      "export type MaruAppMode =\n",
+      'export type MaruAppMode =\n  | "phase5-drill"\n',
       "MaruAppMode insertion",
     ));
 
     let registry = await readFile(registryPath, "utf8");
     registry = replaceOnce(
       registry,
-      '  "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents",\n] as const',
-      '  "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents", "phase5-drill",\n] as const',
+      "const registeredModeIds = [\n",
+      'const registeredModeIds = [\n  "phase5-drill",\n',
       "registered mode insertion",
     );
     registry = replaceOnce(
@@ -86,8 +86,8 @@ async function runAddModeDrill() {
     const registryTest = await readFile(registryTestPath, "utf8");
     await writeFile(registryTestPath, replaceOnce(
       registryTest,
-      '      "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents",\n    ]);',
-      '      "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents", "phase5-drill",\n    ]);',
+      "expect(getRegisteredModeIds()).toEqual([\n",
+      'expect(getRegisteredModeIds()).toEqual([\n      "phase5-drill",\n',
       "registry expectation insertion",
     ));
     await writeFile(
@@ -97,8 +97,8 @@ async function runAddModeDrill() {
 
     run("pnpm", ["typecheck"]);
     run(
-      "pnpm",
-      ["test", "--", "src/lib/shellDecomposition.test.ts", "src/lib/modeRegistry.test.ts"],
+      "node",
+      ["scripts/run-vitest.mjs", "src/lib/shellDecomposition.test.ts", "src/lib/modeRegistry.test.ts"],
       { PHASE5_EXTENSIBILITY_DRILL: "1" },
     );
     run("pnpm", ["build"]);

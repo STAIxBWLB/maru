@@ -1,3 +1,6 @@
+import { readSites } from "../lib/maruDir";
+import { parseSitesDocument, type SiteEntry } from "../lib/sites";
+import { visualModeController } from "../lib/visualModeStore";
 import { formatShortcut } from "../lib/platform";
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { FileText, Hash, Search } from "lucide-react";
@@ -55,6 +58,16 @@ export const CommandPalette = memo(function CommandPalette({
   diagramEnabled = false,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
+  const [pinnedSites, setPinnedSites] = useState<SiteEntry[]>([]);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setPinnedSites([]);
+    void readSites().then((raw) => {
+      if (active) setPinnedSites(parseSitesDocument(raw).sites.filter((site) => site.pinned));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [open]);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
   const [picking, setPicking] = useState(false);
@@ -100,6 +113,12 @@ export const CommandPalette = memo(function CommandPalette({
         shortcut: "⌘ ⇧ B",
         group: "navigate",
       },
+      ...pinnedSites.map((site): CommandAction => ({
+        id: `site:${site.id}`,
+        label: site.label,
+        hint: t("sites.pinned"),
+        group: "navigate",
+      })),
       { id: "open-docs", label: t("cmdk.action.openDocs"), group: "navigate" },
 
       {
@@ -182,7 +201,7 @@ export const CommandPalette = memo(function CommandPalette({
       },
       ...skillActions,
     ],
-    [diagramEnabled, skillActions, t],
+    [diagramEnabled, pinnedSites, skillActions, t],
   );
 
   const filteredDocs = useMemo(
@@ -276,7 +295,8 @@ export const CommandPalette = memo(function CommandPalette({
       }
       return;
     }
-    onRunCommand(it.action.id);
+    if (it.action.id.startsWith("site:")) visualModeController.enqueueSiteEntry(it.action.id.slice("site:".length));
+    else onRunCommand(it.action.id);
     onClose();
   }
 

@@ -80,8 +80,17 @@ fn no_color_and_pipes_emit_no_escape_and_force_color_does() {
     assert!(!no_color.stdout.contains(&0x1b));
     let forced = maru(&["help"], &[("FORCE_COLOR", "1")]);
     assert!(text(&forced.stdout).contains("\x1b[1;34mmaru\x1b[0m"));
-    let always = maru(&["--color=always", "skills", "capabilities", "--json"], &[]);
-    assert_eq!(always.status.code(), Some(0));
+    let always = maru(
+        &["--color=always", "doctor", "--json"],
+        &[("AGENTHUB_HOME", "non-absolute-test-home")],
+    );
+    assert_eq!(always.status.code(), Some(1));
+    assert!(always.stderr.is_empty());
+    let json = text(&always.stdout);
+    assert!(
+        json.starts_with("{") && json.contains("\"ok\": false"),
+        "{json}"
+    );
     assert!(
         !always.stdout.contains(&0x1b),
         "--json never carries an escape"
@@ -98,10 +107,26 @@ fn lang_c_prints_ascii_markers() {
 
 #[test]
 fn usage_errors_name_the_actual_unknown_arguments() {
-    let env = maru(&["skills", "env", "wrong"], &[]);
-    assert_eq!(env.status.code(), Some(2));
-    assert!(text(&env.stderr).contains("unknown subcommand: wrong"));
-    let import = maru(&["skills", "import-unmanage", "name", "--bogus"], &[]);
-    assert_eq!(import.status.code(), Some(2));
-    assert!(text(&import.stderr).contains("unknown option: --bogus"));
+    let subcommand = maru(&["jobs", "wrong"], &[]);
+    assert_eq!(subcommand.status.code(), Some(2));
+    assert!(subcommand.stdout.is_empty());
+    assert!(text(&subcommand.stderr).contains("unknown subcommand: wrong"));
+    let option = maru(&["jobs", "status", "name", "--bogus"], &[]);
+    assert_eq!(option.status.code(), Some(2));
+    assert!(option.stdout.is_empty());
+    assert!(text(&option.stderr).contains("unknown option: --bogus"));
+}
+
+#[test]
+fn retired_skills_commands_exit_1_with_askill_migration_guidance() {
+    let out = maru(&["skills", "capabilities", "--json"], &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    let stderr = text(&out.stderr);
+    assert!(
+        stderr.contains("maru skills capabilities has been removed"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("npm i -g @staix/agent-skills"), "{stderr}");
+    assert!(stderr.contains("askill env sync --apply"), "{stderr}");
 }

@@ -7,6 +7,15 @@
   min-width: 0;
 }
 
+.drafts-tabs {
+  align-self: flex-start;
+  margin: 6px 12px;
+}
+
+.drafts-pane > .gap-pane {
+  flex: 1;
+}
+
 .drafts-body {
   display: flex;
   flex: 1;

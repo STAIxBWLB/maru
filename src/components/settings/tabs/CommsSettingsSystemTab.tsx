@@ -5,6 +5,7 @@ import {
   checkGwsAuth,
   checkMsoAuth,
   checkTelegramAuth,
+  prepareTelegramLogin,
   readInboxRuntimeConfig,
   readTelegramMonitorConfig,
   saveTelegramMonitorConfig,
@@ -28,8 +29,7 @@ import type {
   TelegramMonitorConfigView,
   WorkspaceConfig,
 } from "../../../lib/types";
-import { skillsEnvStatus } from "../../../lib/skills";
-import { gwsAuthCommand, m365LoginCommand, telegramLoginCommand } from "../../../lib/telegram";
+import { gwsAuthCommand, m365LoginCommand, telegramFetchOptions, telegramLoginCommand } from "../../../lib/telegram";
 import {
   normalizeTelegramMonitorConfig,
   telegramMonitorConfigToSave,
@@ -53,7 +53,6 @@ export function CommsSettingsSystemTab({
   onOpenSkills: () => void;
 }) {
   const { t } = useTranslation();
-  const [telegramEnvHealthy, setTelegramEnvHealthy] = useState<boolean | null>(null);
   const {
     state: workspaceConfigLoad,
     reload: reloadWorkspaceConfig,
@@ -118,19 +117,6 @@ export function CommsSettingsSystemTab({
     setDraftComms(settings.comms);
   }, [settings.comms]);
 
-  useEffect(() => {
-    let cancelled = false;
-    void skillsEnvStatus(workPath)
-      .then((status) => {
-        if (!cancelled) setTelegramEnvHealthy(status?.healthy ?? null);
-      })
-      .catch(() => {
-        if (!cancelled) setTelegramEnvHealthy(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workPath]);
 
   useEffect(() => {
     setError(null);
@@ -326,7 +312,7 @@ export function CommsSettingsSystemTab({
         effectiveSettings={effectiveComms}
         gmailSettings={gmail}
         effectiveGwsPath={effectiveGwsPath}
-        telegramEnvHealthy={telegramEnvHealthy}
+        telegramEnvHealthy={authStatuses.telegram?.state === "env_missing" ? false : authStatuses.telegram?.cliPath ? true : null}
         authStatuses={authStatuses}
         monitorConfig={monitorConfig}
         projects={projects}
@@ -359,7 +345,9 @@ export function CommsSettingsSystemTab({
           );
         }}
         onTelegramLogin={() => {
-          void launchTerminalCommand(telegramLoginCommand(effectiveDraftComms.telegram));
+          void prepareTelegramLogin(telegramFetchOptions(workPath, effectiveDraftComms.telegram))
+            .then((paths) => launchTerminalCommand(telegramLoginCommand(paths)))
+            .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
         }}
         onOpenSkillsEnvSettings={onOpenSkills}
       />

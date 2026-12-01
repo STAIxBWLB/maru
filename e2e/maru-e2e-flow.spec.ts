@@ -24,14 +24,14 @@ test("runs the single-screen Maru E2E sample flow and re-queries saved metadata"
   const pane = page.getByTestId("e2e-flow-pane");
   await expect(pane).toBeVisible();
   await expect(pane).toContainText("샘플 입력 선택");
-  await expect(pane).toContainText("스킬 등록");
+  await expect(pane).toContainText("테스트용 스킬 실행");
 
   await page.getByTestId("e2e-run").click();
   await expect(page.getByTestId("e2e-report-preview")).toContainText(
     "Maru E2E Development Report",
   );
   await expect(page.getByTestId("e2e-save-id")).toContainText(/^maru-e2e-/);
-  await expect(pane).toContainText("등록 · 편집 · 실행 완료");
+  await expect(pane).toContainText("테스트용 스킬 실행 완료");
   await expect(pane).toContainText("baseline 4019.88ms");
   console.log(`[e2e-flow-timing] ${await page.getByTestId("e2e-performance-summary").textContent()}`);
 

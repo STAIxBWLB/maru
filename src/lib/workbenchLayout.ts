@@ -23,8 +23,6 @@ export const RIGHT_WORKBENCH_MODES: readonly RightWorkbenchMode[] = [
   "sites",
   "graph",
   "drafts",
-  "gap",
-  "agents",
 ];
 
 export interface WorkbenchPlacementInput {

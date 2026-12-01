@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
-import { ACON_SITE_LAUNCH, newSiteId, normalizeSiteUrl, type SiteEntry } from "../../lib/sites";
+import { ACON_RESIDENT_CONNECTION, ACON_SITE_LAUNCH, newSiteId, normalizeSiteUrl, type ExternalUiOpenPolicy, type SiteEntry } from "../../lib/sites";
 import { LEGACY_ACON_SITE_LAUNCH, LOCAL_CONSOLE_PLACEHOLDER_URL } from "../../lib/siteLaunch";
 import { Button } from "../ui/Button";
 import {
@@ -28,11 +28,15 @@ export function NewSiteDialog({ open, initial, nextOrder, onClose, onSave }: New
   const [localPath, setLocalPath] = useState("");
   const [notes, setNotes] = useState("");
   const [launch, setLaunch] = useState<string | null>(null);
+  const [openPolicy, setOpenPolicy] = useState<ExternalUiOpenPolicy>("embedded");
+  const fixedConnection = initial?.connection?.kind === "managed-launcher"
+    || (initial?.connection?.kind === "resident-loopback" && (initial.providerKey !== "family:acon" || !initial.launch));
   const [error, setError] = useState<string | null>(null);
 
   // Re-seed fields whenever the dialog (re)opens for a different target.
   useEffect(() => {
     if (!open) return;
+    setOpenPolicy(initial?.openPolicy ?? "embedded");
     setLabel(initial?.label ?? "");
     setUrl(initial?.url ?? "");
     setCategory(initial?.category ?? "");
@@ -60,7 +64,17 @@ export function NewSiteDialog({ open, initial, nextOrder, onClose, onSave }: New
       setError(t("sites.dialog.urlInvalid"));
       return;
     }
+    const connection = fixedConnection ? initial?.connection
+      : launch ? (initial?.connection?.kind === "resident-loopback" ? initial.connection : ACON_RESIDENT_CONNECTION)
+      : {
+          kind: "static-url" as const,
+          url: normalizedUrl,
+          devUrl: normalizedDevUrl,
+          ...(initial?.connection?.kind === "static-url" && initial.connection.preferDev && normalizedDevUrl
+            ? { preferDev: true } : {}),
+        };
     onSave({
+      ...initial,
       id: initial?.id ?? newSiteId(),
       label: label.trim(),
       url: normalizedUrl,
@@ -72,7 +86,10 @@ export function NewSiteDialog({ open, initial, nextOrder, onClose, onSave }: New
       createdAt: initial?.createdAt ?? new Date().toISOString(),
       lastUsedAt: initial?.lastUsedAt ?? null,
       notes: notes.trim() || null,
-      launch,
+      connection,
+      openPolicy,
+      launch: fixedConnection ? initial?.launch ?? undefined : launch
+        ?? (initial?.launch != null || initial?.connection?.kind === "resident-loopback" ? null : undefined),
     });
     onClose();
   };
@@ -113,18 +130,30 @@ export function NewSiteDialog({ open, initial, nextOrder, onClose, onSave }: New
             <span>{t("sites.dialog.field.label")}</span>
             <input value={label} onChange={(event) => setLabel(event.target.value)} autoFocus />
           </label>
-          <label className="field">
+          {!fixedConnection && <label className="field">
             <span>{t("sites.dialog.field.launch")}</span>
-            <select value={launch ?? ""} onChange={(event) => setLaunch(event.target.value || null)}>
+            <select value={launch ?? ""} onChange={(event) => {
+              setLaunch(event.target.value || null);
+              if (event.target.value) setOpenPolicy("embedded");
+            }}>
               <option value="">{t("sites.dialog.launch.manual")}</option>
               <option value={ACON_SITE_LAUNCH}>{t("sites.dialog.launch.acon")}</option>
               {launch !== null && launch !== ACON_SITE_LAUNCH ? <option value={launch} disabled>{t("sites.dialog.launchInvalid")}</option> : null}
+            </select>
+          </label>}
+          <label className="field">
+            <span>{t("sites.dialog.field.openPolicy")}</span>
+            <select value={openPolicy} onChange={(event) => setOpenPolicy(event.target.value as ExternalUiOpenPolicy)}>
+              <option value="embedded">{t("sites.policy.embedded")}</option>
+              <option value="system-browser" disabled={(Boolean(launch) && !fixedConnection) || initial?.connection?.kind === "managed-launcher"}>{t("sites.policy.system-browser")}</option>
+              <option value="safari-passkey" disabled={(Boolean(launch) && !fixedConnection) || initial?.connection?.kind === "managed-launcher"}>{t("sites.policy.safari-passkey")}</option>
             </select>
           </label>
           <label className="field">
             <span>{t("sites.dialog.field.url")}</span>
             <input
               value={url}
+              readOnly={fixedConnection}
               onChange={(event) => setUrl(event.target.value)}
               placeholder={launch ? t("sites.dialog.launch.urlOptional") : "https://example.com"}
               inputMode="url"
@@ -139,6 +168,7 @@ export function NewSiteDialog({ open, initial, nextOrder, onClose, onSave }: New
               <span>{t("sites.dialog.field.devUrl")}</span>
               <input
                 value={devUrl}
+                readOnly={fixedConnection || Boolean(launch)}
                 onChange={(event) => setDevUrl(event.target.value)}
                 placeholder="http://localhost:4321"
                 inputMode="url"

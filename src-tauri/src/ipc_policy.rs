@@ -3,7 +3,7 @@
 use tauri::{ipc::Invoke, Manager, Runtime, Url, Webview};
 
 const APP_COMMAND_REFUSAL: &str =
-    "app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window or skill editor";
+    "app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window";
 
 /// Match origins explicitly: custom `tauri` URLs have opaque URL origins.
 /// The configured HTTP(S) development origin is admitted only in debug builds.
@@ -28,7 +28,7 @@ pub(crate) fn is_app_url(url: &Url, dev_url: Option<&Url>, debug: bool) -> bool 
 }
 
 pub(crate) fn is_first_party_webview<R: Runtime>(webview: &Webview<R>) -> bool {
-    matches!(webview.label(), "main" | "skill-editor")
+    webview.label() == "main"
         && webview.url().is_ok_and(|url| {
             is_app_url(
                 &url,
@@ -62,7 +62,7 @@ mod tests {
     fn bundled_origins_and_configured_debug_origin_are_explicit() {
         let dev = Url::parse("http://127.0.0.1:5307/").unwrap();
         for text in [
-            "tauri://localhost/index.html?window=skill-editor",
+            "tauri://localhost/index.html",
             "http://tauri.localhost/index.html",
             "http://tauri.localhost:80/",
         ] {
@@ -70,7 +70,7 @@ mod tests {
             assert!(is_app_url(&url, Some(&dev), false), "{text}");
             assert!(is_app_url(&url, None, true), "{text}");
         }
-        let url = Url::parse("http://127.0.0.1:5307/editor?window=skill-editor").unwrap();
+        let url = Url::parse("http://127.0.0.1:5307/").unwrap();
         assert!(is_app_url(&url, Some(&dev), true));
         assert!(!is_app_url(&url, Some(&dev), false));
         assert!(!is_app_url(&url, None, true));

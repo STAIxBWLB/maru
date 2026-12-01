@@ -14,7 +14,7 @@ identifier and on-disk migration to Maru.
 |------|-------|----------|
 | Product release | v1.1.33 | Signed desktop bundles for macOS, Windows, and Linux; the standalone CLI ships for macOS only |
 | Planning milestone | v1.1 Felt Quality and Native Proof, closed | Closed 2026-09-27: phases 6-11 (56 plans), audit `tech_debt` with the debt accepted |
-| Application shell | Complete | 18 lazy modes; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
+| Application shell | Complete | 15 production modes; 18 lazy mode adapters including supporting and flag-gated surfaces; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
 | Verification | Passing | Typecheck, ESLint, unit tests, Rust fmt/clippy, E2E, build, and bundle budgets |
 | Typed IPC | ERR-06 closed | Every conflict-emitting command preserves `{ code, message }`; recursive source guard active |
 | Main-thread isolation | PERF-01/02 closed | Phase 08 baseline classified 388 production commands: 379 isolated off the UI thread, 9 kept on it for main-thread affinity; Phase 08 baseline native load proof keeps loaded p95 at 2ms with the negative control at 4789ms |
@@ -108,7 +108,7 @@ brew upgrade maru-cli
 +---------------------------------------------------------------+
 | Tauri WebView: React 19 + TypeScript                          |
 |                                                               |
-| 18 typed lazy mode adapters                                   |
+| 15 production modes + supporting lazy surfaces                |
 | BlockNote / CodeMirror / DOMPurify / Radix UI                 |
 | Sigma WebGL / Graphology / diagram canvas / terminal canvas   |
 +-------------------------------+-------------------------------+
@@ -125,7 +125,7 @@ brew upgrade maru-cli
 +---------------+-------------------------------+---------------+
                 | stdio                         | fixed argv
 +---------------v--------------+  +-------------v---------------+
-| Local MCP sidecar (Node)     |  | External CLIs and skills    |
+| Local MCP sidecar (Node)     |  | External CLIs and askill skills |
 | Read-first workspace tools   |  | Claude/Codex/Kimi/Kiro/hwp  |
 +------------------------------+  +-----------------------------+
 ```
@@ -133,7 +133,7 @@ brew upgrade maru-cli
 ### Module Boundaries
 
 - Rust owns workspace filesystem access, cache, git operations, frontmatter,
-  provider bridges, terminal sessions, skill ownership, agent execution,
+  provider bridges, terminal sessions, Office AI workflow orchestration, agent execution,
   catalog, Studio, export, Diagram, Graph storage, and write enforcement.
 - `src/lib/` owns frontend domain logic and module stores.
 - React components own rendering, editors, user interaction, graph layout, and
@@ -146,7 +146,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  397-command inventory, worker-boundary, and admission evidence are gated by
+  360-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -210,8 +210,8 @@ brew upgrade maru-cli
 ### Sites and Local Agent Console
 
 Sites loads ordinary HTTP(S) entries in native top-level child webviews, with
-no remote IPC grants. Application command dispatch centrally requires both a
-first-party `main` or `skill-editor` label and the current native webview URL:
+no remote IPC grants. Application command dispatch centrally requires both
+the first-party `main` label and an allowed current native webview URL:
 `tauri://localhost` or `http://tauri.localhost`, or the configured development
 server origin in debug builds only. Other callers receive the same refusal.
 Caller-supplied headers are not authentication. This checks the current top-level
@@ -234,21 +234,31 @@ framework-managed command-response paths remain separate from this channel polic
 H1/H2 URL entries and manual URL opening need no launcher. Sites refuses
 Tauri-localhost subdomains and the configured app development origin in debug
 builds, while ordinary localhost/loopback sites remain available.
-An optional `launch: "acon ui --no-open --json"` entry starts the local console;
-the older `acon ui --json` spelling maps to the same fixed argv. The editor offers
-URL opening or Agent Console, without a free-form executable field. Saving or
-refreshing the registry never launches or installs a tool.
+The `~/.maru/sites.json` v2 registry stores static URL, resident loopback and
+managed launcher connections. The two legacy Agent Console launch spellings
+migrate to a resident entry when loaded. Saving and refreshing the registry
+never starts or installs a tool.
 
-Inventory and launch share the active `acon` selected from the Maru process
-PATH and its fixed augmented install paths, falling back to supported aliases
-when no executable is found. Dangling aliases are skipped. The selected program
-must still match its supported dot-family or Bun-global package identity.
-It runs that entry with Bun from `~/.bun/bin` or the fixed Homebrew/system
-install paths, without a shell or workspace runtime lookup.
-Canonical paths and Unix owner/write permissions are checked before execution.
-Readiness is one bounded JSON line (32 KiB, 10 seconds), followed by a direct,
-non-redirecting HTTP literal-loopback origin probe (2 seconds). URL/origin/owned
-PID mismatches and process failures refuse navigation with a recovery step.
+Import external UIs to preview family tools and scan workspace sites and
+companions. Re-importing a provider updates the existing entry. Pin entries
+to open them from the command palette, use Prod/Dev to switch a site with
+both URLs, and choose Maru, the system browser, or Safari for direct URLs.
+
+Agent Console checks the resident `http://127.0.0.1:8790/healthz` endpoint with
+a 300 ms deadline and no redirects or proxies. A 204 opens the panel directly.
+If the resident server is unavailable, Maru starts its own console and reuses
+that origin across panels once the browser has exchanged its one-time ticket.
+Maru retires the cached origin 59 minutes after launch, ahead of the one-hour
+session expiry. A failed exchange also retires the cached origin. A subsequent
+open starts a new console and leaves the previous process to its idle shutdown.
+The fixed launcher presets also cover Agent Hub in all-workspace or selected
+workspace mode and the standalone Vault Memory UI. Inventory and launch verify
+package and executable identity through the owning dot-family, ahub-upgrade
+or Bun-global installation before executing fixed arguments.
+
+Owned servers report one bounded JSON readiness line with the child PID.
+Agent Hub reports a bounded JSON ticket and exits successfully. Maru probes
+the literal-loopback origin without following redirects or consuming the ticket.
 Launcher-resolved single-use URLs stay in browser state and are not automatically
 written to Sites; bookmark and Copy URL actions also refuse launcher-derived URLs
 even after their bookmark association is detached. New tabs carry that privacy
@@ -263,11 +273,12 @@ Maru does not change console plugin grants, note writers or task policy.
 
 ### Family tool inventory
 
-Settings > Family tools lists ahub, amem, vmem and acon. Refresh reads bounded
-npm latest metadata and validates the active executable against its owning
-dot-family, ahub-upgrade release or Bun-global package/bin identity.
-For amem/vmem, their supported read-only `manifest --json` supplies command
-capabilities; tools without that contract expose package identity/version only.
+Family tools inventory covers ahub, amem, vmem, vmem-ui, acon, ares, adec,
+arev, atex and askill. Refresh reads bounded npm metadata, checks the active
+tool's package identity and reads `manifest --json` where the tool publishes
+that contract. The inventory reports resident Agent Console availability and
+proposes panel shortcuts from bounded, permission-checked plugin manifests.
+Discovery reads the API version and tool ID without loading plugin code.
 Absent, installed, stale and unavailable states are distinct. An offline registry
 leaves a verified tool installed with a latest-version-unknown detail; it does
 not mark the executable broken. Shadowed Bun duplicates are reported separately.
@@ -285,7 +296,7 @@ installer. A verified dot-family previous-version link enables the owning
 package/data/settings restoration claim. Installation failure recovery belongs
 to that installer.
 
-Only explicit acon selection can enqueue the existing fixed-argv Sites launcher.
+An explicit Agent Console action can enqueue the Sites launcher.
 Native integration fixtures cover selection and that handoff with a synthetic
 console; compiling them is separate from executing WKWebView/Origin/CSP/session
 checks. The inventory is portable Rust/TypeScript; native runtime proof and
@@ -413,17 +424,13 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   are single-use, terminal decisions are immutable, and remembered grants match
   the complete binding. Request, decision, consume, and effect outcome records
   live under `~/.maru/approvals/<canonical-workspace-sha256>/` as application-owned
-  private metadata, independently of provider document capabilities. Legacy
-  registry migration completes before the approval policy pin. Restarting
+  private metadata, independently of provider document capabilities. Restarting
   restores readable history without
   restoring authority. Failed durable consume blocks writes. An outcome audit
   failure after an effect reports uncertainty and must not cause automatic retry.
 
-- The skill host owns five tiers: core, public, private, imported, and managed.
-  One name maps to one tier; doctor, dirty, reconcile, import, and tool-sync
-  operations are available through the CLI.
-- Codex installs target `$CODEX_HOME/skills` when `CODEX_HOME` is set, otherwise
-  `~/.codex/skills`.
+- Agent Skills owns skill installation and the shared helper environment. Maru
+  resolves active skills read-only or runs a bounded `askill resolve` lookup.
 - Settings > Jobs manages the external `dot` workspace sync service through its
   versioned JSON API. Maru uses fixed arguments, serializes mutations, and
   confirms destructive or secret-expanding actions.
@@ -572,8 +579,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (397 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 397
+# Phase 08 evidence closure gate alone (360 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 360
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -593,74 +600,20 @@ make coverage
 MARU_MCP_WORKSPACE="$PWD" node sidecars/maru-mcp/index.mjs
 ```
 
-Skill registry checks:
+Office AI readiness:
 
 ```bash
 cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- --version
 cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- doctor --json
-cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- skills dirty --json
-cargo run --manifest-path src-tauri/Cargo.toml -p maru-cli --bin maru-cli -- skills sync --check --tools claude,codex --json
 ```
 
-### Selected-agent skill federation
-
-For operator-selected peer filesystem transport, read the separate
-[dotfiles boundary](https://github.com/STAIxBWLB/dotfiles/blob/main/docs/BOUNDARIES.md)
-when configuring peer home paths. That transport preserves filesystem entries
-under the explicitly selected paths while source, installer, registry and
-per-target ownership remain with their existing managers. The capability and
-deferral rules in this section govern skill installation and federation.
-
-Maru owns generic skill sources, registry records, and deployment. External
-orchestrators such as dotfiles query the native CLI before requesting a selected
-operation (Maru issue #396, dotfiles issue #150):
-
-```bash
-maru skills capabilities --json
-maru skills list --json
-maru skills sync --check --tools claude,kimi --skills meeting-notes --json
-maru skills sync --apply --tools claude,kimi --skills meeting-notes --json
-```
-
-The capability response has `schemaVersion: 1`, `targets` containing `claude`,
-`codex`, `kimi`, `qwen`, `grok`, and `opencode`, and `selectedSync: true`, `list: true`.
-`list` returns flat `SkillRecord` fields plus `installable: boolean` and an optional
-`reason` for unavailable entries. The picker must offer only installable entries.
-Eligibility uses the same target-independent checks as selected sync: Maru-owned
-source, valid metadata, and existing source/skill paths. Target conflicts and
-profile divergence remain sync-preview checks. These list-only fields are never
-stored in the registry. Listing proceeds without refreshing sources, persisting migrations
-or writing the registry, or materializing bundled skills. Missing capability
-support requires the orchestrator to defer; it must not copy files itself.
-
-`--skills` accepts comma-separated unique names or exact IDs. Empty selectors,
-ambiguous names, catalog duplicate-name conflicts (including selection by ID),
-missing sources, native-plugin skills, and external inventory
-skills are rejected. Explicit selections reconcile only those skills and targets,
-preserving unrelated installs. Omitting `--skills` retains the existing whole
-Maru-owned catalog sync behavior. Neither command updates upstream sources.
-Conflicting directories or foreign links are preserved and reported as errors.
-The sync JSON report adds `profiles` (the resolved destination root per
-requested target, so the orchestrator can scope subprocesses to the same
-profile environment) and a `source` on every planned action (what the link
-points at) alongside the destination `path`. `--check` writes nothing.
-
-Default skill roots are `~/.claude/skills`, `$CODEX_HOME/skills` (default
-`~/.codex/skills`), `$KIMI_CODE_HOME/skills` (default `~/.kimi-code/skills`),
-`~/.qwen/skills`, `~/.grok/skills`, and `$OPENCODE_CONFIG_DIR/skills` (default
-`$XDG_CONFIG_HOME/opencode/skills`, then `~/.config/opencode/skills`). Overrides
-must be absolute paths. Recorded install roots remain sticky; apply and selected
-sync fail when the runtime home changes unless `--retarget` is explicitly supplied.
-A selected retarget can leave unrelated installs pinned to an earlier root.
-Sync rejects targets spanning multiple effective roots until an explicit
-unfiltered `--retarget` reconciles them. Read-only whole-catalog previews of a
-single sticky root report that root, including when the runtime home differs.
-Orchestrators must never add that flag automatically. A destination link proves
-file exposure, not that a particular agent release loaded the skill.
-
-Install/apply remains subject to per-repository resource admission and host-pressure
-checks. Global shared-tooling maintenance is serialized independently. An
-orchestrator must hold the applicable admission lease for the complete CLI call.
+Agent Skills (`askill`) owns the generic skill catalog, selected skill
+deployment, and shared helper environment. Maru's Agent Console · Skills is a
+local read-only catalog view and dispatch surface. Maru resolves skills and the
+helper environment read-only (or performs a bounded `askill resolve` lookup),
+then applies workspace runtime policy and approval gates for Office AI runs.
+Office workflows own prompt construction, review, and document effects. Drafts
+promotion and Gap analysis remain Maru workspace features.
 
 ## Verification and CI
 
@@ -676,9 +629,9 @@ orchestrator must hold the applicable admission lease for the complete CLI call.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 397-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 397`).
-  The current source manifest records 389 app handlers
+  mutation-admission and processing-caller evidence against the 360-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 360`).
+  The current source manifest records 352 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.
@@ -810,66 +763,7 @@ surfaces in its release notes and test against the latest published patch of
 the previous minor line. Patch releases preserve that compatibility and do not
 add an N-1 release-note line.
 
-Skills updates retain the active and previous bundle and environment, plus
-immutable snapshots used by Maru-launched sessions. `maru skills rollback`
-restores the previous bundle and its environment without downloading or
-rebuilding it. Rollback rechecks the retained bundle's app and tool floors;
-legacy bundles use their original `manifest.json` when no cached compatibility
-record exists, and missing compatibility data blocks rollback. Rollback requires
-the target's completed hashed env even when active and target hashes match;
-legacy envs are allowed only for recorded legacy activations or the initial
-pre-hash bootstrap. Direct repair/bootstrap certifies a hashed env with
-`.maru-env-complete` only after actual setup succeeds; status-created directories,
-dry runs and missing setup scripts do not certify completion.
-Same-hash rebuilds rename the prior directory to `<hash>.prev` and build at the
-original path, preserving absolute venv paths. A failed build restores that
-backup; the backup is deleted only after the new completion marker exists.
-Environment resolution recovers an interrupted attempt from `.prev`, or keeps
-the completed new root and removes the backup. Hash-specific OS locks prevent
-that recovery from racing a live builder; symlink/file conflicts fail closed.
-A failed restoration preserves the conflicting env path and `.prev` for recovery
-while independently cleaning unapplied bundle artifacts. Backup-cleanup warnings
-appear in the Env status diagnostics alongside existing setup errors; these
-transient warnings are not saved to `status.json` and do not invalidate health.
-Settings health also requires this marker for hashed envs. A live session's hash
-is not rebuilt by bundle Apply; Bootstrap in the Settings > Skills toolbar is
-the explicit repair path while that session remains live. Completion failures
-surface their error reason even when the setup process itself exited with 0.
-Rollback also checks the retained bundle against the file
-list and hashes recorded when it was applied, and refuses missing, added or
-changed files; a bundle applied before that list existed must still contain
-every skill its `manifest.json` names.
-Where POSIX modes are available, retained files are checked against recorded
-signed modes during both reuse and rollback. Fingerprints prune ignored runtime
-subtrees before traversal and continue to report errors for real bundle files.
-Maru-supplied bundled skill instructions and resource references bind their
-bundle and environment at start; external skill aliases switch atomically for
-subsequent reads.
-`_builtin` remains the editable workspace alias, with dirty edits blocking an
-update or rollback until preserved with Save As or discarded. Session retention
-is conservative: a launching Maru process keeps its captured versions until it
-exits, including for detached terminal runs.
-Initial migration of an existing `_builtin` directory uses atomic name exchange
-on Linux/macOS. The [AC1 Windows exception](https://github.com/STAIxBWLB/maru/issues/466#issuecomment-6622259347)
-permits a short gap for this one-time migration on Windows or a filesystem that
-reports exchange unsupported: fully stage the symlink, retire the old directory,
-then rename the link into place. The old tree is retained for N-1 and recovery.
-Every later switch keeps atomic link replacement (Windows `FileRenameInfoEx`).
-
-After bundle activation, dropped-skill unlink failures are progress warnings;
-they do not skip saving the rescanned registry. A provider alias that could not
-be unlinked keeps its install record and shared Maru entry, while other removed
-installs are saved normally. Shared-entry unlink failures also warn without
-turning an already activated update into a failed apply.
-Cleanup warnings state that activation succeeded and name the retained provider
-alias and shared entry. After closing sessions using the skill, verified owned
-symlinks may be removed manually using the exact command in the warning. If a
-target is unreadable or the entry still has another reference, the warning
-limits removal to the verified alias or asks for inspection. Unix warnings may
-include a quoted `rm --` command. Windows warnings give link-only wording with
-no removal command and explicitly preserve target directories and contents;
-recursive directory removal is never advised. No new CLI action or automatic
-deletion bypasses these checks.
+Skill catalog and helper environment releases are owned by `askill`.
 
 Releases only increment the patch. The major and minor change only when the
 owner opens a new release line, which is planned as an agent-hub release train;
@@ -1051,23 +945,6 @@ finalizer pushes the rendered cask and formula to `publish/maru-<tag>` in
 `STAIxBWLB/homebrew-cask` after the manifest succeeds, never to tap `main`. The
 tap audits that commit, then opens and merges its own PR.
 
-## Skills OTA Channel
-
-Skills deploy independently from the desktop application through
-`STAIxBWLB/skills`. Bundle changes are verified, packaged, minisign-signed, and
-published to the `skills-channel` prerelease. Maru checks after launch and every
-six hours, auto-applies only when local skills are clean and runtime-compatible,
-and exposes manual check/apply commands in the CLI and Skills UI. A bundle is
-not applied when the app is older than its `minAppVersion` (`bundle_requires_app`)
-or an installed tool misses a `requires` floor such as `{"vmem": ">=0.2.3"}`
-(`bundle_requires_tools`, versions from `<tool> manifest --json`, else
-`<tool> --version`). A `registry.json` in a newer format than the build reads is
-refused (`registry_newer_than_build`) and never rewritten.
-
-`src-tauri/skills-bootstrap/` is a frozen first-run fallback, not the live OTA
-source. Refresh it deliberately with `make skills-bootstrap-refresh` only when
-an application release must carry a newer offline bootstrap.
-
 ## Roadmap
 
 Since 2026-11-13 delivery is planned and tracked on agent-hub (#598): a GitHub
@@ -1118,6 +995,8 @@ Maru v1.1.0 intentionally does not include:
 Human-facing explanation. Agent instructions: [AGENTS.md](AGENTS.md).
 
 ### Change history
+
+- 2026-12-01: Office workspace consolidation retired the legacy Skills and Hub registrations. The current isolation inventory verifies 360 production commands while retaining the original Phase 08 records for retired commands.
 
 - 2026-11-15: Scratchpad migration recovery copies and Archify candidate files also crossed default-permission staging directories. Migration keeps its unique temp prefix and explicit keep lifecycle through the shared creator; Archify keeps its transaction-bound fixed job path through in-place private directory creation.
 

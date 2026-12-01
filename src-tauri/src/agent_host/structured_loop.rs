@@ -186,9 +186,9 @@ pub fn agent_run_structured_loop<R: tauri::Runtime>(
         let result = (|| {
             let mut input = input;
             // General agent calls have no skill binding. Only the explicit
-            // skill-compose flow re-reads and binds bundled content here on
+            // skill-compose flow resolves and reads skill content here on
             // the worker, never while the synchronous command is returning.
-            let bundle_session = if let Some(skill_id) = metadata
+            let skill_env = if let Some(skill_id) = metadata
                 .as_ref()
                 .and_then(|value| value.get("skillId"))
                 .and_then(|value| value.as_str())
@@ -208,14 +208,14 @@ pub fn agent_run_structured_loop<R: tauri::Runtime>(
                     context,
                 )?;
                 input.directive = composition.prompt;
-                composition.bundle_session
+                Some(composition.extra_env)
             } else {
                 None
             };
             let mut adapter =
                 CliProviderAdapter::new(provider_kind, add_dirs, command_override, permission_mode)
                     .with_metadata(metadata)
-                    .with_bundle_session(bundle_session)
+                    .with_skill_env(skill_env)
                     .with_task_execution(task_execution.clone())
                     // Each call's usage is appended when the call ends, so a
                     // failed, cancelled or interrupted run keeps it (maru#431).

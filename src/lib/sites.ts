@@ -1,9 +1,35 @@
-import { LOCAL_CONSOLE_PLACEHOLDER_URL } from "./siteLaunch";
+import { ACON_SITE_LAUNCH, LEGACY_ACON_SITE_LAUNCH, LOCAL_CONSOLE_PLACEHOLDER_URL } from "./siteLaunch";
 
 // Pure helpers for Sites mode: registry document parsing, grouping,
 // filtering, and native-webview visibility/bounds math.
 
 export { ACON_SITE_LAUNCH } from "./siteLaunch";
+
+// ── registry schema v2 (maru#667) ──
+
+export type ExternalUiSourceKind = "family-tool" | "companion-web" | "workspace-site" | "external-web";
+export type ExternalUiOpenPolicy = "embedded" | "system-browser" | "safari-passkey";
+export type LauncherPresetId = "acon-local" | "ahub-all" | "ahub-workspace" | "vmem-ui";
+
+export type ExternalUiConnection =
+  | { kind: "static-url"; url: string; devUrl?: string | null; preferDev?: boolean }
+  | { kind: "resident-loopback"; origin: string; route?: string | null; healthPath: "/healthz"; fallbackPreset?: LauncherPresetId | null }
+  | { kind: "managed-launcher"; preset: LauncherPresetId; route?: string | null };
+
+export const SITES_SCHEMA_VERSION = 2;
+export const ACON_PROVIDER_KEY = "family:acon";
+export const ACON_RESIDENT_CONNECTION: Extract<ExternalUiConnection, { kind: "resident-loopback" }> = {
+  kind: "resident-loopback",
+  origin: "http://127.0.0.1:8790",
+  route: "/#/local/inbox",
+  healthPath: "/healthz",
+  fallbackPreset: "acon-local",
+};
+
+const SOURCE_KINDS: readonly ExternalUiSourceKind[] = ["family-tool", "companion-web", "workspace-site", "external-web"];
+const OPEN_POLICIES: readonly ExternalUiOpenPolicy[] = ["embedded", "system-browser", "safari-passkey"];
+const LAUNCHER_PRESETS: readonly LauncherPresetId[] = ["acon-local", "ahub-all", "ahub-workspace", "vmem-ui"];
+const LEGACY_ACON_LAUNCHES = new Set([ACON_SITE_LAUNCH, LEGACY_ACON_SITE_LAUNCH]);
 
 export interface SiteEntry {
   id: string;
@@ -17,12 +43,62 @@ export interface SiteEntry {
   createdAt: string | null;
   lastUsedAt: string | null;
   notes: string | null;
+  /** Legacy launcher value derived for resident-loopback acon entries. Never written to disk. */
   launch?: string | null;
+  connection?: ExternalUiConnection;
+  openPolicy?: ExternalUiOpenPolicy;
+  sourceKind?: ExternalUiSourceKind;
+  providerKey?: string | null;
+  pinned?: boolean;
 }
 
 export interface SitesDocument {
-  version: 1;
+  version: 2;
   sites: SiteEntry[];
+}
+
+function readEnum<T extends string>(value: unknown, allowed: readonly T[]): T | undefined {
+  return typeof value === "string" && (allowed as readonly string[]).includes(value) ? (value as T) : undefined;
+}
+
+function readConnection(value: unknown): ExternalUiConnection | undefined {
+  if (!isRecord(value)) return undefined;
+  const route = readString(value.route);
+  switch (value.kind) {
+    case "static-url": {
+      const url = readString(value.url);
+      if (!url) return undefined;
+      return {
+        kind: "static-url",
+        url,
+        ...(value.devUrl === undefined ? {} : { devUrl: readString(value.devUrl) }),
+        ...(typeof value.preferDev === "boolean" ? { preferDev: value.preferDev } : {}),
+      };
+    }
+    case "resident-loopback": {
+      const origin = readString(value.origin);
+      if (!origin) return undefined;
+      const fallbackPreset = value.fallbackPreset === null ? null : readEnum(value.fallbackPreset, LAUNCHER_PRESETS);
+      return {
+        kind: "resident-loopback",
+        origin,
+        ...(value.route === undefined ? {} : { route }),
+        healthPath: "/healthz",
+        ...(fallbackPreset === undefined ? {} : { fallbackPreset }),
+      };
+    }
+    case "managed-launcher": {
+      const preset = readEnum(value.preset, LAUNCHER_PRESETS);
+      if (!preset) return undefined;
+      return { kind: "managed-launcher", preset, ...(value.route === undefined ? {} : { route }) };
+    }
+    default:
+      return undefined;
+  }
+}
+
+function isAconResident(connection: ExternalUiConnection | undefined): boolean {
+  return connection?.kind === "resident-loopback" && connection.fallbackPreset === "acon-local";
 }
 
 export interface SiteCandidate {
@@ -57,13 +133,37 @@ export function newSiteId(): string {
 /** Tolerant parse of `{version, sites}` — garbage in, empty document out;
  *  rows missing a url are dropped, everything else gets defaults. */
 export function parseSitesDocument(value: unknown): SitesDocument {
-  if (!isRecord(value)) return { version: 1, sites: [] };
+  if (!isRecord(value)) return { version: SITES_SCHEMA_VERSION, sites: [] };
   const rawSites = Array.isArray(value.sites) ? value.sites : [];
   const sites: SiteEntry[] = [];
+  // Mirrors sites.rs: only one entry may hold the family:acon key.
+  let aconKeyFree = !rawSites.some((raw) => isRecord(raw) && raw.providerKey === ACON_PROVIDER_KEY);
   for (const raw of rawSites) {
     if (!isRecord(raw)) continue;
-    const url = readString(raw.url) ?? (raw.launch ? LOCAL_CONSOLE_PLACEHOLDER_URL : null);
+    let connection = readConnection(raw.connection);
+    const rawLaunch = typeof raw.launch === "string" ? raw.launch.trim() : raw.launch;
+    const legacyAcon = typeof rawLaunch === "string" && LEGACY_ACON_LAUNCHES.has(rawLaunch);
+    if (legacyAcon && !isAconResident(connection)) connection = { ...ACON_RESIDENT_CONNECTION };
+    const aconResident = isAconResident(connection);
+    const url =
+      (connection?.kind === "static-url" ? connection.url : null) ??
+      readString(raw.url) ??
+      (connection?.kind === "resident-loopback" ? connection.origin + (connection.route ?? "") : null) ??
+      (connection?.kind === "managed-launcher" ? LOCAL_CONSOLE_PLACEHOLDER_URL : null) ??
+      (raw.launch || aconResident ? LOCAL_CONSOLE_PLACEHOLDER_URL : null);
     if (!url) continue;
+    const devUrl = connection?.kind === "static-url" ? connection.devUrl ?? null : readString(raw.devUrl);
+    if (!connection) connection = { kind: "static-url", url, ...(devUrl ? { devUrl } : {}) };
+    const launch: string | null | undefined = aconResident && (raw.launch == null || legacyAcon)
+      ? ACON_SITE_LAUNCH
+      : raw.launch === undefined || raw.launch === null
+        ? raw.launch
+        : typeof raw.launch === "string" && raw.launch.trim()
+          ? raw.launch
+          : "invalid launch configuration";
+    const sourceKind = readEnum(raw.sourceKind, SOURCE_KINDS) ?? (aconResident ? "family-tool" : "external-web");
+    const providerKey = readString(raw.providerKey) ?? (legacyAcon && aconKeyFree ? ACON_PROVIDER_KEY : null);
+    if (providerKey === ACON_PROVIDER_KEY) aconKeyFree = false;
     sites.push({
       id: readString(raw.id) ?? newSiteId(),
       label: readString(raw.label) ?? url,
@@ -71,19 +171,65 @@ export function parseSitesDocument(value: unknown): SitesDocument {
       category: readString(raw.category),
       favicon: readString(raw.favicon),
       localPath: readString(raw.localPath),
-      devUrl: readString(raw.devUrl),
+      devUrl,
       order: readNumber(raw.order, sites.length),
       createdAt: readString(raw.createdAt),
       lastUsedAt: readString(raw.lastUsedAt),
       notes: typeof raw.notes === "string" && raw.notes.trim() ? raw.notes : null,
-      ...(raw.launch === undefined ? {} : { launch: raw.launch === null ? null : typeof raw.launch === "string" && raw.launch.trim() ? raw.launch : "invalid launch configuration" }),
+      ...(launch === undefined ? {} : { launch }),
+      connection,
+      openPolicy: readEnum(raw.openPolicy, OPEN_POLICIES) ?? "embedded",
+      sourceKind,
+      providerKey,
+      ...(typeof raw.pinned === "boolean" ? { pinned: raw.pinned } : {}),
     });
   }
-  return { version: 1, sites: sortSites(sites) };
+  return { version: SITES_SCHEMA_VERSION, sites: sortSites(sites) };
 }
 
-export function serializeSitesDocument(sites: SiteEntry[]): SitesDocument {
-  return { version: 1, sites: sortSites(sites) };
+/** Disk shape of one entry. The editor still edits `url`/`devUrl`/`launch`,
+ *  so the connection is re-derived from them here: an acon launch becomes
+ *  the resident connection, a cleared launch falls back to static-url, and
+ *  a static-url follows the edited url. Other connections are kept. An
+ *  unrecognized launch string is passed through so Rust refuses it. */
+function toDiskEntry(site: SiteEntry, aconKeyFree: boolean): Record<string, unknown> {
+  const { launch, connection: current, ...rest } = site;
+  const trimmedLaunch = typeof launch === "string" ? launch.trim() : null;
+  let connection: ExternalUiConnection;
+  if (trimmedLaunch && LEGACY_ACON_LAUNCHES.has(trimmedLaunch)) {
+    connection = isAconResident(current) && current ? current : { ...ACON_RESIDENT_CONNECTION };
+  } else if (current === undefined || (launch === null && isAconResident(current))) {
+    connection = {
+      kind: "static-url",
+      url: site.url,
+      ...(site.devUrl ? { devUrl: site.devUrl } : {}),
+      ...(current?.kind === "static-url" && current.preferDev !== undefined ? { preferDev: current.preferDev } : {}),
+    };
+  } else {
+    connection = current;
+  }
+  const entry: Record<string, unknown> = { ...rest, connection };
+  if (trimmedLaunch && !LEGACY_ACON_LAUNCHES.has(trimmedLaunch)) entry.launch = launch;
+  if (isAconResident(connection)) {
+    entry.sourceKind = site.sourceKind ?? "family-tool";
+    if (!site.providerKey && aconKeyFree) entry.providerKey = ACON_PROVIDER_KEY;
+  } else if (launch === null && site.providerKey === ACON_PROVIDER_KEY) {
+    // The entry stopped being the acon console; release its key.
+    entry.providerKey = null;
+    if (site.sourceKind === "family-tool") entry.sourceKind = "external-web";
+  }
+  return entry;
+}
+
+export function serializeSitesDocument(sites: SiteEntry[]): { version: 2; sites: Record<string, unknown>[] } {
+  const sorted = sortSites(sites);
+  let aconKeyFree = !sorted.some((site) => site.providerKey === ACON_PROVIDER_KEY && isAconResident(site.connection));
+  const disk = sorted.map((site) => {
+    const entry = toDiskEntry(site, aconKeyFree);
+    if (entry.providerKey === ACON_PROVIDER_KEY) aconKeyFree = false;
+    return entry;
+  });
+  return { version: SITES_SCHEMA_VERSION, sites: disk };
 }
 
 export function sortSites(sites: SiteEntry[]): SiteEntry[] {
@@ -155,12 +301,67 @@ export function normalizeSiteUrl(raw: string): string | null {
   }
 }
 
+export function siteEntryUrl(site: SiteEntry): string {
+  const connection = site.connection;
+  if (connection?.kind === "static-url") {
+    return (connection.preferDev && connection.devUrl) || connection.url;
+  }
+  if (connection?.kind === "resident-loopback") {
+    return connection.origin + (connection.route ?? "/");
+  }
+  return site.url;
+}
+
+export function findSiteBookmark(sites: readonly SiteEntry[], url: string, siteId: string | null): SiteEntry | undefined {
+  const canonical = (value: string) => {
+    try {
+      return new URL(value).href;
+    } catch {
+      return value;
+    }
+  };
+  const target = canonical(url);
+  const matches = (site: SiteEntry) => canonical(site.url) === target || canonical(siteEntryUrl(site)) === target;
+  return sites.find((site) => site.id === siteId && matches(site)) ?? sites.find(matches);
+}
+
 export function upsertSite(sites: SiteEntry[], entry: SiteEntry): SiteEntry[] {
   const index = sites.findIndex((site) => site.id === entry.id);
   if (index === -1) return sortSites([...sites, entry]);
   const next = [...sites];
   next[index] = entry;
   return sortSites(next);
+}
+
+/** Idempotent bulk-registration upsert: an entry with a `providerKey`
+ *  replaces the existing entry with the same key (keeping its id, order,
+ *  category, pin and usage so user arrangement survives a re-sync); an entry
+ *  without one falls back to id matching. Repeated runs never duplicate. */
+export function upsertSiteByProviderKey(sites: SiteEntry[], entry: SiteEntry): SiteEntry[] {
+  const key = entry.providerKey?.trim() || null;
+  if (!key) return upsertSite(sites, entry);
+  const index = sites.findIndex((site) => site.providerKey === key);
+  if (index === -1) return upsertSite(sites, { ...entry, providerKey: key });
+  const existing = sites[index];
+  const merged: SiteEntry = {
+    ...entry,
+    id: existing.id,
+    order: existing.order,
+    category: existing.category,
+    createdAt: existing.createdAt ?? entry.createdAt,
+    lastUsedAt: existing.lastUsedAt,
+    notes: existing.notes ?? entry.notes,
+    ...(existing.openPolicy !== undefined ? { openPolicy: existing.openPolicy } : {}),
+    ...(existing.pinned !== undefined ? { pinned: existing.pinned } : {}),
+    providerKey: key,
+  };
+  const next = sites.filter((site, i) => i === index || site.providerKey !== key);
+  next[next.indexOf(existing)] = merged;
+  return sortSites(next);
+}
+
+export function upsertSitesByProviderKey(sites: SiteEntry[], entries: SiteEntry[]): SiteEntry[] {
+  return entries.reduce(upsertSiteByProviderKey, sites);
 }
 
 export function removeSite(sites: SiteEntry[], id: string): SiteEntry[] {

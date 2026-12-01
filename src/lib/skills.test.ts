@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import { IpcError } from "./ipcError";
 
-import { agentRunStructuredLoop, skillsInstallSkill, skillsListSkills, skillsSyncAllSources, skillsSyncSource } from "./skills";
+import { agentRunStructuredLoop, skillsListSkills } from "./skills";
 
 function enterTauri() {
   (globalThis as { window?: unknown }).window = { __TAURI_INTERNALS__: {} };
@@ -29,63 +29,11 @@ describe("skills invoke wrappers", () => {
     expect(invoke).toHaveBeenCalledWith("agent_run_structured_loop", expect.objectContaining({ provider: "codex", metadata: { origin: "skillCompose", adaptivePolicy: { enabled: true, workload: "auto", agent: "codex" } } }));
   });
 
-  it.each(["source_busy: tracer is already syncing", "source_changed: tracer; sync again manually", "local network failed"])(
-    "phase08_01 preserves source sync error text without retry: %s", async (message) => {
-      enterTauri();
-      invoke.mockRejectedValueOnce(message);
-      await expect(skillsSyncSource("tracer", "sync-progress")).rejects.toBe(message);
-      expect(invoke).toHaveBeenCalledExactlyOnceWith("skills_sync_source", { sourceId: "tracer", progressId: "sync-progress" });
-    },
-  );
-
-  it.each(["skills_source_busy", "skills_source_stale"])("normalizes known source contract %s without retry", async (code) => {
-    enterTauri(); invoke.mockRejectedValueOnce({ code, message: "original reason" });
-    const error = await skillsSyncSource("source").catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(IpcError); expect(error).toMatchObject({ code });
+  it("keeps the Agent Skills resolution error structured without retry", async () => {
+    enterTauri();
+    invoke.mockRejectedValueOnce({ code: "skill_resolution_failed", message: "original reason" });
+    await expect(skillsListSkills("/work")).rejects.toBeInstanceOf(IpcError);
     expect(invoke).toHaveBeenCalledTimes(1);
-  });
-  it.each(["", "skills_source_forged"])("keeps unknown/empty code %s display-only", async (code) => {
-    enterTauri(); invoke.mockRejectedValueOnce({ code, message: "original reason" });
-    const error = await skillsSyncAllSources().catch((reason: unknown) => reason);
-    expect(error).toBeInstanceOf(Error); expect(error).not.toBeInstanceOf(IpcError);
-    expect((error as Error).message).toContain("original reason"); expect(invoke).toHaveBeenCalledTimes(1);
-  });
-  it("preserves batch skipped outcomes", async () => {
-    enterTauri(); const result = { total: 1, succeeded: 0, failed: 0, skipped: 1, results: [{ sourceId: "a", kind: "linked", ok: false, skipped: true, skills: 0, errorCode: "skills_source_busy", error: "already syncing" }] };
-    invoke.mockResolvedValueOnce(result); expect(await skillsSyncAllSources()).toEqual(result);
-  });
-
-  it("threads the install mode through to skills_install_skill", async () => {
-    enterTauri();
-    await skillsInstallSkill("maru-managed::x", "claude", "x", "copy");
-    expect(invoke).toHaveBeenCalledWith("skills_install_skill", {
-      skillId: "maru-managed::x",
-      target: "claude",
-      installedAs: "x",
-      mode: "copy",
-    });
-  });
-
-  it("defaults the install mode to symlink", async () => {
-    enterTauri();
-    await skillsInstallSkill("maru-managed::x", "codex");
-    expect(invoke).toHaveBeenCalledWith("skills_install_skill", {
-      skillId: "maru-managed::x",
-      target: "codex",
-      installedAs: null,
-      mode: "symlink",
-    });
-  });
-
-  it("invokes skills_sync_all_sources with workPath and progressId", async () => {
-    enterTauri();
-    invoke.mockResolvedValue({ total: 1, succeeded: 1, failed: 0, skipped: 0, results: [] });
-    const outcome = await skillsSyncAllSources("/work", "pid-1");
-    expect(invoke).toHaveBeenCalledWith("skills_sync_all_sources", {
-      workPath: "/work",
-      progressId: "pid-1",
-    });
-    expect(outcome.succeeded).toBe(1);
   });
 
   it("lists skills from the cached registry by default", async () => {
@@ -108,14 +56,4 @@ describe("skills invoke wrappers", () => {
     });
   });
 
-  it("returns an empty sync outcome outside Tauri without invoking", async () => {
-    const outcome = await skillsSyncAllSources();
-    expect(invoke).not.toHaveBeenCalled();
-    expect(outcome).toEqual({ total: 0, succeeded: 0, failed: 0, skipped: 0, results: [] });
-  });
-
-  it("throws for install outside the Tauri shell", async () => {
-    await expect(skillsInstallSkill("x", "claude")).rejects.toThrow(/Tauri shell/);
-    expect(invoke).not.toHaveBeenCalled();
-  });
 });

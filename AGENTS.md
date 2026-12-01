@@ -66,7 +66,6 @@ make test-e2e      # Playwright (chromium, own web server on 5307)
 - **Iframe source checks (2026-11-05)**: when changing `scripts/check-main-iframes.mjs`, preserve lexical binding, non-call factory-reference and file-discovery regressions in its test file.
 
 - **Sites session state (2026-11-05)**: when changing Sites lifecycle, keep webview open results and page-load progress in `src/lib/siteView.ts` across `SitesPane` unmounts, and test unmount/remount ordering.
-- **Post-activation cleanup (2026-11-14)**: before changing housekeeping after bundle activation, read `README.md` §Release Process and preserve its registry-save boundary. In `src-tauri/src/skill_host/store.rs` ownership checks, reject relative targets and keep the previous generation root plus `skills/<name>` literal; resolve only ancestors above that root. Preserve the aliased-home, relative-target and external-link cleanup regressions.
 
 - **Error propagation (2026-11-04)**: before adding or changing `?` / `map_err` paths,
   read `REVIEW.md` §Passes, Error messages. Recheck propagated filesystem failures
@@ -80,7 +79,7 @@ make test-e2e      # Playwright (chromium, own web server on 5307)
   touches `src-tauri/build.rs` first. A webview stuck on `about:blank` is this.
 - **`VITE_NATIVE_E2E=1` output is not shippable**: re-run `pnpm build:frontend` before inspecting a
   production artifact. The `native-e2e` cargo feature must never reach a release; three guards check.
-- **Command isolation count**: `check-command-isolation` expects exactly **397** registered commands
+- **Command isolation count**: `check-command-isolation` expects exactly **360** registered commands
   with recorded evidence. Adding or removing a `#[tauri::command]` means updating the evidence JSON
   under `docs/performance/`, which is input to the gate and must not be hand-forged.
 - **No raw `font-size: Npx` in `src/styles.css`**: use the `--type-*` / `--read-*` scale in
@@ -89,8 +88,6 @@ make test-e2e      # Playwright (chromium, own web server on 5307)
   `check-dom-sanitizer` fails.
 - **Generated, do not hand-edit**: `src-tauri/icons/` (regenerate with `make icons` from
   `src/assets/brand/`), `src-tauri/gen/schemas/`, `dist/`, both lockfiles.
-- **`src-tauri/skills-bootstrap/` is a frozen snapshot**, not the live OTA source; refresh only via
-  `make skills-bootstrap-refresh`.
 - **Never lower the version** in `package.json`: CI fails the PR, because a lower version overwrites
   `latest.json` and strands updaters. Release tags must start with `v`.
 - **Module boundaries**: `src/lib/` must not import components, except for the documented type-only

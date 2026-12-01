@@ -207,6 +207,16 @@ describe("local launch handoff and pending tab lifetime", () => {
     expect(siteViewTabRuntime("launch-url")?.shown).toBe(false);
   });
 
+  it("sends a typed connection and workspace without a legacy command", async () => {
+    const connection = { kind: "managed-launcher", preset: "ahub-workspace" } as const;
+    mocks.invoke.mockResolvedValue("http://127.0.0.1:43211/#ticket");
+    await siteViewOpen("workspace-hub", "http://127.0.0.1", bounds, null, connection, "/work/project");
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", {
+      tabId: "workspace-hub", url: "http://127.0.0.1", ...bounds, connection, workspacePath: "/work/project",
+    });
+    expect(siteViewTabRuntime("workspace-hub")?.connection).toEqual(connection);
+  });
+
   it("refuses failed launch without a fallback navigation or loss of the previous page", async () => {
     mocks.invoke.mockResolvedValueOnce("https://example.com/").mockRejectedValueOnce(new Error("site_launch_failed"));
     await siteViewOpen("launch-error", "https://example.com", bounds);

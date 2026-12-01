@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SiteEntry } from "../../lib/sites";
@@ -44,8 +44,8 @@ vi.mock("../../lib/browserPasskeys", () => ({
 }));
 // Drive the sidebar's real new-tab callback, separate from ordinary selection.
 vi.mock("./SitesSidebar", () => ({ SitesSidebar: (props: {
-  sites: SiteEntry[]; onOpenInNewTab: (site: SiteEntry) => void; onSelect: (site: SiteEntry) => void; onDelete: (site: SiteEntry) => void;
-}) => <div>{props.sites.map((site) => <span key={site.id}>
+  sites: SiteEntry[]; residentState?: string; onOpenInNewTab: (site: SiteEntry) => void; onSelect: (site: SiteEntry) => void; onDelete: (site: SiteEntry) => void;
+}) => <div><output data-resident>{props.residentState}</output>{props.sites.map((site) => <span key={site.id}>
   <button data-new={site.id} onClick={() => props.onOpenInNewTab(site)}>New tab</button>
   <button data-select={site.id} onClick={() => props.onSelect(site)}>Open</button>
   <button data-delete={site.id} onClick={() => props.onDelete(site)}>Delete</button>
@@ -56,6 +56,7 @@ import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import { siteViewCloseAll, siteViewTabRuntime } from "../../lib/siteView";
 import { ACON_SITE_LAUNCH } from "../../lib/siteLaunch";
 import { SitesPane } from "./SitesPane";
+import { SitesOpenRequestBridge, useSitesModeSlice, visualModeController } from "../../lib/visualModeStore";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const site: SiteEntry = {
@@ -112,14 +113,93 @@ describe("Sites launch privacy and pane lifetime", () => {
     vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks();
   });
 
+  it.each([
+    ["system-browser", "site_view_open_external"],
+    ["safari-passkey", "site_view_open_safari"],
+  ])("opens %s without allocating an embedded tab", async (openPolicy, command) => {
+    mocks.readSites.mockResolvedValue({
+      version: 2,
+      sites: [{ id: "external", label: "External", url: "https://example.com/", openPolicy }],
+    });
+    await render();
+    const tabCount = container.querySelectorAll(".sites-tab").length;
+    await click('[data-select="external"]');
+    await frame();
+    expect(mocks.invoke).toHaveBeenCalledWith(command, { url: "https://example.com/" });
+    expect(mocks.invoke.mock.calls.some(([name]) => name === "site_view_open")).toBe(false);
+    expect(container.querySelectorAll(".sites-tab")).toHaveLength(tabCount);
+  });
+
+  it("mounts Sites and opens the Agent Console Skills request from Documents", async () => {
+    const openRight = vi.fn();
+    function Shell() {
+      const [mode, setMode] = useState<"pkm" | "sites">("pkm");
+      const { openedUrls } = useSitesModeSlice();
+      return <>
+        <SitesOpenRequestBridge booting={false} visibleMode={mode} rightWorkbenchMode={null}
+          openPrimary={setMode} openRight={openRight} />
+        {mode === "sites" ? <SitesPane overlayOpen={false} openedUrls={openedUrls}
+          onOpenedUrlsHandled={visualModeController.acknowledgeSiteUrls} /> : (
+          <button data-console onClick={() => visualModeController.enqueueFamilyConsole("askill")}>Skills</button>
+        )}
+      </>;
+    }
+
+    root = createRoot(container);
+    await act(async () => root!.render(<LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key) => key }}>
+      <Shell />
+    </LocaleContext.Provider>));
+    expect(container.querySelector(".sites-pane")).toBeNull();
+    await click("[data-console]");
+    await frame();
+    expect(openRight).not.toHaveBeenCalled();
+    expect(container.querySelector(".sites-pane")).not.toBeNull();
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
+      connection: expect.objectContaining({ route: "/#/local/askill" }),
+    }));
+    expect(visualModeController.getSitesModeSlice().openedUrls).toEqual([]);
+  });
+
+  it("refreshes the resident badge on focus and after opening a resident entry", async () => {
+    let residentState = "offline";
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => {
+      if (command === "family_tools_status") {
+        expect(args).toEqual({ residentOnly: true });
+        return residentState;
+      }
+      if (command === "site_view_open") return ticket;
+      return undefined;
+    });
+    await render();
+    const badge = container.querySelector("[data-resident]");
+    expect(badge?.textContent).toBe("offline");
+
+    residentState = "online";
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(badge?.textContent).toBe("online");
+
+    residentState = "offline";
+    await click('[data-select="console"]');
+    await frame(); await frame();
+    expect(badge?.textContent).toBe("offline");
+    expect(mocks.invoke.mock.calls.filter(([name]) => name === "family_tools_status"))
+      .toEqual(Array(3).fill(["family_tools_status", { residentOnly: true }]));
+  });
+
   it("keeps sidebar new-tab tickets unavailable to Copy URL and bookmarking", async () => {
     await render();
     await click('[data-new="console"]');
     await frame(); await frame();
-    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({ launch: ACON_SITE_LAUNCH }));
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
+      connection: {
+        kind: "resident-loopback", origin: "http://127.0.0.1:8790",
+        route: "/#/local/inbox", healthPath: "/healthz", fallbackPreset: "acon-local",
+      },
+    }));
+    expect(mocks.invoke.mock.calls.find(([command]) => command === "site_view_open")?.[1]).not.toHaveProperty("launch");
     expect(container.querySelector<HTMLInputElement>('[aria-label="sites.address.label"]')?.value).toBe(ticket);
     const copy = container.querySelector<HTMLButtonElement>('[aria-label="sites.toolbar.copyUrl"]')!;
-    const bookmark = container.querySelector<HTMLButtonElement>('[aria-label="sites.bookmark.edit"]')!;
+    const bookmark = container.querySelector<HTMLButtonElement>('[aria-label="sites.bookmark.add"]')!;
     expect(copy.disabled).toBe(true); expect(bookmark.disabled).toBe(true);
     await act(async () => { copy.click(); bookmark.click(); });
     expect(mocks.clipboard).not.toHaveBeenCalled();
