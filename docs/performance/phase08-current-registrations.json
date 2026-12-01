@@ -2051,6 +2051,12 @@
     },
     {
       "surface": "app",
+      "name": "usage_record",
+      "registrationPath": "src-tauri/src/lib.rs::usage_log::ipc::usage_record",
+      "sourcePath": "src-tauri/src/usage_log.rs"
+    },
+    {
+      "surface": "app",
       "name": "vault_graph_layout_read",
       "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vault_graph_layout_read",
       "sourcePath": "src-tauri/src/vault_graph.rs"
@@ -2165,9 +2171,9 @@
     }
   ],
   "counts": {
-    "app": 352,
+    "app": 353,
     "plugin": 8,
-    "total": 360
+    "total": 361
   },
   "sourceFiles": [
     {
@@ -2356,7 +2362,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "e321b4ac05633767e7eb61c9d5cb370f0d1d923c9b6bb7993af07e39c25ce405"
+      "sha256": "dc4396a9a968e871bd4fd96894d8cb937df169361b0da2c048647d53d007aa76"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2499,6 +2505,10 @@
       "sha256": "18bc847b44b0aef5f488bf672b0960634d95bcc6b8fdafb263f1dfe667f18928"
     },
     {
+      "path": "src-tauri/src/usage_log.rs",
+      "sha256": "fe9bbf147743f3f78416fc1c32d74b2f95bd9d1e40dac74fd38975f958e8f4a6"
+    },
+    {
       "path": "src-tauri/src/vault.rs",
       "sha256": "bc0085a5feac1d3ac43f917b6c4092fb3783d9329e058f9f3c40ce3302c58abc"
     },
@@ -2535,5 +2545,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "6d9ef24c458ed6c64982afa85851e6e9556743f0"
+  "sourceCommit": "717a4b402a63d0241c15d7dbf4b07440d34036e3"
 }
