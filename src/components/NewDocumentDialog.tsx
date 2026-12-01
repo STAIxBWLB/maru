@@ -16,7 +16,7 @@ import {
   type DocumentCategory,
   type GuidelineSummary,
   type TemplateSummary,
-} from "../lib/hubLibrary";
+} from "../lib/officeLibrary";
 
 interface NewDocumentDialogProps {
   open: boolean;
@@ -72,7 +72,7 @@ export function NewDocumentDialog({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Hub library state
+  // Workspace-local template and guideline state
   const [useLibrary, setUseLibrary] = useState(false);
   const [category, setCategory] = useState<DocumentCategory | "all">("all");
   const [templates, setTemplates] = useState<TemplateSummary[]>([]);
@@ -97,7 +97,7 @@ export function NewDocumentDialog({
     setLibraryError(null);
   }, [open, initialTitle, initialRelPath, initialDocType, initialOpenLibrary]);
 
-  // Fetch templates + guidelines when the library opens
+  // Load local templates and writing rules when the library opens
   useEffect(() => {
     if (!open || !useLibrary || !workspaceRoot) return;
     let cancelled = false;

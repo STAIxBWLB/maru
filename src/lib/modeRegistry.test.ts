@@ -57,13 +57,9 @@ describe("modeRegistry", () => {
     expect(typeof getModeDescriptor("sites")?.load).toBe("function");
   });
 
-  it("registers Agents as a lazy surface in both workbench placements", () => {
-    expect(getModeDescriptor("agents")).toMatchObject({
-      id: "agents",
-      placements: ["primary", "right"],
-      fallback: "mode-loading",
-    });
-    expect(typeof getModeDescriptor("agents")?.load).toBe("function");
+  it.each(["agents", "gap"])("does not register the retired %s standalone mode", (mode) => {
+    expect(getModeDescriptor(mode)).toBeNull();
+    expect(getRegisteredModeIds()).not.toContain(mode);
   });
 
   it("registers Inbox as a dedicated lazy surface in both workbench placements", () => {
@@ -83,11 +79,9 @@ describe("modeRegistry", () => {
     }
   });
 
-  it("registers Drafts and Gap as dedicated lazy surfaces in both workbench placements", () => {
+  it("registers Drafts as a dedicated lazy surface in both workbench placements", () => {
     expect(getModeDescriptor("drafts")).toMatchObject({ id: "drafts", placements: ["primary", "right"] });
-    expect(getModeDescriptor("gap")).toMatchObject({ id: "gap", placements: ["primary", "right"] });
     expect(typeof getModeDescriptor("drafts")?.load).toBe("function");
-    expect(typeof getModeDescriptor("gap")?.load).toBe("function");
   });
 
   it("registers Files as a dedicated lazy surface in both workbench placements", () => {
@@ -108,7 +102,7 @@ describe("modeRegistry", () => {
   it("covers every Maru app mode exactly once with a dedicated lazy descriptor", () => {
     expect(getRegisteredModeIds()).toEqual([
       "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "today", "tasks", "dashboard",
-      "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents",
+      "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
     ]);
   });
 });

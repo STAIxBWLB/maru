@@ -102,7 +102,7 @@ describe("AgentUsageBar", () => {
     onOpenSettings?: (tab: string) => void,
     commandOverrides = { claude: "/opt/bin/claude" },
     statusProps: {
-      onOpenAgents?: () => void;
+      onOpenOfficeAi?: () => void;
       workspaceName?: string | null;
       workspacePath?: string | null;
       workspaceFileCount?: number | null;
@@ -203,8 +203,8 @@ describe("AgentUsageBar", () => {
       { id: "mission-1", status: "running", startedAt: "2026-08-03T00:00:00Z" },
       { id: "mission-2", status: "idle", startedAt: "2026-08-02T00:00:00Z" },
     ];
-    const onOpenAgents = vi.fn();
-    await render(undefined, undefined, { onOpenAgents });
+    const onOpenOfficeAi = vi.fn();
+    await render(undefined, undefined, { onOpenOfficeAi });
 
     const missions = container.querySelector<HTMLButtonElement>(".agent-usage-stat");
     expect(missions?.textContent).toContain("2");
@@ -212,7 +212,7 @@ describe("AgentUsageBar", () => {
     await act(async () => {
       missions?.click();
     });
-    expect(onOpenAgents).toHaveBeenCalledOnce();
+    expect(onOpenOfficeAi).toHaveBeenCalledOnce();
   });
 
   it("dims the mission chip at zero", async () => {
@@ -368,7 +368,7 @@ describe("AgentUsageBar", () => {
     await act(async () => {
       chip?.click();
     });
-    expect(onOpenSettings).toHaveBeenCalledWith("agents");
+    expect(onOpenSettings).toHaveBeenCalledWith("ai");
   });
 
   it("debounces focus reloads to at most one per 30s", async () => {

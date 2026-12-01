@@ -4,7 +4,7 @@
  * (PERF-05, phase 10 plan 02).
  *
  * Every mode's pane CSS moved out of src/styles.css into per-mode files
- * (src/components/{today,meetings,tasks,calendar,drafts,gap,agents}) and
+ * (src/components/{today,meetings,tasks,calendar,drafts,gap}) and
  * rides that mode's lazy chunk: the component imports its CSS, and Vite
  * 7.3.2 (default cssCodeSplit) hoists the import into that mode's lazy CSS
  * chunk. styles.css keeps only entry-side shared chrome (shell grid-area
@@ -72,7 +72,7 @@ const MARKER_SCAN = /\/\*!\s*maru:mode:([a-z0-9-]+)\s*\*\//g;
 
 /**
  * Keep in sync with src/lib/modeRegistry.tsx getRegisteredModeIds().
- * The 18 registered production modes; the subset with a marker-bearing
+ * The 16 registered production modes; the subset with a marker-bearing
  * per-mode CSS file must pass FULL INVENTORY via that file's ownership
  * fingerprint.
  */
@@ -82,7 +82,6 @@ const REGISTERED_MODE_IDS = [
   "diagram",
   "graph",
   "sites",
-  "agents",
   "inbox",
   "comms",
   "meetings",
@@ -91,7 +90,6 @@ const REGISTERED_MODE_IDS = [
   "dashboard",
   "scratchpad",
   "drafts",
-  "gap",
   "files",
   "studio",
   "catalog",
@@ -132,7 +130,6 @@ const PER_MODE_FINGERPRINTS = [
   { id: "calendar", file: "src/components/calendar/calendar.css", selector: ".unified-calendar" },
   { id: "drafts", file: "src/components/drafts/drafts.css", selector: ".drafts-pane" },
   { id: "gap", file: "src/components/gap/gap.css", selector: ".gap-pane" },
-  { id: "agents", file: "src/components/agents/agents.css", selector: ".agents-pane" },
 ];
 
 /**
@@ -152,7 +149,6 @@ const PANE_ROOT_BODY_PREFIX = {
   ".unified-calendar": "display:grid",
   ".drafts-pane": "display:flex",
   ".gap-pane": "display:flex",
-  ".agents-pane": "display:flex",
 };
 
 /**
@@ -385,8 +381,8 @@ async function main() {
   violations.push(...splitHomeConflicts(homes));
 
   // Assertion 5: ORPHANED MARKER — a marker id outside the known inventory
-  // (registered modes plus the calendar marker, which is not a mode id).
-  const knownIds = new Set([...REGISTERED_MODE_IDS, "calendar"]);
+  // (registered modes plus the shared calendar and Drafts Gap pane markers).
+  const knownIds = new Set([...REGISTERED_MODE_IDS, "calendar", "gap"]);
   for (const [file, id] of srcMarkerIds) {
     if (!knownIds.has(id)) {
       violations.push(

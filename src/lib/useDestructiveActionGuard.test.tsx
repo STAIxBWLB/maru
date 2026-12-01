@@ -26,8 +26,6 @@ const mocks = vi.hoisted(() => ({
   tauriAvailable: vi.fn(() => true),
   relaunchApp: vi.fn(),
   flushPendingSavesForQuit: vi.fn(),
-  requestSkillEditorQuitCheck: vi.fn<() => Promise<boolean>>(),
-  closeSkillEditorForQuit: vi.fn<() => Promise<void>>(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -40,8 +38,6 @@ vi.mock("@tauri-apps/api/window", () => ({
 
 vi.mock("./windowLayout", () => ({
   tauriAvailable: mocks.tauriAvailable,
-  requestSkillEditorQuitCheck: mocks.requestSkillEditorQuitCheck,
-  closeSkillEditorForQuit: mocks.closeSkillEditorForQuit,
 }));
 
 vi.mock("./updater", () => ({
@@ -99,11 +95,6 @@ describe("useDestructiveActionGuard onCloseRequested", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.close.mockResolvedValue(undefined);
-    // Not exercised by this describe block's tests (none call
-    // requestAppQuit), but kept resolved so an accidental call fails loudly
-    // in its own assertion rather than hanging on an unresolved mock.
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(true);
-    mocks.closeSkillEditorForQuit.mockResolvedValue(undefined);
     settingsFlush = vi.fn<() => Promise<void>>();
     settingsFlush.mockResolvedValue(undefined);
     settingsSaverRef = {
@@ -244,8 +235,6 @@ describe("useDestructiveActionGuard quitSaving indicator and the save-failed dia
     vi.clearAllMocks();
     mocks.close.mockResolvedValue(undefined);
     mocks.relaunchApp.mockResolvedValue(undefined);
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(true);
-    mocks.closeSkillEditorForQuit.mockResolvedValue(undefined);
     settingsFlush = vi.fn<() => Promise<void>>();
     settingsFlush.mockResolvedValue(undefined);
     settingsSaverRef = {
@@ -485,31 +474,16 @@ describe("useDestructiveActionGuard quitSaving indicator and the save-failed dia
   });
 });
 
-// Review finding #2: Cmd+Q / app-menu Quit must quit the whole app from any
-// window — asking the skill editor window's own guard first, honoring
-// main's own guard second, and only destroying the skill editor once both
-// have passed — while a plain per-window close (red button, Cmd+W) is left
-// alone (requestWindowClose/onCloseRequested's existing behavior, unchanged).
-describe("useDestructiveActionGuard requestAppQuit (review finding #2)", () => {
+describe("useDestructiveActionGuard requestAppQuit", () => {
   let container: HTMLDivElement;
   let root: Root | null;
   let guard: DestructiveActionGuard;
   let settingsSaverRef: MutableRefObject<DebouncedSaver<MaruSettings> | null>;
-  let settingsFlush: ReturnType<typeof vi.fn<() => Promise<void>>>;
-  let dirty: boolean;
 
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.close.mockResolvedValue(undefined);
-    mocks.flushPendingSavesForQuit.mockResolvedValue({ kind: "clean" });
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(true);
-    mocks.closeSkillEditorForQuit.mockResolvedValue(undefined);
-    settingsFlush = vi.fn<() => Promise<void>>();
-    settingsFlush.mockResolvedValue(undefined);
-    settingsSaverRef = {
-      current: { schedule: vi.fn(), flush: settingsFlush, cancel: vi.fn() },
-    };
-    dirty = false;
+    settingsSaverRef = { current: { schedule: vi.fn(), flush: vi.fn(), cancel: vi.fn() } };
   });
 
   afterEach(async () => {
@@ -518,224 +492,22 @@ describe("useDestructiveActionGuard requestAppQuit (review finding #2)", () => {
     root = null;
   });
 
-  async function mount(): Promise<void> {
+  it("routes app quit through the main window close guard", async () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
     await act(async () => {
-      root?.render(
-        createElement(Probe, {
-          onGuard: (g) => {
-            guard = g;
-          },
-          hasDirtyDrafts: () => dirty,
-          settingsSaverRef,
-        }),
-      );
+      root?.render(createElement(Probe, {
+        onGuard: (value) => { guard = value; },
+        hasDirtyDrafts: () => false,
+        settingsSaverRef,
+      }));
     });
     await settleEffect();
-  }
 
-  it("the skill editor cancelling its own guard aborts the whole quit before main's guard or flush ever run", async () => {
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(false);
-    await mount();
+    await act(async () => guard.requestAppQuit());
 
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-
-    expect(mocks.requestSkillEditorQuitCheck).toHaveBeenCalledTimes(1);
-    expect(mocks.close).not.toHaveBeenCalled();
-    expect(mocks.flushPendingSavesForQuit).not.toHaveBeenCalled();
-    expect(mocks.closeSkillEditorForQuit).not.toHaveBeenCalled();
-  });
-
-  it("a clean quit destroys the skill editor before main closes, in order", async () => {
-    await mount();
-
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    // Simulates the OS replaying CloseRequested after requestWindowClose()'s
-    // ask, same pattern every other test in this file uses.
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-
-    expect(mocks.closeSkillEditorForQuit).toHaveBeenCalledTimes(1);
-    expect(mocks.close).toHaveBeenCalledTimes(2); // the initial ask, then the confirmed close
-    const skillEditorOrder = mocks.closeSkillEditorForQuit.mock.invocationCallOrder[0];
-    const finalCloseOrder = mocks.close.mock.invocationCallOrder[1];
-    expect(skillEditorOrder).toBeLessThan(finalCloseOrder);
-  });
-
-  it("main's own dirty guard shows its dialog; cancelling aborts the whole quit and leaves a later plain close untouched", async () => {
-    dirty = true;
-    await mount();
-
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-
-    expect(guard.pendingDestructiveAction).toBe("close");
-    expect(mocks.closeSkillEditorForQuit).not.toHaveBeenCalled();
-    expect(mocks.close).toHaveBeenCalledTimes(1); // only the initial ask so far
-
-    act(() => {
-      guard.cancelDestructiveAction();
-    });
-    expect(guard.pendingDestructiveAction).toBeNull();
-
-    // A later PLAIN window close (red button / Cmd+W) — not routed through
-    // requestAppQuit — must behave per-window: it must not destroy the
-    // skill editor even though it now succeeds cleanly.
-    dirty = false;
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-    expect(mocks.close).toHaveBeenCalledTimes(2);
-    expect(mocks.closeSkillEditorForQuit).not.toHaveBeenCalled();
-  });
-
-  it("confirming main's dialog after the skill editor cleared still destroys it before main closes", async () => {
-    dirty = true;
-    await mount();
-
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-    expect(guard.pendingDestructiveAction).toBe("close");
-
-    await act(async () => {
-      await guard.confirmDestructiveAction();
-    });
-
-    expect(mocks.closeSkillEditorForQuit).toHaveBeenCalledTimes(1);
-    expect(mocks.close).toHaveBeenCalledTimes(2);
-  });
-
-  // PR #361 review: main's dialogs are in-page, so the skill editor stays
-  // editable while one is open; its earlier approval can be stale by the
-  // time main actually closes.
-  it("re-asks the skill editor before destroying it, and aborts the quit if it now declines", async () => {
-    dirty = true;
-    await mount();
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-    expect(guard.pendingDestructiveAction).toBe("close");
-
-    mocks.requestSkillEditorQuitCheck.mockResolvedValueOnce(false);
-    await act(async () => {
-      await guard.confirmDestructiveAction();
-    });
-
-    expect(mocks.requestSkillEditorQuitCheck).toHaveBeenCalledTimes(2);
-    expect(mocks.closeSkillEditorForQuit).not.toHaveBeenCalled();
-    expect(mocks.close).toHaveBeenCalledTimes(1); // only the initial ask
-  });
-
-  // PR #361 review: the editor answers main's re-ask without a second dialog
-  // only for the same quit attempt; a quit started after a cancelled one is
-  // a new attempt and must ask again.
-  it("re-asks with the same attempt, and a later quit sends a new one", async () => {
-    dirty = true;
-    await mount();
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-    await act(async () => {
-      await guard.confirmDestructiveAction();
-    });
-    expect(mocks.requestSkillEditorQuitCheck.mock.calls).toEqual([[1], [1]]);
-
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    expect(mocks.requestSkillEditorQuitCheck).toHaveBeenLastCalledWith(2);
-  });
-
-  // PR #361 review: the confirmed-close flag must not be armed while the
-  // editor is still being re-asked, or any close event in that window
-  // consumes it and closes main alone, orphaning the editor.
-  it("a close event while the skill editor is being re-asked does not close main", async () => {
-    dirty = true;
-    await mount();
-    await act(async () => {
-      await guard.requestAppQuit();
-    });
-    await act(async () => {
-      await capturedHandler()(makeEvent());
-    });
-
-    let answer!: (proceed: boolean) => void;
-    mocks.requestSkillEditorQuitCheck.mockImplementationOnce(
-      () => new Promise<boolean>((resolve) => (answer = resolve)),
-    );
-    let confirming!: Promise<void>;
-    await act(async () => {
-      confirming = guard.confirmDestructiveAction();
-    });
-    const event = makeEvent();
-    await act(async () => {
-      await capturedHandler()(event);
-    });
-    expect(event.preventDefault).toHaveBeenCalled();
-
-    await act(async () => {
-      answer(false);
-      await confirming;
-    });
-    expect(mocks.close).toHaveBeenCalledTimes(1); // only the initial ask
-  });
-
-  // PR #361 review: a confirm sheet does not block the app menu, so a second
-  // Cmd+Q while the editor is still asking must not stack another sheet.
-  it("a second Cmd+Q while the skill editor is still asking does not ask it again", async () => {
-    let answer!: (proceed: boolean) => void;
-    mocks.requestSkillEditorQuitCheck.mockImplementationOnce(
-      () => new Promise<boolean>((resolve) => (answer = resolve)),
-    );
-    await mount();
-
-    let first!: Promise<void>;
-    await act(async () => {
-      first = guard.requestAppQuit();
-      await guard.requestAppQuit();
-    });
-    expect(mocks.requestSkillEditorQuitCheck).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      answer(false);
-      await first;
-    });
-    expect(mocks.close).not.toHaveBeenCalled();
-  });
-
-  // PR #361 review: relaunch is the other whole-app exit, and it kills the
-  // skill editor with the process.
-  it("a relaunch asks the skill editor first and does nothing if it declines", async () => {
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(false);
-    await mount();
-
-    await act(async () => {
-      await guard.requestRelaunch();
-    });
-
-    expect(mocks.requestSkillEditorQuitCheck).toHaveBeenCalledTimes(1);
-    expect(mocks.relaunchApp).not.toHaveBeenCalled();
+    expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -751,7 +523,6 @@ describe("HWPX lock through close and relaunch", () => {
     vi.useRealTimers(); vi.clearAllMocks();
     mocks.close.mockResolvedValue(undefined); mocks.relaunchApp.mockResolvedValue(undefined);
     mocks.flushPendingSavesForQuit.mockResolvedValue({ kind: "clean" });
-    mocks.requestSkillEditorQuitCheck.mockResolvedValue(true); mocks.closeSkillEditorForQuit.mockResolvedValue(undefined);
     beforeLeave.mockResolvedValue(true); flushSettings.mockResolvedValue(undefined);
     removeHwpx = registerHwpxEditorGuard({ hasChanges: () => true, ownsFocus: () => false, save: async () => false, beforeLeave, setNavigationBusy: setBusy });
   });

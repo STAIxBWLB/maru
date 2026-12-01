@@ -51,6 +51,7 @@ export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
   }, [gapSlice.initialDraftRequest]);
 
   if (slice.workspacePath !== null && slice.workspacePath !== workPath) return null;
+  if (commands.draftsTab === "gap" && gapSlice.workspacePath !== null && gapSlice.workspacePath !== workPath) return null;
   return (
     <DraftsPane
       workPath={workPath}

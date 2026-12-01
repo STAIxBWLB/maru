@@ -6,14 +6,14 @@ import type { ScanOptions, WorkspaceVisibility } from "./types";
 import { isDiagramEnabled } from "./diagramFlag";
 import { isE2EFlowEnabled } from "./e2eFlow";
 import type { FavoriteTarget } from "../components/FavoritesSection";
-import type { FavoriteKind, MaruAppMode, MaruSettings } from "./settings";
+import type { DraftsTab, FavoriteKind, MaruAppMode, MaruSettings } from "./settings";
 
 export type ModePlacement = "primary" | "right" | "panel";
 export type RegisteredModeId = MaruAppMode;
 
 const registeredModeIds = [
   "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "today", "tasks", "dashboard",
-  "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts", "gap", "agents",
+  "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
 ] as const satisfies readonly RegisteredModeId[];
 
 /** Identifiers only: adapters subscribe to their own data instead of receiving shell snapshots. */
@@ -41,7 +41,9 @@ export interface ModeHostCommands {
   refreshCurrent?(): void;
   updateSettings?(updater: MaruSettings | ((current: MaruSettings) => MaruSettings)): void;
   translate?(key: string, vars?: Record<string, string | number>): string;
-  openPrimaryMode?(mode: "agents" | "gap"): void;
+  openOfficeAi?(): void;
+  draftsTab?: DraftsTab;
+  onDraftsTabChange?(tab: DraftsTab): void;
   openGraphPanel?(): void;
   documentOps?: DocumentOpsModeHost;
 }
@@ -91,13 +93,6 @@ const modeRegistry: Record<RegisteredModeId, ModeDescriptor> = {
   sites: {
     id: "sites",
     load: () => import("./modeAdapters/SitesModeAdapter").then((module) => ({ default: module.SitesModeAdapter })),
-    placements: ["primary", "right"],
-    isAvailable: () => true,
-    fallback: "mode-loading",
-  },
-  agents: {
-    id: "agents",
-    load: () => import("./modeAdapters/AgentsModeAdapter").then((module) => ({ default: module.AgentsModeAdapter })),
     placements: ["primary", "right"],
     isAvailable: () => true,
     fallback: "mode-loading",
@@ -158,13 +153,6 @@ const modeRegistry: Record<RegisteredModeId, ModeDescriptor> = {
     isAvailable: () => true,
     fallback: "mode-loading",
   },
-  gap: {
-    id: "gap",
-    load: () => import("./modeAdapters/GapModeAdapter").then((module) => ({ default: module.GapModeAdapter })),
-    placements: ["primary", "right"],
-    isAvailable: () => true,
-    fallback: "mode-loading",
-  },
   files: {
     id: "files",
     load: () => import("./modeAdapters/FilesModeAdapter").then((module) => ({ default: module.FilesModeAdapter })),
@@ -194,7 +182,6 @@ const lazyAdapters: Record<RegisteredModeId, ReturnType<typeof lazy<ComponentTyp
   diagram: lazy(modeRegistry.diagram.load),
   graph: lazy(modeRegistry.graph.load),
   sites: lazy(modeRegistry.sites.load),
-  agents: lazy(modeRegistry.agents.load),
   inbox: lazy(modeRegistry.inbox.load),
   comms: lazy(modeRegistry.comms.load),
   meetings: lazy(modeRegistry.meetings.load),
@@ -203,7 +190,6 @@ const lazyAdapters: Record<RegisteredModeId, ReturnType<typeof lazy<ComponentTyp
   dashboard: lazy(modeRegistry.dashboard.load),
   scratchpad: lazy(modeRegistry.scratchpad.load),
   drafts: lazy(modeRegistry.drafts.load),
-  gap: lazy(modeRegistry.gap.load),
   files: lazy(modeRegistry.files.load),
   studio: lazy(modeRegistry.studio.load),
   catalog: lazy(modeRegistry.catalog.load),

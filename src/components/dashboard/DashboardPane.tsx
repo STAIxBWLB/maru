@@ -169,7 +169,7 @@ export function DashboardPane({
             compact
             title={t("dashboard.widget.agents.title")}
             count={agentSummary && agentSummary.running > 0 ? agentSummary.running : null}
-            onViewAll={() => onOpenMode("agents")}
+            onViewAll={() => onOpenSettings("ai")}
             loading={agents.loading}
             error={agents.error}
             onRetry={agents.refresh}

@@ -16,11 +16,9 @@ import {
 import type React from "react";
 import {
   AlertTriangle,
-  Bot,
   CalendarCheck,
   Clock3,
   Command,
-  Diff,
   FileText,
   FolderOpen,
   Globe,
@@ -126,7 +124,6 @@ import {
   ComposeDialog,
   type ComposeDialogSeed,
 } from "./components/skills/ComposeDialog";
-import { SkillEditorWindowRoot } from "./components/skills/SkillEditorWindow";
 import { SkillRunsPanel } from "./components/skills/SkillRunsPanel";
 import { SkillsQuickPane } from "./components/skills/SkillsQuickPane";
 import {
@@ -794,8 +791,6 @@ const ActivityRail = memo(function ActivityRail({
         ["today", CalendarCheck],
         ["tasks", ListTodo],
         ["drafts", PenLine],
-        ["gap", Diff],
-        ["agents", Bot],
         ["catalog", LayoutGrid],
         ["studio", Workflow],
         ["sites", Globe],
@@ -959,16 +954,6 @@ function relativePathForWorkspace(workspacePath: string, targetPath: string): st
 
 export default function App() {
   useSuppressNativeContextMenu();
-  const params =
-    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-  if (params?.get("window") === "skill-editor") {
-    return (
-      <SkillEditorWindowRoot
-        workPath={params.get("workPath")}
-        skillId={params.get("skillId")}
-      />
-    );
-  }
   return <MainApp />;
 }
 
@@ -6214,9 +6199,6 @@ export function MainApp() {
         case "sites":
           openSites();
           break;
-        case "gap":
-          setPersistedAppMode("gap");
-          break;
         case "graph":
           openGraphWorkspace();
           break;
@@ -6238,7 +6220,6 @@ export function MainApp() {
   const openWorkbenchModeRight = useCallback(
     (mode: RightWorkbenchMode) => guardHwpxEditorNavigation(() => {
       if (mode === "inbox") setInboxFocusTick((value) => value + 1);
-      if (mode === "gap") knowledgeModeController.clearGapDraft();
       if (mode === "graph" && layoutSettings.toolPanelSurface === "graph") {
         updateLayoutSettings({
           terminalOpen: false,
@@ -7188,8 +7169,6 @@ export function MainApp() {
     files: " files-mode",
     drafts: " drafts-mode",
     scratchpad: " scratchpad-mode",
-    gap: " gap-mode",
-    agents: " agents-mode",
   };
   // Graph discovers the nested vault and drives its watcher inside
   // GraphModeAdapter. MainApp only retains this lightweight source hint for
@@ -8669,7 +8648,11 @@ export function MainApp() {
               refreshCurrent: () => void refreshCurrent(),
               updateSettings,
               translate: t,
-              openPrimaryMode: (mode) => openPrimaryWorkbenchMode(mode),
+              openOfficeAi: () => openSettings("ai"),
+              draftsTab: maruSettings.ui.draftsTab,
+              onDraftsTabChange: (draftsTab) => {
+                updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab } }));
+              },
               openGraphPanel,
             }}
           />
@@ -8961,7 +8944,7 @@ export function MainApp() {
         <AgentUsageBar
           commandOverrides={terminalRuntimeCommands}
           onOpenSettings={openSettings}
-          onOpenAgents={() => setPersistedAppMode("agents")}
+          onOpenOfficeAi={() => openSettings("ai")}
           workspaceName={explorerWorkspace?.label ?? null}
           workspacePath={explorerWorkspacePath ?? null}
           workspaceFileCount={
@@ -9103,6 +9086,7 @@ export function MainApp() {
               settings={maruSettings}
               onSettingsChange={(next) => updateSettings(next, { flush: true })}
               onInboxRuntimeConfigChange={setInboxRuntimeConfig}
+              onConfirmApproval={approvalGate.confirmApproval}
             />
           </Suspense>
         ) : null}

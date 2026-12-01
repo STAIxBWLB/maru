@@ -121,6 +121,14 @@ describe("normalizeMaruSettings", () => {
     expect(normalized.ui.layout.scratchpadTreeWidth).toBe(SCRATCHPAD_TREE_WIDTH.max);
   });
 
+  it("migrates the retired right workbenches and round-trips the selected Drafts tab", () => {
+    const gap = normalizeMaruSettings({ ui: { activeAppMode: "pkm", rightWorkbenchSurface: "gap" } });
+    expect(gap.ui).toMatchObject({ activeAppMode: "pkm", rightWorkbenchSurface: "drafts", draftsTab: "gap" });
+    expect(normalizeMaruSettings(serializeMaruSettings(gap)).ui.draftsTab).toBe("gap");
+    const agents = normalizeMaruSettings({ ui: { activeAppMode: "agents", rightWorkbenchSurface: "agents" } });
+    expect(agents.ui).toMatchObject({ activeAppMode: "dashboard", rightWorkbenchSurface: "dashboard", draftsTab: "ideas" });
+  });
+
   it("migrates retired Architecture app and right surfaces to Diagram", () => {
     expect(parseMaruAppMode("architecture")).toBe("diagram");
     expect(parseMaruAppMode("diagram")).toBe("diagram");

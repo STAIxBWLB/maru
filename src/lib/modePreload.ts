@@ -13,8 +13,6 @@ export const PRELOAD_MODE_IDS = [
   "tasks",
   "meetings",
   "drafts",
-  "gap",
-  "agents",
 ] as const satisfies readonly RegisteredModeId[];
 
 /**

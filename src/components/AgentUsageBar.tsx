@@ -48,7 +48,7 @@ function pathBasename(path: string): string {
 export function AgentUsageBar({
   commandOverrides,
   onOpenSettings,
-  onOpenAgents,
+  onOpenOfficeAi,
   workspaceName,
   workspacePath,
   workspaceFileCount,
@@ -56,7 +56,7 @@ export function AgentUsageBar({
 }: {
   commandOverrides?: AgentCommandOverrides;
   onOpenSettings?: (tab: string) => void;
-  onOpenAgents?: () => void;
+  onOpenOfficeAi?: () => void;
   workspaceName?: string | null;
   workspacePath?: string | null;
   workspaceFileCount?: number | null;
@@ -171,7 +171,7 @@ export function AgentUsageBar({
             className={
               entry.state === "ok" ? "agent-usage-chip" : "agent-usage-chip dimmed"
             }
-            onClick={() => openSettings("agents")}
+            onClick={() => openSettings("ai")}
             title={entry.message ?? t("agents.usage.openSettings")}
           >
             <span className="agent-usage-chip-name">
@@ -196,7 +196,7 @@ export function AgentUsageBar({
           <button
             type="button"
             className="agent-usage-chip dimmed"
-            onClick={() => openSettings("agents")}
+            onClick={() => openSettings("ai")}
             title={usageError ?? t("agents.usage.usageUnavailableTitle")}
           >
             <span className="agent-usage-chip-name">{t("agents.usage.usageLabel")}</span>
@@ -210,7 +210,7 @@ export function AgentUsageBar({
         <button
           type="button"
           className={`agent-usage-stat${activeMissions.length === 0 ? " idle" : ""}`}
-          onClick={onOpenAgents}
+          onClick={onOpenOfficeAi}
           title={t("agents.usage.missionsTitle")}
         >
           <span className="agent-usage-stat-name">{t("agents.usage.missionsLabel")}</span>

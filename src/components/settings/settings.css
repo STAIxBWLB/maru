@@ -413,3 +413,29 @@
     0 0 0 2px var(--panel),
     0 0 0 4px var(--ink);
 }
+
+.office-ai-controls,
+.office-ai-schedule-editor {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.office-ai-schedule-editor {
+  flex-wrap: wrap;
+  padding: 0 16px 12px;
+}
+
+.office-ai-schedule-days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.office-ai-schedule-days label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-size: var(--type-meta-size);
+}

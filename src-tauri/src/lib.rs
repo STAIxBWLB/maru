@@ -35,7 +35,6 @@ mod git;
 mod gmail_gws;
 mod graph_authoring;
 mod html_editor;
-mod hub_client;
 mod hwp_cli_template;
 mod hwped;
 mod inbox;
@@ -111,9 +110,6 @@ mod win_process;
 mod workspace;
 mod workspace_files;
 
-use agent_host::cloud_dashboard::ipc::{
-    agent_export_redacted_run_summary, agent_write_redacted_run_summary,
-};
 use agent_host::event_store::ipc::{agent_read_run_events, agent_replay_run_summary};
 use agent_host::proposal::ipc::{agent_apply_skill_proposal, agent_parse_skill_proposal};
 use agent_host::status::ipc::{agents_account_status, agents_usage_status};
@@ -137,9 +133,6 @@ use export::dispatch::ipc::export_dispatch;
 use export::ipc::{export_plan, export_validate};
 use gmail_gws::check_gws_auth;
 use html_editor::ipc::prepare_html_editor_assets;
-use hub_client::ipc::{
-    hub_fetch_catalog, hub_poll_gate, hub_queue_drain, hub_status, hub_submit_gate,
-};
 use hwp_cli_template::ipc::{hwp_cli_template_fields, hwp_cli_template_fill};
 use hwped::{
     hwped_apply_form_bindings, hwped_capabilities, hwped_compose, hwped_discover_forms, hwped_edit,
@@ -581,8 +574,6 @@ pub fn run() {
             skill_host::dispatch::ipc::skills_runtime_status,
             agent_read_run_events,
             agent_replay_run_summary,
-            agent_export_redacted_run_summary,
-            agent_write_redacted_run_summary,
             agent_run_structured_loop,
             agent_parse_skill_proposal,
             agent_apply_skill_proposal,
@@ -600,12 +591,6 @@ pub fn run() {
             ops_catalog::watcher::ipc::catalog_watcher_stop,
             // Dashboard project portfolio (issue #256)
             project_activity::ipc::scan_project_activity,
-            // M7 Hub Connector (Phase 3 read, Phase 6 write)
-            hub_status,
-            hub_fetch_catalog,
-            hub_submit_gate,
-            hub_poll_gate,
-            hub_queue_drain,
             // M4 Export Pipeline (Phase 4 W8-W10). Manual record_* transition
             // commands were removed: export_dispatch owns the whole lifecycle.
             export_plan,
@@ -943,9 +928,10 @@ mod quit_acl_tests {
         let main = WebviewWindowBuilder::new(&app, "main", Default::default())
             .build()
             .unwrap();
-        let editor = WebviewWindowBuilder::new(&app, "skill-editor", Default::default())
-            .build()
-            .unwrap();
+        let retired_secondary =
+            WebviewWindowBuilder::new(&app, "retired-secondary", Default::default())
+                .build()
+                .unwrap();
         let observer = WebviewWindowBuilder::new(
             &app,
             "observer",
@@ -978,11 +964,11 @@ mod quit_acl_tests {
             );
         }
         let editor_id: JavaScriptChannelId = "__CHANNEL__:42".parse().unwrap();
-        let editor_channel: Channel<crate::terminal::TerminalStreamMessage> =
-            editor_id.channel_on(editor.as_ref().clone());
-        editor_channel.send(frame.clone()).unwrap();
+        let retired_secondary_channel: Channel<crate::terminal::TerminalStreamMessage> =
+            editor_id.channel_on(retired_secondary.as_ref().clone());
+        retired_secondary_channel.send(frame.clone()).unwrap();
         assert_eq!(delivered.lock().unwrap().len(), 2);
-        assert_eq!(delivered.lock().unwrap()[1].0, "skill-editor");
+        assert_eq!(delivered.lock().unwrap()[1].0, "retired-secondary");
         fail_eval.store(true, Ordering::Release);
         channel.send(frame.clone()).unwrap(); // consumed despite injected eval error
         assert_eq!(delivered.lock().unwrap().len(), 2);
@@ -1010,7 +996,7 @@ mod quit_acl_tests {
         raw.send(InvokeResponseBody::Raw(vec![255; 2048])).unwrap();
         assert_eq!(delivered.lock().unwrap().len(), 3);
         assert_eq!(delivered.lock().unwrap()[2].0, "main");
-        for view in [&main, &editor, &observer] {
+        for view in [&main, &retired_secondary, &observer] {
             let mut request = invoke_request("plugin:__TAURI_CHANNEL__|fetch");
             request.url = view.as_ref().url().unwrap();
             request
@@ -1050,7 +1036,7 @@ mod quit_acl_tests {
     #[test]
     fn app_command_dispatch_allows_only_current_first_party_webviews() {
         let app = build_test_app();
-        for label in ["main", "skill-editor"] {
+        for label in ["main"] {
             let view = WebviewWindowBuilder::new(&app, label, Default::default())
                 .build()
                 .unwrap();
@@ -1066,7 +1052,7 @@ mod quit_acl_tests {
             "sites-embed-t1",
             "other-webview",
             "main-copy",
-            "skill-editor-copy",
+            "retired-secondary-copy",
         ] {
             let view = WebviewWindowBuilder::new(&app, label, Default::default())
                 .build()
@@ -1075,7 +1061,7 @@ mod quit_acl_tests {
                 assert_eq!(
                     get_ipc_response(&view, invoke_request(command)).unwrap_err(),
                     serde_json::json!(
-                        "app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window or skill editor"
+                        "app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window"
                     )
                 );
             }
@@ -1084,7 +1070,7 @@ mod quit_acl_tests {
 
     #[test]
     fn first_party_labels_require_a_current_app_url_regardless_of_headers() {
-        for label in ["main", "skill-editor"] {
+        for label in ["main"] {
             for origin in [
                 "https://example.invalid/",
                 "http://127.0.0.1:43210/",
@@ -1116,7 +1102,7 @@ mod quit_acl_tests {
                 // must independently reject the current remote native URL.
                 assert_eq!(
                     get_ipc_response(&view, invoke_request("policy_probe")).unwrap_err(),
-                    serde_json::json!("app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window or skill editor")
+                    serde_json::json!("app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window")
                 );
                 assert_eq!(policy_dispatch_count(&app), 0);
             }
@@ -1140,7 +1126,7 @@ mod quit_acl_tests {
 
     #[test]
     fn first_party_admission_rechecks_the_native_url_after_navigation() {
-        for label in ["main", "skill-editor"] {
+        for label in ["main"] {
             let app = build_test_app();
             let view = WebviewWindowBuilder::new(&app, label, Default::default())
                 .build()
@@ -1157,7 +1143,7 @@ mod quit_acl_tests {
             // Tauri's request-origin gate.
             assert_eq!(
                 get_ipc_response(&view, invoke_request("policy_probe")).unwrap_err(),
-                serde_json::json!("app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window or skill editor")
+                serde_json::json!("app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window")
             );
             assert_eq!(policy_dispatch_count(&app), 1);
             view.navigate(own_url).unwrap();
@@ -1356,30 +1342,18 @@ mod quit_acl_tests {
         );
     }
 
-    // Review finding #2 / T-09-08-05 evidence gap: the "default" capability's
-    // `windows` list already names both "main" and "skill-editor" (same
-    // capability object, both windows), so this should already pass without
-    // a capabilities change — this test only closes the gap the security
-    // audit trail flagged: no direct test exercised the skill-editor label's
-    // own destroy grant. requestAppQuit (useDestructiveActionGuard.ts) calls
-    // this exact IPC command on the skill-editor window once its own guard
-    // has cleared, as the last step before main itself closes.
     #[test]
-    fn skill_editor_window_can_destroy_itself_through_the_real_capabilities() {
+    fn retired_secondary_window_cannot_dispatch_or_use_window_capabilities() {
         let app = build_test_app();
-        let webview = WebviewWindowBuilder::new(&app, "skill-editor", Default::default())
+        let webview = WebviewWindowBuilder::new(&app, "retired-secondary", Default::default())
             .build()
-            .expect("failed to build the \"skill-editor\" webview window");
+            .expect("failed to build the retired secondary webview");
 
-        let response = get_ipc_response(&webview, invoke_request("plugin:window|destroy"));
-
-        assert!(
-            response.is_ok(),
-            "plugin:window|destroy was denied for the \"skill-editor\" window: {:?}. \
-             requestAppQuit's closeSkillEditorForQuit (windowLayout.ts) calls exactly this IPC \
-             command; without it granted for this window label, a whole-app quit would flush \
-             and confirm successfully but leave the skill editor window behind.",
-            response,
+        let response = get_ipc_response(&webview, invoke_request("policy_probe"));
+        assert_eq!(
+            response.unwrap_err(),
+            serde_json::json!("app_command_unavailable: this webview cannot dispatch app commands; use the Maru main window")
         );
+        assert!(get_ipc_response(&webview, invoke_request("plugin:window|destroy")).is_err());
     }
 }

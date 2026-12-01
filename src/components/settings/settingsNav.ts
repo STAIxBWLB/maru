@@ -4,7 +4,6 @@
 // settings/SettingsTabBody.tsx + settings/tabs/).
 
 import {
-  Bot,
   CalendarClock,
   CalendarDays,
   EyeOff,
@@ -42,28 +41,7 @@ export const SETTINGS_NAV = [
     group: "ai",
     icon: Sparkles,
     labelKey: "system.tab.ai",
-    keywords: ["ai", "runtime", "model", "provider", "llm"],
-  },
-  {
-    id: "agents",
-    group: "ai",
-    icon: Bot,
-    // The tab id stays `agents` (three code refs plus the persisted last-tab);
-    // only the label moved, so the Agents *mode* can own that word. This tab is
-    // about CLI runtime accounts, not about the user's named agents.
-    labelKey: "system.tab.agents",
-    keywords: [
-      "agents",
-      "에이전트",
-      "runtime",
-      "런타임",
-      "계정",
-      "binary",
-      "quota",
-      "login",
-      "usage",
-      "provider",
-    ],
+    keywords: ["ai", "automation", "runtime", "model", "provider", "llm", "schedule"],
   },
   {
     id: "preferences",
@@ -160,13 +138,6 @@ export const SETTINGS_NAV = [
     ],
   },
   {
-    id: "skills",
-    group: "workspace",
-    icon: Puzzle,
-    labelKey: "system.tab.skills",
-    keywords: ["skills", "스킬", "plugins"],
-  },
-  {
     id: "connectors",
     group: "connections",
     icon: Plug,
@@ -193,4 +164,11 @@ export type SettingsTabId = (typeof SETTINGS_NAV)[number]["id"];
 
 export function isSettingsTabId(value: unknown): value is SettingsTabId {
   return SETTINGS_NAV.some((item) => item.id === value);
+}
+
+/** Keep persisted deep links into retired tabs landing on a live settings surface. */
+export function resolveSettingsTabId(value: unknown): SettingsTabId {
+  if (value === "agents") return "ai";
+  if (value === "skills") return "family-tools";
+  return isSettingsTabId(value) ? value : "preferences";
 }

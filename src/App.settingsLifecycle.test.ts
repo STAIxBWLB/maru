@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_MARU_SETTINGS } from "./lib/settings";
+import { DEFAULT_MARU_SETTINGS, normalizeMaruSettings } from "./lib/settings";
 import { applyStoredAppMode, bootAppMode } from "./lib/startupAppMode";
 
 // Execute the actual App effect against deferred subscription/read ports.
@@ -34,13 +34,12 @@ function fixture() {
   const subscription = deferred<() => void>();
   const read = deferred<typeof DEFAULT_MARU_SETTINGS>();
   let receive!: (payload: { workPath: string; settings: typeof DEFAULT_MARU_SETTINGS; globalChanged?: boolean; readOrigin?: { actorId: string; revision: number } }) => void;
-  const applyIncoming = vi.fn((settings: typeof DEFAULT_MARU_SETTINGS) => settings);
+  const applyIncoming = vi.fn((settings: typeof DEFAULT_MARU_SETTINGS) => normalizeMaruSettings(settings));
   const ports = {
     listenMaruSettingsUpdated: vi.fn((callback: typeof receive) => { receive = callback; return subscription.promise; }),
     readMaruSettings: vi.fn(() => read.promise),
     settingsWorkPath: "/fixture/current", todayAutoOpenPathRef: { current: null },
     userPickedAppModeRef: { current: null }, browserPasskeyBuildRef: { current: false }, booting: false,
-    normalizeMaruSettings: (settings: typeof DEFAULT_MARU_SETTINGS) => settings,
     applyStoredAppMode, bootAppMode,
     applyIncomingShellSettings: applyIncoming, hasPendingShellSettingsIntent: () => false,
     isOwnShellSettingsOrigin: (origin?: { actorId: string }) => origin?.actorId === "fixture-owner",
@@ -52,6 +51,11 @@ function fixture() {
   const off = vi.fn();
   return { ports, subscription, read, dispose, off,
     receive: (workPath = ports.settingsWorkPath, globalChanged = false) => receive({ workPath, globalChanged, settings: DEFAULT_MARU_SETTINGS, readOrigin: { actorId: "fixture-owner", revision: 0 } }),
+    receiveStoredMode: (activeAppMode: string) => receive({
+      workPath: ports.settingsWorkPath,
+      settings: { ...DEFAULT_MARU_SETTINGS, ui: { ...DEFAULT_MARU_SETTINGS.ui, activeAppMode } } as typeof DEFAULT_MARU_SETTINGS,
+      readOrigin: { actorId: "fixture-owner", revision: 0 },
+    }),
     receiveLegacy: () => receive({ workPath: ports.settingsWorkPath, settings: DEFAULT_MARU_SETTINGS }),
   };
 }
@@ -99,6 +103,21 @@ describe("App settings listener disposal", () => {
     expect(state.ports.setMaruSettings).toHaveBeenCalledWith(DEFAULT_MARU_SETTINGS, undefined);
     state.dispose();
     expect(state.off).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["agents", "dashboard", "ideas"],
+    ["gap", "drafts", "gap"],
+  ])("applies retired %s as %s and selects the expected Drafts tab", async (legacy, activeAppMode, draftsTab) => {
+    const state = fixture();
+    state.subscription.resolve(state.off);
+    await settle();
+    state.receiveStoredMode(legacy);
+    expect(state.ports.setAppMode).toHaveBeenCalledWith(activeAppMode);
+    expect(state.ports.applyIncomingShellSettings).toHaveReturnedWith(
+      expect.objectContaining({ ui: expect.objectContaining({ activeAppMode, draftsTab }) }),
+    );
+    state.dispose();
   });
 
   it("applies current settings while alive and disposes the active subscription", async () => {

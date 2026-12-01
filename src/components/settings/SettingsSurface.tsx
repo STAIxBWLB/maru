@@ -12,8 +12,9 @@ import { useTranslation } from "../../lib/i18n";
 import type { MaruSettings } from "../../lib/settings";
 import type { InboxRuntimeConfig } from "../../lib/types";
 import { SettingsTabBody } from "./SettingsTabBody";
+import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import { SettingsNavSidebar } from "./SettingsNavSidebar";
-import { isSettingsTabId, type SettingsTabId } from "./settingsNav";
+import { resolveSettingsTabId, type SettingsTabId } from "./settingsNav";
 import "./settings.css";
 
 interface SettingsSurfaceProps {
@@ -21,6 +22,7 @@ interface SettingsSurfaceProps {
   settings: MaruSettings;
   onSettingsChange: (settings: MaruSettings) => void;
   onInboxRuntimeConfigChange?: (config: InboxRuntimeConfig) => void;
+  onConfirmApproval: (input: ApprovalInput) => Promise<string | null>;
 }
 
 export default function SettingsSurface({
@@ -28,6 +30,7 @@ export default function SettingsSurface({
   settings,
   onSettingsChange,
   onInboxRuntimeConfigChange,
+  onConfirmApproval,
 }: SettingsSurfaceProps) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
@@ -36,7 +39,7 @@ export default function SettingsSurface({
   // overlay is only mounted while open, so `tab` is always readable here.
   const settingsOverlay = useSettingsOverlay();
   const tab = settingsOverlay?.tab ?? null;
-  const activeTab: SettingsTabId = isSettingsTabId(tab) ? tab : "preferences";
+  const activeTab: SettingsTabId = resolveSettingsTabId(tab);
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -75,6 +78,7 @@ export default function SettingsSurface({
           settings={settings}
           onSettingsChange={onSettingsChange}
           onInboxRuntimeConfigChange={onInboxRuntimeConfigChange}
+          onConfirmApproval={onConfirmApproval}
           tab={activeTab}
           onTabChange={setSettingsTab}
         />

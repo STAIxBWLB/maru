@@ -66,7 +66,7 @@ import type {
   VaultEntry,
 } from "../../lib/types";
 import { Button, IconButton } from "../ui/Button";
-import { CompactSelect, EmptyState, ModeHeader, StatusBanner } from "../ui/ModeChrome";
+import { CompactSelect, EmptyState, ModeHeader, SegmentedControl, StatusBanner } from "../ui/ModeChrome";
 import { PaneResizeHandle } from "../ui/PaneResizeHandle";
 import { useTextPrompt } from "../ui/TextPromptDialog";
 import { NewDraftDialog } from "./NewDraftDialog";
@@ -654,24 +654,16 @@ export function DraftsPane({
         }
       />
 
-      <div className="drafts-tabs" role="group" aria-label={t("drafts.tab.label")}>
-        <button
-          type="button"
-          className={activeTab === "ideas" ? "drafts-tab active" : "drafts-tab"}
-          aria-pressed={activeTab === "ideas"}
-          onClick={() => onTabChange("ideas")}
-        >
-          {t("drafts.tab.ideas")}
-        </button>
-        <button
-          type="button"
-          className={activeTab === "gap" ? "drafts-tab active" : "drafts-tab"}
-          aria-pressed={activeTab === "gap"}
-          onClick={() => onTabChange("gap")}
-        >
-          {t("drafts.tab.gap")}
-        </button>
-      </div>
+      <SegmentedControl<DraftsTab>
+        className="drafts-tabs"
+        label={t("drafts.tab.label")}
+        value={activeTab}
+        onChange={onTabChange}
+        options={[
+          { value: "ideas", label: t("drafts.tab.ideas") },
+          { value: "gap", label: t("drafts.tab.gap") },
+        ]}
+      />
 
       {activeTab === "gap" ? gapPane : (
       <>

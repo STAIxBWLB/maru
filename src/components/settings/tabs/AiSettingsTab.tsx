@@ -18,9 +18,11 @@ import { SettingsRow } from "../SettingsRow";
 export function AiSettingsTab({
   settings,
   onSettingsChange,
+  showHeader = true,
 }: {
   settings: MaruSettings;
   onSettingsChange: (settings: MaruSettings) => void;
+  showHeader?: boolean;
 }) {
   const { t } = useTranslation();
   const ai = settings.ai;
@@ -61,7 +63,7 @@ export function AiSettingsTab({
 
   return (
     <div className="settings-tab">
-      <ModeHeader title={t("system.tab.ai")} subtitle={t("system.ai.title")} />
+      {showHeader ? <ModeHeader title={t("system.tab.ai")} subtitle={t("system.ai.title")} /> : null}
       <SettingsSection title={t("system.ai.title")}>
         <SettingsRow
           label={t("system.ai.defaultRuntime")}
