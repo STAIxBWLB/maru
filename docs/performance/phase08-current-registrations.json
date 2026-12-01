@@ -2220,7 +2220,7 @@
     },
     {
       "path": "src-tauri/src/agents.rs",
-      "sha256": "87127961225d9a760f1b1e27847f913e294ad163fb7c69d8dd1d37e9caac5770"
+      "sha256": "8361d8673aca2fca2657f3f9ff90afe03f685d0c4a48c2c1cf40ee1df3448056"
     },
     {
       "path": "src-tauri/src/ai_router.rs",
@@ -2432,7 +2432,7 @@
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
-      "sha256": "fded1170167bceb39fa1db4683217cf70d341209e0921cb48b4b1a598f30ecb1"
+      "sha256": "34cbf9a1f91a88c8d94cf090a8fe1061bc8174bebe3a7eae871bc275a7acb19d"
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
@@ -2535,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "7fea043b4176c2c8524735d199240cbf7d4f6ee0"
+  "sourceCommit": "d3bd12d034bc4834fc9752b9c00e9a000417e638"
 }
