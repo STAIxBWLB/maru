@@ -2336,7 +2336,7 @@
     },
     {
       "path": "src-tauri/src/jobs.rs",
-      "sha256": "1de64d21f2e371bf5ab6b45f058b8b1fc23ddd024794f9cd14c4c3713deeec3c"
+      "sha256": "7d279d2a4ac0a0a93983d351f93c8f4fc18b06cee804e35bc8db2b6e0bedf748"
     },
     {
       "path": "src-tauri/src/kakao_relay.rs",
@@ -2535,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "59511683542ff8c4083bcbdfa2ae7bac92dd733b"
+  "sourceCommit": "6d9ef24c458ed6c64982afa85851e6e9556743f0"
 }
