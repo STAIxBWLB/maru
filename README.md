@@ -434,24 +434,28 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
 - Settings > Jobs manages the external `dot` workspace sync service through its
   versioned JSON API. Maru uses fixed arguments, serializes mutations, and
   confirms destructive or secret-expanding actions.
-- Workspace calendar jobs default to their local-time daily calendar fire.
+- Workspace calendar jobs use local time. A missing or empty `daysOfWeek`
+  keeps the daily schedule and its single launchd `StartCalendarInterval`
+  dictionary. For weekly schedules, set `schema` to `2` in
+  `.maru/jobs.json` and list unique `daysOfWeek` values from 0 (Sunday) to
+  6 (Saturday). Launchd receives one `StartCalendarInterval` array entry per
+  weekday.
   `recoveryMode: "repeat"` keeps the legacy `StartInterval` behavior;
   `recoveryMode: "missedFire"` keeps the calendar cadence and adds an interval
   guard that runs only when neither a successful run nor the install baseline
-  covers the latest daily fire. The baseline is stored before launchd loads the
+  covers the latest scheduled fire. For a weekly job, recovery looks back
+  to the most recent scheduled weekday and skips nonexistent local times. The baseline is stored before launchd loads the
   jobs, and run state (including the effective Jobs > Start/Stop state) is kept
   under `.maru/jobs-state/`. Install sets the initial enabled state and Start
   or Stop changes it under a short state lock, separate from the lock held
   across a running child. Run now queues a one-shot request and returns after
   launchd kickstart; launchd retains control of stopping the child. Run now
-  requires the installed service to be loaded and enabled, and bypasses daily
+  requires the installed service to be loaded and enabled, and bypasses scheduled
   fire dedup for that one request. The ledger attributes each success to the
-  daily fire frozen at logical run admission, so a long run crossing
-  tomorrow's fire cannot suppress tomorrow's work. Calendar and recovery
+  scheduled fire frozen at logical run admission, so a long run crossing
+  the next scheduled fire cannot suppress it. Calendar and recovery
   invocations share a run lock and success ledger, so a recovered fire is not
-  run again if launchd later coalesces its calendar event. This
-  schedule model supports daily times; it does not express weekday or weekly
-  calendars.
+  run again if launchd later coalesces its calendar event.
 - Every installed job runs through the CLI wrapper, including Repeat jobs, with
   its existing schedule preserved. The wrapper durably records admission before
   spawning and records native owner/child creation identities and process exit

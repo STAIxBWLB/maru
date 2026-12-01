@@ -2786,6 +2786,7 @@ export const en: Record<string, string> = {
   "system.jobs.start": "Start",
   "system.jobs.stop": "Stop",
   "system.jobs.runNow": "Run now",
+  "system.jobs.schedule.weekdays": "{days} at {time}",
   "system.jobs.history": "Run history (latest 100)",
   "system.jobs.history.empty": "No runs recorded",
   "system.jobs.history.process": "Process exit: {code}",

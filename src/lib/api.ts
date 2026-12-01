@@ -2907,6 +2907,7 @@ export async function unloadLegacyTelegramLaunchd(
 export interface JobSchedule {
   hour: number;
   minute: number;
+  daysOfWeek?: number[];
   recoveryIntervalSeconds: number;
   recoveryMode: "repeat" | "missedFire";
   runAtLoad: boolean;
