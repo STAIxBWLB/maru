@@ -16,6 +16,7 @@
 // Retired Skills synchronization and source-removal cases are no longer part
 // of the app surface. The separate task-completion safety spec remains.
 import assert from "node:assert/strict";
+import { realpath } from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
 
@@ -92,7 +93,11 @@ async function armBlockingAsync(): Promise<void> {
   const status = await loadControl({ action: "arm", mode: "blockingAsync", ops });
   assert.deepEqual(
     status.armed,
-    ops.map((operation) => ({ ...operation, mode: "blockingAsync" })),
+    await Promise.all(ops.map(async ({ op, paths: inputs }) => ({
+      op,
+      mode: "blockingAsync",
+      paths: await Promise.all(inputs.map((input) => realpath(input))),
+    }))),
     JSON.stringify(status),
   );
 }
