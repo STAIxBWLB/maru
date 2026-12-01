@@ -6,7 +6,8 @@ import {
   removeSchedule,
   setScheduleEnabled,
 } from "../../../lib/api";
-import { AGENT_RUNTIME_CHOICES, listAgents, upsertAgent, type AgentRecord, type RecommendedSchedule } from "../../../lib/agents";
+import { AGENT_RUNTIME_CHOICES, upsertAgent, type AgentRecord, type RecommendedSchedule } from "../../../lib/agents";
+import { agentRuntimeController, useAgentRegistrySlice } from "../../../lib/agentRuntimeModeStore";
 import { useTranslation } from "../../../lib/i18n";
 import type { MaruSettings } from "../../../lib/settings";
 import type { SchedulerSchedule } from "../../../lib/types";
@@ -39,7 +40,7 @@ interface OfficeAiTabProps {
 
 export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApproval }: OfficeAiTabProps) {
   const { t } = useTranslation();
-  const [agents, setAgents] = useState<AgentRecord[]>([]);
+  const { agents } = useAgentRegistrySlice();
   const [schedules, setSchedules] = useState<SchedulerSchedule[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -51,9 +52,7 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
 
   const refresh = useCallback(async () => {
     try {
-      const [nextAgents, nextSchedules] = await Promise.all([listAgents(), listSchedules(workPath)]);
-      setAgents(nextAgents);
-      setSchedules(nextSchedules);
+      setSchedules(await listSchedules(workPath));
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -66,7 +65,8 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
     setBusyId(agent.id);
     try {
       await upsertAgent({ ...agent, ...patch });
-      await refresh();
+      await agentRuntimeController.refreshAgents();
+      setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -100,7 +100,7 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
   };
 
   const addAutomationSchedule = async (agent: AgentRecord) => {
-    if (!agent.skillName) return;
+    if (!canSchedule(agent)) return;
     const when = scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] };
     setBusyId(agent.id);
     try {
@@ -159,7 +159,7 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
                 </CompactSelect>
               </div>}
             />
-            {agent.skillName ? <ScheduleEditor agent={agent} value={scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] }}
+            {canSchedule(agent) ? <ScheduleEditor agent={agent} value={scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] }}
               disabled={busyId !== null} onChange={(value) => setScheduleDrafts((current) => ({ ...current, [agent.id]: value }))}
               onAdd={() => void addAutomationSchedule(agent)} /> : null}
           </div>
@@ -179,6 +179,10 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
       </SettingsSection>
     </div>
   );
+}
+
+function canSchedule(agent: AgentRecord): agent is AgentRecord & { skillName: string } {
+  return Boolean(agent.skillName.trim() && agent.prompt.trim());
 }
 
 function ScheduleEditor({ agent, value, disabled, onChange, onAdd }: {

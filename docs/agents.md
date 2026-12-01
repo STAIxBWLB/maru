@@ -63,18 +63,14 @@ nothing to clobber. The user layer stores a **sparse patch** per builtin:
 ```
 
 On load, every field the user did not touch picks up the new seed value and
-every field they did touch survives. Reset drops the patch. Only `runtime`,
+every field they did touch survives. Only `runtime`,
 `permissionMode`, `prompt` and `enabled` are overridable: a builtin's
 `skillName` is fixed because its call site depends on that skill's output
 contract.
 
-A malformed override degrades to the seed **for that agent alone**. Propagating
-the error would leave `agents_list` empty, which makes every feature-bound
-builtin fail with `agent_not_found` and hides the very pane the user would
-reset it from.
-
-Builtins cannot be deleted (`agent_builtin_not_deletable`); `enabled: false` is
-the delete.
+A malformed override falls back to the seed for that agent. To disable a
+built-in automation, turn it off in Settings > Office AI & Automation.
+Maru records this as `enabled: false` on the built-in override.
 
 ## The runner
 

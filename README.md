@@ -210,7 +210,7 @@ brew upgrade maru-cli
 ### Sites and Local Agent Console
 
 Sites loads ordinary HTTP(S) entries in native top-level child webviews, with
-no remote IPC grants. Application command dispatch centrally requires both a
+no remote IPC grants. Application command dispatch centrally requires both
 the first-party `main` label and an allowed current native webview URL:
 `tauri://localhost` or `http://tauri.localhost`, or the configured development
 server origin in debug builds only. Other callers receive the same refusal.
@@ -631,7 +631,7 @@ promotion and Gap analysis remain Maru workspace features.
   registered production command carries final justified worker-boundary,
   mutation-admission and processing-caller evidence against the 360-command
   inventory (`node scripts/check-command-isolation.mjs --all --expected-count 360`).
-  The current source manifest records 389 app handlers
+  The current source manifest records 352 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.

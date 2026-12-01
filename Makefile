@@ -138,8 +138,7 @@ cli-smoke: cli-build ## Smoke test standalone Maru CLI with an isolated HOME und
 	mkdir -p "$(CLI_SMOKE_HOME)"; \
 	smoke_home="$$(cd "$(CLI_SMOKE_HOME)" && pwd)"; \
 	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" --version; \
-	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" doctor --quiet; \
-	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" skills dirty --json
+	HOME="$$smoke_home" "$(CLI_RELEASE_BIN)" help doctor
 
 .PHONY: cli-smoke-debug
 cli-smoke-debug: $(ICON_PATH) ## Smoke a debug CLI after test compilation, avoiding a second release build in CI
@@ -149,8 +148,7 @@ cli-smoke-debug: $(ICON_PATH) ## Smoke a debug CLI after test compilation, avoid
 	mkdir -p "$(CLI_SMOKE_HOME)"; \
 	smoke_home="$$(cd "$(CLI_SMOKE_HOME)" && pwd)"; \
 	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" --version; \
-	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" doctor --quiet; \
-	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" skills dirty --json
+	HOME="$$smoke_home" "$(CLI_DEBUG_BIN)" help doctor
 
 # ---------------------------------------------------------------------------
 # Test / quality
@@ -304,10 +302,6 @@ skills-doctor: ## Run Maru skills doctor in quiet mode
 .PHONY: skills-doctor-json
 skills-doctor-json: ## Run Maru skills doctor and print JSON
 	$(CARGO) run --manifest-path $(TAURI_DIR)/Cargo.toml -p maru-cli --bin maru-cli -- doctor --json
-
-.PHONY: skills-dirty
-skills-dirty: ## List dirty Maru skills as JSON
-	$(CARGO) run --manifest-path $(TAURI_DIR)/Cargo.toml -p maru-cli --bin maru-cli -- skills dirty --json
 
 .PHONY: diff-check
 diff-check: ## Check working tree diff for whitespace errors

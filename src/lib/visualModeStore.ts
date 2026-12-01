@@ -218,15 +218,22 @@ export function SitesOpenRequestBridge({
   }, [booting]);
 
   useEffect(() => {
+    if (booting) return;
     const requestId = unroutedSiteViewOpenRequestId(openedUrls, routedRequestId.current);
     if (requestId === null) return;
+    const opensConsole = openedUrls.some((request) =>
+      request.id > routedRequestId.current && (request.connection || request.launch));
     routedRequestId.current = requestId;
-    if (visibleMode === "pkm") {
+    // Explicit console actions reveal the primary surface unless Sites is
+    // already mounted on the right. External URLs and bookmarks keep split routing.
+    if (visibleMode === "pkm" && !opensConsole) {
       if (rightWorkbenchMode !== "sites") openRight("sites");
       return;
     }
-    if (visibleMode !== "sites") openPrimary("sites");
-  }, [openedUrls, openPrimary, openRight, rightWorkbenchMode, visibleMode]);
+    if (visibleMode !== "sites" && !(visibleMode === "pkm" && rightWorkbenchMode === "sites")) {
+      openPrimary("sites");
+    }
+  }, [booting, openedUrls, openPrimary, openRight, rightWorkbenchMode, visibleMode]);
 
   return null;
 }
