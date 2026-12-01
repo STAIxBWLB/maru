@@ -2368,7 +2368,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "bede94c47be041b84894a48cf004bc542dbdea1ef0869782c018c9965068fd7f"
+      "sha256": "7347deb0e0dd7bcae1c2bba7ffade54fc1155bbf50790611377c0f58ae318072"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "6822386d8acbffa84d42c7fd827d132abe746763"
+  "sourceCommit": "9a722d85ce859b8863a1b7ccb542b1f89c6e6712"
 }
