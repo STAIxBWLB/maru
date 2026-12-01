@@ -331,7 +331,7 @@ pub(crate) mod ipc {
 
     #[tauri::command]
     pub async fn skills_list_skills() -> Result<Vec<Value>, super::SkillCommandError> {
-        tauri::async_runtime::spawn_blocking(|| {
+        tauri::async_runtime::spawn_blocking(|| -> Result<Vec<Value>, String> {
             let bytes = super::run_askill(&super::skills_root()?, &["list", "--json"], 512 * 1024)?;
             let rows: Vec<super::CatalogItem> = serde_json::from_slice(&bytes)
                 .map_err(|_| super::skill_error("askill returned an invalid skill catalog"))?;
