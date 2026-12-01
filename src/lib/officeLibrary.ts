@@ -72,6 +72,43 @@ export interface GuidelineListOptions extends FetchOptions {
 
 function documentCategory(documentType: string): DocumentCategory {
   const value = documentType.toLowerCase();
+  // Match the known-code table in ops_catalog::scan::category_for_doc_type.
+  switch (value) {
+    case "business-plan":
+    case "annual-report":
+    case "interim-report":
+    case "quarterly-report":
+    case "monthly-report":
+    case "self-evaluation":
+    case "final-report":
+      return "formal_report";
+    case "internal-approval":
+    case "external-dispatch":
+    case "expense-request":
+    case "procurement-request":
+    case "official-letter":
+      return "admin_approval";
+    case "evidence-receipt":
+    case "evidence-contract":
+    case "evidence-invoice":
+    case "evidence-payment":
+    case "evidence-attendance":
+    case "evidence-certificate":
+    case "certification-bundle":
+      return "evidence_certification";
+    case "meeting-minutes":
+    case "trip-plan":
+    case "trip-report":
+    case "event-plan":
+    case "event-report":
+    case "mou":
+    case "change-request":
+    case "proposal":
+    case "spec":
+    case "guide":
+    case "readme":
+      return "operational";
+  }
   if (/report|plan|proposal|보고|계획|제안/.test(value)) return "formal_report";
   if (/approval|admin|결재|공문/.test(value)) return "admin_approval";
   if (/evidence|cert|증빙|인증/.test(value)) return "evidence_certification";
@@ -189,7 +226,17 @@ export function defaultMaruDocType(template: TemplateSummary | null): string {
     case "evidence_certification":
       return "evidence";
     case "operational":
-      return template.document_type_code === "meeting-minutes" ? "meeting" : "reference";
+      switch (template.document_type_code) {
+        case "meeting-minutes":
+          return "meeting";
+        case "trip-plan":
+        case "trip-report":
+          return "trip";
+        case "mou":
+          return "collaboration";
+        default:
+          return "reference";
+      }
   }
 }
 

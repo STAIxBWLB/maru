@@ -20,14 +20,14 @@ import { CompactSelect, ModeHeader } from "../../ui/ModeChrome";
 import { Toggle } from "../../ui/Toggle";
 import { AiSettingsTab } from "./AiSettingsTab";
 
-const OFFICE_AUTOMATION_IDS = [
+const OFFICE_AUTOMATION_IDS: readonly string[] = [
   "inbox-triage",
   "inbox-classify",
   "meeting-notes",
   "task-extract",
   "ideation-draft",
   "commit-message",
-] as const;
+];
 
 const SCHEDULE_ADD_APPROVAL_KIND = "scheduler.add";
 
@@ -46,7 +46,8 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scheduleDrafts, setScheduleDrafts] = useState<Record<string, RecommendedSchedule>>({});
   const officeAgents = useMemo(
-    () => OFFICE_AUTOMATION_IDS.map((id) => agents.find((agent) => agent.id === id)).filter((agent): agent is AgentRecord => Boolean(agent)),
+    () => agents.filter((agent) => agent.builtin).sort((a, b) =>
+      officeAutomationOrder(a.id) - officeAutomationOrder(b.id) || a.id.localeCompare(b.id)),
     [agents],
   );
 
@@ -186,6 +187,11 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
       </SettingsSection>
     </div>
   );
+}
+
+function officeAutomationOrder(id: string): number {
+  const index = OFFICE_AUTOMATION_IDS.indexOf(id);
+  return index < 0 ? OFFICE_AUTOMATION_IDS.length : index;
 }
 
 function AutomationPrompt({ name, savedPrompt, disabled, onSave }: {

@@ -2,7 +2,6 @@ import {
   BarChart3,
   CheckCircle2,
   ClipboardCheck,
-  Download,
   FileSearch,
   Loader2,
   RefreshCcw,
@@ -11,17 +10,14 @@ import {
   Trash2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { chooseSaveFile } from "../../lib/api";
 import { setError } from "../../lib/errorStore";
 import { useTranslation } from "../../lib/i18n";
 import {
   SKILL_PROPOSAL_APPLY_APPROVAL_KIND,
   agentApplySkillProposal,
-  agentExportRedactedRunSummary,
   agentParseSkillProposal,
   agentReadRunEvents,
   agentReplayRunSummary,
-  agentWriteRedactedRunSummary,
   skillsDispatchBackground,
   formatUsdMicros,
   type RunReplaySummary,
@@ -83,8 +79,6 @@ export function SkillRunsPanel({
   const [appliedIds, setAppliedIds] = useState<Set<string>>(() => new Set());
   const [summaries, setSummaries] = useState<Record<string, RunReplaySummary>>({});
   const [summaryBusyId, setSummaryBusyId] = useState<string | null>(null);
-  const [exportBusyId, setExportBusyId] = useState<string | null>(null);
-  const [exportNotices, setExportNotices] = useState<Record<string, string>>({});
   const reviewRequestSeq = useRef(0);
 
   useEffect(() => {
@@ -220,38 +214,6 @@ export function SkillRunsPanel({
     }
   }
 
-  async function exportSummary(mission: MissionRecord) {
-    const cwd = workspacePathFromMission(mission) ?? workPath;
-    if (!cwd) return;
-    setExportBusyId(mission.id);
-    setError(null);
-    try {
-      const target = await chooseSaveFile(
-        t("skillRuns.export.title"),
-        `${cwd}/.maru/run-summaries/${mission.id}.json`,
-      );
-      if (target) {
-        const written = await agentWriteRedactedRunSummary(cwd, mission.id, target);
-        setExportNotices((current) => ({
-          ...current,
-          [mission.id]: t("skillRuns.export.done", { path: written }),
-        }));
-      } else {
-        // No save target chosen (or browser dev) — fall back to the clipboard.
-        const summary = await agentExportRedactedRunSummary(cwd, mission.id);
-        await navigator.clipboard?.writeText(JSON.stringify(summary, null, 2));
-        setExportNotices((current) => ({
-          ...current,
-          [mission.id]: t("skillRuns.export.copied"),
-        }));
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setExportBusyId(null);
-    }
-  }
-
   return (
     <section className="skill-runs-panel">
       <header className="skill-runs-head">
@@ -367,16 +329,6 @@ export function SkillRunsPanel({
                     {summaryBusyId === mission.id ? <Loader2 size={12} className="spin" /> : <BarChart3 size={12} />}
                     {t("skillRuns.summary")}
                   </button>
-                  <button
-                    type="button"
-                    className="link-button"
-                    disabled={exportBusyId === mission.id}
-                    onClick={() => void exportSummary(mission)}
-                    title={t("skillRuns.export.title")}
-                  >
-                    {exportBusyId === mission.id ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
-                    {t("skillRuns.export.title")}
-                  </button>
                 </div>
                 {activeRunId === mission.id && reviewProposal ? (
                   <div className="skill-run-proposal">
@@ -396,9 +348,6 @@ export function SkillRunsPanel({
                     <br />
                     {usageLine(summaries[mission.id].usage, t)}
                   </div>
-                ) : null}
-                {exportNotices[mission.id] ? (
-                  <div className="skill-run-summary">{exportNotices[mission.id]}</div>
                 ) : null}
               </article>
             );

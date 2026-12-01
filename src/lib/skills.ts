@@ -161,11 +161,6 @@ export function formatUsdMicros(micros: number): string {
   return `$${(micros / 1_000_000).toFixed(4)}`;
 }
 
-export interface RedactedRunSummary extends RunReplaySummary {
-  providers: string[];
-  skills: string[];
-}
-
 export interface SkillProposalFile {
   path: string;
   operation: "create" | "replace" | "append" | "delete" | string;
@@ -296,37 +291,6 @@ export async function agentReplayRunSummary(
     };
   }
   return invoke<RunReplaySummary>("agent_replay_run_summary", { cwd, runId });
-}
-
-export async function agentExportRedactedRunSummary(
-  cwd: string,
-  runId: string,
-): Promise<RedactedRunSummary> {
-  if (!isTauri()) {
-    return {
-      runId,
-      eventCount: 0,
-      lastType: null,
-      proposalCount: 0,
-      writeClaimedCount: 0,
-      writeCommittedCount: 0,
-      writeConflictCount: 0,
-      providers: [],
-      skills: [],
-    };
-  }
-  return invoke<RedactedRunSummary>("agent_export_redacted_run_summary", { cwd, runId });
-}
-
-/** Build the redacted summary backend-side and write it to `targetPath`.
- *  Returns the written path (there is no JS-side file write). */
-export async function agentWriteRedactedRunSummary(
-  cwd: string,
-  runId: string,
-  targetPath: string,
-): Promise<string> {
-  if (!isTauri()) throw new Error("Redacted summary export requires the Tauri shell.");
-  return invoke<string>("agent_write_redacted_run_summary", { cwd, runId, targetPath });
 }
 
 export interface FiveRoleLoopResult {

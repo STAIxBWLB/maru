@@ -13,8 +13,7 @@ runtime, a permission mode and a prompt. It is not a schedule (timing lives in
 Backend: `src-tauri/src/agents.rs` (registry + seeds),
 `src-tauri/src/scheduler.rs` (timed dispatch).
 Frontend: `src/lib/agents.ts` (types, `runAgent`, resolution),
-`src/lib/agentChat.ts` (conversation),
-`src/components/agents/` (`AgentsPane`, `AgentChatTab`, `AgentEditor`).
+`src/components/settings/tabs/OfficeAiTab.tsx` (runtime accounts and automation settings).
 
 ## Model
 
@@ -26,8 +25,8 @@ SchedulerSchedule (<work>/.maru/schedules.json) ← timing only
 MissionRecord                                   ← live status, stop, log tail
 ```
 
-`metadata.agentId` is the single join key: it is what the pane groups runs by,
-and what a schedule uses to pick up its agent's current configuration.
+`metadata.agentId` ties a run to its agent. A schedule's `agentId` lets it
+pick up that agent's current configuration.
 
 Every work-scoped skill run receives Maru's resolved scratchpad environment:
 `MARU_SCRATCHPAD`, `MARU_DRAFTS`, `MARU_TEMP`, and `CLAUDE_CODE_TMPDIR`.
@@ -38,7 +37,7 @@ headless producers must use it instead of assuming `scratchpad/drafts/`.
 |---|---|
 | `id` | `^[a-z0-9][a-z0-9-]{0,47}$`. Builtin ids are reserved. |
 | `labelKey` / `label` | i18n key for builtins; a literal name for user agents. |
-| `skillName` | Skill **name**, not registry id — ids are `<sourceId>::<name>` and machine-local. Resolved at run time by `findSkill` (TS) and `store::resolve_skill_id` (Rust). |
+| `skillName` | Skill name. The frontend finds the catalog entry via `findSkill`. The backend uses `resolve_skill` in `src-tauri/src/skill_resolver.rs`. |
 | `runtime` | `inherit` \| `claude` \| `codex` \| `kimi` \| `kiro`. `inherit` resolves to `ai.defaultRuntime`. |
 | `permissionMode` | `inherit` \| `plan` \| `acceptEdits` \| `default` \| `bypassPermissions`. |
 | `prompt` | Literal text. Empty on a feature-bound builtin, whose owning surface builds one per run. |
@@ -97,6 +96,7 @@ Two rules it must keep:
 | `inbox-triage` | `inbox-process` | background | enabled, feature-bound |
 | `inbox-classify` | — | inline | enabled |
 | `meeting-notes` | `meeting-notes` | background | enabled, feature-bound |
+| `meeting-source-review` | `meeting-source-review` | background | enabled |
 | `task-extract` | `task-management` | background | enabled, feature-bound |
 | `ideation-draft` | `ideation-drafts` | background | enabled, feature-bound |
 | `commit-message` | — | inline | enabled |
@@ -106,59 +106,18 @@ Two rules it must keep:
 | `git-sync` | `git-sync` | background | **disabled** — pushes to a remote |
 
 Read-only and proposal-only agents ship enabled; anything that pushes to a
-remote or sends a message ships disabled. `enabled` only makes an agent visible
-and runnable — **nothing fires on a timer until the user attaches a schedule**,
-which goes through the `scheduler.add` approval. Seeds never create schedules;
-shipping a JSON file must not bypass that gate.
+remote or sends a message ships disabled. Enable an agent in Office AI to allow
+it to run. **Nothing fires on a timer until the user adds a schedule**, which
+requires `scheduler.add` approval. Seeds never create schedules.
 
 ## Feature-bound vs standalone
 
-A background agent with an empty prompt is **feature-bound**: the surface that
-owns it (Inbox, Meetings, Tasks, Drafts) builds a prompt per run from what the
-user selected. Office workflow ownership includes prompt construction, review,
-approval, and document effects; a generic skill provides reusable instructions
-within that boundary. "지금 실행" is disabled for it, because dispatching an empty
-prompt would just fail. Attaching a schedule supplies a prompt, which re-enables
-it.
-
-Inline agents (`inbox-classify`, `commit-message`) expose only the backend
-selector. They return a typed value under a timeout rather than emitting a
-mission, so run/stop/schedule are disabled honestly instead of returning
-`mission_not_running`.
-
-## Chat
-
-The 대화 tab talks to the selected agent's backend without a PTY. It exists as
-a tab rather than an app mode because the configuration a conversation needs is
-already the `AgentRecord`'s: runtime, permission mode, prompt and command
-override all resolve through the same helpers `runAgent` uses, so nothing is
-picked per message and chat stores no settings of its own.
-
-It dispatches through `start_agent_cli_invocation`, not
-`skills_dispatch_background`: the latter requires a skill id and prepends the
-whole `SKILL.md`, which is right for a job and wrong for a conversation. No
-Rust command was added.
-
-**Multi-turn is transcript replay.** Each turn re-sends the capped conversation
-as one prompt, because native resume is unavailable across the board today:
-`build_cli_command` ends the codex argv with `-`, so anything appended lands
-after the stdin sentinel; kiro has no resume flag; and no provider prints its
-session id in headless mode without `--output-format json` parsing. The ceiling
-(prompt grows O(turns²); every turn is a cold subprocess) and the upgrade path
-are recorded beside `buildChatPrompt`.
-
-`CHAT_PROMPT_MAX_CHARS` (24k) is sized for **argv**, not for a context window;
-claude, kimi and kiro pass the whole prompt as a single argument. Oldest turns
-drop first; the newest user message is never truncated, so an over-long
-question fails loudly instead of being silently mangled and answered anyway.
-
-Scrollback is `localStorage`, keyed by workspace and agent and capped at
-`CHAT_HISTORY_CAP`. It is UI state: anything worth keeping leaves through the
-turn actions: 할 일로 만들기 (`create_task_note`), 메모로 저장
-(`save_scratchpad_document`), and 제안 적용, which reuses `SkillRunsPanel`'s
-approval gate. All three write **new** files. There is deliberately no "insert
-into the active document": `save_document` is revision-checked, frontmatter
-byte-identity is a hard rule, and a chat turn carries no revision handle.
+A feature-bound run gets its prompt from the owning surface, such as Inbox,
+Meetings, Tasks or Drafts. That prompt takes priority over the saved agent
+prompt. A standalone scheduled run needs a skill binding and a nonblank saved
+prompt. Set the prompt in Settings > Office AI & Automation, then approve
+adding the schedule. Inline agents without a skill binding, including Inbox
+classification and commit message generation, run through their owning features.
 
 ## Backend capabilities
 
@@ -206,8 +165,7 @@ updates every schedule that uses it.
 Switching an agent **off stops its schedules outright** (`agent_disabled`,
 skipped before the ticker's day claim so it stays silent rather than erroring
 once a minute). Only a **missing or feature-bound** agent falls back to the
-schedule's own stored snapshot — that fallback exists so deleting an agent
-never breaks a live schedule, and it must not double as a way for a disabled
+schedule's own stored snapshot — that fallback preserves schedules whose legacy agent records are absent, and it must not double as a way for a disabled
 agent to keep running: the snapshot is byte-identical to what the agent used to
 run, so "off" would mean nothing on the one path nobody is watching.
 
@@ -217,18 +175,12 @@ front of; silently promoting a 07:00 timer to `bypassPermissions` is the
 "agent-autonomous edits as default behavior" the README rules out. An agent
 that needs more sets its own `permissionMode` explicitly.
 
-`agentId` is serde-default and omitted when absent, so a pre-agent
-`schedules.json` parses and round-trips unchanged. Such a schedule is adopted
-into its agent's row by the skill it dispatches (display-only inference), and
-its runs group there via `metadata.scheduleId` since they carry no `agentId`.
+`agentId` is optional, so a schedule saved before agents were introduced still
+loads and uses its saved configuration. Every workspace schedule appears in
+Settings > Office AI & Automation, where it can be enabled, paused or removed.
 
-A schedule matching no agent still appears, under 연결되지 않은 일정, with
-run / pause / remove — the pane is the only `listSchedules` consumer, so
-anything it fails to render would keep firing invisibly.
+## Settings
 
-## Naming
-
-Settings › **AI 런타임 / AI Runtimes** is about CLI runtime *accounts* — auth,
-login, usage quota, binary path override. The **에이전트 / Agents** mode is
-about the user's named agents. The settings tab id stays `agents`; only its
-label moved.
+Settings > **Office AI & Automation** (Korean **업무 AI 및 자동화**) contains
+CLI runtime accounts, built-in automation settings and workspace schedules.
+Its settings tab ID is `ai`.

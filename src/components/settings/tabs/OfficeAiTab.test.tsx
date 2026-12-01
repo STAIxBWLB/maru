@@ -38,7 +38,7 @@ describe("Office AI automations", () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
-    agents = MOCK_BUILTIN_AGENTS.map((agent) => ({ ...agent }));
+    agents = MOCK_BUILTIN_AGENTS.map((agent) => ({ ...agent })).reverse();
     mocks.listAgents.mockImplementation(async () => agents);
     mocks.upsertAgent.mockImplementation(async (next: AgentRecord) => {
       agents = agents.map((agent) => agent.id === next.id ? next : agent);
@@ -73,10 +73,8 @@ describe("Office AI automations", () => {
   });
 
   it("schedules a built-in only after its default blank prompt is edited and saved", async () => {
-    const scheduleButtons = () => [...container.querySelectorAll("button")]
-      .filter((button) => button.textContent === "agents.schedule.add");
-    const row = [...container.querySelectorAll(".office-ai-automation")]
-      .find((candidate) => candidate.textContent?.includes("agents.builtin.ideationDraft"))!;
+    const row = automationRow("ideationDraft");
+    const scheduleButton = () => findScheduleButton(row);
     const input = row.querySelector("textarea")!;
     const save = [...row.querySelectorAll("button")]
       .find((button) => button.textContent === "system.officeAi.savePrompt")!;
@@ -84,21 +82,20 @@ describe("Office AI automations", () => {
 
     expect(input.value).toBe("");
     expect(save.disabled).toBe(true);
-    expect(scheduleButtons()).toHaveLength(0);
+    expect(scheduleButton()).toBeUndefined();
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, prompt);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(scheduleButtons()).toHaveLength(0);
+    expect(scheduleButton()).toBeUndefined();
     expect(approve).not.toHaveBeenCalled();
     await act(async () => save.click());
 
-    const buttons = scheduleButtons();
-    expect(buttons).toHaveLength(1);
-    expect(buttons[0].closest(".office-ai-automation")).toBe(row);
+    const button = scheduleButton();
+    expect(button).toBeDefined();
     expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "ideation-draft", prompt }));
     expect(mocks.addSchedule).not.toHaveBeenCalled();
-    await act(async () => buttons[0].click());
+    await act(async () => button!.click());
     expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       kind: "scheduler.add",
       payloadPreview: expect.stringContaining(prompt),
@@ -108,5 +105,27 @@ describe("Office AI automations", () => {
       expect.objectContaining({ agentId: "ideation-draft", prompt }),
       "approval-id",
     );
+  });
+
+  function automationRow(label: string) {
+    return [...container.querySelectorAll(".office-ai-automation")]
+      .find((row) => row.textContent?.includes(`agents.builtin.${label}`))!;
+  }
+
+  function findScheduleButton(row: Element) {
+    return [...row.querySelectorAll("button")]
+      .find((button) => button.textContent === "agents.schedule.add");
+  }
+
+  it("lists every builtin and enables a disabled standalone agent without seeding schedules", async () => {
+    expect(container.querySelectorAll(".office-ai-automation")).toHaveLength(MOCK_BUILTIN_AGENTS.length);
+    const toggle = automationRow("gitSync").querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    await act(async () => toggle.click());
+    expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "git-sync", enabled: true }));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(findScheduleButton(automationRow("vaultHygiene"))?.disabled).toBe(false);
+    expect(approve).not.toHaveBeenCalled();
+    expect(mocks.addSchedule).not.toHaveBeenCalled();
   });
 });

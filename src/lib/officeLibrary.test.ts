@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { listMaruRules, listMaruTemplates, readMaruRule, readMaruTemplate } from "./maruDir";
-import { fetchGuideline, fetchGuidelines, fetchTemplate, fetchTemplates } from "./officeLibrary";
+import { defaultMaruDocType, fetchGuideline, fetchGuidelines, fetchTemplate, fetchTemplates } from "./officeLibrary";
 
 vi.mock("./maruDir", () => ({
   listMaruRules: vi.fn(),
@@ -48,4 +48,21 @@ it("offers enabled workspace rules as local writing guidelines", async () => {
   expect((await fetchGuidelines(workspace)).map((row) => row.slug)).toEqual(["plain-language"]);
   expect(await fetchGuideline("plain-language", workspace))
     .toMatchObject({ body_markdown: "Use concrete verbs.", is_current: true });
+});
+
+it.each([
+  ["proposal", "operational", "reference"],
+  ["trip-plan", "operational", "trip"],
+  ["trip-report", "operational", "trip"],
+  ["event-plan", "operational", "reference"],
+  ["event-report", "operational", "reference"],
+  ["mou", "operational", "collaboration"],
+  ["business-plan", "formal_report", "report"],
+])("maps workspace template %s to %s and defaults to %s", async (code, category, docType) => {
+  vi.mocked(listMaruTemplates).mockResolvedValue([
+    { name: code, title: code, docType: code, origin: null, updatedAt: null },
+  ]);
+  const [template] = await fetchTemplates(workspace);
+  expect(template.document_type_category).toBe(category);
+  expect(defaultMaruDocType(template)).toBe(docType);
 });
