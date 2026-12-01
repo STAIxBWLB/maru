@@ -136,9 +136,8 @@ let fixtureRoot: string | null = null;
 const previousGitEnv = new Map<string, string | undefined>();
 const previousCompletionEnv = new Map<string, string | undefined>();
 
-/** Launcher-only, per-spec synthetic providers. Neither script forwards an
- * argument to an ambient CLI or reads credentials. The production provider
- * resolver discovers them through the PATH inherited before app launch. */
+/** Launcher-only, per-spec skill catalog and synthetic providers. The app
+ * resolves them from the fixture home and PATH inherited before launch. */
 export async function enableTaskCompletionProviders(): Promise<void> {
   if (Number(process.env.MARU_NATIVE_E2E_LAUNCHER_PID) !== process.pid) {
     throw new Error("task completion providers must be seeded by the native launcher before app spawn");
@@ -184,6 +183,34 @@ export async function enableTaskCompletionProviders(): Promise<void> {
     }
   }
   const { homeDir, workspaceDir } = fixturePaths(root);
+  const name = "task-management";
+  const dir = path.join(homeDir, ".agenthub", "skills", "active", name);
+  const skillMd = path.join(dir, "SKILL.md");
+  const askillPackage = path.join(homeDir, ".npm-global/lib/node_modules/@staix/agent-skills");
+  const bun = path.join(homeDir, ".bun/bin/bun");
+  const catalog = [{ name, dir, skillMd, installable: true, tier: "core" }];
+  for (const directory of [dir, askillPackage, path.dirname(bun)]) {
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+  }
+  await fs.writeFile(skillMd, "---\nname: task-management\ndescription: Native completion fixture\n---\n\n# Task management fixture\n");
+  await fs.writeFile(path.join(askillPackage, "package.json"), JSON.stringify({
+    name: "@staix/agent-skills",
+    bin: { askill: "catalog.sh" },
+  }));
+  // The fixed runtime only serves the catalog implemented by the fixture.
+  // Dispatch reads the actual active SKILL.md through the production resolver.
+  const catalogScript = path.join(askillPackage, "catalog.sh");
+  await fs.writeFile(catalogScript, [
+    'test "$#" -eq 2 && test "$1" = list && test "$2" = --json || exit 98',
+    `printf '%s\\n' ${quote(JSON.stringify(catalog))}`,
+    "",
+  ].join("\n"));
+  await fs.writeFile(bun, [
+    "#!/bin/sh",
+    `test "$#" -eq 3 && test "$1" = ${quote(await fs.realpath(catalogScript))} || exit 98`,
+    'exec /bin/sh "$@"',
+    "",
+  ].join("\n"), { mode: 0o700 });
   await fs.mkdir(path.join(workspaceDir, "scratchpad/memos"), { recursive: true });
   const settingsFile = path.join(homeDir, ".maru/settings.json");
   let settings: Record<string, unknown> = {};
