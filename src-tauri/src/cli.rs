@@ -1304,6 +1304,7 @@ mod tests {
             schedule: crate::jobs::JobSchedule {
                 hour: 7,
                 minute: 0,
+                days_of_week: Vec::new(),
                 recovery_interval_seconds: 0,
                 recovery_mode: Default::default(),
                 run_at_load: false,
