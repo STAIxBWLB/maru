@@ -203,6 +203,10 @@ check-command-isolation: ## Phase 08 closure gate: 360 production commands carry
 # styles.css silently opts that rule out of any future --type-* retune, so the
 # pane drifts away from the rest of the app. graph.css/diagram.css still carry
 # pre-existing raw values and are not gated yet.
+.PHONY: check-shell-size
+check-shell-size: ## Enforce App.tsx and styles.css line ceilings
+	$(NODE) scripts/check-shell-size.mjs
+
 .PHONY: check-type-tokens
 check-type-tokens: ## Static guard: styles.css font sizes must use the --type-*/--read-* scale
 	@! grep -nE 'font-size: *[0-9.]+px' src/styles.css \
@@ -395,7 +399,7 @@ homebrew-fetch: homebrew-trust ## Fetch the published Maru cask and CLI formula
 # ---------------------------------------------------------------------------
 
 .PHONY: verify
-verify: typecheck lint release-version-check icons-check lint-i18n check-select-chrome check-dom-sanitizer check-main-iframes check-type-tokens test-ts test-rust test-diagram-plugin fmt-check clippy build-frontend check-command-isolation ## Full verification: typecheck + ESLint gate + release versions + generated assets + guards + tests + Rust format check + Rust lint gate + frontend build + Phase 08 evidence closure
+verify: typecheck lint release-version-check icons-check lint-i18n check-select-chrome check-dom-sanitizer check-main-iframes check-type-tokens check-shell-size test-ts test-rust test-diagram-plugin fmt-check clippy build-frontend check-command-isolation ## Full verification: typecheck + ESLint gate + release versions + generated assets + guards + tests + Rust format check + Rust lint gate + frontend build + Phase 08 evidence closure
 
 # ---------------------------------------------------------------------------
 # Clean

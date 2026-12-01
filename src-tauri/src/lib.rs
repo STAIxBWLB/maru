@@ -100,6 +100,7 @@ pub mod today_notify;
 pub mod today_outbox;
 pub mod today_store;
 mod tool_manifest;
+mod usage_log;
 mod vault;
 mod vault_graph;
 mod vault_guard;
@@ -500,6 +501,7 @@ pub fn run() {
             stage_kakao_relay_new,
             enqueue_kakao_send,
             read_kakao_send_results,
+            usage_log::ipc::usage_record,
             jobs::ipc::jobs_list,
             jobs::ipc::jobs_install,
             jobs::ipc::jobs_uninstall,

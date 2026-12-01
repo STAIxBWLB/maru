@@ -17,6 +17,7 @@ import {
   X,
 } from "lucide-react";
 import type React from "react";
+import { useSurfaceOpen } from "../lib/usageLog";
 import {
   forwardRef,
   memo,
@@ -375,6 +376,7 @@ export const TerminalPanel = memo(
     const inactiveGestureRef = useRef<"none" | "down" | "done">("none");
     const layoutRefreshRafRef = useRef<number | null>(null);
     const terminalVisible = open && activeSurface === "terminal";
+    useSurfaceOpen(cwd, terminalVisible ? "terminal" : null);
     const terminalFocusStateRef = useRef<TerminalFocusState>({
       open: terminalVisible,
       searchOpen,

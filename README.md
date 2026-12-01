@@ -533,7 +533,9 @@ editing; unsupported or undecodable files are rejected without lossy conversion.
 - Provider and subprocess commands use fixed argv rather than a shell whenever
   input can cross a trust boundary.
 - The application has no default telemetry, Maru account, cloud-sync engine,
-  multi-user CRDT, or autonomous-write default.
+  multi-user CRDT, or autonomous-write default. Maru stores local surface-open
+  counts in `<workspace>/.maru/usage/YYYY-MM.json`. Each file contains dates,
+  surface IDs and counts. Maru does not send these counts over the network.
 - Signed update metadata is mandatory. Unsigned or ad-hoc updater feeds are not
   accepted.
 
@@ -626,6 +628,8 @@ promotion and Gap analysis remain Maru workspace features.
 - four TypeScript projects: application, Node config, E2E, and scripts
 - ESLint correctness rules with zero warnings
 - release-version synchronization and static architecture guards
+- shell size ceilings for `src/App.tsx` and `src/styles.css` (`make check-shell-size`);
+  when a file shrinks, lower its ceiling in the same change
 - main iframe sources restricted to srcDoc previews or traced local asset URLs
 - frontend tests and Rust library tests
 - rustfmt and clippy with warnings denied
