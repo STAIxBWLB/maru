@@ -1094,19 +1094,8 @@ fn resolve_share_outbox_skill() -> Result<ResolvedSkill, String> {
             name: SHARE_OUTBOX_SKILL.to_string(),
         });
     }
-    let skill = resolve_skill(SHARE_OUTBOX_SKILL).map_err(|_| {
-        format!(
-            "share_outbox_skill_not_installed: {}",
-            crate::skill_resolver::SKILL_SETUP
-        )
-    })?;
-    if skill.name != SHARE_OUTBOX_SKILL {
-        return Err(format!(
-            "share_outbox_skill_not_installed: {}",
-            crate::skill_resolver::SKILL_SETUP
-        ));
-    }
-    Ok(skill)
+    resolve_skill(SHARE_OUTBOX_SKILL)
+        .map_err(|cause| format!("share_outbox_skill_not_installed: {cause}"))
 }
 
 fn resolve_prepare_script(skill: &ResolvedSkill) -> Result<PathBuf, String> {
@@ -1197,6 +1186,23 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
     use tempfile::TempDir;
+
+    #[test]
+    fn skill_resolution_error_keeps_the_cause_and_next_step() {
+        let _home = Home::new();
+        crate::skill_resolver::write_test_skill(SHARE_OUTBOX_SKILL, "# Missing frontmatter");
+        let error = resolve_share_outbox_skill().unwrap_err();
+        assert!(
+            error.starts_with("share_outbox_skill_not_installed: skill_frontmatter_invalid: "),
+            "{error}"
+        );
+        assert!(error.contains("frontmatter_missing"), "{error}");
+        assert!(error.contains("SKILL.md"), "{error}");
+        assert!(
+            error.contains(crate::skill_resolver::SKILL_SETUP),
+            "{error}"
+        );
+    }
 
     const FULL_CONFIG: &str = r#"# leading comment
 version: 1

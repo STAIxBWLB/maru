@@ -1040,7 +1040,10 @@ mod tests {
         for agent in crate::agents::agents_list().unwrap() {
             let name = agent.skill_name.trim();
             if agent.builtin && !name.is_empty() && !expected.iter().any(|skill| skill == name) {
-                crate::skill_resolver::write_test_skill(name, "# Test skill");
+                crate::skill_resolver::write_test_skill(
+                    name,
+                    &format!("---\nname: {name}\ndescription: Test skill\n---\n# Test skill"),
+                );
                 expected.push(name.to_owned());
             }
         }

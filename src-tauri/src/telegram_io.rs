@@ -1306,7 +1306,10 @@ mod tests {
     #[test]
     fn prepares_login_with_the_shared_env_and_active_telegram_skill() {
         let home = isolated_maru_home();
-        let skill = crate::skill_resolver::write_test_skill("io-telegram", "# Telegram");
+        let skill = crate::skill_resolver::write_test_skill(
+            "io-telegram",
+            "---\nname: io-telegram\ndescription: Telegram fixture\n---\n# Telegram",
+        );
         let scripts = skill.parent().unwrap().join("scripts");
         fs::create_dir(&scripts).unwrap();
         fs::write(scripts.join("telegram_monitor.py"), "# monitor").unwrap();

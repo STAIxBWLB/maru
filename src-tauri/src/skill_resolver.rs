@@ -264,10 +264,72 @@ fn decode_askill_skill(bytes: &[u8], name: &str) -> Result<(PathBuf, String), St
     read_skill(&reported.skill_md, &dir)
 }
 
+fn validate_skill_frontmatter(content: &str, resolved_name: &str) -> Result<(), String> {
+    use serde_yaml::Value;
+
+    let (yaml, _) = crate::frontmatter::split_yaml(content)?;
+    let meta = crate::frontmatter::parse_yaml_mapping(yaml)
+        .map_err(|error| format!("frontmatter_yaml_invalid: {error}"))?;
+    let text = |key| {
+        meta.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let name = text("name").ok_or("name_required")?;
+    if name != resolved_name {
+        return Err(format!(
+            "name_mismatch: expected {resolved_name}, found {name}"
+        ));
+    }
+    text("description").ok_or("description_required")?;
+    if let Some(runtime) = text("runtime") {
+        if !matches!(
+            runtime,
+            "generic" | "claude" | "claude-code" | "codex" | "codex-cli"
+        ) {
+            return Err(format!("runtime_unsupported: {runtime}"));
+        }
+    }
+    if let Some(schema) = meta
+        .get("schema_version")
+        .or_else(|| meta.get("schemaVersion"))
+    {
+        match schema {
+            Value::Number(number) if number.as_i64() == Some(1) => {}
+            Value::String(value)
+                if matches!(
+                    value.as_str(),
+                    "maru_skill_frontmatter_v1" | "agent_os_skill_frontmatter_v1"
+                ) => {}
+            _ => return Err("schema_version_unsupported".into()),
+        }
+    }
+    for (value, error) in [
+        (
+            meta.get("allowed-tools")
+                .or_else(|| meta.get("allowed_tools")),
+            "allowed_tools_invalid",
+        ),
+        (meta.get("triggers"), "triggers_invalid"),
+    ] {
+        if value.is_some_and(|value| !matches!(value, Value::Sequence(_) | Value::String(_))) {
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn resolve_skill(reference: &str) -> Result<ResolvedSkill, String> {
     let name = skill_name(reference)?;
     let root = skills_root()?;
     let (skill_md, content) = resolve_skill_file(&root, &name, || askill_skill(&root, &name))?;
+    validate_skill_frontmatter(&content, &name).map_err(|cause| {
+        format!(
+            "skill_frontmatter_invalid: {cause} in {}; fix the skill frontmatter or reinstall it via askill ({SKILL_SETUP})",
+            skill_md.display()
+        )
+    })?;
     Ok(ResolvedSkill {
         name,
         skill_md,
@@ -490,6 +552,34 @@ printf '%s\n' '[{"name":"inbox-process","skillMd":"/fixture/inbox-process/SKILL.
             "src::other::name",
         ] {
             assert!(skill_name(value).unwrap_err().contains(SKILL_SETUP));
+        }
+    }
+
+    #[test]
+    fn rejects_missing_invalid_and_mismatched_frontmatter() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        let name = "inbox-process";
+        for (content, cause) in [
+            ("# Inbox", "frontmatter_missing"),
+            (
+                "---\nname: [broken\n---\n# Inbox",
+                "frontmatter_yaml_invalid",
+            ),
+            (
+                "---\nname: other\ndescription: Inbox skill\n---\n# Inbox",
+                "name_mismatch",
+            ),
+            (
+                "---\nname: inbox-process\n---\n# Inbox",
+                "description_required",
+            ),
+        ] {
+            let path = write_test_skill(name, content).canonicalize().unwrap();
+            let error = resolve_skill(name).unwrap_err();
+            assert!(error.starts_with("skill_frontmatter_invalid: "), "{error}");
+            assert!(error.contains(cause), "{error}");
+            assert!(error.contains(&path.display().to_string()), "{error}");
+            assert!(error.contains(SKILL_SETUP), "{error}");
         }
     }
 

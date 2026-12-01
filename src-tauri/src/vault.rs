@@ -733,61 +733,15 @@ pub fn lexical_normalize(path: &Path) -> PathBuf {
 }
 
 pub fn parse_frontmatter(content: &str) -> FrontmatterParts {
-    if !content.starts_with("---\n") {
-        return FrontmatterParts {
-            meta: BTreeMap::new(),
-            body: content.to_string(),
-        };
-    }
-    let Some(end) = content[4..].find("\n---") else {
+    let Ok((yaml, body)) = crate::frontmatter::split_yaml(content) else {
         return FrontmatterParts {
             meta: BTreeMap::new(),
             body: content.to_string(),
         };
     };
-    let yaml_end = end + 4;
-    let yaml = &content[4..yaml_end];
-    let body_start = yaml_end + 4;
-    let body = content.get(body_start..).unwrap_or_default();
-    let meta = serde_yaml::from_str::<BTreeMap<String, Value>>(yaml)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(key, value)| (key, json_safe_value(value)))
-        .collect();
     FrontmatterParts {
-        meta,
+        meta: crate::frontmatter::parse_yaml_mapping(yaml).unwrap_or_default(),
         body: body.trim_start_matches('\n').to_string(),
-    }
-}
-
-/// YAML mappings may carry non-string keys — template placeholders like
-/// `date: {{date}}` parse as a flow mapping keyed by another mapping. JSON
-/// (the Tauri IPC wire format) requires string keys, so one such entry made
-/// the whole `scan_vault` response fail with "key must be a string" and the
-/// document list render empty. Coerce every mapping key to a string (and
-/// unwrap tags) so frontmatter is always JSON-serializable.
-fn json_safe_value(value: Value) -> Value {
-    match value {
-        Value::Mapping(map) => {
-            let mut out = serde_yaml::Mapping::new();
-            for (key, val) in map {
-                let key = match key {
-                    Value::String(s) => s,
-                    Value::Bool(b) => b.to_string(),
-                    Value::Number(n) => n.to_string(),
-                    Value::Null => "null".to_string(),
-                    other => serde_yaml::to_string(&other)
-                        .unwrap_or_else(|_| "invalid-key".to_string())
-                        .trim()
-                        .to_string(),
-                };
-                out.insert(Value::String(key), json_safe_value(val));
-            }
-            Value::Mapping(out)
-        }
-        Value::Sequence(seq) => Value::Sequence(seq.into_iter().map(json_safe_value).collect()),
-        Value::Tagged(tagged) => json_safe_value(tagged.value),
-        other => other,
     }
 }
 

@@ -1902,6 +1902,17 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn compose_refuses_a_skill_with_invalid_frontmatter() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        crate::skill_resolver::write_test_skill("demo", "# Missing frontmatter");
+        let error = compose("demo".into(), "Summarize".into(), None, Vec::new()).unwrap_err();
+        assert!(
+            error.starts_with("skill_frontmatter_invalid: frontmatter_missing"),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn prompt_includes_skill_and_context() {
         let prompt = build_prompt(
             "demo",
