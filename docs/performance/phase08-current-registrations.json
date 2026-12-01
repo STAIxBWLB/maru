@@ -2494,7 +2494,7 @@
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
-      "sha256": "923977b48f94e041826a69c0541d49e85a5a4940c0554635a2626251ec3bfcf8"
+      "sha256": "27cea5df9be05c423ed7b0be7c8c309d81a2fa4bb127f2b6b620e84ce84b17d5"
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
@@ -2518,7 +2518,7 @@
     },
     {
       "path": "src-tauri/src/telegram_io.rs",
-      "sha256": "09bbd27a49bca739517f47f600ac402cc976925e0a88bccdc4fc161b79c798c4"
+      "sha256": "461ca736bedc6427d69a0577017b3b3cdb2965295b0697cc2cef09734b93b199"
     },
     {
       "path": "src-tauri/src/template_fill.rs",
@@ -2597,5 +2597,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "f3d0adfe942a9bafa5b7745538f8bce05b7f9ab7"
+  "sourceCommit": "2724e644a52a9c1bb03f43710568020ca20bc702"
 }
