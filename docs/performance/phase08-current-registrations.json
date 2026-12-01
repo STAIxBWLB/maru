@@ -2376,7 +2376,7 @@
     },
     {
       "path": "src-tauri/src/mission_state.rs",
-      "sha256": "046957d4b23becda9889cffa130c7e53695a5a395cf4a6cadf49cbf0a93b6ecf"
+      "sha256": "8afb71912692025ccce5b48f434c2d2f279a191d09c0e6fed762511f5ed1666e"
     },
     {
       "path": "src-tauri/src/ops_catalog/mod.rs",
@@ -2535,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "771259ddc52ddb05d8ebc9abf42f487434d32de8"
+  "sourceCommit": "be429df776cc4243af1b2280f31b1d2f896a7b84"
 }
