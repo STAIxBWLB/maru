@@ -2376,7 +2376,7 @@
     },
     {
       "path": "src-tauri/src/mission_state.rs",
-      "sha256": "f696b7dd7025ae20939fcdee31a3a0f78c50f7a730f136ad35888d793710b266"
+      "sha256": "046957d4b23becda9889cffa130c7e53695a5a395cf4a6cadf49cbf0a93b6ecf"
     },
     {
       "path": "src-tauri/src/ops_catalog/mod.rs",
@@ -2428,7 +2428,7 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "573fd261ec1229b5f9e26a7e5fb936d0b87f343ba6ed751502d8fd2230702380"
+      "sha256": "03c24e17417977f65ef0bd56b945761ec33747f5fb05f0a8a687d0c50df6682e"
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
@@ -2535,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "6d9ef24c458ed6c64982afa85851e6e9556743f0"
+  "sourceCommit": "771259ddc52ddb05d8ebc9abf42f487434d32de8"
 }
