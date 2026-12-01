@@ -6,7 +6,7 @@ test("batches local surface activations from both windows", async ({ context, pa
     batches.push(batch);
   });
   await context.addInitScript(() => {
-    const captureUsage = (window as Window & { captureUsage(args: unknown): Promise<void> }).captureUsage;
+    const captureUsage = (window as unknown as { captureUsage(args: unknown): Promise<void> }).captureUsage;
     window.__MARU_E2E_INVOKE__ = { usage_record: (args) => captureUsage(args) };
   });
 
