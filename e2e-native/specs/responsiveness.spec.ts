@@ -85,15 +85,16 @@ async function armIsolated(ops: Array<Record<string, unknown>>): Promise<void> {
 
 async function armBlockingAsync(): Promise<void> {
   const paths = saturationFixturePaths();
-  const status = await loadControl({
-    action: "arm",
-    mode: "blockingAsync",
-    ops: [
-      { op: "git_status", paths: [paths.repoA, paths.repoB] },
-      { op: "scan_vault", paths: [paths.tree] },
-    ],
-  });
-  assert.equal((status.armed as unknown[]).length, 3, JSON.stringify(status));
+  const ops = [
+    { op: "git_status", paths: [paths.repoA, paths.repoB] },
+    { op: "scan_vault", paths: [paths.tree] },
+  ];
+  const status = await loadControl({ action: "arm", mode: "blockingAsync", ops });
+  assert.deepEqual(
+    status.armed,
+    ops.map((operation) => ({ ...operation, mode: "blockingAsync" })),
+    JSON.stringify(status),
+  );
 }
 
 async function disarmAndReset(): Promise<void> {
