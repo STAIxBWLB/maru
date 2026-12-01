@@ -578,7 +578,7 @@ fn fetch_telegram_recent_inner(
         .as_deref()
         .map(|work| PathTransactionParent::capture(Path::new(work)))
         .transpose()?;
-    // Setup admits its own registry paths before the session reservation.
+    // Capture the workspace parent before reading the helper configuration.
     let config = resolve_telegram_command_config(&options)?;
     let mut snapshots = Vec::new();
     if let Some(work) = options.work_path.as_deref() {
@@ -685,6 +685,13 @@ fn fetch_telegram_recent_inner(
         if let Some(parent) = &parent {
             session_request = session_request.require_parent_snapshot(parent)?;
         }
+    }
+    #[cfg(test)]
+    if let Some(work) = options.work_path.as_deref() {
+        PathTransactionLease::test_stage(
+            &[Path::new(work).join("workspace.config.yaml")],
+            "telegram:before-provider-lock",
+        );
     }
     let (active, ready) = &**run_lock;
     let mut running = active
@@ -808,12 +815,10 @@ fn resolve_telegram_command_config(
         .work_path
         .as_deref()
         .and_then(|raw| resolve_inside_vault(raw, ".").ok());
-    let env_root = crate::skill_resolver::shared_env_path()?.ok_or_else(|| {
-        format!(
-            "env_missing: Telegram requires a shared skill environment; {}",
-            crate::skill_resolver::SKILL_SETUP
-        )
-    })?;
+    let env_root = match crate::skill_resolver::shared_env_path()? {
+        Some(path) => path,
+        None => crate::skill_resolver::skills_root()?.join("env/current"),
+    };
     let python_path = options
         .python_path
         .as_deref()
@@ -1627,8 +1632,8 @@ mod phase08_14 {
         let options_copy = options.clone();
         let state_copy = state.clone();
         let held = Held::new(
-            host_fs::skills_root().unwrap().join("registry.json"),
-            "admitted",
+            work.join("workspace.config.yaml"),
+            "telegram:before-provider-lock",
         );
         let worker = thread::spawn(move || {
             tx.send(fetch_telegram_recent_blocking(state_copy, options_copy))
@@ -1824,8 +1829,8 @@ mod phase08_14 {
         let app = app();
         let work = PathBuf::from(options.work_path.as_ref().unwrap());
         let held = Held::new(
-            host_fs::skills_root().unwrap().join("registry.json"),
-            "admitted",
+            work.join("workspace.config.yaml"),
+            "telegram:before-provider-lock",
         );
         let handle = app.handle().clone();
         let next = options.clone();
