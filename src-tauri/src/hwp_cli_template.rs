@@ -1133,7 +1133,7 @@ esac
 
     #[test]
     fn engine_candidates_try_ahwp_before_hwp_in_every_skill_dir() {
-        let candidates = hwp_candidates();
+        let candidates: Vec<_> = hwp_candidates().collect();
         let skill_tail: Vec<_> = candidates
             .iter()
             .filter(|path| path.parent().is_some_and(|dir| dir.ends_with("hwp")))
