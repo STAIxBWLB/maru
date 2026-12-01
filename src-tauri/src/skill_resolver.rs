@@ -42,6 +42,7 @@ struct AskillResolution {
     name: String,
     skill_md: PathBuf,
     dir: PathBuf,
+    installable: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -157,9 +158,14 @@ fn read_skill(path: &Path, directory: &Path) -> Result<(PathBuf, String), String
     Ok((path, contents))
 }
 
-fn active_skill(root: &Path, name: &str) -> Result<Option<(PathBuf, String)>, String> {
-    let directory = root.join("active").join(name);
-    let path = directory.join("SKILL.md");
+enum ActiveSkill {
+    Local(PathBuf, String),
+    ExternalLink(PathBuf),
+}
+
+fn active_skill(root: &Path, name: &str) -> Result<Option<ActiveSkill>, String> {
+    let alias = root.join("active").join(name);
+    let path = alias.join("SKILL.md");
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -170,15 +176,41 @@ fn active_skill(root: &Path, name: &str) -> Result<Option<(PathBuf, String)>, St
         }
     }
     let root = root.canonicalize().map_err(skill_error)?;
-    let directory = directory.canonicalize().map_err(skill_error)?;
-    if !directory.starts_with(root)
-        || directory.file_name().and_then(|part| part.to_str()) != Some(name)
-    {
-        return Err(skill_error(
-            "active skill directory resolves outside its catalog or has the wrong name",
-        ));
+    let directory = alias.canonicalize().map_err(skill_error)?;
+    if directory.starts_with(root) {
+        if directory.file_name().and_then(|part| part.to_str()) != Some(name) {
+            return Err(skill_error("active skill directory has the wrong name"));
+        }
+        let (path, content) = read_skill(&path, &directory)?;
+        return Ok(Some(ActiveSkill::Local(path, content)));
     }
-    read_skill(&path, &directory).map(Some)
+    let alias_metadata = fs::symlink_metadata(alias).map_err(skill_error)?;
+    if !alias_metadata.file_type().is_symlink() {
+        return Err(skill_error("active skill directory escapes its catalog"));
+    }
+    // askill setup may point directly into its npm package or a configured
+    // source. Resolve the name with askill before reading an external target.
+    Ok(Some(ActiveSkill::ExternalLink(directory)))
+}
+
+fn resolve_skill_file(
+    root: &Path,
+    name: &str,
+    resolve_with_askill: impl FnOnce() -> Result<(PathBuf, String), String>,
+) -> Result<(PathBuf, String), String> {
+    match active_skill(root, name)? {
+        Some(ActiveSkill::Local(path, content)) => Ok((path, content)),
+        Some(ActiveSkill::ExternalLink(directory)) => {
+            let (path, content) = resolve_with_askill()?;
+            if path.parent() != Some(directory.as_path()) {
+                return Err(skill_error(
+                    "active link does not match the path reported by askill",
+                ));
+            }
+            Ok((path, content))
+        }
+        None => resolve_with_askill(),
+    }
 }
 
 fn askill_skill(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
@@ -226,6 +258,11 @@ fn decode_askill_skill(bytes: &[u8], name: &str) -> Result<(PathBuf, String), St
             "askill returned a different skill or a relative directory",
         ));
     }
+    if !reported.installable {
+        return Err(skill_error(format!(
+            "askill reports that {name} is unavailable for setup"
+        )));
+    }
     let dir = reported.dir.canonicalize().map_err(skill_error)?;
     read_skill(&reported.skill_md, &dir)
 }
@@ -233,10 +270,7 @@ fn decode_askill_skill(bytes: &[u8], name: &str) -> Result<(PathBuf, String), St
 pub(crate) fn resolve_skill(reference: &str) -> Result<ResolvedSkill, String> {
     let name = skill_name(reference)?;
     let root = skills_root()?;
-    let (skill_md, content) = match active_skill(&root, &name)? {
-        Some(skill) => skill,
-        None => askill_skill(&root, &name)?,
-    };
+    let (skill_md, content) = resolve_skill_file(&root, &name, || askill_skill(&root, &name))?;
     Ok(ResolvedSkill {
         name,
         skill_md,
@@ -339,6 +373,7 @@ pub(crate) mod ipc {
             for row in rows {
                 let skill = row.resolution;
                 if super::skill_name(&skill.name).as_deref() != Ok(skill.name.as_str())
+                    || !skill.installable
                     || !skill.skill_md.is_absolute()
                 {
                     continue;
@@ -425,13 +460,36 @@ mod tests {
         fs::write(&path, vec![b'x'; SKILL_CAP as usize + 1]).unwrap();
         assert!(active_skill(root.path(), "inbox-process").is_err());
         fs::write(&path, "# Inbox").unwrap();
-        assert_eq!(
-            active_skill(root.path(), "inbox-process")
-                .unwrap()
-                .unwrap()
-                .1,
-            "# Inbox"
-        );
+        let (_, content) = resolve_skill_file(root.path(), "inbox-process", || {
+            panic!("a contained active skill must not invoke askill")
+        })
+        .unwrap();
+        assert_eq!(content, "# Inbox");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activates_an_external_link_only_when_askill_resolves_the_same_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let catalog = root.path().join("skills");
+        let active = catalog.join("active");
+        let package = root.path().join("package/skills/inbox-process");
+        fs::create_dir_all(&active).unwrap();
+        fs::create_dir_all(&package).unwrap();
+        let skill = package.join("SKILL.md");
+        fs::write(&skill, "# Inbox").unwrap();
+        std::os::unix::fs::symlink(&package, active.join("inbox-process")).unwrap();
+        let confirmed = skill.canonicalize().unwrap();
+        let (path, _) = resolve_skill_file(&catalog, "inbox-process", || {
+            Ok((confirmed.clone(), "# Inbox".into()))
+        })
+        .unwrap();
+        assert_eq!(path, confirmed);
+        assert!(resolve_skill_file(&catalog, "inbox-process", || Ok((
+            catalog.join("SKILL.md"),
+            String::new()
+        )))
+        .is_err());
     }
 
     #[test]
@@ -442,7 +500,7 @@ mod tests {
         let skill_md = dir.join("SKILL.md");
         fs::write(&skill_md, "# Inbox").unwrap();
         let report = |name, path: &Path, directory: &Path| {
-            serde_json::to_vec(&serde_json::json!({"name":name, "skillMd":path, "dir":directory}))
+            serde_json::to_vec(&serde_json::json!({"name":name, "skillMd":path, "dir":directory, "installable":true}))
                 .unwrap()
         };
         assert!(
