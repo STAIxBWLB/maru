@@ -684,7 +684,7 @@ pub struct JobRunState {
     /// Completion time, for status and diagnostics.
     #[serde(default)]
     pub last_success_at: Option<u64>,
-    /// Scheduled daily fire handled by that success; prevents a long run from
+    /// Scheduled fire handled by that success; prevents a long run from
     /// accidentally covering the next day's fire.
     #[serde(default)]
     pub last_success_fire_at: Option<u64>,
@@ -706,7 +706,7 @@ fn now_epoch_seconds() -> u64 {
 
 /// Fire for the latest local date whose daily `hour:minute` has occurred.
 /// An ambiguous fall-back time uses its first occurrence so both folds share
-/// one logical daily fire. A nonexistent wall time is skipped for that date.
+/// one logical scheduled fire. A nonexistent wall time is skipped for that date.
 fn latest_fire_on_date<Tz: chrono::TimeZone>(
     timezone: &Tz,
     now: &chrono::DateTime<Tz>,
