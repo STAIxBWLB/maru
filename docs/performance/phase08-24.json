@@ -18,14 +18,14 @@
       ],
       "mutationKey": {
         "lexicalPaths": [
-          "Workspace .maru/usage ancestor and month JSON target."
+          "Workspace .maru/usage ancestor, month JSON and the local .gitignore."
         ],
         "aliasPaths": [
-          "PathTransactionRequest covers the canonical workspace and physical aliases of output directory and file."
+          "PathTransactionRequest covers the canonical workspace and physical aliases of the output directory and its two targets."
         ],
         "sharedAdmissionEntry": "src-tauri/src/usage_log.rs::record_usage uses with_path_transactions before loading or replacing the ledger.",
         "postAdmissionPreconditions": [
-          "Validate regular paths, workspace write policy and the bounded versioned ledger. Revalidate the pinned usage directory and write policy before replacing the file."
+          "Validate regular paths, workspace write policy and the bounded versioned ledger. Create an ignore-all .gitignore before the first count write. Revalidate the pinned usage directory and write policy before replacing the file."
         ],
         "domainLockOrder": "Shared path admission before reading or writing the ledger; no separate domain lock."
       },
