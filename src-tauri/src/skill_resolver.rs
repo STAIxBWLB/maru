@@ -373,6 +373,13 @@ pub(crate) mod ipc {
     #[tauri::command]
     pub async fn skills_list_skills() -> Result<Vec<Value>, super::SkillCommandError> {
         tauri::async_runtime::spawn_blocking(|| -> Result<Vec<Value>, String> {
+            #[cfg(test)]
+            crate::atomic_file::PathTransactionLease::test_stage(
+                &[crate::test_support::absolute_hook_path(
+                    std::path::Path::new("/skill_resolver/catalog"),
+                )],
+                "worker:skills_list_skills",
+            );
             let bytes = super::run_askill(&super::skills_root()?, &["list", "--json"], 512 * 1024)?;
             let rows: Vec<super::CatalogItem> = serde_json::from_slice(&bytes)
                 .map_err(|_| super::skill_error("askill returned an invalid skill catalog"))?;
@@ -402,7 +409,9 @@ pub(crate) mod ipc {
             Ok(skills)
         })
         .await
-        .map_err(|error| super::skill_error(format!("skill catalog worker failed: {error}")))?
+        .map_err(|error| {
+            format!("skills_list_skills_task_failed: {error}; reopen the skill picker and retry")
+        })?
         .map_err(super::SkillCommandError::from)
     }
 }
@@ -419,6 +428,47 @@ pub(crate) fn write_test_skill(name: &str, content: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_worker_yields_and_maps_join_failure() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        crate::atomic_file::phase08_06::boundary(
+            crate::test_support::absolute_hook_path(Path::new("/skill_resolver/catalog")),
+            "skills_list_skills",
+            async {
+                ipc::skills_list_skills()
+                    .await
+                    .map_err(|error| error.to_string())
+            },
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_lists_installable_askill_skills_without_creating_state() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        let home = host_fs::install_root_base().unwrap();
+        let package = home.join(".npm-global/lib/node_modules/@staix/agent-skills");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"@staix/agent-skills","bin":{"askill":"bin/askill.ts"}}"#,
+        )
+        .unwrap();
+        fs::write(package.join("bin/askill.ts"), "fixture").unwrap();
+        let bun = home.join(".bun/bin/bun");
+        fs::create_dir_all(bun.parent().unwrap()).unwrap();
+        crate::test_support::write_executable_fixture(&bun, r#"#!/bin/sh
+[ "$2" = list ] && [ "$3" = --json ] || exit 1
+printf '%s\n' '[{"name":"inbox-process","skillMd":"/fixture/inbox-process/SKILL.md","dir":"/fixture/inbox-process","installable":true,"tier":"core"},{"name":"duplicate","skillMd":"/fixture/duplicate/SKILL.md","dir":"/fixture/duplicate","installable":false,"tier":"core"}]'
+"#, 0o700).unwrap();
+
+        let rows = tauri::async_runtime::block_on(ipc::skills_list_skills()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], "inbox-process");
+        assert_eq!(rows[0]["editable"], false);
+        assert!(!skills_root().unwrap().exists());
+    }
 
     #[test]
     fn skill_resolution_error_is_structured_and_legacy_errors_remain_strings() {

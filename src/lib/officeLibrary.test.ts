@@ -23,6 +23,13 @@ it("lists and reads workspace templates without a Hub endpoint", async () => {
   expect(readMaruTemplate).toHaveBeenCalledWith("/workspace", "monthly");
 });
 
+it("explains how to recover when a local template is missing", async () => {
+  vi.mocked(listMaruTemplates).mockResolvedValue([]);
+  await expect(fetchTemplate("missing", workspace)).rejects.toThrow(
+    "Local template not found: missing. Add a template under <workspace>/.maru/templates or choose an available workspace template.",
+  );
+});
+
 it("offers enabled workspace rules as local writing guidelines", async () => {
   const enabled = {
     name: "plain-language",

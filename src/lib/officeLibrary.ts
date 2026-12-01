@@ -135,7 +135,7 @@ export async function fetchTemplates(opts: TemplateListOptions): Promise<Templat
 export async function fetchTemplate(idOrSlug: string, opts: FetchOptions): Promise<Template> {
   const entries = await listMaruTemplates(opts.workspaceRoot);
   const entry = entries.find((item) => item.name === idOrSlug);
-  if (!entry) throw new Error(`Local template not found: ${idOrSlug}`);
+  if (!entry) throw new Error(`Local template not found: ${idOrSlug}. Add a template under <workspace>/.maru/templates or choose an available workspace template.`);
   const summary = templateSummary(entry);
   const content = await readMaruTemplate(opts.workspaceRoot, entry.name);
   return {

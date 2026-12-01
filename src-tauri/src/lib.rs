@@ -114,7 +114,7 @@ use agent_host::event_store::ipc::{agent_read_run_events, agent_replay_run_summa
 use agent_host::proposal::ipc::{agent_apply_skill_proposal, agent_parse_skill_proposal};
 use agent_host::status::ipc::{agents_account_status, agents_usage_status};
 use agent_host::structured_loop::ipc::agent_run_structured_loop;
-use agents::ipc::{agents_delete, agents_list, agents_reset, agents_upsert};
+use agents::ipc::{agents_list, agents_upsert};
 use ai_router::ipc::{start_agent_cli_invocation, start_claude_cli_invocation};
 use approval::ipc::{prepare_approval, record_approval};
 use approval::ApprovalState;
@@ -446,8 +446,6 @@ pub fn run() {
             scheduler::ipc::scheduler_run_now,
             agents_list,
             agents_upsert,
-            agents_delete,
-            agents_reset,
             start_claude_cli_invocation,
             start_agent_cli_invocation,
             list_ai_missions,

@@ -5,10 +5,27 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { applyRegistrationAdditions, checkPluginEvidence, createCurrentRegistrationManifest, filterHistoricalRegistrations, maskRust, parseArgs } from "./check-command-isolation.mjs";
+import { applyRegistrationAdditions, applyRegistrationRelocations, checkPluginEvidence, createCurrentRegistrationManifest, filterHistoricalRegistrations, maskRust, parseArgs } from "./check-command-isolation.mjs";
 
 import { HWPED_SAVE_CASES, parseHwpedSaveBehavior } from "./record-hwped-save-isolation.mjs";
 import { HWPED_FORM_BOUNDARY_CASE, HWPED_FORM_CASES, parseHwpedFormBehavior } from "./record-hwped-form-isolation.mjs";
+
+test("relocation requires the exact historical command owner and keeps the wire inventory size", () => {
+  const original = { plan: "08-03", module: "src-tauri/src/skill_host/store.rs" };
+  const owners = new Map([["skills_list_skills", original]]);
+  const rows = new Map([["skills_list_skills", { module: original.module, originalDisposition: "CONVERT" }]]);
+  const move = {
+    name: "skills_list_skills", fromOwner: original.plan, fromModule: original.module,
+    owner: "08-24", module: "src-tauri/src/skill_resolver.rs", reason: "Read-only resolver owns the catalog",
+  };
+  assert.throws(() => applyRegistrationRelocations(rows, owners, [{ ...move, fromOwner: "08-04" }]),
+    /Invalid explicit relocation/);
+  const archived = applyRegistrationRelocations(rows, owners, [move]);
+  assert.deepEqual(archived.get(move.name), original);
+  assert.deepEqual(owners.get(move.name), { plan: move.owner, module: move.module });
+  assert.equal(rows.get(move.name).originalDisposition, "CONVERT");
+  assert.equal(rows.size, 1);
+});
 
 const CHECKER = fileURLToPath(new URL("./check-command-isolation.mjs", import.meta.url));
 const PHASE = ".planning/milestones/v1.1-phases/08-main-thread-responsiveness";
@@ -276,8 +293,8 @@ test("Rust mask preserves offsets and ignores nested comments, raw strings and l
 });
 test("CLI rejects missing/mixed/unknown modes and invalid counts", () => {
   for (const args of [[], ["--all", "--plan", "04"], ["--plan"], ["--plan", "29"], ["--integration", "07"], ["--all", "--expected-count", "0"], ["--refresh-current-manifest", "--all"], ["--wat"]]) assert.throws(() => parseArgs(args));
-  assert.deepEqual(parseArgs(["--plan", "4"]), { plan: "04", expectedCount: 397 });
-  assert.deepEqual(parseArgs(["--refresh-current-manifest"]), { expectedCount: 397, refreshCurrentManifest: true });
+  assert.deepEqual(parseArgs(["--plan", "4"]), { plan: "04", expectedCount: 360 });
+  assert.deepEqual(parseArgs(["--refresh-current-manifest"]), { expectedCount: 360, refreshCurrentManifest: true });
 });
 
 test("read-only evidence permits explicitly empty write sets", (t) => {
