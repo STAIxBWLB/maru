@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import type {} from "webdriverio";
 
 async function waitFor(description: string, ready: () => Promise<boolean>): Promise<void> {
