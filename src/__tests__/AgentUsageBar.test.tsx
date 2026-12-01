@@ -102,7 +102,7 @@ describe("AgentUsageBar", () => {
     onOpenSettings?: (tab: string) => void,
     commandOverrides = { claude: "/opt/bin/claude" },
     statusProps: {
-      onOpenOfficeAi?: () => void;
+      onOpenRunningAgents?: () => void;
       workspaceName?: string | null;
       workspacePath?: string | null;
       workspaceFileCount?: number | null;
@@ -198,13 +198,14 @@ describe("AgentUsageBar", () => {
     expect(chip?.getAttribute("title")).toContain("backend down");
   });
 
-  it("shows the active mission count and opens Agents", async () => {
+  it("shows the active mission count and opens the running agents panel", async () => {
     mocks.activeMissions = [
       { id: "mission-1", status: "running", startedAt: "2026-08-03T00:00:00Z" },
       { id: "mission-2", status: "idle", startedAt: "2026-08-02T00:00:00Z" },
     ];
-    const onOpenOfficeAi = vi.fn();
-    await render(undefined, undefined, { onOpenOfficeAi });
+    const onOpenRunningAgents = vi.fn();
+    const openSettings = vi.fn();
+    await render(openSettings, undefined, { onOpenRunningAgents });
 
     const missions = container.querySelector<HTMLButtonElement>(".agent-usage-stat");
     expect(missions?.textContent).toContain("2");
@@ -212,7 +213,8 @@ describe("AgentUsageBar", () => {
     await act(async () => {
       missions?.click();
     });
-    expect(onOpenOfficeAi).toHaveBeenCalledOnce();
+    expect(onOpenRunningAgents).toHaveBeenCalledOnce();
+    expect(openSettings).not.toHaveBeenCalled();
   });
 
   it("dims the mission chip at zero", async () => {

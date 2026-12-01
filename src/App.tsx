@@ -7786,9 +7786,15 @@ export function MainApp() {
     () => ({ ...tasksProps, layout: layoutSettings, onLayoutChange: updateLayoutSettings }),
     [tasksProps, layoutSettings, updateLayoutSettings],
   );
+  const openRunningAgents = useCallback(() => guardHwpxEditorNavigation(() => {
+    // The outline exposes Skills only in Documents, with the split closed.
+    if (visibleAppMode !== "pkm") setPersistedAppMode("pkm");
+    updateLayoutSettings({ outlineOpen: true, editorSplitOpen: false, terminalMaximized: false });
+    setPersistedRightPaneTab("skills");
+  }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
   const dashboardModeHost = useMemo(
-    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings }),
-    [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument],
+    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings, onOpenRunningAgents: openRunningAgents }),
+    [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument, openRunningAgents],
   );
   const communicationsModeHost = useMemo(
     () => ({ inbox: inboxModeProps, comms: commsModeProps }),
@@ -8944,7 +8950,7 @@ export function MainApp() {
         <AgentUsageBar
           commandOverrides={terminalRuntimeCommands}
           onOpenSettings={openSettings}
-          onOpenOfficeAi={() => openSettings("ai")}
+          onOpenRunningAgents={openRunningAgents}
           workspaceName={explorerWorkspace?.label ?? null}
           workspacePath={explorerWorkspacePath ?? null}
           workspaceFileCount={

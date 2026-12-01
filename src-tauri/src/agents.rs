@@ -277,6 +277,14 @@ $MARU_DRAFTS 아래 하루 브리핑 초안으로 작성. 확정 트리 수정 �
     },
 ];
 
+pub(crate) fn builtin_skill_names() -> impl Iterator<Item = &'static str> {
+    let mut seen = BTreeSet::new();
+    SEEDS
+        .iter()
+        .map(|seed| seed.skill_name.trim())
+        .filter(move |name| !name.is_empty() && seen.insert(*name))
+}
+
 fn seed_record(seed: &AgentSeed) -> AgentRecord {
     AgentRecord {
         id: seed.id.to_string(),

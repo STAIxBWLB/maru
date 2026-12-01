@@ -48,7 +48,7 @@ function pathBasename(path: string): string {
 export function AgentUsageBar({
   commandOverrides,
   onOpenSettings,
-  onOpenOfficeAi,
+  onOpenRunningAgents,
   workspaceName,
   workspacePath,
   workspaceFileCount,
@@ -56,7 +56,7 @@ export function AgentUsageBar({
 }: {
   commandOverrides?: AgentCommandOverrides;
   onOpenSettings?: (tab: string) => void;
-  onOpenOfficeAi?: () => void;
+  onOpenRunningAgents?: () => void;
   workspaceName?: string | null;
   workspacePath?: string | null;
   workspaceFileCount?: number | null;
@@ -210,7 +210,7 @@ export function AgentUsageBar({
         <button
           type="button"
           className={`agent-usage-stat${activeMissions.length === 0 ? " idle" : ""}`}
-          onClick={onOpenOfficeAi}
+          onClick={onOpenRunningAgents}
           title={t("agents.usage.missionsTitle")}
         >
           <span className="agent-usage-stat-name">{t("agents.usage.missionsLabel")}</span>

@@ -58,6 +58,7 @@ export interface DashboardPaneProps {
   recentEntries: VaultEntry[];
   onOpenMode: (mode: Exclude<MaruAppMode, "pkm">) => void;
   onOpenDocument: (entry: VaultEntry) => void;
+  onOpenRunningAgents: () => void;
   onOpenSettings: (tab?: string | null) => void;
 }
 
@@ -69,6 +70,7 @@ export function DashboardPane({
   onOpenMode,
   onOpenDocument,
   onOpenSettings,
+  onOpenRunningAgents,
 }: DashboardPaneProps) {
   const { t, locale } = useTranslation();
   const [view, setView] = useState<DashboardView>("overview");
@@ -169,7 +171,7 @@ export function DashboardPane({
             compact
             title={t("dashboard.widget.agents.title")}
             count={agentSummary && agentSummary.running > 0 ? agentSummary.running : null}
-            onViewAll={() => onOpenSettings("ai")}
+            onViewAll={onOpenRunningAgents}
             loading={agents.loading}
             error={agents.error}
             onRetry={agents.refresh}

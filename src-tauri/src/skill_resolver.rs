@@ -17,15 +17,6 @@ use std::{
 
 pub(crate) const SKILL_SETUP: &str =
     "run `npm i -g @staix/agent-skills`, then `askill env sync --apply`";
-pub(crate) const OFFICE_SKILLS: &[&str] = &[
-    "inbox-process",
-    "meeting-notes",
-    "meeting-source-review",
-    "task-management",
-    "ideation-drafts",
-    "draft-writer",
-    "git-sync",
-];
 const SKILL_CAP: u64 = 256 * 1024;
 
 #[derive(Debug)]

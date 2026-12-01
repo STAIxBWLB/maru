@@ -613,8 +613,7 @@ struct OfficeSkillReadiness {
 fn office_skill_readiness() -> OfficeSkillReadiness {
     let mut ready = 0;
     let mut env_path = None;
-    let skills: Vec<_> = crate::skill_resolver::OFFICE_SKILLS
-        .iter()
+    let skills: Vec<_> = crate::agents::builtin_skill_names()
         .map(|name| match crate::skill_resolver::resolve_skill(name) {
             Ok(resolved) => {
                 ready += 1;
@@ -635,7 +634,7 @@ fn office_skill_readiness() -> OfficeSkillReadiness {
         })
         .collect();
     OfficeSkillReadiness {
-        ok: ready == crate::skill_resolver::OFFICE_SKILLS.len(),
+        ok: ready == skills.len(),
         ready,
         skills,
         env_path,
@@ -1033,6 +1032,31 @@ mod tests {
     use super::{COMMANDS, USAGE};
     use crate::cli_output::{ColorChoice, OutputFlags, Style};
     use unicode_width::UnicodeWidthStr;
+
+    #[test]
+    fn doctor_checks_each_distinct_builtin_skill_in_seed_order() {
+        let _home = crate::skill_host::fs::test_home_for_bundle_tests();
+        let mut expected = Vec::new();
+        for agent in crate::agents::agents_list().unwrap() {
+            let name = agent.skill_name.trim();
+            if agent.builtin && !name.is_empty() && !expected.iter().any(|skill| skill == name) {
+                crate::skill_resolver::write_test_skill(name, "# Test skill");
+                expected.push(name.to_owned());
+            }
+        }
+
+        let report = super::office_skill_readiness();
+        assert!(report.ok);
+        assert_eq!(report.ready, expected.len());
+        assert_eq!(
+            report
+                .skills
+                .into_iter()
+                .map(|skill| skill.name)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
 
     fn style(color: bool, ascii: bool) -> Style {
         Style {
