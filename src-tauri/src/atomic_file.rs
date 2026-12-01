@@ -342,6 +342,7 @@ impl PathTransactionRequest {
 
     /// Preserve validation/coverage while allowing latency-sensitive readers
     /// with narrow cache writes to refuse a conflict instead of waiting.
+    #[cfg(test)]
     pub(crate) fn try_acquire(self) -> Result<Option<PathTransactionLease>, String> {
         self.acquire_inner(false)
     }

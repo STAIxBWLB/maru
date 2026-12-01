@@ -2069,6 +2069,7 @@ exit 1
 /// Only finite setup occupies the blocking pool; readers and child waits own dedicated threads.
 pub mod ipc {
     use super::*;
+    use crate::skill_resolver::SkillCommandError;
     #[tauri::command]
     pub async fn skills_runtime_status(
         runtime: String,
@@ -2089,7 +2090,7 @@ pub mod ipc {
         prompt: String,
         cwd: Option<String>,
         context: Option<Vec<SkillContextItem>>,
-    ) -> Result<DispatchComposition, String> {
+    ) -> Result<DispatchComposition, SkillCommandError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             phase08_04::at_edge("skills_dispatch_compose");
@@ -2097,6 +2098,7 @@ pub mod ipc {
         })
         .await
         .map_err(|err| format!("skills_dispatch_compose_task_failed: {err}"))?
+        .map_err(SkillCommandError::from)
     }
 
     #[tauri::command]
@@ -2107,7 +2109,7 @@ pub mod ipc {
         cwd: Option<String>,
         context: Option<Vec<SkillContextItem>>,
         command_override: Option<String>,
-    ) -> Result<TerminalDispatchSpec, String> {
+    ) -> Result<TerminalDispatchSpec, SkillCommandError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             phase08_04::at_edge("skills_dispatch_terminal");
@@ -2122,13 +2124,14 @@ pub mod ipc {
         })
         .await
         .map_err(|err| format!("skills_dispatch_terminal_task_failed: {err}"))?
+        .map_err(SkillCommandError::from)
     }
 
     #[tauri::command]
     pub async fn skills_dispatch_background<R: tauri::Runtime>(
         app: AppHandle<R>,
         args: SkillDispatchBackgroundArgs,
-    ) -> Result<String, String> {
+    ) -> Result<String, SkillCommandError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             {
@@ -2144,6 +2147,7 @@ pub mod ipc {
         })
         .await
         .map_err(|err| format!("skills_dispatch_background_task_failed: {err}"))?
+        .map_err(SkillCommandError::from)
     }
 }
 
@@ -2166,9 +2170,9 @@ mod phase08_04 {
             *HOOK.lock().unwrap() = None;
         }
     }
-    fn worker<T: Send + 'static>(
+    fn worker<T: Send + 'static, E: std::fmt::Display + Send + 'static>(
         name: &'static str,
-        future: impl std::future::Future<Output = Result<T, String>> + Send + 'static,
+        future: impl std::future::Future<Output = Result<T, E>> + Send + 'static,
     ) {
         let (entered_tx, entered_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
@@ -2216,7 +2220,9 @@ mod phase08_04 {
             caller.unwrap(),
             "{name}: shared async thread"
         );
-        assert!(matches!(result, Err(ref e) if e.starts_with(&format!("{name}_task_failed:"))));
+        assert!(
+            matches!(result, Err(ref e) if e.to_string().starts_with(&format!("{name}_task_failed:")))
+        );
     }
 
     fn denied_args(command_override: Option<String>) -> SkillDispatchBackgroundArgs {
@@ -2276,14 +2282,19 @@ mod phase08_04 {
             app.handle().clone(),
             denied_args(Some(cli.to_string_lossy().into())),
         ));
-        assert_eq!(result.unwrap_err(), "skill_prompt_required");
+        assert_eq!(result.unwrap_err().to_string(), "skill_prompt_required");
         let mut missing = denied_args(Some(cli.to_string_lossy().into()));
         missing.prompt = "Summarize".into();
         let result = tauri::async_runtime::block_on(ipc::skills_dispatch_background(
             app.handle().clone(),
             missing,
         ));
-        assert!(result.unwrap_err().starts_with("skill_resolution_failed:"));
+        let error = serde_json::to_value(result.unwrap_err()).unwrap();
+        assert_eq!(error["code"], "skill_resolution_failed");
+        assert!(error["message"]
+            .as_str()
+            .unwrap()
+            .contains(crate::skill_resolver::SKILL_SETUP));
         assert!(!marker.exists());
         assert!(!root.path().join(".maru").exists());
     }
@@ -2359,7 +2370,7 @@ mod phase08_04 {
                 },
             },
         );
-        assert!(result.unwrap_err().starts_with("cli_missing:"));
+        assert!(result.unwrap_err().to_string().starts_with("cli_missing:"));
         assert!(rx.try_recv().is_err());
         let path = crate::agent_host::event_store::run_events_path(&cwd, "phase04-failed").unwrap();
         let log = std::fs::read_to_string(path).unwrap();
@@ -2542,10 +2553,13 @@ mod phase08_29_dispatch {
         crate::atomic_file::phase08_06::boundary(
             root.path().to_path_buf(),
             "skills_dispatch_background",
-            ipc::skills_dispatch_background(
-                app.handle().clone(),
-                args("never-composed", root.path(), &cli, false),
-            ),
+            {
+                let future = ipc::skills_dispatch_background(
+                    app.handle().clone(),
+                    args("never-composed", root.path(), &cli, false),
+                );
+                async move { future.await.map_err(|error| error.to_string()) }
+            },
         );
     }
 
@@ -2868,7 +2882,7 @@ mod phase08_29_dispatch {
             app.handle().clone(),
             args(&skill, &source, &cli, true),
         ));
-        assert!(result.unwrap_err().starts_with("cli_missing:"));
+        assert!(result.unwrap_err().to_string().starts_with("cli_missing:"));
         let cwd = text(&source);
         assert!(std::panic::catch_unwind(|| {
             let _context =

@@ -2839,12 +2839,37 @@ mod phase08_07 {
     }
 }
 #[cfg(test)]
-mod git_pull_document_races {
+mod phase08_07_earlier_writer_document_races {
     use super::*;
     use crate::atomic_file::phase08_06::{Held, Home};
-    use std::{future::Future, path::Path, process::Command, sync::mpsc, time::Duration};
+    use std::{
+        future::Future,
+        path::{Path, PathBuf},
+        process::Command,
+        sync::mpsc,
+        time::Duration,
+    };
 
-    fn git(repo: &Path, args: &[&str]) {
+    const ORIGINAL: &str =
+        "---\nname: fixture\ndescription: original fixture\n---\n# Original skill\n";
+    const DOCUMENT: &str =
+        "---\nname: fixture\ndescription: document fixture\n---\n# Document complete content\n";
+    const BODY: &str = "Complete newly created document body.\n";
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Writer {
+        GitPull,
+    }
+    #[derive(Clone, Copy, Debug)]
+    enum Alias {
+        Lexical,
+        Symlink,
+        Ancestor,
+    }
+    fn text(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+    fn git(repo: &Path, args: &[&str]) -> String {
         let mut command = Command::new("git");
         crate::git::configure_git(&mut command);
         let output = command
@@ -2858,8 +2883,8 @@ mod git_pull_document_races {
             "fixture git {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
-
     fn start<T: Send + 'static, E: Into<IpcError> + Send + 'static>(
         future: impl Future<Output = Result<T, E>> + Send + 'static,
     ) -> mpsc::Receiver<Result<T, IpcError>> {
@@ -2869,22 +2894,33 @@ mod git_pull_document_races {
         });
         rx
     }
-
     fn done<T>(rx: mpsc::Receiver<Result<T, IpcError>>) -> Result<T, IpcError> {
         rx.recv_timeout(Duration::from_secs(10))
-            .expect("git/document completion")
+            .expect("earlier writer/document completion")
     }
-
-    fn fixture(root: &Path) -> std::path::PathBuf {
-        let checkout = root.join("workspace/checkout");
+    struct Fixture {
+        checkout: PathBuf,
+        selected: PathBuf,
+        remote: PathBuf,
+    }
+    fn fixture(root: &Path, _writer: Writer, alias: Alias) -> Fixture {
+        let checkout = root.join("workspace/parent/checkout");
         let remote = root.join("remote.git");
         let peer = root.join("peer");
-        std::fs::create_dir_all(&checkout).unwrap();
-        std::fs::create_dir(&peer).unwrap();
-        std::fs::write(checkout.join("note.md"), "# Original\n").unwrap();
-        std::fs::create_dir(&remote).unwrap();
+        fs::create_dir_all(checkout.join("skills/fixture")).unwrap();
+        fs::write(checkout.join("skills/fixture/SKILL.md"), ORIGINAL).unwrap();
+        fs::write(checkout.join("skills/fixture/note.md"), DOCUMENT).unwrap();
+        fs::write(checkout.join("sibling.md"), "untouched sibling\n").unwrap();
+        // Real remote effects are confined to another tracked file, so network
+        // writers and document edits can finish as a complete serial result.
+        fs::create_dir(&remote).unwrap();
+        fs::create_dir(&peer).unwrap();
         git(&remote, &["init", "--bare", "-b", "main"]);
+        git(&remote, &["config", "gc.auto", "0"]);
+        git(&remote, &["config", "maintenance.auto", "false"]);
         git(&checkout, &["init", "-b", "main"]);
+        git(&checkout, &["config", "gc.auto", "0"]);
+        git(&checkout, &["config", "maintenance.auto", "false"]);
         git(&checkout, &["add", "."]);
         git(&checkout, &["commit", "-m", "initial fixture"]);
         git(
@@ -2901,62 +2937,299 @@ mod git_pull_document_races {
             &peer,
             &["clone", &crate::test_support::git_local_path(&remote), "."],
         );
-        std::fs::write(peer.join("remote.md"), "complete remote content\n").unwrap();
+        git(&peer, &["config", "gc.auto", "0"]);
+        git(&peer, &["config", "maintenance.auto", "false"]);
+        fs::write(peer.join("remote.md"), "complete remote content\n").unwrap();
         git(&peer, &["add", "remote.md"]);
         git(&peer, &["commit", "-m", "remote fixture update"]);
         git(&peer, &["push", "origin", "HEAD"]);
-        checkout
+        let selected = match alias {
+            Alias::Lexical => checkout.clone(),
+            #[cfg(unix)]
+            Alias::Symlink => {
+                let link = root.join("checkout-alias");
+                std::os::unix::fs::symlink(&checkout, &link).unwrap();
+                link
+            }
+            #[cfg(unix)]
+            Alias::Ancestor => {
+                let link = root.join("parent-alias");
+                std::os::unix::fs::symlink(checkout.parent().unwrap(), &link).unwrap();
+                link.join("checkout")
+            }
+            #[cfg(not(unix))]
+            _ => unreachable!("symlink cases are cfg(unix)"),
+        };
+        Fixture {
+            checkout,
+            selected,
+            remote,
+        }
+    }
+    fn writer_start(fixture: &Fixture, writer: Writer) -> mpsc::Receiver<Result<(), IpcError>> {
+        let selected = text(&fixture.selected);
+        let _ = writer;
+        start(async move {
+            crate::git::ipc::git_sync_pull_rebase(selected)
+                .await
+                .map(|_| ())
+                .map_err(IpcError::from)
+        })
+    }
+    fn relative(_writer: Writer, create: bool) -> &'static str {
+        if create {
+            "skills/fixture/created.md"
+        } else {
+            "skills/fixture/note.md"
+        }
+    }
+    fn document_start(
+        fixture: &Fixture,
+        _writer: Writer,
+        create: bool,
+    ) -> mpsc::Receiver<Result<(), IpcError>> {
+        let root = text(&fixture.selected);
+        let rel = relative(_writer, create).to_string();
+        let revision =
+            (!create).then(|| read_document(root.clone(), rel.clone()).unwrap().revision);
+        start(async move {
+            if create {
+                ipc::create_document(
+                    root,
+                    "Fixture document".into(),
+                    "note".into(),
+                    BODY.into(),
+                    Some(rel),
+                    None,
+                )
+                .await
+                .map(|_| ())
+                .map_err(IpcError::from)
+            } else {
+                ipc::save_document(root, rel, DOCUMENT.into(), revision)
+                    .await
+                    .map(|_| ())
+                    .map_err(IpcError::from)
+            }
+        })
+    }
+    fn assert_document(checkout: &Path, _writer: Writer, create: bool) {
+        let content = fs::read_to_string(checkout.join(relative(_writer, create))).unwrap();
+        if create {
+            assert_eq!(
+                parse_frontmatter(&content).body,
+                format!("# Fixture document\n\n{BODY}\n")
+            );
+            assert!(content.contains("type: note"));
+        } else {
+            assert_eq!(content, DOCUMENT);
+        }
+    }
+    fn assert_clean_sidecars(checkout: &Path) {
+        // These unmanaged fixtures do not create version sidecars.
+        assert!(!checkout.join(".maru/versions").exists());
+        assert_eq!(
+            fs::read_to_string(checkout.join("sibling.md")).unwrap(),
+            "untouched sibling\n"
+        );
+        for entry in fs::read_dir(checkout.join("skills/fixture")).unwrap() {
+            assert!(!entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"));
+        }
+        assert_eq!(
+            fs::read_to_string(checkout.join("skills/fixture/SKILL.md")).unwrap(),
+            ORIGINAL
+        );
+    }
+    fn pair(writer: Writer, create: bool, writer_first: bool, alias: Alias) {
+        let home = Home::new();
+        let fixture = fixture(home.root.path(), writer, alias);
+        let target = fixture.checkout.join(relative(writer, create));
+        let held = Held::new(
+            if writer_first {
+                fixture.checkout.clone()
+            } else {
+                target.clone()
+            },
+            "pre-effect",
+        );
+        let first = if writer_first {
+            writer_start(&fixture, writer)
+        } else {
+            document_start(&fixture, writer, create)
+        };
+        held.wait();
+        // Install after first admission: the complete writer set may itself
+        // contain the document key and must not consume the waiter's hook.
+        let waiting = Held::new(
+            if writer_first {
+                target
+            } else {
+                fixture.checkout.clone()
+            },
+            "before-admission",
+        );
+        let second = if writer_first {
+            document_start(&fixture, writer, create)
+        } else {
+            writer_start(&fixture, writer)
+        };
+        waiting.wait();
+        waiting.release();
+        assert!(
+            second.recv_timeout(Duration::from_millis(40)).is_err(),
+            "{writer:?}/{create}/{writer_first}/{alias:?}: waiter escaped exclusion"
+        );
+        assert!(first.try_recv().is_err());
+        held.release();
+        let first_result = done(first);
+        let second_result = done(second);
+        first_result.unwrap();
+        second_result.unwrap();
+        assert_document(&fixture.checkout, writer, create);
+        assert_eq!(
+            fs::read(fixture.checkout.join("remote.md")).unwrap(),
+            b"complete remote content\n"
+        );
+        assert_clean_sidecars(&fixture.checkout);
+        if writer == Writer::GitPull {
+            assert!(git(&fixture.checkout, &["stash", "list"]).is_empty());
+        }
+    }
+    fn matrix(writer: Writer, create: bool, alias: Alias) {
+        for first in [false, true] {
+            pair(writer, create, first, alias);
+        }
+    }
+    #[test]
+    fn phase08_07_git_pull_document_save_both_orders() {
+        matrix(Writer::GitPull, false, Alias::Lexical);
+    }
+    #[test]
+    fn phase08_07_git_pull_document_create_both_orders() {
+        matrix(Writer::GitPull, true, Alias::Lexical);
+    }
+    #[cfg(unix)]
+    #[test]
+    fn phase08_07_git_pull_document_pairs_symlink_and_ancestor_both_orders() {
+        for alias in [Alias::Symlink, Alias::Ancestor] {
+            for create in [false, true] {
+                matrix(Writer::GitPull, create, alias);
+            }
+        }
     }
 
     #[test]
-    fn git_pull_and_document_save_share_admission_in_either_order() {
-        for pull_first in [true, false] {
+    fn phase08_07_git_pull_document_parent_replacement_while_waiting() {
+        let writer = Writer::GitPull;
+        for create in [false, true] {
+            for writer_first in [false, true] {
+                for recreate in [false, true] {
+                    let home = Home::new();
+                    let fixture = fixture(home.root.path(), writer, Alias::Lexical);
+                    let target = fixture.checkout.join(relative(writer, create));
+                    let held = Held::new(
+                        if writer_first {
+                            fixture.checkout.clone()
+                        } else {
+                            target.clone()
+                        },
+                        "pre-effect",
+                    );
+                    let first = if writer_first {
+                        writer_start(&fixture, writer)
+                    } else {
+                        document_start(&fixture, writer, create)
+                    };
+                    held.wait();
+                    let waiting = Held::new(
+                        if writer_first {
+                            target
+                        } else {
+                            fixture.checkout.clone()
+                        },
+                        "before-admission",
+                    );
+                    let second = if writer_first {
+                        document_start(&fixture, writer, create)
+                    } else {
+                        writer_start(&fixture, writer)
+                    };
+                    waiting.wait();
+                    held.release();
+                    done(first).unwrap();
+                    // The waiter captured its required parent before this external
+                    // replacement, and must not accept the same spelling as identity.
+                    let original = home.root.path().join("original-checkout");
+                    fs::rename(&fixture.checkout, &original).unwrap();
+                    if recreate {
+                        fs::create_dir_all(fixture.checkout.join("skills/fixture")).unwrap();
+                        fs::write(fixture.checkout.join("sentinel"), "replacement untouched\n")
+                            .unwrap();
+                    }
+                    waiting.release();
+                    assert!(
+                        done(second).is_err(),
+                        "{writer:?}/{create}/{writer_first}: stale parent accepted"
+                    );
+                    if recreate {
+                        assert_eq!(
+                            fs::read(fixture.checkout.join("sentinel")).unwrap(),
+                            b"replacement untouched\n"
+                        );
+                        assert_eq!(
+                            fs::read_dir(fixture.checkout.join("skills/fixture"))
+                                .unwrap()
+                                .count(),
+                            0
+                        );
+                    } else {
+                        assert!(!fixture.checkout.exists(), "vanished checkout resurrected");
+                    }
+                    assert!(!fixture.checkout.join(".maru").exists());
+                    if !writer_first {
+                        assert_document(&original, writer, create);
+                    }
+                    assert_clean_sidecars(&original);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phase08_07_git_pull_document_injected_failure_releases_waiter() {
+        let writer = Writer::GitPull;
+        for create in [false, true] {
             let home = Home::new();
-            let checkout = fixture(home.root.path());
-            let held = Held::new(checkout.clone(), "pre-effect");
-            let checkout_text = checkout.to_string_lossy().into_owned();
-            let pull = || {
-                let checkout_text = checkout_text.clone();
-                async move {
-                    crate::git::ipc::git_sync_pull_rebase(checkout_text)
-                        .await
-                        .map(|_| ())
-                }
-            };
-            let save = || {
-                let checkout_text = checkout_text.clone();
-                async move {
-                    ipc::save_document(checkout_text, "note.md".into(), "# Updated\n".into(), None)
-                        .await
-                        .map(|_| ())
-                }
-            };
-            let first = if pull_first {
-                start(pull())
-            } else {
-                start(save())
-            };
+            let fixture = fixture(home.root.path(), writer, Alias::Lexical);
+            let held = Held::new(fixture.checkout.clone(), "pre-effect");
+            let first = writer_start(&fixture, writer);
             held.wait();
-            let second = if pull_first {
-                start(save())
-            } else {
-                start(pull())
-            };
+            // A non-overlapping document still conflicts with checkout-wide
+            // admission. It must be able to finish after the writer error.
+            let document_kind = writer;
+            let waiting = Held::new(
+                fixture.checkout.join(relative(document_kind, create)),
+                "before-admission",
+            );
+            let second = document_start(&fixture, document_kind, create);
+            waiting.wait();
+            waiting.release();
             assert!(second.recv_timeout(Duration::from_millis(40)).is_err());
+            fs::rename(&fixture.remote, home.root.path().join("offline-remote.git")).unwrap();
             held.release();
-            done(first).unwrap();
+            let error = done(first).unwrap_err();
+            assert!(!error.message.is_empty());
             done(second).unwrap();
-            assert_eq!(
-                std::fs::read_to_string(checkout.join("note.md")).unwrap(),
-                "# Updated\n"
-            );
-            assert_eq!(
-                std::fs::read_to_string(checkout.join("remote.md")).unwrap(),
-                "complete remote content\n"
-            );
+            assert_document(&fixture.checkout, document_kind, create);
+            assert_clean_sidecars(&fixture.checkout);
         }
     }
 }
+
 #[cfg(test)]
 mod document_delete_tests {
     use super::*;

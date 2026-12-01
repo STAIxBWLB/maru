@@ -398,7 +398,7 @@ export async function skillsListSkills(
   return invoke<SkillRecord[]>("skills_list_skills", {
     workPath,
     refresh: Boolean(options.refresh),
-  });
+  }).catch((error: unknown) => { throw normalizeIpcError(error); });
 }
 
 export async function skillsReadSkill(skillId: string): Promise<SkillDocument> {
@@ -635,7 +635,7 @@ export async function skillsDispatchCompose(params: {
   context?: SkillContextItem[] | null;
 }): Promise<DispatchComposition> {
   if (!isTauri()) throw new Error("Skill compose requires the Tauri shell.");
-  return invoke<DispatchComposition>("skills_dispatch_compose", params);
+  return invoke<DispatchComposition>("skills_dispatch_compose", params).catch((error: unknown) => { throw normalizeIpcError(error); });
 }
 
 export async function skillsDispatchTerminal(params: {
@@ -647,7 +647,7 @@ export async function skillsDispatchTerminal(params: {
   commandOverride?: string | null;
 }): Promise<TerminalDispatchSpec> {
   if (!isTauri()) throw new Error("Skill terminal dispatch requires the Tauri shell.");
-  return invoke<TerminalDispatchSpec>("skills_dispatch_terminal", params);
+  return invoke<TerminalDispatchSpec>("skills_dispatch_terminal", params).catch((error: unknown) => { throw normalizeIpcError(error); });
 }
 
 export async function skillsDispatchBackground(params: {
@@ -661,7 +661,7 @@ export async function skillsDispatchBackground(params: {
   permissionMode?: string | null;
 }): Promise<string> {
   if (!isTauri()) return `mock-skill-run-${params.runtime}-${Date.now()}`;
-  return invoke<string>("skills_dispatch_background", { args: params });
+  return invoke<string>("skills_dispatch_background", { args: params }).catch((error: unknown) => { throw normalizeIpcError(error); });
 }
 
 export async function agentReadRunEvents(

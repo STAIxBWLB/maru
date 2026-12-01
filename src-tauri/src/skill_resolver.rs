@@ -4,7 +4,7 @@ use crate::command_output::{
 };
 use crate::skill_host::fs as host_fs;
 use crate::win_process::NoWindow;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
@@ -43,8 +43,40 @@ struct AskillResolution {
     dir: PathBuf,
 }
 
+const SKILL_RESOLUTION_FAILED: &str = "skill_resolution_failed";
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum SkillCommandError {
+    Resolution(crate::ipc_error::IpcError),
+    Legacy(String),
+}
+
+impl From<String> for SkillCommandError {
+    fn from(message: String) -> Self {
+        match message.split_once(": ") {
+            Some((SKILL_RESOLUTION_FAILED, detail)) => {
+                Self::Resolution(crate::ipc_error::IpcError {
+                    code: SKILL_RESOLUTION_FAILED.into(),
+                    message: detail.into(),
+                })
+            }
+            _ => Self::Legacy(message),
+        }
+    }
+}
+
+impl std::fmt::Display for SkillCommandError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Resolution(error) => std::fmt::Display::fmt(error, formatter),
+            Self::Legacy(message) => formatter.write_str(message),
+        }
+    }
+}
+
 fn skill_error(reason: impl std::fmt::Display) -> String {
-    format!("skill_resolution_failed: {reason}; {SKILL_SETUP}")
+    format!("{SKILL_RESOLUTION_FAILED}: {reason}; {SKILL_SETUP}")
 }
 
 pub(crate) fn skill_name(reference: &str) -> Result<String, String> {
@@ -299,7 +331,7 @@ pub(crate) mod ipc {
     use serde_json::{json, Value};
 
     #[tauri::command]
-    pub async fn skills_list_skills() -> Result<Vec<Value>, String> {
+    pub async fn skills_list_skills() -> Result<Vec<Value>, super::SkillCommandError> {
         tauri::async_runtime::spawn_blocking(|| {
             let bytes = super::run_askill(&super::skills_root()?, &["list", "--json"], 512 * 1024)?;
             let rows: Vec<super::CatalogItem> = serde_json::from_slice(&bytes)
@@ -330,6 +362,7 @@ pub(crate) mod ipc {
         })
         .await
         .map_err(|error| super::skill_error(format!("skill catalog worker failed: {error}")))?
+        .map_err(super::SkillCommandError::from)
     }
 }
 
@@ -345,6 +378,20 @@ pub(crate) fn write_test_skill(name: &str, content: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_resolution_error_is_structured_and_legacy_errors_remain_strings() {
+        let error = SkillCommandError::from(skill_error("inbox-process is missing"));
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({"code": SKILL_RESOLUTION_FAILED, "message": format!("inbox-process is missing; {SKILL_SETUP}")}),
+        );
+        let legacy = SkillCommandError::from("skill_prompt_required".to_owned());
+        assert_eq!(
+            serde_json::to_value(legacy).unwrap(),
+            "skill_prompt_required"
+        );
+    }
 
     #[test]
     fn accepts_portable_names_and_legacy_registry_ids_without_path_traversal() {

@@ -10,8 +10,6 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const SKILLS_SOURCE_BUSY: &str = "skills_source_busy";
-pub const SKILLS_SOURCE_STALE: &str = "skills_source_stale";
 /// The selected hwp-cli binary supports legacy editing but lacks a requested
 /// JSON-edit or render-layout feature. The message carries the upgrade step.
 pub const HWPED_FEATURE_REQUIRES_VERSION: &str = "hwped_feature_requires_version";
@@ -154,9 +152,6 @@ mod tests {
     #[test]
     fn no_code_emitting_path_flattens_its_error_to_string() {
         const EMITTERS: &[&str] = &[
-            "sync_source_transaction(",
-            "skills_sync_source_impl(",
-            "skills_sync_all_sources_impl(",
             "today_mutate(",
             "task_transition(",
             "task_trash(",
@@ -211,8 +206,6 @@ mod tests {
 
     #[test]
     fn ipc_error_codes_are_stable() {
-        assert_eq!(SKILLS_SOURCE_BUSY, "skills_source_busy");
-        assert_eq!(SKILLS_SOURCE_STALE, "skills_source_stale");
         assert_eq!(
             HWPED_FEATURE_REQUIRES_VERSION,
             "hwped_feature_requires_version"

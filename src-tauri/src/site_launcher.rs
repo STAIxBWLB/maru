@@ -1739,6 +1739,30 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
 
     #[test]
     #[cfg(unix)]
+    fn resolves_npm_askill_from_fnm_default_without_an_alias_on_path() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path().canonicalize().unwrap();
+        let fnm = home.join(".local/share/fnm");
+        let prefix = fnm.join("node-versions/v24.18.1/installation");
+        let package = prefix.join("lib/node_modules/@staix/agent-skills");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::create_dir_all(fnm.join("aliases")).unwrap();
+        std::os::unix::fs::symlink(&prefix, fnm.join("aliases/default")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"@staix/agent-skills","bin":{"askill":"bin/askill.ts"}}"#,
+        )
+        .unwrap();
+        let entry = package.join("bin/askill.ts");
+        fs::write(&entry, "#!/usr/bin/env bun\n").unwrap();
+        let bun = home.join(".bun/bin/bun");
+        fs::create_dir_all(bun.parent().unwrap()).unwrap();
+        crate::test_support::write_executable_fixture(&bun, "#!/bin/sh\nexit 0\n", 0o700).unwrap();
+        assert_eq!(resolve_askill(&home).unwrap(), (bun, entry));
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn active_console_resolution_follows_path_order_and_skips_dangling_local_alias() {
         let home = fixture("valid");
         let root = home.path();

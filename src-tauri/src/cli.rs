@@ -1101,7 +1101,7 @@ mod tests {
         assert!(text.contains("\x1b[1;35m\u{25b8} Attention\x1b[0m \x1b[90m(2)\x1b[0m"));
         assert!(text.contains("\x1b[1;31m\u{2717}\x1b[0m "));
         assert!(text.contains("\x1b[1;33m\u{26a0}\x1b[0m "));
-        assert!(text.contains("\x1b[34mSkills:\x1b[0m"));
+        assert!(text.contains("\x1b[34mSkills:    \x1b[0m  7/7 ready"));
     }
 
     // Conformance 2: color off emits no ESC; --json never contains ESC.
