@@ -2314,7 +2314,7 @@
     },
     {
       "path": "src-tauri/src/document.rs",
-      "sha256": "9d1e9c08c7f4234e50c68bdf8706227e2ef0c3ab6714691af83edd5766210fda"
+      "sha256": "18fc11cefc217f37529bda17691e2a9b97074accbff9284492cfad7700f52089"
     },
     {
       "path": "src-tauri/src/dot_sync.rs",
@@ -2490,11 +2490,11 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "a14b880663fca5d5d40b241ee6171792454a96874f4e77787f96a56417a0ab92"
+      "sha256": "eb4160b5cec06bb2533b81dc49c10786e76786a48ae3ac5143a88b2d13bff42e"
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
-      "sha256": "de244a14c2fb8bb9370f22ab5fb75be93f3164a224ae2ae347795d253d337ec3"
+      "sha256": "5fff62b5da01d7aad01efb6deca588fe7ea93301670f297d5bf651b92ceb52bf"
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
@@ -2597,5 +2597,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "cd412c6af8c0118efa17645607e1d79686a9edd3"
+  "sourceCommit": "ccb6ce211204dbbdcc5660c229125814597b27d9"
 }
