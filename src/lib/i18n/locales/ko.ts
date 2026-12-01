@@ -2784,6 +2784,7 @@ export const ko: Record<string, string> = {
   "system.jobs.start": "시작",
   "system.jobs.stop": "중지",
   "system.jobs.runNow": "지금 실행",
+  "system.jobs.schedule.weekdays": "{days} {time}",
   "system.jobs.history": "실행 이력 (최근 100개)",
   "system.jobs.history.empty": "기록된 실행 없음",
   "system.jobs.history.process": "프로세스 종료: {code}",

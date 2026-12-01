@@ -16,7 +16,7 @@ use crate::win_process::NoWindow;
 #[path = "job_receipts.rs"]
 pub(crate) mod receipts;
 
-pub const JOBS_SCHEMA: u32 = 1;
+pub const JOBS_SCHEMA: u32 = 2;
 pub const JOB_LABEL_PREFIX: &str = "com.maru.job.";
 const LOG_TAIL_LINES: usize = 200;
 
@@ -84,6 +84,9 @@ pub enum RecoveryMode {
 pub struct JobSchedule {
     pub hour: u32,
     pub minute: u32,
+    /// Sunday is 0. An empty list keeps the daily schedule.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub days_of_week: Vec<u32>,
     #[serde(default)]
     pub recovery_interval_seconds: u64,
     #[serde(default)]
@@ -166,6 +169,27 @@ pub fn load_jobs(work_path: &Path) -> Result<JobsFile, String> {
             return Err(format!(
                 "job_schedule_invalid: {}: hour {} minute {} (expected 0-23 / 0-59)",
                 job.id, job.schedule.hour, job.schedule.minute
+            ));
+        }
+        let mut weekdays = [false; 7];
+        for &day in &job.schedule.days_of_week {
+            let Some(seen) = weekdays.get_mut(day as usize) else {
+                return Err(format!(
+                    "job_schedule_invalid: {}: daysOfWeek contains {day}; use 0 (Sunday) through 6 (Saturday)",
+                    job.id
+                ));
+            };
+            if std::mem::replace(seen, true) {
+                return Err(format!(
+                    "job_schedule_invalid: {}: daysOfWeek contains {day} twice; remove the duplicate",
+                    job.id
+                ));
+            }
+        }
+        if !job.schedule.days_of_week.is_empty() && file.schema < 2 {
+            return Err(format!(
+                "job_schedule_invalid: {}: daysOfWeek requires schema 2; set schema to 2",
+                job.id
             ));
         }
         if job.schedule.recovery_mode == RecoveryMode::MissedFire
@@ -419,6 +443,16 @@ fn render_plist(
     ));
 
     let calendar_interval = match calendar {
+        Some((hour, minute)) if !job.schedule.days_of_week.is_empty() => {
+            let mut interval = "  <key>StartCalendarInterval</key>\n  <array>\n".to_owned();
+            for weekday in &job.schedule.days_of_week {
+                interval.push_str(&format!(
+                    "    <dict>\n      <key>Weekday</key>\n      <integer>{weekday}</integer>\n      <key>Hour</key>\n      <integer>{hour}</integer>\n      <key>Minute</key>\n      <integer>{minute}</integer>\n    </dict>\n"
+                ));
+            }
+            interval.push_str("  </array>\n");
+            interval
+        }
         Some((hour, minute)) => format!(
             "  <key>StartCalendarInterval</key>\n  <dict>\n    <key>Hour</key>\n    <integer>{hour}</integer>\n    <key>Minute</key>\n    <integer>{minute}</integer>\n  </dict>\n"
         ),
@@ -696,15 +730,20 @@ fn last_scheduled_fire<Tz: chrono::TimeZone>(
     now: chrono::DateTime<Tz>,
     hour: u32,
     minute: u32,
+    days_of_week: &[u32],
 ) -> Option<chrono::DateTime<Tz>> {
-    use chrono::NaiveTime;
+    use chrono::{Datelike, NaiveTime};
     let time = NaiveTime::from_hms_opt(hour, minute, 0)?;
     let mut date = now.date_naive();
-    // DST gaps can remove a scheduled wall time for one date. Look back up to
-    // three local dates; if none resolves, the caller fails closed and skips.
-    for _ in 0..3 {
-        if let Some(fire) = latest_fire_on_date(timezone, &now, date, time) {
-            return Some(fire);
+    // A weekly wall time can disappear in a DST gap. Include today and the
+    // preceding two weeks so one skipped occurrence still has a predecessor.
+    let lookback_dates = if days_of_week.is_empty() { 3 } else { 15 };
+    for _ in 0..lookback_dates {
+        if days_of_week.is_empty() || days_of_week.contains(&date.weekday().num_days_from_sunday())
+        {
+            if let Some(fire) = latest_fire_on_date(timezone, &now, date, time) {
+                return Some(fire);
+            }
         }
         date = date.pred_opt()?;
     }
@@ -715,8 +754,10 @@ fn last_scheduled_fire_epoch(
     now: chrono::DateTime<chrono::Local>,
     hour: u32,
     minute: u32,
+    days_of_week: &[u32],
 ) -> Option<i64> {
-    last_scheduled_fire(&chrono::Local, now, hour, minute).map(|fire| fire.timestamp())
+    last_scheduled_fire(&chrono::Local, now, hour, minute, days_of_week)
+        .map(|fire| fire.timestamp())
 }
 
 /// A fire needs no recovery when it is covered by a success or first-install
@@ -726,8 +767,9 @@ fn last_success_covers_fire(
     now: chrono::DateTime<chrono::Local>,
     hour: u32,
     minute: u32,
+    days_of_week: &[u32],
 ) -> bool {
-    let Some(fire) = last_scheduled_fire_epoch(now, hour, minute) else {
+    let Some(fire) = last_scheduled_fire_epoch(now, hour, minute, days_of_week) else {
         // If the local calendar cannot produce a scheduled fire, fail closed
         // rather than starting the job on every guard interval.
         return true;
@@ -845,6 +887,7 @@ fn jobs_exec_result(work_path: &Path, job_id: &str, if_missed: bool) -> Result<i
             chrono::Local::now(),
             job.schedule.hour,
             job.schedule.minute,
+            &job.schedule.days_of_week,
         )
     {
         record_skipped(
@@ -858,9 +901,13 @@ fn jobs_exec_result(work_path: &Path, job_id: &str, if_missed: bool) -> Result<i
     }
 
     if !explicit_force {
-        let fire =
-            last_scheduled_fire_epoch(chrono::Local::now(), job.schedule.hour, job.schedule.minute)
-                .map(|v| v.max(0) as u64);
+        let fire = last_scheduled_fire_epoch(
+            chrono::Local::now(),
+            job.schedule.hour,
+            job.schedule.minute,
+            &job.schedule.days_of_week,
+        )
+        .map(|v| v.max(0) as u64);
         if receipts::history(work_path, job_id)?
             .iter()
             .any(|r| r.process_outcome == "interrupted" && r.scheduled_fire_at == fire)
@@ -949,11 +996,12 @@ fn new_receipt_at(
             "{:x}",
             Sha256::digest(serde_json::to_vec(job).expect("job serialization"))
         ),
-        // One timestamp freezes logical run-start and its daily fire before admission publication.
+        // One timestamp freezes logical run-start and its scheduled fire before admission publication.
         scheduled_fire_at: last_scheduled_fire_epoch(
             admitted,
             job.schedule.hour,
             job.schedule.minute,
+            &job.schedule.days_of_week,
         )
         .map(|v| v.max(0) as u64),
         admitted_at: admitted.timestamp().max(0) as u64,
@@ -2000,6 +2048,7 @@ mod tests {
             schedule: JobSchedule {
                 hour: 3,
                 minute: 30,
+                days_of_week: Vec::new(),
                 recovery_interval_seconds: 900,
                 recovery_mode: RecoveryMode::Repeat,
                 run_at_load: false,
@@ -2171,14 +2220,48 @@ mod tests {
         );
         // Cadence unchanged: calendar entry intact, RunAtLoad stays false,
         // and the recovery interval lives on the guard agent, not here.
-        assert!(xml.contains("<key>StartCalendarInterval</key>"), "{xml}");
-        assert!(xml.contains("<key>Hour</key>\n    <integer>3</integer>"));
-        assert!(xml.contains("<key>Minute</key>\n    <integer>30</integer>"));
+        let (_, calendar) = xml
+            .split_once("  <key>StartCalendarInterval</key>\n")
+            .unwrap();
+        let (calendar, _) = calendar.split_once("  <key>ProcessType</key>").unwrap();
+        assert_eq!(
+            calendar,
+            "  <dict>\n    <key>Hour</key>\n    <integer>3</integer>\n    <key>Minute</key>\n    <integer>30</integer>\n  </dict>\n"
+        );
         assert!(xml.contains("<key>RunAtLoad</key>\n  <false/>"));
         assert!(
             !xml.contains("StartInterval"),
             "main missed-fire plist must not repeat on the interval: {xml}"
         );
+    }
+
+    #[test]
+    fn weekday_plist_has_one_calendar_dictionary_per_day() {
+        let _home = Home::new();
+        let dir = tempfile::tempdir().unwrap();
+        let mut job = missed_fire_job();
+        job.schedule.days_of_week = vec![0, 3];
+        let xml = plist_for(&job, dir.path()).unwrap();
+        let (_, calendar) = xml
+            .split_once("  <key>StartCalendarInterval</key>\n")
+            .unwrap();
+        let (calendar, _) = calendar.split_once("  <key>ProcessType</key>").unwrap();
+        assert_eq!(
+            calendar,
+            concat!(
+                "  <array>\n",
+                "    <dict>\n      <key>Weekday</key>\n      <integer>0</integer>\n",
+                "      <key>Hour</key>\n      <integer>3</integer>\n",
+                "      <key>Minute</key>\n      <integer>30</integer>\n    </dict>\n",
+                "    <dict>\n      <key>Weekday</key>\n      <integer>3</integer>\n",
+                "      <key>Hour</key>\n      <integer>3</integer>\n",
+                "      <key>Minute</key>\n      <integer>30</integer>\n    </dict>\n",
+                "  </array>\n",
+            )
+        );
+        assert!(!guard_plist_for(&job, dir.path())
+            .unwrap()
+            .contains("StartCalendarInterval"));
     }
 
     #[test]
@@ -2269,7 +2352,7 @@ mod tests {
             .single()
             .unwrap()
             .timestamp();
-        assert_eq!(last_scheduled_fire_epoch(after, 4, 30), Some(fire));
+        assert_eq!(last_scheduled_fire_epoch(after, 4, 30, &[]), Some(fire));
 
         let before = chrono::Local
             .with_ymd_and_hms(2026, 10, 4, 3, 0, 0)
@@ -2281,7 +2364,7 @@ mod tests {
             .unwrap()
             .timestamp();
         assert_eq!(
-            last_scheduled_fire_epoch(before, 4, 30),
+            last_scheduled_fire_epoch(before, 4, 30, &[]),
             Some(yesterday_fire)
         );
     }
@@ -2302,7 +2385,7 @@ mod tests {
             .single()
             .unwrap();
         assert_eq!(
-            last_scheduled_fire(&timezone, spring_morning, 2, 30),
+            last_scheduled_fire(&timezone, spring_morning, 2, 30, &[]),
             Some(prior_fire)
         );
 
@@ -2321,12 +2404,60 @@ mod tests {
             .earliest()
             .unwrap();
         assert_eq!(
-            last_scheduled_fire(&timezone, first_fold, 1, 30),
+            last_scheduled_fire(&timezone, first_fold, 1, 30, &[]),
             Some(expected)
         );
         assert_eq!(
-            last_scheduled_fire(&timezone, second_fold, 1, 30),
+            last_scheduled_fire(&timezone, second_fold, 1, 30, &[]),
             Some(expected)
+        );
+    }
+
+    #[test]
+    fn weekly_guard_ignores_unscheduled_days_and_recovers_a_prior_scheduled_fire() {
+        use chrono::TimeZone;
+        let now = chrono::Local
+            .with_ymd_and_hms(2026, 10, 5, 10, 0, 0)
+            .single()
+            .unwrap();
+        let saturday_fire = chrono::Local
+            .with_ymd_and_hms(2026, 10, 3, 4, 30, 0)
+            .single()
+            .unwrap()
+            .timestamp();
+        assert_eq!(
+            last_scheduled_fire_epoch(now, 4, 30, &[6]),
+            Some(saturday_fire)
+        );
+
+        let covered = JobRunState {
+            install_baseline_at: Some(saturday_fire as u64),
+            ..JobRunState::default()
+        };
+        assert!(last_success_covers_fire(&covered, now, 4, 30, &[6]));
+        let missed = JobRunState {
+            install_baseline_at: Some((saturday_fire - 60) as u64),
+            ..JobRunState::default()
+        };
+        assert!(!last_success_covers_fire(&missed, now, 4, 30, &[6]));
+    }
+
+    #[test]
+    fn weekly_fire_looks_past_a_nonexistent_dst_occurrence() {
+        use chrono::TimeZone;
+        let timezone = chrono_tz::America::New_York;
+        let before_sunday_fire = timezone
+            .with_ymd_and_hms(2026, 3, 15, 1, 0, 0)
+            .single()
+            .unwrap();
+        // The previous Sunday, March 8, has no 02:30.
+        let previous = timezone
+            .with_ymd_and_hms(2026, 3, 1, 2, 30, 0)
+            .single()
+            .unwrap();
+        assert_eq!(
+            last_scheduled_fire(&timezone, before_sunday_fire, 2, 30, &[0]),
+            Some(previous)
         );
     }
 
@@ -2353,20 +2484,21 @@ mod tests {
             last_success_at: Some((fire + 60) as u64),
             last_success_fire_at: Some(fire as u64),
         };
-        assert!(last_success_covers_fire(&fresh, now, 4, 30));
+        assert!(last_success_covers_fire(&fresh, now, 4, 30, &[]));
 
         let stale = JobRunState {
             last_success_at: Some((fire - 60) as u64),
             ..fresh.clone()
         };
-        assert!(!last_success_covers_fire(&stale, now, 4, 30));
+        assert!(!last_success_covers_fire(&stale, now, 4, 30, &[]));
 
         // Never ran through the wrapper -> due.
         assert!(!last_success_covers_fire(
             &JobRunState::default(),
             now,
             4,
-            30
+            30,
+            &[],
         ));
     }
 
@@ -2392,7 +2524,13 @@ mod tests {
             last_success_fire_at: Some(prior_fire as u64),
             ..JobRunState::default()
         };
-        assert!(!last_success_covers_fire(&state, after_long_run, 4, 30));
+        assert!(!last_success_covers_fire(
+            &state,
+            after_long_run,
+            4,
+            30,
+            &[]
+        ));
     }
 
     fn exec_test_job(id: &str, shell_line: &str) -> JobRecord {
@@ -2409,6 +2547,7 @@ mod tests {
             schedule: JobSchedule {
                 hour: 0,
                 minute: 0,
+                days_of_week: Vec::new(),
                 recovery_interval_seconds: 21600,
                 recovery_mode: RecoveryMode::MissedFire,
                 run_at_load: false,
@@ -2767,6 +2906,39 @@ mod tests {
     }
 
     #[test]
+    fn load_jobs_requires_schema_two_for_valid_unique_weekdays() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = jobs_file_path(dir.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut job = sample_job();
+        for (schema, days, reason) in [
+            (2, vec![7], "use 0 (Sunday) through 6 (Saturday)"),
+            (2, vec![1, 1], "remove the duplicate"),
+            (1, vec![1], "daysOfWeek requires schema 2"),
+        ] {
+            job.schedule.days_of_week = days;
+            let file = JobsFile {
+                schema,
+                jobs: vec![job.clone()],
+            };
+            fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+            let error = load_jobs(dir.path()).unwrap_err();
+            assert!(
+                error.starts_with("job_schedule_invalid: mail-digest:"),
+                "{error}"
+            );
+            assert!(error.contains(reason), "{error}");
+        }
+        job.schedule.days_of_week = vec![0, 6];
+        let file = JobsFile {
+            schema: JOBS_SCHEMA,
+            jobs: vec![job],
+        };
+        fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+        assert_eq!(load_jobs(dir.path()).unwrap(), file);
+    }
+
+    #[test]
     fn load_jobs_parses_mail_digest_entry() {
         let _home = Home::new();
         let dir = tempfile::tempdir().unwrap();
@@ -2797,6 +2969,8 @@ mod tests {
 
         let jobs = load_jobs(dir.path()).unwrap();
         assert_eq!(jobs.jobs.len(), 1);
+        assert_eq!(jobs.schema, 1);
+        assert!(jobs.jobs[0].schedule.days_of_week.is_empty());
         assert_eq!(jobs.jobs[0].id, "mail-digest");
         assert_eq!(jobs.jobs[0].schedule.hour, 3);
         assert_eq!(jobs.jobs[0].schedule.recovery_interval_seconds, 900);
@@ -3004,6 +3178,7 @@ esac
             chrono::Local::now(),
             sample_job().schedule.hour,
             sample_job().schedule.minute,
+            &[],
         )
         .unwrap();
         state.install_baseline_at = Some((fire - 60) as u64);
@@ -3921,11 +4096,11 @@ esac
         assert_eq!(normal.last_run_at, Some(admitted.timestamp() as u64));
         assert_eq!(normal.last_success_fire_at, frozen_fire);
         assert_eq!(normal.last_success_at, Some(completed.timestamp() as u64));
-        assert!(last_success_covers_fire(&normal, admitted, 0, 0));
-        assert!(!last_success_covers_fire(&normal, launched, 0, 0));
+        assert!(last_success_covers_fire(&normal, admitted, 0, 0, &[]));
+        assert!(!last_success_covers_fire(&normal, launched, 0, 0, &[]));
         assert_ne!(
             frozen_fire,
-            last_scheduled_fire_epoch(launched, 0, 0).map(|v| v as u64)
+            last_scheduled_fire_epoch(launched, 0, 0, &[]).map(|v| v as u64)
         );
     }
 }

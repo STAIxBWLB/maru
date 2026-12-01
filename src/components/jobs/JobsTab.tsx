@@ -122,7 +122,7 @@ export function JobsTab({ workPath }: JobsTabProps) {
                 <div className="jobs-list-header">
                   <div className="jobs-list-title">
                     <strong>{job.title}</strong>
-                    <span className="muted">{scheduleSummary(job)}</span>
+                    <span className="muted">{scheduleSummary(job, t)}</span>
                   </div>
                   <div className="jobs-list-badges">
                     <span
@@ -250,13 +250,20 @@ export function JobsTab({ workPath }: JobsTabProps) {
   );
 }
 
-function scheduleSummary(job: JobStatus): string {
+function scheduleSummary(job: JobStatus, t: ReturnType<typeof useTranslation>["t"]): string {
   const pad = (value: number) => String(value).padStart(2, "0");
   const time = `${pad(job.schedule.hour)}:${pad(job.schedule.minute)}`;
+  const days = job.schedule.daysOfWeek ?? [];
+  const calendar = days.length > 0
+    ? t("system.jobs.schedule.weekdays", {
+        days: days.map((day) => t(`drafts.weekday.${day}`)).join(", "),
+        time,
+      })
+    : time;
   if (job.schedule.recoveryIntervalSeconds <= 0) {
-    return time;
+    return calendar;
   }
   return job.schedule.recoveryMode === "missedFire"
-    ? `${time} + missed-fire check every ${job.schedule.recoveryIntervalSeconds}s`
-    : `${time} + every ${job.schedule.recoveryIntervalSeconds}s`;
+    ? `${calendar} + missed-fire check every ${job.schedule.recoveryIntervalSeconds}s`
+    : `${calendar} + every ${job.schedule.recoveryIntervalSeconds}s`;
 }

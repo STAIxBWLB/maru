@@ -9,7 +9,7 @@ vi.mock("../../lib/api", async (original) => ({
 }));
 vi.mock("./DotSyncPanel", () => ({ DotSyncPanel: () => null }));
 vi.mock("./SystemJobsPanel", () => ({ SystemJobsPanel: () => null }));
-import { LocaleContext } from "../../lib/i18n";
+import { loadLocale, LocaleContext, t, type Locale } from "../../lib/i18n";
 import { JobsTab } from "./JobsTab";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let container: HTMLDivElement;
@@ -28,10 +28,29 @@ const job: JobStatus = {
 };
 beforeEach(() => { container = document.createElement("div"); document.body.append(container); root = createRoot(container); });
 afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.clearAllMocks(); });
-async function render(value: JobStatus) {
+async function render(value: JobStatus, locale?: Locale) {
   mocks.list.mockResolvedValue([value]);
-  await act(async () => { root.render(<LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key, values) => `${key}${values ? JSON.stringify(values) : ""}` }}><JobsTab workPath="/fixture" /></LocaleContext.Provider>); });
+  if (locale) await loadLocale(locale);
+  await act(async () => {
+    root.render(
+      <LocaleContext.Provider value={{
+        locale: locale ?? "en",
+        setLocale: () => {},
+        t: (key, values) => locale ? t(locale, key, values) : `${key}${values ? JSON.stringify(values) : ""}`,
+      }}>
+        <JobsTab workPath="/fixture" />
+      </LocaleContext.Provider>,
+    );
+  });
 }
+
+it.each([
+  ["en", "Mon, Wed at 09:15"],
+  ["ko", "월, 수 09:15"],
+] as const)("shows the weekday schedule label in %s", async (locale, label) => {
+  await render({ ...job, schedule: { ...job.schedule, hour: 9, minute: 15, daysOfWeek: [1, 3] } }, locale);
+  expect(container.textContent).toContain(label);
+});
 it("shows independent task verification when a process exits successfully", async () => {
   await render(job);
   const history = container.querySelector("details")!;
