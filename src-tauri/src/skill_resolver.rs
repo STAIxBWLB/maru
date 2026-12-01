@@ -2,6 +2,7 @@
 use crate::command_output::{
     run_command_with_timeout_and_limits, CommandTermination, OutputLimits,
 };
+use crate::ipc_error::SKILL_RESOLUTION_FAILED;
 use crate::skill_host::fs as host_fs;
 use crate::win_process::NoWindow;
 use serde::{Deserialize, Serialize};
@@ -42,8 +43,6 @@ struct AskillResolution {
     skill_md: PathBuf,
     dir: PathBuf,
 }
-
-const SKILL_RESOLUTION_FAILED: &str = "skill_resolution_failed";
 
 #[derive(Debug, Serialize)]
 #[serde(untagged)]

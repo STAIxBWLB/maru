@@ -10,6 +10,12 @@
 
 use serde::{Deserialize, Serialize};
 
+// Retained in the wire vocabulary while legacy Skills clients are phased out.
+#[cfg(test)]
+pub const SKILLS_SOURCE_BUSY: &str = "skills_source_busy";
+#[cfg(test)]
+pub const SKILLS_SOURCE_STALE: &str = "skills_source_stale";
+pub const SKILL_RESOLUTION_FAILED: &str = "skill_resolution_failed";
 /// The selected hwp-cli binary supports legacy editing but lacks a requested
 /// JSON-edit or render-layout feature. The message carries the upgrade step.
 pub const HWPED_FEATURE_REQUIRES_VERSION: &str = "hwped_feature_requires_version";
@@ -206,6 +212,9 @@ mod tests {
 
     #[test]
     fn ipc_error_codes_are_stable() {
+        assert_eq!(SKILLS_SOURCE_BUSY, "skills_source_busy");
+        assert_eq!(SKILLS_SOURCE_STALE, "skills_source_stale");
+        assert_eq!(SKILL_RESOLUTION_FAILED, "skill_resolution_failed");
         assert_eq!(
             HWPED_FEATURE_REQUIRES_VERSION,
             "hwped_feature_requires_version"
