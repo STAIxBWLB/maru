@@ -507,6 +507,22 @@ pub(crate) fn run_headless_agent(
     work_path: &str,
     legacy_runtime: Option<&str>,
 ) -> Result<i32, String> {
+    run_headless_agent_with_job(
+        agent,
+        agent_id,
+        work_path,
+        legacy_runtime,
+        std::env::var("MARU_SCHEDULED_JOB_ID").ok().as_deref(),
+    )
+}
+
+fn run_headless_agent_with_job(
+    agent: crate::agents::AgentRecord,
+    agent_id: Option<&str>,
+    work_path: &str,
+    legacy_runtime: Option<&str>,
+    scheduled_job: Option<&str>,
+) -> Result<i32, String> {
     let work = crate::vault::normalize_existing_dir(work_path).map_err(|error| {
         format!("dispatch_cwd_invalid: {error}; pass an existing workspace to --work")
     })?;
@@ -517,7 +533,6 @@ pub(crate) fn run_headless_agent(
         legacy_runtime,
     );
     let provider = headless_provider(runtime, agent.runtime == "inherit")?;
-    let scheduled_job = std::env::var("MARU_SCHEDULED_JOB_ID").ok();
     let prompt = if scheduled_job.is_some() {
         scheduled_prompt(&work, &agent.skill_name, &agent.prompt)
     } else {
@@ -541,10 +556,10 @@ pub(crate) fn run_headless_agent(
         "agentId": agent_id,
         "skillName": composition.skill_name,
         "workspacePath": composition.cwd,
-        "runtime": runtime,
+        "runtime": provider.id(),
         "permissionMode": permission_mode,
     });
-    if let Some(job_id) = &scheduled_job {
+    if let Some(job_id) = scheduled_job {
         metadata["scheduler"] = serde_json::json!(true);
         metadata["scheduleId"] = serde_json::json!(job_id);
     }
@@ -593,7 +608,21 @@ pub(crate) fn run_headless_agent(
     let writes = scheduled_job
         .map(|_| DispatchWrites::new(&composition.cwd, &run_id, Vec::new(), Vec::new()))
         .transpose()?;
+    let resolved_runtime = metadata["runtime"].clone();
     mission_state::run_headless_mission(&run_id, metadata, || {
+        if let Some(writes) = &writes {
+            if let Err(error) = writes.event(
+                &composition.cwd,
+                &run_id,
+                "run.started",
+                "maru.skill_host",
+                serde_json::json!({ "dispatch": { "runtime": resolved_runtime } }),
+            ) {
+                eprintln!(
+                    "maru: scheduled run start could not be recorded: {error}; see the job log"
+                );
+            }
+        }
         let mut child = command.spawn().map_err(|error| {
             format!(
                 "{}; check the runtime command in Office AI & Automation",
@@ -2273,6 +2302,59 @@ mod tests {
                     .unwrap();
             assert_eq!(options.agent.as_deref(), Some(expected));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scheduled_headless_events_record_the_resolved_runtime_before_output() {
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let work = home.root.path().join("work");
+        fs::create_dir(&work).unwrap();
+        let provider = home.root.path().join("fake-codex");
+        crate::test_support::write_executable_fixture(
+            &provider,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'scheduled provider output\\n'\n",
+            0o700,
+        )
+        .unwrap();
+        let maru = home.root.path().join(".maru");
+        fs::create_dir(&maru).unwrap();
+        fs::write(
+            maru.join("settings.json"),
+            serde_json::json!({ "ai": {
+                "defaultRuntime": "codex",
+                "commandOverrides": { "codex": provider },
+            } })
+            .to_string(),
+        )
+        .unwrap();
+        create_dispatch_test_skill("vault-lint");
+        let agent = standalone_agent("vault-hygiene").unwrap();
+        let work_path = work.to_string_lossy();
+        assert_eq!(
+            run_headless_agent_with_job(
+                agent,
+                Some("vault-hygiene"),
+                &work_path,
+                None,
+                Some("overnight"),
+            )
+            .unwrap(),
+            0
+        );
+
+        let record = fs::read_dir(mission_state::mission_dir().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension().and_then(|value| value.to_str()) == Some("json"))
+            .unwrap();
+        let record: mission_state::MissionRecord =
+            serde_json::from_slice(&fs::read(record).unwrap()).unwrap();
+        let events =
+            crate::agent_host::event_store::read_run_events(&work_path, &record.id).unwrap();
+        assert_eq!(events[0].event_type, "run.started");
+        assert_eq!(events[0].payload["dispatch"]["runtime"], "codex");
+        assert_eq!(events[1].event_type, "provider.output");
     }
 
     #[test]
