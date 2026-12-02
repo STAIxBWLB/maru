@@ -5,6 +5,20 @@ export interface ReleaseFile {
   sha256: string;
 }
 
+export interface ReleaseProtection {
+  writable: boolean;
+  reasons: string[];
+  unclassified: string[];
+}
+
+export interface ReleaseReceipt {
+  path: string;
+  sourcePath: string;
+  sourceSha256: string;
+  outputPath: string;
+  recordedAt: number;
+}
+
 export interface ReleaseArtifactSnapshot {
   source: (ReleaseFile & { pastDraft: boolean }) | null;
   filledTemplate: ReleaseFile | null;
@@ -19,14 +33,9 @@ export interface ReleaseArtifactSnapshot {
     /** Timestamp of the original copy, before any metadata-only rewrite. */
     stagedAt: number;
     metadata: "passed" | "personalFields" | "sealed" | "unchecked";
+    protection?: ReleaseProtection;
   }) | null;
-  receipt: {
-    path: string;
-    sourcePath: string;
-    sourceSha256: string;
-    outputPath: string;
-    recordedAt: number;
-  } | null;
+  receipt: ReleaseReceipt | null;
 }
 
 export type ReleaseStageId = "draft" | "template" | "verify" | "copy" | "record";
@@ -61,6 +70,19 @@ function digestMatches(left: string, right: string): boolean {
     && normalized === right.replace(/^sha256:/i, "").toLowerCase();
 }
 
+/** All paths passed here must already have been canonicalized by the reader. */
+export function findReleaseReceipt(
+  exported: ReleaseFile,
+  receipts: readonly ReleaseReceipt[],
+): ReleaseReceipt | null {
+  let latest: ReleaseReceipt | null = null;
+  for (const receipt of receipts) {
+    if (receipt.sourcePath === exported.path && digestMatches(receipt.sourceSha256, exported.sha256)
+      && (!latest || receipt.recordedAt > latest.recordedAt)) latest = receipt;
+  }
+  return latest;
+}
+
 export function deriveReleaseStages({
   source, filledTemplate, export: exported, stagedCopy, receipt,
 }: ReleaseArtifactSnapshot): ReleaseStage[] {
@@ -83,7 +105,7 @@ export function deriveReleaseStages({
     && digestMatches(receipt.sourceSha256, exported.file.sha256));
   const copy = datedStage(
     "copy", stagedCopy, verified, exported?.file.modifiedAt,
-    linked && stagedCopy?.metadata === "passed", stagedCopy?.stagedAt,
+    linked && stagedCopy?.metadata === "passed" && stagedCopy.protection?.writable === true, stagedCopy?.stagedAt,
   );
   if (stagedCopy && receipt && !linked) copy.state = "stale";
 

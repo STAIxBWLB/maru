@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveReleaseStages, type ReleaseArtifactSnapshot } from "./releaseFlow";
+import { deriveReleaseStages, findReleaseReceipt, type ReleaseArtifactSnapshot } from "./releaseFlow";
 
 const sourceHash = "a".repeat(64);
 const exportHash = "b".repeat(64);
@@ -8,7 +8,7 @@ const file = (path: string, modifiedAt: number, sha256 = exportHash) => ({ path,
 function completed(): ReleaseArtifactSnapshot {
   const source = { ...file("/work/report.md", 1, sourceHash), pastDraft: true };
   const output = file("/work/export/report.hwpx", 3);
-  const copy = { ...file("/work/outbox/report.hwpx", 6), stagedAt: 4, metadata: "passed" as const };
+  const copy = { ...file("/work/outbox/report.hwpx", 6), stagedAt: 4, metadata: "passed" as const, protection: { writable: true, reasons: [], unclassified: [] } };
   return {
     source,
     filledTemplate: file("/work/filled.hwpx", 2),
@@ -31,6 +31,25 @@ describe("release stages", () => {
     const input = completed();
     expect(states(input)).toEqual(["done", "done", "done", "done", "done"]);
     expect(deriveReleaseStages(input).at(-1)?.artifactPath).toBe(input.receipt?.path);
+  });
+
+  it("picks the newest receipt for the canonical export and matching source bytes", () => {
+    const input = completed();
+    const receipt = input.receipt!;
+    expect(findReleaseReceipt(input.export!.file, [
+      { ...receipt, recordedAt: 16, sourcePath: "/work/other.hwpx" },
+      { ...receipt, recordedAt: 15, sourceSha256: sourceHash },
+      { ...receipt, recordedAt: 4 },
+      receipt,
+    ])).toBe(receipt);
+  });
+
+  it("does not mark a metadata-clean copy ready without a writable verdict", () => {
+    const input = completed();
+    delete input.stagedCopy!.protection;
+    expect(states(input)).toEqual(["done", "done", "done", "blocked", "blocked"]);
+    input.stagedCopy!.protection = { writable: false, reasons: ["signature"], unclassified: [] };
+    expect(states(input)).toEqual(["done", "done", "done", "blocked", "blocked"]);
   });
 
   it("marks the export and all following artifacts stale when source bytes change", () => {
