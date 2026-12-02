@@ -230,6 +230,9 @@ function ModeUsage({ mode, placement, workspacePath }: {
   placement: ModePlacement;
   workspacePath: string | null;
 }) {
-  useSurfaceOpen(workspacePath, placement === "panel" ? null : placement === "right" ? `right:${mode}` : mode);
+  let surface: string | null = null;
+  if (placement === "primary") surface = mode;
+  else if (placement === "right") surface = `right:${mode}`;
+  useSurfaceOpen(workspacePath, surface);
   return null;
 }

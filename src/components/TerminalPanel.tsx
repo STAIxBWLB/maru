@@ -391,6 +391,7 @@ export const TerminalPanel = memo(
       setGraphMounted((prev) => graphPanelMounted(prev, open, activeSurface));
     }, [activeSurface, open]);
     const graphVisible = open && activeSurface === "graph";
+    useSurfaceOpen(cwd, graphVisible ? "panel:graph" : null);
 
     // Surface activation moves focus into the graph root so its focus-scoped
     // shortcuts work without requiring a canvas click first (the keep-alive

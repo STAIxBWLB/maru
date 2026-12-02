@@ -34,27 +34,28 @@ struct UsageFile {
     days: Days,
 }
 
+const MODE_SURFACES: &[&str] = &[
+    "pkm",
+    "scratchpad",
+    "files",
+    "inbox",
+    "comms",
+    "meetings",
+    "today",
+    "tasks",
+    "dashboard",
+    "catalog",
+    "studio",
+    "e2e",
+    "diagram",
+    "sites",
+    "graph",
+    "drafts",
+];
+
 fn allowed_surface(surface: &str) -> bool {
     let mode = surface.strip_prefix("right:").unwrap_or(surface);
-    matches!(
-        mode,
-        "pkm"
-            | "scratchpad"
-            | "files"
-            | "inbox"
-            | "comms"
-            | "meetings"
-            | "today"
-            | "tasks"
-            | "dashboard"
-            | "catalog"
-            | "studio"
-            | "e2e"
-            | "diagram"
-            | "sites"
-            | "graph"
-            | "drafts"
-    ) || matches!(surface, "terminal" | "right:editor")
+    MODE_SURFACES.contains(&mode) || matches!(surface, "terminal" | "right:editor" | "panel:graph")
 }
 
 fn date_month(day: &str) -> Option<&str> {
@@ -62,20 +63,24 @@ fn date_month(day: &str) -> Option<&str> {
     (day.len() == 10 && date.format("%Y-%m-%d").to_string() == day).then(|| &day[..7])
 }
 
-fn validate_batch(increments: &[Increment]) -> Result<&str, String> {
-    let month = increments.first().and_then(|entry| date_month(&entry.day));
-    if increments.len() <= MAX_ENTRIES {
-        if let Some(month) = month.filter(|month| {
-            increments.iter().all(|entry| {
-                date_month(&entry.day) == Some(*month)
-                    && allowed_surface(&entry.surface)
-                    && entry.count > 0
-            })
-        }) {
-            return Ok(month);
-        }
+fn validate_batch(increments: &[Increment]) -> Result<Option<&str>, String> {
+    let invalid = "usage_batch_invalid: expected a bounded batch of positive counts in one calendar month; reopen the workspace to retry";
+    if increments.len() > MAX_ENTRIES {
+        return Err(invalid.into());
     }
-    Err("usage_batch_invalid: expected positive counts for known surfaces in one calendar month; reopen the workspace to retry".into())
+    let mut known = increments
+        .iter()
+        .filter(|entry| allowed_surface(&entry.surface));
+    let Some(first) = known.next() else {
+        return Ok(None);
+    };
+    let month = date_month(&first.day).ok_or(invalid)?;
+    if first.count == 0
+        || known.any(|entry| date_month(&entry.day) != Some(month) || entry.count == 0)
+    {
+        return Err(invalid.into());
+    }
+    Ok(Some(month))
 }
 
 fn reject_unsafe_path(path: &Path, directory: bool) -> Result<(), String> {
@@ -135,7 +140,9 @@ fn read_usage(path: &Path, month: &str) -> Result<UsageFile, String> {
 }
 
 fn record_usage(work_path: &str, increments: &[Increment]) -> Result<(), String> {
-    let month = validate_batch(increments)?;
+    let Some(month) = validate_batch(increments)? else {
+        return Ok(());
+    };
     let work = crate::vault::normalize_existing_dir(work_path)
         .map_err(|error| format!("usage_workspace_invalid: {error}; reopen a workspace folder"))?;
     let maru = work.join(".maru");
@@ -179,7 +186,10 @@ fn record_usage(work_path: &str, increments: &[Increment]) -> Result<(), String>
             })?;
         }
         let mut usage = read_usage(&path, month)?;
-        for entry in increments {
+        for entry in increments
+            .iter()
+            .filter(|entry| allowed_surface(&entry.surface))
+        {
             let count = usage
                 .days
                 .entry(entry.day.clone())
@@ -267,7 +277,7 @@ mod tests {
         let _home = crate::atomic_file::phase08_06::Home::new();
         let work = tempfile::tempdir().unwrap();
         let path = work.path().to_string_lossy();
-        assert!(record_usage(&path, &[entry("2026-12-02", "/private/path", 1)]).is_err());
+        record_usage(&path, &[entry("2026-12-02", "/private/path", 1)]).unwrap();
         assert!(record_usage(&path, &[entry("2026-02-30", "terminal", 1)]).is_err());
         assert!(record_usage(
             &path,
@@ -292,6 +302,40 @@ mod tests {
                 .unwrap()
                 .days["2026-12-01"]["terminal"],
             1
+        );
+    }
+
+    #[test]
+    fn usage_log_modes_match_maru_app_mode() {
+        let (_, source) = include_str!("../../src/lib/settings.ts")
+            .split_once("export type MaruAppMode =")
+            .expect("MaruAppMode declaration");
+        let (declaration, _) = source.split_once(';').expect("MaruAppMode terminator");
+        let modes: std::collections::BTreeSet<_> =
+            declaration.split('"').skip(1).step_by(2).collect();
+        assert_eq!(modes, MODE_SURFACES.iter().copied().collect());
+        assert!(modes
+            .iter()
+            .all(|mode| allowed_surface(mode) && allowed_surface(&format!("right:{mode}"))));
+    }
+
+    #[test]
+    fn usage_log_keeps_known_entries_in_mixed_batches() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = tempfile::tempdir().unwrap();
+        record_usage(
+            &work.path().to_string_lossy(),
+            &[
+                entry("2026-12-02", "files", 2),
+                entry("2026-12-02", "future-mode", 1),
+                entry("2026-12-02", "panel:graph", 1),
+            ],
+        )
+        .unwrap();
+        let usage = read_usage(&work.path().join(".maru/usage/2026-12.json"), "2026-12").unwrap();
+        assert_eq!(
+            usage.days["2026-12-02"],
+            BTreeMap::from([("files".into(), 2), ("panel:graph".into(), 1)])
         );
     }
 
