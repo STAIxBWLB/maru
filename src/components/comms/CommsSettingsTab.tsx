@@ -449,8 +449,8 @@ export function CommsSettingsTab({
               className="path-input"
               value={settings.telegram.pythonPath ?? ""}
               onChange={(event) => updateTelegram({ pythonPath: event.target.value || null })}
-              placeholder="~/.maru/env/.venv/bin/python"
-              title={settings.telegram.pythonPath ?? "~/.maru/env/.venv/bin/python"}
+              placeholder={t("comms.telegram.pythonPathDefault")}
+              title={settings.telegram.pythonPath ?? t("comms.telegram.pythonPathDefault")}
               spellCheck={false}
             />
           }
@@ -465,11 +465,8 @@ export function CommsSettingsTab({
               className="path-input"
               value={settings.telegram.scriptPath ?? ""}
               onChange={(event) => updateTelegram({ scriptPath: event.target.value || null })}
-              placeholder="~/.maru/skills/_builtin/skills/io-telegram/scripts/telegram_monitor.py"
-              title={
-                settings.telegram.scriptPath ??
-                "~/.maru/skills/_builtin/skills/io-telegram/scripts/telegram_monitor.py"
-              }
+              placeholder={t("comms.telegram.scriptPathDefault")}
+              title={settings.telegram.scriptPath ?? t("comms.telegram.scriptPathDefault")}
               spellCheck={false}
             />
           }

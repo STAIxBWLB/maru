@@ -3891,7 +3891,7 @@ function mockAuthStatus(provider: string): ProviderAuthStatus {
         ? "/opt/homebrew/bin/m365"
         : provider === "gws"
           ? "/opt/homebrew/bin/gws"
-          : "$HOME/.maru/env/.venv/bin/python",
+          : "$HOME/.agenthub/skills/env/current/.venv/bin/python",
     account: provider === "telegram" ? null : "mock@example.com",
   };
 }

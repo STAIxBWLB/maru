@@ -1544,6 +1544,8 @@ export const ko: Record<string, string> = {
   "comms.telegram.monitorConfigOutsideMaruDetail":
     "현재 경로 {path} 는 어느 .maru 디렉토리에도 포함되지 않습니다. 비밀 파일 위치를 의도적으로 선택한 경우에만 유지하세요.",
   "comms.telegram.pythonPath": "Python 경로",
+  "comms.telegram.pythonPathDefault": "비워 두면 Agent Skills 공유 Python 환경을 사용합니다",
+  "comms.telegram.scriptPathDefault": "비워 두면 설치된 io-telegram 스킬을 사용합니다",
   "comms.telegram.scriptPath": "스크립트 경로",
   "comms.telegram.interval": "폴링 간격(초)",
   "comms.telegram.legacyAutoDrop": "Legacy auto-drop 사용",
