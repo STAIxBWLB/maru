@@ -490,6 +490,9 @@ Workspace-local state:
   .maru/
     cache/                  # disposable workspace index and Hub cache
     workspace-state.json   # collapsed folders and workspace UI state
+    usage/                  # local surface-open counts
+      YYYY-MM.json
+      .gitignore            # ignores the entire usage directory's contents
     versions/               # explicit document snapshots
     studio/                 # per-document Studio state
     binder/                 # per-document Evidence Binder state
