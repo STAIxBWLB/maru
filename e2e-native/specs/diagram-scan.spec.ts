@@ -51,7 +51,7 @@ describe("native repository scan", () => {
     const maruDir = path.join(workspace, ".maru");
 
     await openNativeMode("diagram");
-    await (await browser.$('[role="tab"]*=파일')).click();
+    await (await (await browser.$(".maru-diagram")).$('[role="tab"]*=파일')).click();
     await (await browser.$("button*=저장소 스캔")).click();
     const dialog = await browser.$('[data-testid="diagram-scan-dialog"]');
     await dialog.waitForDisplayed({ timeout: 30_000 });
@@ -103,12 +103,14 @@ describe("native repository scan", () => {
     // proposal and wait past the snapshot debounce.
     await openNativeMode("pkm");
     await (await browser.$('[data-testid="diagram-scan-dialog"]')).waitForExist({ reverse: true, timeout: 10_000 });
-    await browser.waitUntil(async () => !(await (await browser.$('[role="tab"]*=파일')).isExisting()), {
+    await browser.waitUntil(() => browser.execute(() => document.querySelector(".maru-diagram") === null), {
       timeout: 15_000, timeoutMsg: "Diagram did not unmount when leaving to Documents; the remount check would prove nothing",
     });
     await browser.pause(1_000);
     await openNativeMode("diagram");
-    await (await browser.$('[role="tab"]*=파일')).waitForDisplayed({ timeout: 30_000 });
+    await browser.waitUntil(() => browser.execute(() => document.querySelector(".maru-diagram") !== null), {
+      timeout: 30_000, timeoutMsg: "Diagram did not remount after returning to Knowledge",
+    });
     await browser.pause(4_000);
     const afterReturn = await listing(maruDir).catch(() => [] as string[]);
     // Activity navigation writes lastActiveMode and the local usage log.
