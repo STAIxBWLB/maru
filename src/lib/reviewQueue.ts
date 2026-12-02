@@ -1,0 +1,105 @@
+import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries } from "./api";
+import { listMeetingSourceSessions } from "./meetingSources";
+import { skillRunView } from "./skillRuns";
+
+export type ReviewKind = "inbox" | "draft" | "meeting" | "task" | "jobFailure" | "runFailure";
+
+export type ReviewTarget =
+  | { mode: "inbox"; entryId: string }
+  | { mode: "drafts"; draftId: string }
+  | { mode: "meetings"; sourceSessionId: string }
+  | { mode: "jobs"; jobId: string }
+  | { mode: "runs"; invocationId: string };
+
+export interface ReviewItem {
+  id: string;
+  kind: ReviewKind;
+  title: string;
+  sourcePath: string | null;
+  waitingSince: string | null;
+  detail?: { exitCode: number | null; errorCode: string };
+  open: ReviewTarget;
+}
+
+export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs"] as const;
+export type ReviewSource = typeof reviewSources[number];
+export type ReviewSourceResult =
+  | { status: "ready"; items: ReviewItem[] }
+  | { status: "error"; message: string };
+
+export async function loadReviewSources(
+  workPath: string,
+  onSourceResult: (source: ReviewSource, result: ReviewSourceResult) => void,
+): Promise<void> {
+  const loaders: Record<ReviewSource, () => Promise<ReviewItem[]>> = {
+    inbox: async () => (await scanInboxEntries(workPath, undefined, "all"))
+      .filter((entry) => entry.kind === "pendingItem")
+      .map((entry) => ({
+        id: `inbox:${entry.id}`, kind: "inbox", title: entry.title,
+        sourcePath: entry.manifestPath ?? entry.path, waitingSince: entry.receivedAt,
+        open: { mode: "inbox", entryId: entry.id },
+      })),
+    drafts: async () => (await listDrafts(workPath))
+      .filter((draft) => draft.status === "new" || draft.status === "in-review")
+      .map((draft) => ({
+        id: `draft:${draft.id}`, kind: draft.kind === "task" ? "task" : "draft",
+        title: draft.title, sourcePath: draft.bodyPath, waitingSince: draft.createdAt,
+        open: { mode: "drafts", draftId: draft.id },
+      })),
+    meetings: async () => (await listMeetingSourceSessions(workPath))
+      .filter((session) => !session.confirmedVersionId)
+      .map((session) => ({
+        id: `meeting:${session.id}`, kind: "meeting", title: session.draft.title || session.id,
+        sourcePath: session.draft.sources[0]?.originalPath ?? null, waitingSince: session.createdAt,
+        open: { mode: "meetings", sourceSessionId: session.id },
+      })),
+    jobs: async () => (await jobsList(workPath))
+      .filter((job) => job.lastExitCode !== null && job.lastExitCode !== 0)
+      .map((job) => {
+        const receipt = job.receipts?.find((entry) => entry.exitCode === job.lastExitCode);
+        return {
+          id: `job:${job.id}`, kind: "jobFailure", title: job.title,
+          sourcePath: job.plistPath, waitingSince: job.lastRunAt,
+          detail: { exitCode: job.lastExitCode, errorCode: receipt?.processOutcome || "job_failed" },
+          open: { mode: "jobs", jobId: job.id },
+        };
+      }),
+    runs: async () => (await listAiMissions())
+      .filter((mission) => mission.status === "failed" && mission.metadata?.workspacePath === workPath)
+      .map((mission) => ({
+        id: `run:${mission.id}`, kind: "runFailure", title: skillRunView(mission).skillName,
+        sourcePath: mission.outputLogPath, waitingSince: mission.lastOutputAt,
+        detail: {
+          exitCode: mission.exitCode,
+          errorCode: typeof mission.metadata?.errorCode === "string" ? mission.metadata.errorCode : "run_failed",
+        },
+        open: { mode: "runs", invocationId: mission.id },
+      })),
+  };
+
+  await Promise.all(reviewSources.map(async (source) => {
+    let result: ReviewSourceResult;
+    try {
+      result = { status: "ready", items: await loaders[source]() };
+    } catch (error) {
+      result = { status: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+    onSourceResult(source, result);
+  }));
+}
+
+export function compareReviewItems(left: ReviewItem, right: ReviewItem): number {
+  const leftTime = Date.parse(left.waitingSince ?? "");
+  const rightTime = Date.parse(right.waitingSince ?? "");
+  const byWaitingTime = (Number.isFinite(leftTime) ? leftTime : Infinity)
+    - (Number.isFinite(rightTime) ? rightTime : Infinity);
+  return byWaitingTime || left.id.localeCompare(right.id);
+}
+
+export async function loadReviewFailureLog(workPath: string, target: ReviewTarget): Promise<string[]> {
+  if (target.mode === "runs") return (await readAiMissionLog(target.invocationId, 8)).lines;
+  if (target.mode !== "jobs") return [];
+
+  const { stdout, stderr } = await jobsReadLog(workPath, target.jobId);
+  return [stdout, stderr].flatMap((stream) => stream.trimEnd().split(/\r?\n/).filter(Boolean).slice(-4));
+}
