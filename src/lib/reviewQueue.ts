@@ -53,17 +53,20 @@ export async function loadReviewSources(
         sourcePath: session.draft.sources[0]?.originalPath ?? null, waitingSince: session.createdAt,
         open: { mode: "meetings", sourceSessionId: session.id },
       })),
-    jobs: async () => (await jobsList(workPath))
-      .filter((job) => job.lastExitCode !== null && job.lastExitCode !== 0)
-      .map((job) => {
-        const receipt = job.receipts?.find((entry) => entry.exitCode === job.lastExitCode);
-        return {
-          id: `job:${job.id}`, kind: "jobFailure", title: job.title,
-          sourcePath: job.plistPath, waitingSince: job.lastRunAt,
-          detail: { exitCode: job.lastExitCode, errorCode: receipt?.processOutcome && receipt.processOutcome !== "exited" ? receipt.processOutcome : "job_failed" },
-          open: { mode: "jobs", jobId: job.id },
-        };
-      }),
+    jobs: async () => (await jobsList(workPath)).flatMap((job) => {
+      const receipt = job.receipts?.find((entry) => entry.exitCode !== null);
+      const exitCode = job.lastExitCode ?? receipt?.exitCode ?? null;
+      if (exitCode === null || exitCode === 0) return [];
+      const processOutcome = receipt?.exitCode === exitCode ? receipt.processOutcome : undefined;
+      const finishedAt = receipt?.finishedAt;
+      return [{
+        id: `job:${job.id}`, kind: "jobFailure", title: job.title,
+        sourcePath: job.plistPath,
+        waitingSince: job.lastRunAt ?? (finishedAt == null ? null : new Date(finishedAt * 1000).toISOString()),
+        detail: { exitCode, errorCode: processOutcome && processOutcome !== "exited" ? processOutcome : "job_failed" },
+        open: { mode: "jobs", jobId: job.id },
+      }];
+    }),
     runs: async () => (await listAiMissions())
       .filter((mission) => mission.status === "failed" && mission.metadata?.workspacePath === workPath)
       .map((mission) => {
