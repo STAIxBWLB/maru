@@ -2390,7 +2390,7 @@
     },
     {
       "path": "src-tauri/src/share_outbox.rs",
-      "sha256": "b5cea4c13726abdf93db2848b1ae5b5f94e047e94f8472ae779a81caaef78120"
+      "sha256": "c7c14ece13618291c88e6804546e406c4b2787baae5d5141d3a5b781f6f45d24"
     },
     {
       "path": "src-tauri/src/shelf.rs",
@@ -2517,5 +2517,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "8c29017b82db6f14c47d37528b0c50e837c9a37b"
+  "sourceCommit": "781461a682fb38b486e667ba84a14f8fcc1cc083"
 }
