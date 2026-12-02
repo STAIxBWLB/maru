@@ -255,12 +255,15 @@ pub(crate) fn load_index(work: &Path) -> Result<Vec<DraftEntry>, String> {
     if FAIL_NEXT_INDEX_READ.with(|failure| failure.replace(false)) {
         return Err("drafts_index_read_injected_failure".to_string());
     }
-    let path = index_path(work);
+    read_index_file(&index_path(work))
+}
+
+fn read_index_file(path: &Path) -> Result<Vec<DraftEntry>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(&path)
-        .map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
+    let raw =
+        fs::read_to_string(path).map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
     let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
     Ok(rows
         .into_iter()
@@ -1370,7 +1373,19 @@ pub fn drafts_list(work_path: String) -> Result<Vec<DraftEntry>, String> {
 fn drafts_list_readonly(work_path: &str) -> Result<Vec<DraftEntry>, String> {
     let work = crate::vault::normalize_existing_dir(work_path)?;
     crate::vault_list::assert_primary_private_workspace_readonly(&work)?;
-    load_index(&work)
+    let path = match index_path(&work).canonicalize() {
+        Ok(path) if path.starts_with(&work) => path,
+        Ok(_) => {
+            return Err("drafts_index_outside_workspace: check .maru/drafts/index.json".into())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "drafts_index_read_failed: {error}; check .maru/drafts/index.json"
+            ))
+        }
+    };
+    read_index_file(&path)
 }
 
 fn drafts_list_in_transaction(
