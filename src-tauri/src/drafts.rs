@@ -1903,6 +1903,7 @@ mod tests {
 
     #[test]
     fn read_only_list_skips_orphan_adoption() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
         let (_temp, work) = workspace();
         let indexed = create_task_draft(&work, "Indexed");
         drop_orphan(&work, "unadopted.md", "# Unadopted\n");
