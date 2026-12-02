@@ -502,7 +502,7 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
     } else {
         agent.runtime.as_str()
     };
-    let provider = CliProviderKind::parse(runtime)?;
+    let provider = headless_provider(runtime, agent.runtime == "inherit")?;
     let mut composition = compose(
         agent.skill_name,
         agent.prompt,
@@ -539,7 +539,8 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
         command_override.as_deref(),
         permission_mode,
         Some(metadata.clone()),
-    ).map_err(|error| format!("{error}; install the runtime CLI or set its command in Settings > Office AI & Automation"))?;
+    )
+    .map_err(headless_preparation_error)?;
     if let Some(policy) = policy {
         metadata["runtime"] = serde_json::json!(policy.agent);
         metadata["adaptivePolicyResolution"] =
@@ -582,6 +583,41 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
         }
         result.map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))
     })
+}
+
+fn headless_provider(runtime: &str, inherit: bool) -> Result<CliProviderKind, String> {
+    CliProviderKind::parse(runtime).map_err(|error| {
+        let setting = if inherit { "Default runtime" } else { "the agent's Runtime" };
+        format!(
+            "{error}; set {setting} in Settings > Office AI & Automation to Claude, Codex, Kimi, or Kiro"
+        )
+    })
+}
+
+fn headless_preparation_error(error: String) -> String {
+    let code = error
+        .split_once(':')
+        .map_or(error.as_str(), |(code, _)| code);
+    let next_step = match code {
+        "cli_missing" => "install the runtime CLI or set its command in Settings > Office AI & Automation",
+        "adaptive_policy_dot_missing" => "install dot and make it available on PATH before running the agent again",
+        "adaptive_policy_environment_override_forbidden" => {
+            "remove HOME, CODEX_HOME, and CLAUDE_CONFIG_DIR overrides from the skill or review Adaptive Policy in Settings"
+        }
+        "adaptive_policy_command_override_forbidden" => {
+            "remove the runtime command override or review Adaptive Policy in Settings"
+        }
+        "auto_review_unsupported_for_provider" => {
+            "select Claude or Codex, or change the permission mode in Settings > Office AI & Automation"
+        }
+        "completion_cwd_required" => "pass an existing workspace to --work",
+        "completion_prompt_required" => "save a standalone prompt in Office AI & Automation",
+        code if code.starts_with("adaptive_policy_") => {
+            "check Adaptive Policy in Settings, including the active runtime account for this workspace"
+        }
+        _ => "check the agent and workspace configuration in Settings > Office AI & Automation",
+    };
+    format!("{error}; {next_step}")
 }
 
 fn headless_command_override(
@@ -2062,6 +2098,41 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn headless_provider_errors_identify_the_runtime_setting() {
+        for (inherit, setting) in [(true, "Default runtime"), (false, "the agent's Runtime")] {
+            let error = headless_provider("unsupported", inherit).unwrap_err();
+            assert!(
+                error.starts_with("unsupported_provider: unsupported"),
+                "{error}"
+            );
+            assert!(error.contains(setting), "{error}");
+            assert!(error.contains("Claude, Codex, Kimi, or Kiro"), "{error}");
+        }
+    }
+
+    #[test]
+    fn headless_prepare_errors_offer_cause_specific_recovery() {
+        for (cause, recovery) in [
+            ("cli_missing: codex not found", "install the runtime CLI"),
+            ("adaptive_policy_dot_missing", "install dot"),
+            ("adaptive_policy_resolve_failed", "check Adaptive Policy"),
+            (
+                "adaptive_policy_environment_override_forbidden",
+                "remove HOME",
+            ),
+            ("completion_cwd_required", "--work"),
+        ] {
+            let error = headless_preparation_error(cause.into());
+            assert!(error.starts_with(cause), "{error}");
+            assert!(error.contains(recovery), "{error}");
+            assert_eq!(
+                error.contains("install the runtime CLI"),
+                cause.starts_with("cli_missing")
+            );
+        }
+    }
 
     #[test]
     fn headless_adaptive_policy_pins_explicit_runtime_without_an_override() {
