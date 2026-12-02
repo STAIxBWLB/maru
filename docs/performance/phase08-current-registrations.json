@@ -2220,7 +2220,7 @@
     },
     {
       "path": "src-tauri/src/agents.rs",
-      "sha256": "bb601e3290728b1b4746f6482ff59a8706a12822484ffdca1670880e2416e818"
+      "sha256": "5869d45ddd67501a559a2b2a53a57b85cb3feec35f454e13b34775d62f14ee22"
     },
     {
       "path": "src-tauri/src/ai_router.rs",
@@ -2535,5 +2535,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "8200a96bed10775f93a40baba49250385347a9b6"
+  "sourceCommit": "01c07085c067bd88e9ced9b1fad9f52da99ba814"
 }
