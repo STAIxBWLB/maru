@@ -75,3 +75,15 @@
 .workspace-right-picker button:focus-visible {
   background: var(--panel-2);
 }
+
+.activity-rail:has(.workspace-right-picker) {
+  overflow: visible;
+  z-index: 5;
+}
+
+@media (max-width: 759px) {
+  .workspace-right-picker {
+    inset-inline-start: 0;
+    inset-block-start: calc(100% + var(--space-2));
+  }
+}
