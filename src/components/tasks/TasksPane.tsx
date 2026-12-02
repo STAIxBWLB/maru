@@ -1,3 +1,4 @@
+import { consumeProjectLocation, useProjectLocation } from "../../lib/projectNavigation";
 // calendar.css first: tasks.css's taskmain container rules override .cal-*.
 import "../calendar/calendar.css";
 import "./tasks.css";
@@ -49,6 +50,7 @@ import {
   buildTaskManagementSchedulePrompt,
   buildTaskManagementSyncPrompt,
   filterTasksByQuery,
+  OPEN_TASK_STATUSES,
   groupTasksByStatus,
   rowsToTaskEntries,
   resolveTaskEntryProjects,
@@ -197,7 +199,7 @@ export function TasksPane({
   }, [entries, projectFilter, priorityFilter, query, today, view, bodyHits]);
   const unscheduledEntries = useMemo(() => {
     return filterTasksByQuery(entries, query, {
-      statuses: ["active", "in-progress"],
+      statuses: OPEN_TASK_STATUSES,
       projects: projectFilter === "all" ? [] : [projectFilter],
       priorities: priorityFilter === "all" ? [] : [priorityFilter],
       due: "unscheduled",
@@ -415,6 +417,20 @@ export function TasksPane({
     },
     [detailDirty, selectedRelPath, t],
   );
+
+  const projectLocation = useProjectLocation(workPath, "tasks");
+  useEffect(() => {
+    if (!projectLocation) return;
+    const task = entries.find((entry) => entry.relPath === projectLocation.relPath);
+    if (!task) return;
+    consumeProjectLocation(projectLocation);
+    setDisplayView("list");
+    setQuery("");
+    setProjectFilter("all");
+    setPriorityFilter("all");
+    setView(task.due || task.calendarStart ? "scheduled" : "unscheduled");
+    void selectTask(task.relPath);
+  }, [entries, projectLocation, selectTask]);
 
   // Schedule-from-text and Sync now run as tracked, reviewable missions (mirror
   // of meeting-notes): a proposal-first background run that surfaces in the
@@ -807,10 +823,10 @@ function TaskList({
 
 export function filtersForView(view: TasksFilterView) {
   if (view === "scheduled") {
-    return { statuses: ["active", "in-progress"] as const, due: "scheduled" as const };
+    return { statuses: OPEN_TASK_STATUSES, due: "scheduled" as const };
   }
   if (view === "today" || view === "overdue" || view === "unscheduled") {
-    return { statuses: ["active", "in-progress"] as const, due: view };
+    return { statuses: OPEN_TASK_STATUSES, due: view };
   }
   if (view === "backlog") {
     return { statuses: ["backlog"] as const, buckets: ["backlog"] as const };

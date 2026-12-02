@@ -76,11 +76,19 @@ pub struct CatalogQueryRequest {
     pub kinds: Option<Vec<CatalogItemKind>>,
     #[serde(default)]
     pub limit: Option<usize>,
+    #[serde(default)]
+    pub read_only_snapshot: bool,
 }
 
 pub fn catalog_query(req: CatalogQueryRequest) -> Result<Vec<CatalogEntry>, String> {
     let root = PathBuf::from(&req.workspace_root);
-    let index = index::load_or_empty(&root).map_err(|e| e.to_string())?;
+    let index = if req.read_only_snapshot {
+        scan::scan_catalog_index(&root)
+            .map_err(|error| error.to_string())?
+            .0
+    } else {
+        index::load_or_empty(&root).map_err(|error| error.to_string())?
+    };
     let q = CatalogQuery {
         business_unit: req.business_unit,
         category: req.category,
@@ -281,6 +289,24 @@ mod phase08_13 {
             force_refresh: true,
         }
     }
+    #[test]
+    fn project_snapshot_finds_local_signals_without_writing_a_cache() {
+        let work = tempfile::tempdir().unwrap();
+        let root = work.path();
+        let notes = root.join("projects/example");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("approval.md"),
+            "---\ntitle: Local approval\napproval:\n  status: review\n---\n",
+        )
+        .unwrap();
+        let mut request = query_req(root);
+        request.read_only_snapshot = true;
+        let rows = catalog_query(request).unwrap();
+        assert!(rows.iter().any(|row| row.title == "Local approval"));
+        assert!(!catalog_cache_path(root).exists());
+    }
+
     fn query_req(root: &Path) -> CatalogQueryRequest {
         CatalogQueryRequest {
             workspace_root: text(root),
@@ -288,6 +314,7 @@ mod phase08_13 {
             category: None,
             kinds: None,
             limit: None,
+            read_only_snapshot: false,
         }
     }
     fn drill_req(root: &Path) -> CatalogDrilldownRequest {

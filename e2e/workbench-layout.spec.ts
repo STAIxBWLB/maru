@@ -27,7 +27,7 @@ const PRIMARY_MODES = [
   ["태스크", ".tasks-pane"],
   ["대시보드", ".dashboard-pane"],
   ["아이디어", ".drafts-pane"],
-  ["카탈로그", ".catalog-pane"],
+  ["프로젝트", ".catalog-pane"],
   ["스튜디오", ".studio-pane"],
   ["사이트", ".sites-pane"],
   ["그래프", ".graph-view"],

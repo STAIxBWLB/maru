@@ -1,3 +1,4 @@
+import { consumeProjectLocation, useProjectLocation } from "../../lib/projectNavigation";
 import "./meetings-pane.css";
 import "../calendar/calendar.css";
 import {
@@ -411,6 +412,16 @@ export const MeetingsPane = memo(function MeetingsPane({
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  const projectLocation = useProjectLocation(workPath, "meetings");
+  useEffect(() => {
+    if (!projectLocation || !rows.some((row) => row.relPath === projectLocation.relPath)) return;
+    consumeProjectLocation(projectLocation);
+    setView("all");
+    setTypeFilter("all");
+    setQuery("");
+    setSelectedRelPath(projectLocation.relPath);
+  }, [projectLocation, rows]);
 
   useEffect(() => {
     if (!workPath || !selectedEntry) {
