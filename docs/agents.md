@@ -8,10 +8,10 @@ surface; it does not edit sources or deploy skill links. See
 
 An **agent** is a named preset for one AI dispatch: a skill binding, a backend
 runtime, a permission mode and a prompt. It is not a schedule (timing lives in
-`<work>/.maru/schedules.json`) and it is not a skill (a skill has no backend).
+`<work>/.maru/jobs.json`) and it is not a skill (a skill has no backend).
 
 Backend: `src-tauri/src/agents.rs` (registry + seeds),
-`src-tauri/src/scheduler.rs` (timed dispatch).
+`src-tauri/src/jobs.rs` (launchd jobs).
 Frontend: `src/lib/agents.ts` (types, `runAgent`, resolution),
 `src/components/settings/tabs/OfficeAiTab.tsx` (runtime accounts and automation settings).
 
@@ -20,7 +20,7 @@ Frontend: `src/lib/agents.ts` (types, `runAgent`, resolution),
 ```
 AgentRecord (~/.maru/agents.json + Rust seeds)  ← identity, skill, backend, prompt
       ↑ agentId                     ↑ agentId
-SchedulerSchedule (<work>/.maru/schedules.json) ← timing only
+JobRecord (<work>/.maru/jobs.json) ← launchd configuration
       ↓ dispatch metadata.agentId
 MissionRecord                                   ← live status, stop, log tail
 ```
@@ -158,26 +158,20 @@ fails on an expired OAuth token is a gate people learn to bypass.
 
 ## Schedules
 
-A schedule may name an `agentId`. At dispatch, an enabled and standalone
-agent's current skill/runtime/permission mode/prompt win, so editing the agent
-updates every schedule that uses it.
+On macOS, Settings > Office AI & Automation adds a launchd job after the
+`scheduler.add` approval. The job runs `maru agent run <agent-id> --work <path>`,
+even when the desktop app is closed. The command loads the current agent
+record, resolves its skill, and defaults to permission mode `plan` unless the
+agent specifies another mode. Disabling an agent stops its installed jobs;
+the command also refuses disabled agents. Windows and Linux can inspect
+existing job records. Launching on a schedule requires macOS.
 
-Switching an agent **off stops its schedules outright** (`agent_disabled`,
-skipped before the ticker's day claim so it stays silent rather than erroring
-once a minute). Only a **missing or feature-bound** agent falls back to the
-schedule's own stored snapshot — that fallback preserves schedules whose legacy agent records are absent, and it must not double as a way for a disabled
-agent to keep running: the snapshot is byte-identical to what the agent used to
-run, so "off" would mean nothing on the one path nobody is watching.
-
-**Unattended runs default to permission mode `plan`** regardless of
-`ai.permissionMode`. The global setting is for runs the user is sitting in
-front of; silently promoting a 07:00 timer to `bypassPermissions` is the
-"agent-autonomous edits as default behavior" the README rules out. An agent
-that needs more sets its own `permissionMode` explicitly.
-
-`agentId` is optional, so a schedule saved before agents were introduced still
-loads and uses its saved configuration. Every workspace schedule appears in
-Settings > Office AI & Automation, where it can be enabled, paused or removed.
+On the first launch after upgrading, legacy `.maru/schedules.json` records
+become jobs with their time, weekdays and enabled state preserved. The original
+file is retained as `schedules.json.migrated`. Jobs migrated from disabled
+records stay uninstalled. Legacy jobs use the current standalone agent where
+available, with the archived dispatch settings as the fallback. The in-app
+ticker is retired.
 
 ## Settings
 

@@ -5,13 +5,14 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { buildAgentBoard, listAgents, type AgentBoard } from "../../lib/agents";
+import { agentScheduledJobs, buildAgentBoard, listAgents, type AgentBoard } from "../../lib/agents";
 import {
   dotSyncOverview,
   gitStatus,
   listAiMissions,
   listDrafts,
-  listSchedules,
+  jobsList,
+  scheduledJobsAvailable,
   scanInboxDrop,
   scanInboxEntries,
   scanProjectActivity,
@@ -225,12 +226,12 @@ export function useDashboardAgents(
   return useWidgetData(
     Boolean(workPath),
     async () => {
-      const [agents, schedules, missions] = await Promise.all([
+      const [agents, jobs, missions] = await Promise.all([
         listAgents(),
-        listSchedules(workPath!),
+        scheduledJobsAvailable() ? jobsList(workPath!) : Promise.resolve([]),
         listAiMissions(),
       ]);
-      return buildAgentBoard(agents, schedules, missions);
+      return buildAgentBoard(agents, agentScheduledJobs(jobs), missions);
     },
     [workPath, epoch],
   );

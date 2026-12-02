@@ -13,6 +13,9 @@ use crate::atomic_file::{
 };
 use crate::win_process::NoWindow;
 
+#[path = "agent_jobs.rs"]
+pub(crate) mod agent_jobs;
+
 #[path = "job_receipts.rs"]
 pub(crate) mod receipts;
 
@@ -38,6 +41,10 @@ pub struct JobsFile {
 #[serde(rename_all = "camelCase")]
 pub struct JobRecord {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_schedule_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -105,6 +112,10 @@ pub struct JobLogs {
 #[serde(rename_all = "camelCase")]
 pub struct JobStatus {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_schedule_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub description: String,
@@ -1082,6 +1093,13 @@ fn run_job_program(
                     .map(|(key, value)| (key, expand_tilde_segments(value))),
             )
             .env("WORKSPACE_CONFIG", workspace_config)
+            .env_remove("MARU_SCHEDULED_JOB_ID")
+            .envs(
+                job.agent_id
+                    .as_ref()
+                    .or(job.legacy_schedule_id.as_ref())
+                    .map(|_| ("MARU_SCHEDULED_JOB_ID", job.id.as_str())),
+            )
             .current_dir(work_path)
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -1308,9 +1326,15 @@ fn launchd_disabled_labels(uid: &str) -> Vec<String> {
 
 fn status_for(job: &JobRecord, work_path: &Path) -> Result<JobStatus, String> {
     let label = label_for(&job.id, work_path)?;
-    let plist = guarded_plist_path(&label)?;
+    let directory = launch_agents_dir()?;
+    let plist = match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            directory.join(format!("{label}.plist"))
+        }
+        _ => guarded_plist_path(&label)?,
+    };
     let installed = plist.exists();
-    let (loaded, enabled, last_exit_code) = if installed {
+    let (loaded, enabled, last_exit_code) = if installed && cfg!(any(target_os = "macos", test)) {
         let uid = current_uid()?;
         let print = print_launchd_state(&uid, &label);
         let enabled = if print.loaded {
@@ -1336,6 +1360,8 @@ fn status_for(job: &JobRecord, work_path: &Path) -> Result<JobStatus, String> {
     };
     Ok(JobStatus {
         id: job.id.clone(),
+        agent_id: job.agent_id.clone(),
+        legacy_schedule_id: job.legacy_schedule_id.clone(),
         title: job.title.clone(),
         description: job.description.clone(),
         installed,
@@ -1948,6 +1974,30 @@ pub fn jobs_read_log(work_path: String, job_id: String) -> Result<JobLogsTail, S
 
 pub mod ipc {
     use super::*;
+
+    #[tauri::command]
+    pub async fn jobs_add_agent<R: tauri::Runtime>(
+        app: tauri::AppHandle<R>,
+        work_path: String,
+        schedule: agent_jobs::AgentJobSchedule,
+        approval_id: Option<String>,
+    ) -> Result<JobStatus, String> {
+        use tauri::Manager;
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            PathTransactionLease::test_stage(&[PathBuf::from(&work_path)], "worker:jobs_add_agent");
+            agent_jobs::add_agent_job(
+                &app.state::<crate::approval::ApprovalState>(),
+                &work_path,
+                schedule,
+                approval_id,
+            )
+        })
+        .await
+        .map_err(|error| {
+            format!("jobs_add_agent_task_failed: {error}; reopen Office AI & Automation and retry")
+        })?
+    }
     #[tauri::command]
     pub async fn jobs_list(work_path: String) -> Result<Vec<JobStatus>, String> {
         tauri::async_runtime::spawn_blocking(move || {
@@ -2025,9 +2075,88 @@ mod tests {
     use super::*;
     use crate::atomic_file::phase08_06::{boundary, run, Held, Home};
 
+    #[test]
+    fn add_agent_job_without_approval_writes_nothing() {
+        let home = Home::new();
+        let work = tempfile::tempdir().unwrap();
+        let app = tauri::test::mock_builder()
+            .manage(crate::approval::ApprovalState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let error = run(ipc::jobs_add_agent(
+            app.handle().clone(),
+            work.path().to_string_lossy().into_owned(),
+            agent_jobs::AgentJobSchedule {
+                agent_id: "vault-hygiene".into(),
+                hour: 9,
+                minute: 0,
+                days_of_week: vec![0],
+            },
+            None,
+        ))
+        .unwrap_err();
+        assert!(error.contains("approval"), "{error}");
+        assert!(!jobs_file_path(work.path()).exists());
+        assert!(!home.root.path().join("Library/LaunchAgents").exists());
+    }
+
+    #[test]
+    fn add_agent_job_after_approval_installs_weekday_plist() {
+        use tauri::Manager;
+        let home = Home::new();
+        let work = home.root.path().join("workspace");
+        phase08_15_fixture(home.root.path(), &work);
+        crate::skill_resolver::write_test_skill(
+            "vault-lint",
+            "---\nname: vault-lint\ndescription: Job fixture\n---\n# Vault lint",
+        );
+        let app = tauri::test::mock_builder()
+            .manage(crate::approval::ApprovalState::default())
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let prepared = crate::approval::prepare_approval(
+            app.state(),
+            "scheduler.add".into(),
+            "Add fixture".into(),
+            Some(work.to_string_lossy().into_owned()),
+            None,
+        )
+        .unwrap();
+        crate::approval::record_approval(
+            app.state(),
+            prepared.id.clone(),
+            crate::approval::ApprovalDecision::Approved,
+            None,
+        )
+        .unwrap();
+        let status = run(ipc::jobs_add_agent(
+            app.handle().clone(),
+            work.to_string_lossy().into_owned(),
+            agent_jobs::AgentJobSchedule {
+                agent_id: "vault-hygiene".into(),
+                hour: 9,
+                minute: 15,
+                days_of_week: vec![0, 5],
+            },
+            Some(prepared.id),
+        ))
+        .unwrap();
+        assert!(status.installed);
+        assert_eq!(status.agent_id.as_deref(), Some("vault-hygiene"));
+        let file = load_jobs(&work).unwrap();
+        assert_eq!(file.schema, JOBS_SCHEMA);
+        let job = find_job(&file, &status.id).unwrap();
+        assert_eq!(&job.program.args[1..4], ["agent", "run", "vault-hygiene"]);
+        assert_eq!(job.schedule.days_of_week, [0, 5]);
+        let plist = fs::read_to_string(status.plist_path).unwrap();
+        assert_eq!(plist.matches("<key>Weekday</key>").count(), 2);
+    }
+
     fn sample_job() -> JobRecord {
         JobRecord {
             id: "mail-digest".to_string(),
+            agent_id: None,
+            legacy_schedule_id: None,
             title: "Daily Mail Digest".to_string(),
             description: "digest".to_string(),
             enabled: true,
@@ -2536,6 +2665,8 @@ mod tests {
     fn exec_test_job(id: &str, shell_line: &str) -> JobRecord {
         JobRecord {
             id: id.to_string(),
+            agent_id: None,
+            legacy_schedule_id: None,
             title: id.to_string(),
             description: String::new(),
             enabled: true,

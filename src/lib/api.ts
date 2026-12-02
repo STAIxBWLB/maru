@@ -24,6 +24,7 @@ import {
 import { getViewerCategory, type ViewerCategory } from "./binaryViewer";
 import { denseMockEntries } from "./graph/fixtures";
 import { invokeE2EOverride } from "./e2eInvoke";
+import { currentPlatform, isMacPlatform } from "./platform";
 import { normalizeIpcError } from "./ipcError";
 import {
   runProcessingOperation,
@@ -108,8 +109,6 @@ import type {
   GapReportSummary,
   DocumentRefMap,
   ProjectActivityReport,
-  SchedulerSchedule,
-  SchedulerScheduleInput,
   ScratchpadSource,
   IdeationStage,
   TempCleanupCandidate,
@@ -2931,8 +2930,21 @@ export interface JobRunReceipt {
   child: { pid: number; start: string } | null;
 }
 
+export interface AgentJobSchedule {
+  agentId: string;
+  hour: number;
+  minute: number;
+  daysOfWeek: number[];
+}
+
+export function scheduledJobsAvailable(): boolean {
+  return !isTauri() || isMacPlatform(currentPlatform());
+}
+
 export interface JobStatus {
   id: string;
+  agentId?: string | null;
+  legacyScheduleId?: string | null;
   title: string;
   description: string;
   installed: boolean;
@@ -2982,6 +2994,16 @@ export async function jobsList(workPath: string): Promise<JobStatus[]> {
   return invoke<JobStatus[]>("jobs_list", { workPath });
 }
 
+export async function jobsAddAgent(workPath: string, schedule: AgentJobSchedule, approvalId: string): Promise<JobStatus> {
+  const args = { workPath, schedule, approvalId };
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<JobStatus>("jobs_add_agent", args);
+    if (override !== null) return override;
+    throw new Error("jobs_add_agent_unavailable");
+  }
+  return invoke<JobStatus>("jobs_add_agent", args);
+}
+
 export async function jobsInstall(workPath: string, jobId: string): Promise<JobStatus> {
   if (!isTauri()) return { ...mockJobStatus(workPath), id: jobId, installed: true };
   return invoke<JobStatus>("jobs_install", { workPath, jobId });
@@ -3008,7 +3030,10 @@ export async function jobsRunNow(workPath: string, jobId: string): Promise<JobSt
 }
 
 export async function jobsReadLog(workPath: string, jobId: string): Promise<JobLogsTail> {
-  if (!isTauri()) return { stdout: "", stderr: "" };
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<JobLogsTail>("jobs_read_log", { workPath, jobId });
+    return override ?? { stdout: "", stderr: "" };
+  }
   return invoke<JobLogsTail>("jobs_read_log", { workPath, jobId });
 }
 
@@ -3694,68 +3719,6 @@ export async function kgRefsClear(workPath: string, docPath?: string): Promise<n
     return 0;
   }
   return invoke<number>("kg_refs_clear", { workPath, docPath: docPath ?? null });
-}
-
-// === Scheduler ===
-
-export async function listSchedules(workPath: string): Promise<SchedulerSchedule[]> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<SchedulerSchedule[]>("scheduler_list", { workPath });
-    if (override) return override;
-    return [];
-  }
-  return invoke<SchedulerSchedule[]>("scheduler_list", { workPath });
-}
-
-export async function addSchedule(
-  workPath: string,
-  schedule: SchedulerScheduleInput,
-  approvalId: string,
-): Promise<SchedulerSchedule> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<SchedulerSchedule>("scheduler_add", {
-      workPath,
-      schedule,
-      approvalId,
-    });
-    if (override) return override;
-    throw new Error("scheduler_add_unavailable");
-  }
-  return invoke<SchedulerSchedule>("scheduler_add", { workPath, schedule, approvalId });
-}
-
-export async function removeSchedule(workPath: string, id: string): Promise<void> {
-  if (!isTauri()) {
-    await invokeE2EOverride<void>("scheduler_remove", { workPath, id });
-    return;
-  }
-  await invoke("scheduler_remove", { workPath, id });
-}
-
-export async function setScheduleEnabled(
-  workPath: string,
-  id: string,
-  enabled: boolean,
-): Promise<SchedulerSchedule> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<SchedulerSchedule>("scheduler_set_enabled", {
-      workPath,
-      id,
-      enabled,
-    });
-    if (override) return override;
-    throw new Error("scheduler_not_found");
-  }
-  return invoke<SchedulerSchedule>("scheduler_set_enabled", { workPath, id, enabled });
-}
-
-export async function runScheduleNow(workPath: string, id: string): Promise<string> {
-  if (!isTauri()) {
-    const override = await invokeE2EOverride<string>("scheduler_run_now", { workPath, id });
-    if (override) return override;
-    throw new Error("scheduler_not_found");
-  }
-  return invoke<string>("scheduler_run_now", { workPath, id });
 }
 
 function mockGmailUnread(): GmailMessage[] {

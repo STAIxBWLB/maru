@@ -114,7 +114,7 @@ function seedBackend(page: import("@playwright/test").Page) {
         if (!entry) throw new Error("scratchpad_not_found");
         return { ...entry, content: "# 볼트 그래프 뷰\n\n## 개요\n\n내용" };
       },
-      scheduler_list: () => [],
+      jobs_list: () => [],
       list_ai_missions: () => [],
     };
     (

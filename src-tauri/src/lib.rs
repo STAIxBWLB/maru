@@ -281,9 +281,7 @@ pub fn run() {
             // Start the agent-hook status watcher (best-effort; absent hooks
             // simply produce no events).
             let _ = start_terminal_hook_watcher(&app.handle().clone());
-            // Start the skill-mission scheduler ticker (60s cadence; first
-            // tick doubles as the launch catch-up pass).
-            scheduler::start_scheduler_ticker(app.handle().clone());
+            tauri::async_runtime::spawn_blocking(scheduler::migrate_workspace_schedules);
             Ok(())
         })
         .invoke_handler(ipc_policy::restrict_app_commands(tauri::generate_handler![
@@ -440,11 +438,6 @@ pub fn run() {
             gap::ipc::gap_reports_list,
             kg_refs::ipc::kg_document_refs,
             kg_refs::ipc::kg_refs_clear,
-            scheduler::ipc::scheduler_list,
-            scheduler::ipc::scheduler_add,
-            scheduler::ipc::scheduler_remove,
-            scheduler::ipc::scheduler_set_enabled,
-            scheduler::ipc::scheduler_run_now,
             agents_list,
             agents_upsert,
             start_claude_cli_invocation,
@@ -503,6 +496,7 @@ pub fn run() {
             read_kakao_send_results,
             usage_log::ipc::usage_record,
             jobs::ipc::jobs_list,
+            jobs::ipc::jobs_add_agent,
             jobs::ipc::jobs_install,
             jobs::ipc::jobs_uninstall,
             jobs::ipc::jobs_start,

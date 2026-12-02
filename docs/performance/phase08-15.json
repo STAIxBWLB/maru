@@ -3,6 +3,64 @@
   "moduleIntegrationOwner": "08-15",
   "commands": [
     {
+      "name": "jobs_add_agent",
+      "module": "src-tauri/src/jobs.rs",
+      "registrationPath": "src-tauri/src/lib.rs::jobs::ipc::jobs_add_agent",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/jobs.rs::ipc::jobs_add_agent calls src-tauri/src/agent_jobs.rs::add_agent_job in spawn_blocking.",
+        "src-tauri/src/agent_jobs.rs::add_agent_job consumes scheduler.add, validates workspace and agent and delegates through save_records and install_agent_job."
+      ],
+      "workerBoundary": "src-tauri/src/jobs.rs::ipc::jobs_add_agent awaits spawn_blocking with owned work path, approval ID and calendar input. Filesystem and launchctl work stay in the worker.",
+      "syncCallers": [
+        "No synchronous UI or CLI caller. The helper is shared with the jobs installer after admission."
+      ],
+      "mutationKey": {
+        "lexicalPaths": [
+          "Workspace .maru and jobs.json; later job install admission includes installed plist, logs and job state."
+        ],
+        "aliasPaths": [
+          "PathTransactionRequest captures lexical paths, their physical aliases and workspace parent."
+        ],
+        "sharedAdmissionEntry": "src-tauri/src/agent_jobs.rs::add_agent_job admits the job record; src-tauri/src/jobs.rs::jobs_install_in admits the complete install path set.",
+        "postAdmissionPreconditions": [
+          "Approval is consumed before any job record or LaunchAgent. Validate calendar, skill resolution and workspace permissions, reject symlinked record paths and reread the manifest under admission."
+        ],
+        "domainLockOrder": "Path admission before jobs_guard, which is released before native install or process waits."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib add_agent_job_without_approval_writes_nothing",
+          "actualCommand": "cargo test --manifest-path src-tauri/Cargo.toml --lib jobs::",
+          "resultSelection": "The named approval refusal passed in the observed 80-test jobs run.",
+          "passed": 1,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0,
+          "source": "Observed dgx02 worktree verification at 31c2ab7bdf18."
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/components/settings/tabs/OfficeAiTab.tsx",
+          "src/lib/api.ts"
+        ],
+        "payload": "Calendar fields, saved agent ID and approved scheduler.add request.",
+        "terminalNoticeOwner": "OfficeAiTab owns the error and refreshes Jobs after the worker resolves.",
+        "classifier": "An absent approval cannot create a record or install; validation, persistence and native install complete in the worker.",
+        "successRetention": "Workspace job manifest and installed native calendar, displayed by JobsTab.",
+        "failureReasons": "Approval absent, invalid request or skill, denied workspace or filesystem failure. A recorded job remains visible if native installation fails.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "add_agent_job_without_approval_writes_nothing"
+        ],
+        "bounds": "One agent and calendar per call. Native install uses the existing finite launchctl subprocess path."
+      }
+    },
+    {
       "name": "jobs_list",
       "module": "src-tauri/src/jobs.rs",
       "registrationPath": "src-tauri/src/lib.rs::jobs::ipc::jobs_list",

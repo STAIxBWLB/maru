@@ -790,14 +790,23 @@ fn run_agent(args: &[String]) -> i32 {
             "agent",
         );
     };
-    if verb != "run" || flag != "--work" || id.starts_with('-') || work.trim().is_empty() {
+    if !matches!(verb.as_str(), "run" | "run-legacy-schedule")
+        || flag != "--work"
+        || id.starts_with('-')
+        || work.trim().is_empty()
+    {
         return usage_error(
             "expected run <agent-id> --work <path>",
             AGENT_USAGE,
             "agent",
         );
     }
-    match crate::skill_host::dispatch::run_saved_agent(id, work) {
+    let result = if verb == "run" {
+        crate::skill_host::dispatch::run_saved_agent(id, work)
+    } else {
+        crate::scheduler::run_legacy_schedule(id, work)
+    };
+    match result {
         Ok(code) => code,
         Err(error) => fail(&error),
     }
@@ -1111,10 +1120,10 @@ mod tests {
         crate::test_support::write_executable_fixture(
             &provider,
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\ncat > {}\nexit \"$(cat {})\"\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\ncode=$(cat {})\n[ \"$code\" = 23 ] && exit 23\ncat > {}\nexit \"$code\"\n",
                 quote(&marker),
-                quote(&prompt),
-                quote(&exit)
+                quote(&exit),
+                quote(&prompt)
             ),
             0o700,
         )
@@ -1153,7 +1162,7 @@ mod tests {
             assert!(!crate::mission_state::mission_dir().unwrap().exists());
         }
         fs::write(
-            skill,
+            &skill,
             "---\nname: vault-lint\ndescription: Headless fixture\n---\n# Vault lint",
         )
         .unwrap();
@@ -1165,6 +1174,18 @@ mod tests {
             .unwrap()
             .contains("--sandbox\nread-only\n"));
         assert!(fs::read_to_string(prompt).unwrap().contains("# Vault lint"));
+        // The fake provider exits without reading stdin. A payload larger
+        // than the pipe buffer makes this exercise the failed write path.
+        fs::write(
+            &skill,
+            format!(
+                "---\nname: vault-lint\ndescription: Large prompt fixture\n---\n{}",
+                "x".repeat(224 * 1024)
+            ),
+        )
+        .unwrap();
+        fs::write(&exit, "23").unwrap();
+        assert_eq!(run("vault-hygiene"), 23);
         let records: Vec<crate::mission_state::MissionRecord> =
             fs::read_dir(crate::mission_state::mission_dir().unwrap())
                 .unwrap()
@@ -1174,13 +1195,14 @@ mod tests {
                         .then(|| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
                 })
                 .collect();
-        assert_eq!(records.len(), 2);
+        assert_eq!(records.len(), 3);
         assert!(records.iter().all(|record| {
             let metadata = record.metadata.as_ref().unwrap();
             metadata["origin"] == "agentRun" && metadata["agentId"] == "vault-hygiene"
         }));
         assert!(records.iter().any(|record| record.exit_code == Some(7)));
         assert!(records.iter().any(|record| record.exit_code == Some(0)));
+        assert!(records.iter().any(|record| record.exit_code == Some(23)));
     }
 
     fn style(color: bool, ascii: bool) -> Style {
@@ -1416,6 +1438,8 @@ mod tests {
     fn job(id: &str) -> crate::jobs::JobStatus {
         crate::jobs::JobStatus {
             id: id.into(),
+            agent_id: None,
+            legacy_schedule_id: None,
             title: "Daily sync".into(),
             description: String::new(),
             installed: true,

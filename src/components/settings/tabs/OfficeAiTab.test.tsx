@@ -12,8 +12,10 @@ import { OfficeAiTab } from "./OfficeAiTab";
 const mocks = vi.hoisted(() => ({
   listAgents: vi.fn(),
   upsertAgent: vi.fn(),
-  listSchedules: vi.fn(),
-  addSchedule: vi.fn(),
+  jobsList: vi.fn(),
+  jobsAddAgent: vi.fn(),
+  jobsReadLog: vi.fn(),
+  scheduledJobsAvailable: vi.fn(),
 }));
 vi.mock("../../../lib/agents", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../lib/agents")>(),
@@ -22,8 +24,10 @@ vi.mock("../../../lib/agents", async (importOriginal) => ({
 }));
 vi.mock("../../../lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../lib/api")>(),
-  listSchedules: mocks.listSchedules,
-  addSchedule: mocks.addSchedule,
+  jobsList: mocks.jobsList,
+  jobsAddAgent: mocks.jobsAddAgent,
+  jobsReadLog: mocks.jobsReadLog,
+  scheduledJobsAvailable: mocks.scheduledJobsAvailable,
 }));
 vi.mock("./AiSettingsTab", () => ({ AiSettingsTab: () => null }));
 vi.mock("../../agents/AgentsSettingsTab", () => ({ AgentsSettingsTab: () => null }));
@@ -34,7 +38,7 @@ describe("Office AI automations", () => {
   let agents: AgentRecord[];
   let container: HTMLDivElement;
   let root: Root;
-  const approve = vi.fn(async () => "approval-id");
+  const approve = vi.fn<() => Promise<string | null>>(async () => "approval-id");
 
   beforeEach(async () => {
     vi.clearAllMocks();
@@ -44,19 +48,34 @@ describe("Office AI automations", () => {
       agents = agents.map((agent) => agent.id === next.id ? next : agent);
       return next;
     });
-    mocks.listSchedules.mockResolvedValue([]);
+    approve.mockResolvedValue("approval-id");
+    mocks.scheduledJobsAvailable.mockReturnValue(true);
+    const script = {
+      id: "script", title: "Workspace script", installed: true, loaded: true, enabled: true,
+      schedule: { hour: 7, minute: 0, daysOfWeek: [1], recoveryIntervalSeconds: 0 },
+      lastRunAt: "2026-12-01T09:00:00Z", lastExitCode: 5,
+    };
+    mocks.jobsList.mockResolvedValue([
+      script,
+      { ...script, id: "agent-job", agentId: "vault-hygiene", title: "Agent job", lastExitCode: 0 },
+    ]);
+    mocks.jobsReadLog.mockResolvedValue({ stdout: "", stderr: "Script failure details" });
     await agentRuntimeController.refreshAgents();
 
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    await render();
+  });
+
+  async function render() {
     await act(async () => root.render(
       <LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key) => key }}>
         <OfficeAiTab workPath="/workspace" settings={DEFAULT_MARU_SETTINGS}
           onSettingsChange={() => {}} onConfirmApproval={approve} />
       </LocaleContext.Provider>,
     ));
-  });
+  }
 
   afterEach(async () => {
     await unmountReactRoot(root);
@@ -94,15 +113,15 @@ describe("Office AI automations", () => {
     const button = scheduleButton();
     expect(button).toBeDefined();
     expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "ideation-draft", prompt }));
-    expect(mocks.addSchedule).not.toHaveBeenCalled();
+    expect(mocks.jobsAddAgent).not.toHaveBeenCalled();
     await act(async () => button!.click());
     expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       kind: "scheduler.add",
       payloadPreview: expect.stringContaining(prompt),
     }));
-    expect(mocks.addSchedule).toHaveBeenCalledWith(
+    expect(mocks.jobsAddAgent).toHaveBeenCalledWith(
       "/workspace",
-      expect.objectContaining({ agentId: "ideation-draft", prompt }),
+      { agentId: "ideation-draft", hour: 9, minute: 0, daysOfWeek: [] },
       "approval-id",
     );
   });
@@ -126,6 +145,32 @@ describe("Office AI automations", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(findScheduleButton(automationRow("vaultHygiene"))?.disabled).toBe(false);
     expect(approve).not.toHaveBeenCalled();
-    expect(mocks.addSchedule).not.toHaveBeenCalled();
+    expect(mocks.jobsAddAgent).not.toHaveBeenCalled();
+  });
+
+  it("lists both script and agent jobs with the failed job log tail", () => {
+    expect(container.textContent).toContain("Workspace script");
+    expect(container.textContent).toContain("Agent job");
+    expect(container.textContent).toContain("system.jobs.lastRun");
+    expect(container.textContent).toContain("system.jobs.badge.lastExit");
+    expect(container.textContent).toContain("Script failure details");
+    expect(mocks.jobsReadLog).toHaveBeenCalledExactlyOnceWith("/workspace", "script");
+  });
+
+  it("leaves jobs untouched when scheduling is declined", async () => {
+    approve.mockResolvedValueOnce(null);
+    await act(async () => findScheduleButton(automationRow("vaultHygiene"))!.click());
+    expect(approve).toHaveBeenCalledOnce();
+    expect(mocks.jobsAddAgent).not.toHaveBeenCalled();
+  });
+
+  it("shows declared jobs read-only on platforms without launchd", async () => {
+    mocks.scheduledJobsAvailable.mockReturnValue(false);
+    await render();
+    expect(container.textContent).toContain("system.jobs.macOnly");
+    expect(container.textContent).toContain("Workspace script");
+    expect(container.textContent).toContain("Agent job");
+    expect(container.textContent).not.toContain("system.jobs.runNow");
+    expect(findScheduleButton(automationRow("vaultHygiene"))).toBeUndefined();
   });
 });
