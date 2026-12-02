@@ -26,6 +26,7 @@
 
 pub mod dispatch;
 pub mod manifest;
+pub(crate) mod release;
 pub mod validate;
 
 use serde::{Deserialize, Serialize};

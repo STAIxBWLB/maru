@@ -1,6 +1,9 @@
 use crate::artifact_checks::ArtifactCheck;
 use crate::atomic_file::{with_path_transactions, PathTransactionLease, PathTransactionRequest};
 use crate::document::{read_document, DocumentPayload};
+use crate::export::release::{
+    read_release_export, read_release_file, ReleaseExportEvidence, ReleaseFile,
+};
 use crate::vault::{lexical_normalize, resolve_inside_vault};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::Utc;
@@ -129,6 +132,16 @@ pub struct StudioState {
     pub export: StudioExportState,
     pub package: StudioPackageState,
     pub updated_at: String,
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub release_artifacts: Option<StudioReleaseArtifacts>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StudioReleaseArtifacts {
+    pub source: Option<ReleaseFile>,
+    pub filled_template: Option<ReleaseFile>,
+    pub export: Option<ReleaseExportEvidence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +193,37 @@ pub fn studio_state_read(
         return Ok(None);
     }
     read_state_file(&path).map(Some)
+}
+
+fn studio_release_artifacts(
+    work_path: &str,
+    state: &StudioState,
+) -> Result<StudioReleaseArtifacts, String> {
+    let root = resolve_inside_vault(work_path, ".")?;
+    let read = |path: Option<&str>| {
+        path.map(|path| read_release_file(&root, Path::new(path)))
+            .transpose()
+            .map(Option::flatten)
+    };
+    let source = read(state.source.document_path.as_deref()).map_err(|error| error.to_string())?;
+    let filled_template = if state.hwp_fields.status == "filled" {
+        read(state.hwp_fields.last_output_path.as_deref()).map_err(|error| error.to_string())?
+    } else {
+        None
+    };
+    let export = match state.export.manifest_path.as_deref() {
+        Some(path) => match read_release_export(&root, Path::new(path)) {
+            Ok(export) => Some(export),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        },
+        None => None,
+    };
+    Ok(StudioReleaseArtifacts {
+        source,
+        filled_template,
+        export,
+    })
 }
 
 pub fn studio_state_save(work_path: String, state: StudioState) -> Result<StudioState, String> {
@@ -314,6 +358,7 @@ pub mod ipc {
     pub async fn studio_state_read(
         work_path: String,
         #[allow(non_snake_case)] doc_id: String,
+        include_release: Option<bool>,
     ) -> Result<Option<StudioState>, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -321,7 +366,14 @@ pub mod ipc {
                 &[PathBuf::from(&work_path)],
                 "worker:studio_state_read",
             );
-            super::studio_state_read(work_path, doc_id)
+            let mut state = super::studio_state_read(work_path.clone(), doc_id)?;
+            if include_release == Some(true) {
+                if let Some(state) = state.as_mut() {
+                    state.release_artifacts =
+                        Some(super::studio_release_artifacts(&work_path, state)?);
+                }
+            }
+            Ok(state)
         })
         .await
         .map_err(|err| format!("studio_state_read_task_failed: {err}"))?
@@ -569,6 +621,7 @@ mod tests {
                 snapshot_path: None,
             },
             updated_at: "2026-05-23T00:00:00Z".to_string(),
+            release_artifacts: None,
         }
     }
 
@@ -804,6 +857,7 @@ mod phase08_20 {
                 snapshot_path: None,
             },
             updated_at: String::new(),
+            release_artifacts: None,
         }
     }
 
@@ -836,7 +890,7 @@ mod phase08_20 {
         boundary(
             root.into(),
             "studio_state_read",
-            ipc::studio_state_read(text(root), "doc".into()),
+            ipc::studio_state_read(text(root), "doc".into(), None),
         );
         boundary(
             root.into(),
@@ -870,7 +924,7 @@ mod phase08_20 {
         assert_eq!(saved.doc_id, "doc-1");
         assert_eq!(saved.schema_version, STUDIO_SCHEMA_VERSION);
         assert!(!saved.updated_at.is_empty());
-        let read = run(ipc::studio_state_read(work.clone(), "doc-1".into()))
+        let read = run(ipc::studio_state_read(work.clone(), "doc-1".into(), None))
             .unwrap()
             .unwrap();
         assert_eq!(read.source.title, "Report");
@@ -896,15 +950,22 @@ mod phase08_20 {
         );
 
         assert!(run(ipc::studio_state_delete(work.clone(), "doc-1".into())).unwrap());
-        assert!(run(ipc::studio_state_read(work.clone(), "doc-1".into()))
-            .unwrap()
-            .is_none());
+        assert!(
+            run(ipc::studio_state_read(work.clone(), "doc-1".into(), None))
+                .unwrap()
+                .is_none()
+        );
 
         assert_eq!(
             run(ipc::studio_state_save(work.clone(), sample("../bad", "x"))).unwrap_err(),
             "Invalid Studio doc id: ../bad"
         );
-        assert!(run(ipc::studio_state_read(work.clone(), "bad/path".into())).is_err());
+        assert!(run(ipc::studio_state_read(
+            work.clone(),
+            "bad/path".into(),
+            None
+        ))
+        .is_err());
         assert_eq!(
             run(ipc::studio_apply_body(
                 work.clone(),
@@ -939,7 +1000,7 @@ mod phase08_20 {
             done(first).unwrap();
             let written = done(second).unwrap();
             assert_eq!(written.source.title, expected);
-            let read = run(ipc::studio_state_read(work, "doc-a".into()))
+            let read = run(ipc::studio_state_read(work, "doc-a".into(), None))
                 .unwrap()
                 .unwrap();
             assert_eq!(read.source.title, expected);
@@ -1041,7 +1102,7 @@ mod phase08_20 {
         fs::remove_dir(&target).unwrap();
         run(ipc::studio_state_save(work, sample("doc", "recovered"))).unwrap();
         assert_eq!(
-            run(ipc::studio_state_read(text(&root), "doc".into()))
+            run(ipc::studio_state_read(text(&root), "doc".into(), None))
                 .unwrap()
                 .unwrap()
                 .source
