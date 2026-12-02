@@ -471,9 +471,13 @@ fn prepare_background_command(
 /// permission, while compose and the provider builder apply the same skill
 /// and argv contracts as an app background dispatch.
 pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> {
-    let agent = crate::agents::get_agent(id).ok_or_else(|| {
-        format!("agent_not_found: {id}; choose a configured agent in Office AI & Automation")
-    })?;
+    let agent = crate::agents::get_agent_checked(id)
+        .map_err(|error| {
+            format!("agent_registry_failed: {error}; inspect or repair ~/.maru/agents.json")
+        })?
+        .ok_or_else(|| {
+            format!("agent_not_found: {id}; choose a configured agent in Office AI & Automation")
+        })?;
     if !agent.enabled {
         return Err(format!(
             "agent_disabled: {id}; enable it in Settings > Office AI & Automation"
@@ -520,7 +524,14 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
         "runtime": runtime,
         "permissionMode": permission_mode,
     });
-    let command_override = ai.command_override_for(runtime);
+    let command_override = headless_command_override(
+        &agent.runtime,
+        runtime,
+        &ai,
+        crate::agents::read_global_ai_block()
+            .and_then(|settings| settings.get("adaptivePolicy").cloned()),
+        &mut metadata,
+    );
     let (mut command, input, policy) = prepare_background_command(
         &composition,
         provider,
@@ -528,7 +539,7 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
         command_override.as_deref(),
         permission_mode,
         Some(metadata.clone()),
-    )?;
+    ).map_err(|error| format!("{error}; install the runtime CLI or set its command in Settings > Office AI & Automation"))?;
     if let Some(policy) = policy {
         metadata["runtime"] = serde_json::json!(policy.agent);
         metadata["adaptivePolicyResolution"] =
@@ -571,6 +582,26 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
         }
         result.map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))
     })
+}
+
+fn headless_command_override(
+    agent_runtime: &str,
+    runtime: &str,
+    ai: &crate::agents::GlobalAiSettings,
+    mut policy: Option<JsonValue>,
+    metadata: &mut JsonValue,
+) -> Option<String> {
+    if let Some(policy) = policy.as_mut() {
+        if policy.get("enabled").and_then(JsonValue::as_bool) == Some(true) {
+            if agent_runtime != "inherit" {
+                policy["agent"] = serde_json::json!(agent_runtime);
+            }
+            metadata["adaptivePolicy"] = policy.clone();
+            return None;
+        }
+        metadata["adaptivePolicy"] = policy.clone();
+    }
+    ai.command_override_for(runtime)
 }
 
 pub(crate) fn compose(
@@ -2031,6 +2062,45 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn headless_adaptive_policy_pins_explicit_runtime_without_an_override() {
+        let ai = crate::agents::GlobalAiSettings {
+            command_overrides: BTreeMap::from([("claude".into(), "/unneeded/claude".into())]),
+            ..Default::default()
+        };
+        let policy = serde_json::json!({ "enabled": true, "workload": "auto", "agent": "codex" });
+        for (runtime, expected) in [("claude", "claude"), ("inherit", "codex")] {
+            let mut metadata = serde_json::json!({});
+            assert!(headless_command_override(
+                runtime,
+                "claude",
+                &ai,
+                Some(policy.clone()),
+                &mut metadata
+            )
+            .is_none());
+            let options =
+                crate::agent_host::runtime_policy::options_with_fallback(Some(&metadata), || None)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(options.agent.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn headless_lookup_preserves_registry_failure() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        let home = host_fs::maru_home().unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("agents.json"), "not JSON").unwrap();
+        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        assert!(error.starts_with("agent_registry_failed:"), "{error}");
+        assert!(
+            error.contains("inspect or repair ~/.maru/agents.json"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn compose_refuses_a_skill_with_invalid_frontmatter() {

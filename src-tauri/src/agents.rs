@@ -647,11 +647,11 @@ pub mod ipc {
 /// Effective record for `id`, or `None`. Used by the scheduler to resolve a
 /// schedule's `agentId` at dispatch time.
 pub fn get_agent(id: &str) -> Option<AgentRecord> {
-    let file = load_file().ok()?;
-    merged(&file)
-        .ok()?
-        .into_iter()
-        .find(|record| record.id == id)
+    get_agent_checked(id).ok().flatten()
+}
+
+pub(crate) fn get_agent_checked(id: &str) -> Result<Option<AgentRecord>, String> {
+    Ok(agents_list()?.into_iter().find(|record| record.id == id))
 }
 
 // ---------------------------------------------------------------------------
