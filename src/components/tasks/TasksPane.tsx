@@ -424,6 +424,7 @@ export function TasksPane({
     const task = entries.find((entry) => entry.relPath === projectLocation.relPath);
     if (!task) return;
     consumeProjectLocation(projectLocation);
+    setDisplayView("list");
     setQuery("");
     setProjectFilter("all");
     setPriorityFilter("all");
