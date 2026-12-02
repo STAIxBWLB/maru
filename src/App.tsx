@@ -1,6 +1,6 @@
 import { requestProjectLocation } from "./lib/projectNavigation";
 import { ReviewQueueLifecycle } from "./lib/useReviewQueue";
-import { requestReviewTarget } from "./lib/reviewNavigation";
+import { completeInboxReviewScan, pendingInboxReviewTarget, requestReviewTarget } from "./lib/reviewNavigation";
 import { requestMeetingSourceSession } from "./lib/meetingSourceNavigation";
 import type { ReviewTarget } from "./lib/reviewQueue";
 import { useHwpxSaveRefresh } from "./lib/useHwpxSaveRefresh";
@@ -2489,6 +2489,7 @@ export function MainApp() {
           setInboxEntries([]);
           continue;
         }
+        const reviewRequest = pendingInboxReviewTarget(workspacePath);
         setInboxLoading(true);
         setError(null);
         try {
@@ -2501,6 +2502,7 @@ export function MainApp() {
           if (inboxScanInputRef.current.workspacePath === workspacePath) {
             setInboxDrops(drops);
             setInboxEntries(entries);
+            completeInboxReviewScan(reviewRequest, entries);
           }
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -7609,6 +7611,7 @@ export function MainApp() {
         updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab: "ideas" } }));
       }
       openPrimaryWorkbenchMode(target.mode);
+      if (target.mode === "inbox") void refreshInbox();
     }
   });
   const dashboardModeHost = useMemo(

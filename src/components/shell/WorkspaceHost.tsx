@@ -87,6 +87,7 @@ export const ActivityRail = memo(function ActivityRail({
           setRightPicker(null);
         }}>
         <button type="button" data-workspace-id={workspace.id} aria-label={label} title={label}
+          aria-description={workspace.id === "today" && waiting > 0 ? t("reviewQueue.waiting", { count: waiting }) : undefined}
           aria-current={activeWorkspace?.id === workspace.id ? "page" : undefined}
           className={activeWorkspace?.id === workspace.id ? "activity-button active" : "activity-button"}
           onClick={(event) => {

@@ -57,10 +57,13 @@ export async function loadReviewSources(
       })),
     jobs: async () => (await jobsList(workPath)).flatMap((job) => {
       const receipt = job.receipts?.reduce<NonNullable<typeof job.receipts>[number] | undefined>((latest, entry) =>
-        entry.finishedAt !== null && (latest?.finishedAt == null || entry.finishedAt > latest.finishedAt) ? entry : latest,
+        entry.finishedAt !== null && (entry.processOutcome === "exited" || entry.processOutcome === "failed" || entry.processOutcome === "interrupted")
+          && (latest?.finishedAt == null || entry.finishedAt > latest.finishedAt) ? entry : latest,
       undefined);
       const exitCode = receipt ? receipt.exitCode : job.lastExitCode;
-      if (exitCode === null || exitCode === 0) return [];
+      if (receipt?.processOutcome === "exited" || !receipt) {
+        if (exitCode === null || exitCode === 0) return [];
+      }
       const processOutcome = receipt?.exitCode === exitCode ? receipt.processOutcome : undefined;
       const finishedAt = receipt?.finishedAt;
       return [{

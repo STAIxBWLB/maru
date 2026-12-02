@@ -41,8 +41,9 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
     };
     const refresh = () => reviewSources.forEach(schedule);
     reviewSources.forEach(load);
-    // These sources have no change event. Recheck while the queue is visible.
+    // Jobs and meetings have no change event; the Inbox watcher runs in Inbox mode.
     const interval = visible ? setInterval(() => {
+      load("inbox");
       load("jobs");
       load("meetings");
     }, 30_000) : undefined;

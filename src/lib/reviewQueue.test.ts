@@ -64,9 +64,11 @@ describe("review queue sources", () => {
   it("uses the latest finished receipt over a stale launchd exit", async () => {
     data.jobsList.mockResolvedValue([
       { id: "new-failure", title: "Manual failure", lastExitCode: 0, receipts: [
-        { finishedAt: 10, exitCode: 0 }, { finishedAt: 20, exitCode: 23 }, { finishedAt: null, exitCode: null },
+        { finishedAt: 10, exitCode: 0, processOutcome: "exited" },
+        { finishedAt: 20, exitCode: 23, processOutcome: "exited" },
+        { finishedAt: 40, exitCode: null, processOutcome: "skipped_active" },
       ] },
-      { id: "new-success", title: "Manual success", lastExitCode: 23, receipts: [{ finishedAt: 30, exitCode: 0 }] },
+      { id: "new-success", title: "Manual success", lastExitCode: 23, receipts: [{ finishedAt: 30, exitCode: 0, processOutcome: "exited" }] },
     ]);
     const receive = vi.fn();
     await loadReviewSources("/work", receive, ["jobs"]);
@@ -74,6 +76,18 @@ describe("review queue sources", () => {
       status: "ready", items: [expect.objectContaining({ id: "job:new-failure", detail: { exitCode: 23, errorCode: "job_failed" } })],
     });
     expect(data.scanInboxEntries).not.toHaveBeenCalled();
+  });
+
+  it("lists a failed spawn with no exit code and looks past skipped receipts", async () => {
+    data.jobsList.mockResolvedValue([{ id: "spawn", lastExitCode: 0, receipts: [
+      { finishedAt: 30, exitCode: null, processOutcome: "disabled" },
+      { finishedAt: 20, exitCode: null, processOutcome: "failed" },
+    ] }]);
+    const receive = vi.fn();
+    await loadReviewSources("/work", receive, ["jobs"]);
+    expect(receive).toHaveBeenCalledExactlyOnceWith("jobs", {
+      status: "ready", items: [expect.objectContaining({ id: "job:spawn", detail: { exitCode: null, errorCode: "failed" } })],
+    });
   });
 
   it("limits failed runs to the same mission history as Skill Runs", async () => {

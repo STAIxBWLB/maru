@@ -240,7 +240,7 @@ export const InboxPane = memo(function InboxPane({
   const reviewRequest = useReviewTarget(workPath, "inbox");
   const clearedReviewFilters = useRef<typeof reviewRequest>(null);
   useEffect(() => {
-    if (!reviewRequest || loading) return;
+    if (!reviewRequest || loading || reviewRequest.inboxScanEntries !== entries) return;
     const key = `entry:${reviewRequest.target.entryId}`;
     if (!rows.some((row) => row.key === key)) {
       if (clearedReviewFilters.current !== reviewRequest && (intakeFilter !== null || sourceFilter !== null)) {
@@ -256,7 +256,7 @@ export const InboxPane = memo(function InboxPane({
     setSelectedKeys(new Set([key]));
     setLastSelectedKey(key);
     setFocusedKey(key);
-  }, [reviewRequest, rows, loading, intakeFilter, sourceFilter, onSourceFilter]);
+  }, [reviewRequest, rows, entries, loading, intakeFilter, sourceFilter, onSourceFilter]);
 
   const selected = useMemo(
     () => rows.filter((row) => selectedKeys.has(row.key)),

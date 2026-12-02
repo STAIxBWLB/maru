@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type {} from "../src/lib/e2eInvoke";
-import { workspaceButton, workspaceTab } from "./helpers/workspace";
+import { openMode, workspaceButton, workspaceTab } from "./helpers/workspace";
 
 test("shows a failed job even when Inbox fails, then opens that job's logs", async ({ page }) => {
   await page.addInitScript(() => {
@@ -40,13 +40,19 @@ test("opens the keyboard-selected Inbox row and restores focus on return", async
       sizeBytes: 0, intakeMode: "manual",
     });
     window.__MARU_E2E_INVOKE__ = {
-      scan_inbox_entries: () => [
-        pending("later", "Later note", "2026-12-01T10:00:00Z"),
-        pending("earlier", "Earlier note", "2026-12-01T09:00:00Z"),
-      ],
+      scan_inbox_entries: async ({ intakeMode }) => {
+        const earlier = pending("earlier", "Earlier note", "2026-12-01T09:00:00Z");
+        if (intakeMode !== "all" && document.documentElement.dataset.inboxArrived !== "true") return [earlier];
+        if (intakeMode !== "all") await new Promise((resolve) => setTimeout(resolve, 150));
+        return [pending("later", "Later note", "2026-12-01T10:00:00Z"), earlier];
+      },
     };
   });
   await page.goto("/");
+  await openMode(page, "인박스");
+  await expect(page.locator('[data-inbox-row-key="entry:earlier"]')).toBeVisible();
+  await expect(page.locator('[data-inbox-row-key="entry:later"]')).toHaveCount(0);
+  await page.evaluate(() => { document.documentElement.dataset.inboxArrived = "true"; });
   await workspaceButton(page, "today").click();
   await workspaceTab(page, "review").click();
   const queue = page.locator(".review-queue");
