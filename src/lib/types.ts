@@ -1216,53 +1216,6 @@ export interface DocumentRefMap {
   computedAt: string;
 }
 
-// === Scheduler (recurring skill missions) ===
-
-export interface SchedulerSchedule {
-  id: string;
-  name: string;
-  skillId: string;
-  runtime: string;
-  prompt: string;
-  hour: number;
-  minute: number;
-  /** 0 = Sunday .. 6 = Saturday; empty means daily. */
-  daysOfWeek: number[];
-  enabled: boolean;
-  /** Agent this schedule runs; its current config wins at dispatch. */
-  agentId?: string | null;
-  lastRunAt?: string | null;
-  nextRunAt?: string | null;
-}
-
-export interface SchedulerScheduleInput {
-  name: string;
-  skillId: string;
-  runtime: string;
-  prompt: string;
-  hour: number;
-  minute: number;
-  daysOfWeek?: number[];
-  enabled?: boolean;
-  agentId?: string | null;
-}
-
-export interface SchedulerChangedEvent {
-  workPath: string;
-}
-
-export interface SchedulerFiredEvent {
-  workPath: string;
-  scheduleId: string;
-  invocationId: string;
-}
-
-export interface SchedulerErrorEvent {
-  workPath: string;
-  scheduleId: string;
-  message: string;
-}
-
 // === Workspace pairing + .maru/ system mode ===
 
 export interface WorkspaceOwner {

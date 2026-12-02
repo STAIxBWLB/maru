@@ -185,7 +185,7 @@ function seedBackend(page: import("@playwright/test").Page) {
         };
       },
       scratchpad_list: () => [],
-      scheduler_list: () => [],
+      jobs_list: () => [],
     };
     (
       window as unknown as {

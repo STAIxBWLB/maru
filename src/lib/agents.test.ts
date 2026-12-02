@@ -34,7 +34,9 @@ import {
   agentLabel,
   agentRunStatus,
   agentRuntimeFallbackOrder,
+  agentScheduledJobs,
   buildAgentBoard,
+  type AgentScheduledJob,
   inlineAgentRuntime,
   classifierAdaptivePolicy,
   findSkill,
@@ -46,7 +48,7 @@ import {
 } from "./agents";
 import RUST_AGENT_SEEDS from "../../src-tauri/src/agents.rs?raw";
 import type { AiSettings } from "./settings";
-import type { MissionRecord, SchedulerSchedule, SkillMissionMetadata } from "./types";
+import type { MissionRecord, SkillMissionMetadata } from "./types";
 import type { SkillRecord } from "./skills";
 
 const ai: AiSettings = {
@@ -325,13 +327,13 @@ describe("buildAgentBoard", () => {
     } as unknown as MissionRecord;
   }
 
-  function schedule(agentId: string, nextRunAt: string): SchedulerSchedule {
+  function schedule(agentId: string, nextRunAt: string): AgentScheduledJob {
     return {
       id: `s-${agentId}`,
       agentId,
       nextRunAt,
-      skillId: "",
-    } as unknown as SchedulerSchedule;
+      enabled: true,
+    } as unknown as AgentScheduledJob;
   }
 
   it("shows a live run over a stale failure", () => {
@@ -394,76 +396,39 @@ describe("buildAgentBoard", () => {
     expect(rows.find((row) => row.agent.id === "never-run")?.status).toBe("never");
   });
 
-  it("adopts a pre-agent schedule by the skill it dispatches", () => {
-    // The user's real schedule: created before agents existed, so it carries a
-    // machine-local skill id and no agentId. Without adoption it would have no
-    // row at all now that the old scheduler section is gone.
-    const legacy = {
-      id: "sched-bb4e8305",
-      name: "Inbox extract-tasks",
-      skillId: "maru-builtin::inbox-process",
-      prompt: "extract-tasks",
-      hour: 7,
-      minute: 0,
-      daysOfWeek: [],
-      enabled: true,
-      nextRunAt: "2026-08-03T07:00:00+09:00",
-    } as unknown as SchedulerSchedule;
-
-    const { rows } = buildAgentBoard(
-      [agent({ id: "inbox-triage", skillName: "inbox-process" }), agent({ id: "other", skillName: "vault-lint" })],
-      [legacy],
-      [],
-    );
-    expect(rows.find((row) => row.agent.id === "inbox-triage")?.schedules[0]?.id).toBe(
-      "sched-bb4e8305",
-    );
-    expect(rows.find((row) => row.agent.id === "other")?.schedules).toEqual([]);
-  });
-
-  it("never shows one schedule against two agents", () => {
-    const legacy = {
-      id: "sched-shared",
-      skillId: "inbox-process",
-      daysOfWeek: [],
-      enabled: true,
-    } as unknown as SchedulerSchedule;
-    const { rows } = buildAgentBoard(
-      [
-        agent({ id: "a-first", skillName: "inbox-process" }),
-        agent({ id: "b-second", skillName: "inbox-process" }),
-      ],
-      [legacy],
-      [],
-    );
-    const withSchedule = rows.filter((row) => row.schedules.length > 0);
-    expect(withSchedule).toHaveLength(1);
-    expect(withSchedule[0].agent.id).toBe("a-first");
+  it("derives the next loaded launchd agent job fire and excludes script jobs", () => {
+    const now = new Date(2026, 7, 2, 11);
+    const job = {
+      id: "agent-weekly", agentId: "inbox-triage", installed: true, loaded: true, enabled: true,
+      schedule: { hour: 9, minute: 15, daysOfWeek: [1] },
+    } as Parameters<typeof agentScheduledJobs>[0][number];
+    expect(agentScheduledJobs([
+      job, { ...job, id: "paused", loaded: false }, { ...job, id: "script", agentId: null },
+    ], now)).toEqual([
+      expect.objectContaining({ id: "agent-weekly", enabled: true, nextRunAt: new Date(2026, 7, 3, 9, 15).toISOString() }),
+      expect.objectContaining({ id: "paused", enabled: false, nextRunAt: null }),
+    ]);
   });
 
   it("keeps every schedule of an agent reachable, not just the soonest", () => {
     const twice = [
-      { id: "s-morning", agentId: "inbox-triage", nextRunAt: "2026-08-03T07:00:00Z", skillId: "" },
-      { id: "s-evening", agentId: "inbox-triage", nextRunAt: "2026-08-03T19:00:00Z", skillId: "" },
-    ] as unknown as SchedulerSchedule[];
+      { id: "s-morning", agentId: "inbox-triage", nextRunAt: "2026-08-03T07:00:00Z" },
+      { id: "s-evening", agentId: "inbox-triage", nextRunAt: "2026-08-03T19:00:00Z" },
+    ] as unknown as AgentScheduledJob[];
 
     const { rows, orphans } = buildAgentBoard([agent({ id: "inbox-triage" })], twice, []);
-    // Rendering only one would leave the other firing in the Rust ticker with
-    // no way to inspect, pause or remove it.
     expect(rows[0].schedules.map((s) => s.id)).toEqual(["s-morning", "s-evening"]);
     expect(orphans).toEqual([]);
   });
 
   it("groups a legacy schedule's runs under the agent that shows the schedule", () => {
-    // The scheduler stamps agentId: null for a pre-agent schedule, and its
-    // origin is not in the prefix map, so without the scheduleId fallback the
-    // schedule would be displayed on the row while its runs showed nowhere.
     const legacy = {
-      id: "sched-bb4e8305",
-      skillId: "maru-builtin::inbox-process",
-      daysOfWeek: [],
+      id: "migrated-job",
+      agentId: "inbox-triage",
+      legacyScheduleId: "sched-bb4e8305",
+      nextRunAt: null,
       enabled: true,
-    } as unknown as SchedulerSchedule;
+    } satisfies AgentScheduledJob;
     const scheduledRun = {
       id: "m-timed",
       status: "done",
@@ -483,11 +448,10 @@ describe("buildAgentBoard", () => {
   it("surfaces a schedule that belongs to no agent instead of hiding it", () => {
     const orphan = {
       id: "s-ghost",
-      name: "Legacy digest",
-      skillId: "maru-builtin::some-removed-skill",
+      legacyScheduleId: "legacy-digest",
       nextRunAt: "2026-08-03T07:00:00Z",
       enabled: true,
-    } as unknown as SchedulerSchedule;
+    } as unknown as AgentScheduledJob;
 
     const { rows, orphans } = buildAgentBoard(
       [agent({ id: "inbox-triage", skillName: "inbox-process" })],

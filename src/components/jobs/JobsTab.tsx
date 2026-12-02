@@ -1,7 +1,7 @@
 // JobsTab — scheduled jobs (launchd) declared in `<work>/.maru/jobs.json`.
 // Maru owns install/uninstall/start/stop/run-now plus a log tail view.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -25,34 +25,44 @@ import {
   jobsStart,
   jobsStop,
   jobsUninstall,
+  scheduledJobsAvailable,
   type JobLogsTail,
   type JobStatus,
 } from "../../lib/api";
 
 interface JobsTabProps {
   workPath: string;
+  embedded?: boolean;
+  revision?: number;
 }
 
-export function JobsTab({ workPath }: JobsTabProps) {
-  const { t } = useTranslation();
+export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) {
+  const { t, locale } = useTranslation();
+  const available = scheduledJobsAvailable();
   const [jobs, setJobs] = useState<JobStatus[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [openLogs, setOpenLogs] = useState<Set<string>>(() => new Set());
   const [logs, setLogs] = useState<Record<string, JobLogsTail>>({});
+  const revisionRequest = useRef(0);
 
   const refresh = useCallback(async () => {
+    const request = ++revisionRequest.current;
     try {
-      setJobs(await jobsList(workPath));
-      setError(null);
+      const result = await jobsList(workPath);
+      if (revisionRequest.current === request) {
+        setJobs(result);
+        setError(null);
+      }
     } catch (err) {
-      setError(String(err));
+      if (revisionRequest.current === request) setError(String(err));
     }
   }, [workPath]);
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+    return () => { revisionRequest.current += 1; };
+  }, [refresh, revision]);
 
   const runAction = async (
     jobId: string,
@@ -62,7 +72,6 @@ export function JobsTab({ workPath }: JobsTabProps) {
     try {
       await action(workPath, jobId);
       await refresh();
-      setError(null);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -87,29 +96,13 @@ export function JobsTab({ workPath }: JobsTabProps) {
     }
   };
 
-  return (
-    <div className="settings-tab wide jobs-settings-form">
-      <ModeHeader
-        title={t("system.tab.jobs")}
-        subtitle={t("system.jobs.pageDescription")}
-        actions={
-          <button
-            type="button"
-            className="secondary-button"
-            onClick={() => void refresh()}
-            disabled={busyId !== null}
-          >
-            <RefreshCcw size={14} />
-            <span>{t("system.jobs.refresh")}</span>
-          </button>
-        }
-      />
-      <DotSyncPanel />
+  const jobList = (
       <SettingsSection
-        title={t("system.jobs.title")}
-        description={t("system.jobs.description")}
+        title={t(embedded ? "system.officeAi.schedules" : "system.jobs.title")}
+        description={t(embedded ? "system.officeAi.schedulesHelp" : "system.jobs.description")}
         padded
       >
+        {!available ? <p className="muted">{t("system.jobs.macOnly")}</p> : null}
         {error ? <p className="jobs-error">{error}</p> : null}
         {jobs === null ? (
           <p className="muted">{t("system.jobs.loading")}</p>
@@ -123,6 +116,9 @@ export function JobsTab({ workPath }: JobsTabProps) {
                   <div className="jobs-list-title">
                     <strong>{job.title}</strong>
                     <span className="muted">{scheduleSummary(job, t)}</span>
+                    <span className="muted">{job.lastRunAt
+                      ? t("system.jobs.lastRun", { time: new Date(job.lastRunAt).toLocaleString(locale) })
+                      : t("system.jobs.neverRun")}</span>
                   </div>
                   <div className="jobs-list-badges">
                     <span
@@ -150,11 +146,12 @@ export function JobsTab({ workPath }: JobsTabProps) {
                       >
                         {t("system.jobs.badge.lastExit", { code: job.lastExitCode })}
                       </span>
-                    ) : null}
+                    ) : <span className="muted">{t("system.jobs.noResult")}</span>}
                   </div>
                 </div>
                 {job.description ? <p className="muted">{job.description}</p> : null}
                 <div className="comms-settings-actions">
+                  {available ? <>
                   {job.installed ? (
                     <button
                       type="button"
@@ -206,6 +203,7 @@ export function JobsTab({ workPath }: JobsTabProps) {
                     <RotateCw size={14} />
                     <span>{t("system.jobs.runNow")}</span>
                   </button>
+                  </> : null}
                   <button
                     type="button"
                     className="secondary-button"
@@ -232,6 +230,9 @@ export function JobsTab({ workPath }: JobsTabProps) {
                     </ol>
                   )}
                 </details>
+                {embedded && job.lastExitCode !== null && job.lastExitCode !== 0 && !openLogs.has(job.id)
+                  ? <FailedJobLog workPath={workPath} jobId={job.id} lastRunAt={job.lastRunAt} />
+                  : null}
                 {openLogs.has(job.id) ? (
                   <div className="jobs-logs">
                     <strong className="muted">{t("system.jobs.logs.stdout")}</strong>
@@ -245,7 +246,55 @@ export function JobsTab({ workPath }: JobsTabProps) {
           </ul>
         )}
       </SettingsSection>
-      <SystemJobsPanel />
+  );
+  if (embedded) return jobList;
+
+  return (
+    <div className="settings-tab wide jobs-settings-form">
+      <ModeHeader
+        title={t("system.tab.jobs")}
+        subtitle={t("system.jobs.pageDescription")}
+        actions={
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => void refresh()}
+            disabled={busyId !== null}
+          >
+            <RefreshCcw size={14} />
+            <span>{t("system.jobs.refresh")}</span>
+          </button>
+        }
+      />
+      <DotSyncPanel />
+      {jobList}
+      {available ? <SystemJobsPanel /> : null}
+    </div>
+  );
+}
+
+function FailedJobLog({ workPath, jobId, lastRunAt }: {
+  workPath: string;
+  jobId: string;
+  lastRunAt: string | null;
+}) {
+  const { t } = useTranslation();
+  const [tail, setTail] = useState<JobLogsTail | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void jobsReadLog(workPath, jobId).then(
+      (logs) => { if (!cancelled) { setTail(logs); setError(null); } },
+      (reason: unknown) => { if (!cancelled) { setTail(null); setError(String(reason)); } },
+    );
+    return () => { cancelled = true; };
+  }, [workPath, jobId, lastRunAt]);
+  return (
+    <div className="jobs-logs">
+      <strong className="muted">{t("system.jobs.logs")}</strong>
+      {error ? <p role="alert">{error}</p> : tail ? (
+        <pre>{tail.stderr || tail.stdout || t("system.jobs.logs.empty")}</pre>
+      ) : <p className="muted">{t("system.jobs.loading")}</p>}
     </div>
   );
 }
@@ -264,6 +313,6 @@ function scheduleSummary(job: JobStatus, t: ReturnType<typeof useTranslation>["t
     return calendar;
   }
   return job.schedule.recoveryMode === "missedFire"
-    ? `${calendar} + missed-fire check every ${job.schedule.recoveryIntervalSeconds}s`
-    : `${calendar} + every ${job.schedule.recoveryIntervalSeconds}s`;
+    ? t("system.jobs.schedule.missedFire", { calendar, seconds: job.schedule.recoveryIntervalSeconds })
+    : t("system.jobs.schedule.interval", { calendar, seconds: job.schedule.recoveryIntervalSeconds });
 }

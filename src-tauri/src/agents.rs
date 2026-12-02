@@ -647,7 +647,11 @@ pub mod ipc {
             if let Ok(path) = super::agents_path() {
                 PathTransactionLease::test_stage(&[path], "worker:agents_upsert");
             }
-            super::agents_upsert(agent)
+            let updated = super::agents_upsert(agent)?;
+            if !updated.enabled {
+                crate::jobs::agent_jobs::stop_jobs_for_agent(&updated.id)?;
+            }
+            Ok(updated)
         })
         .await
         .map_err(|err| format!("agents_upsert_task_failed: {err}"))?

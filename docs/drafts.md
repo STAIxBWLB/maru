@@ -1,4 +1,4 @@
-# Drafts and the skill scheduler
+# Drafts and scheduled skill runs
 
 The **Ideation hub** is the Drafts mode. It brings durable ideas and
 AI-generated implementation drafts together in one first-class, unconfirmed
@@ -18,7 +18,7 @@ list ideation or implementation-draft files, and idea creation, editing, and
 stage actions live in the Ideation hub.
 
 Backend: `src-tauri/src/drafts.rs` (store + promote),
-`src-tauri/src/scheduler.rs` (recurring skill runs).
+`src-tauri/src/jobs.rs` (recurring skill runs on macOS).
 Frontend: `src/components/drafts/` (DraftsPane, useTaskCandidateIngestion),
 `src/lib/taskIngestion.ts` (extract-tasks artifact ingestion),
 `src/lib/ideationDrafts.ts` (ideation artifact ingestion).
@@ -43,7 +43,7 @@ Frontend: `src/components/drafts/` (DraftsPane, useTaskCandidateIngestion),
 <work>/scratchpad/drafts/<id>.md      # default; actual root is $MARU_DRAFTS
 <work>/.maru/drafts/index.json        # metadata index (JSON array)
 <work>/.maru/drafts/<id>/baseline.md  # frozen promote baseline (gap analysis)
-<work>/.maru/schedules.json           # persisted schedules
+<work>/.maru/jobs.json                # persisted launchd job records
 ```
 
 The draft-body directory is configurable with `scratchpad.drafts_subdir` and
@@ -105,29 +105,16 @@ approval-gated promote target. Vault scanning already excludes the scratchpad
 root, so drafts never leak into confirmed vault data, the knowledge graph, or
 search.
 
-## Scheduler
+## Scheduled runs
 
-Manage recurring runs in Settings > **Office AI & Automation**
-(`src/components/settings/tabs/OfficeAiTab.tsx`). See [agents.md](agents.md). A schedule has a name, `skillId`, AI runtime,
-free-form prompt, local time (hour/minute), optional weekdays (empty means
-daily), an enabled flag, and an optional `agentId` whose agent supplies the
-live configuration at dispatch.
+Manage recurring agent runs in Settings > **Office AI & Automation**.
+A job uses the workspace's `.maru/jobs.json` calendar and runs headlessly via
+launchd on macOS. Adding one requires the `scheduler.add` approval. Legacy
+schedules migrate once and are retained as `schedules.json.migrated`.
+See [agents.md](agents.md).
 
-Drafts keeps only the ingestion half: `useTaskCandidateIngestion` has to run
-where the drafts it creates appear, since ingestion only runs while its host
-component is mounted.
-
-- Schedules persist per workspace at `<work>/.maru/schedules.json`; agent
-  definitions are global, at `~/.maru/agents.json`.
-- A ticker started in app setup scans every registered workspace every 60
-  seconds and dispatches due schedules through the existing skill-run
-  machinery (`skills_dispatch_background`) — no new AI invocation path.
-- On launch, a schedule whose `nextRunAt` lies in the past fires exactly once
-  (catch-up) and is then re-aligned to its next future slot.
-- Adding a schedule requires the `scheduler.add` approval; the app emits
-  `scheduler://changed|fired|error` events the pane listens to. A dispatch now
-  also carries the user's CLI command override and permission mode, which it
-  previously dropped.
+Drafts reads completed run evidence when the pane opens.
+The ingestion code lives in `useTaskCandidateIngestion`.
 
 ## Extract-tasks flow
 
@@ -151,11 +138,8 @@ via `drafts_create` (`src/lib/taskIngestion.ts`).
   Serialization matters too, since each ingest reads the draft list, decides,
   then writes: two un-awaited runs sharing a candidate title would both miss the
   other's pending create.
-- The skill contract lives in `skills/skills/inbox-process/SKILL.md`. When the
-  schedule prompt carries a `## 최근 수정 경향` section (gap feedback attached
-  fresh at dispatch time by the Rust scheduler, see
-  [gap-analysis.md](gap-analysis.md)), the skill applies its hints to every
-  `draftBody`.
+- The skill contract lives in `skills/skills/inbox-process/SKILL.md`. For scheduled Inbox runs, the dispatch path refreshes the
+  `## 최근 수정 경향` section from the gap log. See [gap-analysis.md](gap-analysis.md).
 
 ## Ideation drafts
 

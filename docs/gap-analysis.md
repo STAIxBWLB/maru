@@ -109,19 +109,15 @@ The log is not just a report: it closes the loop back into draft generation.
   출처·수치·날짜 등 근거 정보를 더 포함할 것"). Empty input yields an empty
   string. A Rust port (`build_gap_feedback_digest` in `src-tauri/src/gap.rs`)
   produces the identical digest; the two must stay in sync.
-- Injection point: **dispatch time**, Rust-side (`build_dispatch_prompt` in
-  `src-tauri/src/scheduler.rs`). When an `inbox-process` schedule fires, the
-  scheduler strips any previously attached digest section — legacy schedules
+- Injection point: **dispatch time**, in `scheduled_prompt` in
+  `src-tauri/src/skill_host/dispatch.rs`. When an `inbox-process` job fires,
+  dispatch strips any previously attached digest section — legacy schedules
   may carry a stale add-time snapshot — and appends a digest built fresh from
   the current gap log under the delimited section header
   (`## 최근 수정 경향 (자동 첨부)`). The digest is best-effort: a gap-log read
   failure dispatches the bare stripped prompt, and non-inbox-process
   schedules are untouched.
-- Stored schedule prompts stay bare. The schedule dialog instead shows a
-  read-only preview of the current digest (built with the frontend
-  `buildGapFeedbackDigest`), labelled as attached fresh at each run.
-- Trade-off: the section is no longer visible or editable in the stored
-  prompt; in exchange the digest is never stale between runs.
+- The digest is assembled for each run and remains separate from the stored prompt.
 - The extract-tasks mode of `skills/skills/inbox-process/SKILL.md` is
   instructed to honor the `## 최근 수정 경향` section when present and apply
   its hints to every `draftBody`.

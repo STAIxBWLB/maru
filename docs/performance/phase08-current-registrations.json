@@ -737,6 +737,12 @@
     },
     {
       "surface": "app",
+      "name": "jobs_add_agent",
+      "registrationPath": "src-tauri/src/lib.rs::jobs::ipc::jobs_add_agent",
+      "sourcePath": "src-tauri/src/jobs.rs"
+    },
+    {
+      "surface": "app",
       "name": "jobs_install",
       "registrationPath": "src-tauri/src/lib.rs::jobs::ipc::jobs_install",
       "sourcePath": "src-tauri/src/jobs.rs"
@@ -1352,36 +1358,6 @@
       "name": "scan_workspace_files",
       "registrationPath": "src-tauri/src/lib.rs::workspace_files::ipc::scan_workspace_files",
       "sourcePath": "src-tauri/src/workspace_files.rs"
-    },
-    {
-      "surface": "app",
-      "name": "scheduler_add",
-      "registrationPath": "src-tauri/src/lib.rs::scheduler::ipc::scheduler_add",
-      "sourcePath": "src-tauri/src/scheduler.rs"
-    },
-    {
-      "surface": "app",
-      "name": "scheduler_list",
-      "registrationPath": "src-tauri/src/lib.rs::scheduler::ipc::scheduler_list",
-      "sourcePath": "src-tauri/src/scheduler.rs"
-    },
-    {
-      "surface": "app",
-      "name": "scheduler_remove",
-      "registrationPath": "src-tauri/src/lib.rs::scheduler::ipc::scheduler_remove",
-      "sourcePath": "src-tauri/src/scheduler.rs"
-    },
-    {
-      "surface": "app",
-      "name": "scheduler_run_now",
-      "registrationPath": "src-tauri/src/lib.rs::scheduler::ipc::scheduler_run_now",
-      "sourcePath": "src-tauri/src/scheduler.rs"
-    },
-    {
-      "surface": "app",
-      "name": "scheduler_set_enabled",
-      "registrationPath": "src-tauri/src/lib.rs::scheduler::ipc::scheduler_set_enabled",
-      "sourcePath": "src-tauri/src/scheduler.rs"
     },
     {
       "surface": "app",
@@ -2171,9 +2147,9 @@
     }
   ],
   "counts": {
-    "app": 353,
+    "app": 349,
     "plugin": 8,
-    "total": 361
+    "total": 357
   },
   "sourceFiles": [
     {
@@ -2226,7 +2202,7 @@
     },
     {
       "path": "src-tauri/src/agents.rs",
-      "sha256": "5869d45ddd67501a559a2b2a53a57b85cb3feec35f454e13b34775d62f14ee22"
+      "sha256": "bce4dc00eb126ab79d2d2f1f9ca70ba7a2832592ac096fe1a1acfbf5546aae91"
     },
     {
       "path": "src-tauri/src/ai_router.rs",
@@ -2342,7 +2318,7 @@
     },
     {
       "path": "src-tauri/src/jobs.rs",
-      "sha256": "7d279d2a4ac0a0a93983d351f93c8f4fc18b06cee804e35bc8db2b6e0bedf748"
+      "sha256": "32442da626b78e081195c4ad6bb12f0f66d106c58ad78b8e358b63a9f913b4ff"
     },
     {
       "path": "src-tauri/src/kakao_relay.rs",
@@ -2362,7 +2338,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "dc4396a9a968e871bd4fd96894d8cb937df169361b0da2c048647d53d007aa76"
+      "sha256": "15bc2dea69489ac6978f0b1eb38ea1bcbd86e6cccd7f3ff47ee94cb0a483db3e"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2401,10 +2377,6 @@
       "sha256": "a6e7d050d307ef96dd95935996fe57e60496b727eeed5b7f1c45868d8d52f38b"
     },
     {
-      "path": "src-tauri/src/scheduler.rs",
-      "sha256": "e6ae7443d0d234156582ac6b0dbb2b0887204d2fcc100a9fb63b40de73fb728c"
-    },
-    {
       "path": "src-tauri/src/scratchpad.rs",
       "sha256": "b4933959b2b7f63b52088355bf01b5aef57f5211f4a216388b2e3b3c6e489c41"
     },
@@ -2434,7 +2406,7 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "523742fd1f7e35df99f576df027a3f741044113ef892fe3f6db79c2cd302683f"
+      "sha256": "675cc00188c6d545d7a430a8e10e9d8ae2ae80fe95fc7dbe90ceb3a7a17ece9b"
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
@@ -2545,5 +2517,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "beb0a6a5357ad0bd400e7a51724e97210c862db9"
+  "sourceCommit": "42e4266a6d9d8d085390861d2b954bbdbe8b9383"
 }

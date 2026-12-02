@@ -22,7 +22,8 @@ import {
   type SkillRecord,
   type SkillRuntimeStatus,
 } from "./skills";
-import type { MissionRecord, SchedulerSchedule } from "./types";
+import type { MissionRecord } from "./types";
+import type { JobStatus } from "./api";
 
 declare global {
   interface Window {
@@ -469,6 +470,36 @@ export function scheduleIdOf(mission: MissionRecord): string | null {
 
 // === Pane rows ===
 
+export interface AgentScheduledJob {
+  id: string;
+  agentId?: string | null;
+  legacyScheduleId?: string | null;
+  enabled: boolean;
+  nextRunAt: string | null;
+}
+
+export function agentScheduledJobs(jobs: JobStatus[], now = new Date()): AgentScheduledJob[] {
+  return jobs.filter((job) => job.agentId || job.legacyScheduleId).map((job) => {
+    const enabled = job.installed && job.loaded && job.enabled;
+    return {
+      id: job.id,
+      agentId: job.agentId,
+      legacyScheduleId: job.legacyScheduleId,
+      enabled,
+      nextRunAt: enabled ? nextJobCalendarRun(job.schedule, now) : null,
+    };
+  });
+}
+
+function nextJobCalendarRun({ hour, minute, daysOfWeek = [] }: JobStatus["schedule"], now: Date): string | null {
+  for (let offset = 0; offset <= 14; offset += 1) {
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset, hour, minute);
+    if (day.getHours() !== hour || day.getMinutes() !== minute || day <= now) continue;
+    if (daysOfWeek.length === 0 || daysOfWeek.includes(day.getDay())) return day.toISOString();
+  }
+  return null;
+}
+
 export type AgentRunStatus = "running" | "idle" | "failed" | "stopped" | "done" | "never";
 
 export interface AgentRow {
@@ -477,7 +508,7 @@ export interface AgentRow {
    * Every schedule attached to this agent, soonest first. A list, not a single
    * schedule: all matching schedules are needed to summarize the recurring runs.
    */
-  schedules: SchedulerSchedule[];
+  schedules: AgentScheduledJob[];
   /** This agent's missions, newest first. */
   missions: MissionRecord[];
   status: AgentRunStatus;
@@ -488,7 +519,7 @@ export interface AgentRow {
 export interface AgentBoard {
   rows: AgentRow[];
   /** Schedules belonging to no agent — still live, so still manageable. */
-  orphans: SchedulerSchedule[];
+  orphans: AgentScheduledJob[];
 }
 
 /**
@@ -506,38 +537,7 @@ const STATUS_TIER: Record<AgentRunStatus, number> = {
   never: 3,
 };
 
-/**
- * Schedules belonging to `agent`: those that name it explicitly, plus — for
- * schedules created before agents existed, which carry no `agentId` — those
- * dispatching its skill. Without the second rule the user's existing schedules
- * would have no row at all now that the old scheduler section is gone.
- *
- * The skill inference is display-only: dispatch still reads the schedule's own
- * snapshot until the user re-attaches it, so nothing about what runs changes.
- * `claimed` keeps two agents sharing a skill from showing the same schedule.
- */
-function matchSchedules(
-  schedules: SchedulerSchedule[],
-  agent: AgentRecord,
-  claimed: Set<string>,
-): SchedulerSchedule[] {
-  const needle = agent.skillName.trim().toLowerCase();
-  const dispatchesOwnSkill = (schedule: SchedulerSchedule) =>
-    needle.length > 0
-    && !schedule.agentId
-    && (schedule.skillId.toLowerCase() === needle
-      || schedule.skillId.toLowerCase().endsWith(`:${needle}`));
-
-  return schedules
-    .filter(
-      (schedule) =>
-        !claimed.has(schedule.id)
-        && (schedule.agentId === agent.id || dispatchesOwnSkill(schedule)),
-    )
-    .sort(bySoonest);
-}
-
-function bySoonest(a: SchedulerSchedule, b: SchedulerSchedule): number {
+function bySoonest(a: AgentScheduledJob, b: AgentScheduledJob): number {
   const nextA = a.nextRunAt ?? "";
   const nextB = b.nextRunAt ?? "";
   if (nextA !== nextB) {
@@ -578,17 +578,16 @@ export function agentRunStatus(missions: MissionRecord[]): AgentRunStatus {
  */
 export function buildAgentBoard(
   agents: AgentRecord[],
-  schedules: SchedulerSchedule[],
+  schedules: AgentScheduledJob[],
   missions: MissionRecord[],
 ): AgentBoard {
   const claimed = new Set<string>();
   const rows = agents.map((agent): AgentRow => {
-    const matched = matchSchedules(schedules, agent, claimed);
+    const matched = schedules.filter((job) => job.agentId === agent.id && !claimed.has(job.id)).sort(bySoonest);
     for (const schedule of matched) claimed.add(schedule.id);
-    // A run fired by a pre-agent schedule carries no `agentId` and no origin
-    // the prefix map knows, so it would show under no agent at all — even
-    // though the schedule itself is displayed on this row.
-    const scheduleIds = new Set(matched.map((schedule) => schedule.id));
+    const scheduleIds = new Set(matched.flatMap((job) => job.legacyScheduleId
+      ? [job.id, job.legacyScheduleId]
+      : [job.id]));
     const own = missions
       .filter(
         (mission) =>

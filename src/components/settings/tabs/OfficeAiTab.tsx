@@ -1,17 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { ApprovalInput } from "../../../approval/ApprovalDialog";
-import {
-  addSchedule,
-  listSchedules,
-  removeSchedule,
-  setScheduleEnabled,
-} from "../../../lib/api";
+import { jobsAddAgent, scheduledJobsAvailable } from "../../../lib/api";
 import { AGENT_RUNTIME_CHOICES, upsertAgent, type AgentRecord, type RecommendedSchedule } from "../../../lib/agents";
 import { agentRuntimeController, useAgentRegistrySlice } from "../../../lib/agentRuntimeModeStore";
 import { useTranslation } from "../../../lib/i18n";
 import type { MaruSettings } from "../../../lib/settings";
-import type { SchedulerSchedule } from "../../../lib/types";
-import { confirmDialog } from "../../../lib/confirmDialog";
+import { JobsTab } from "../../jobs/JobsTab";
 import { SettingsSection } from "../SettingsSection";
 import { SettingsRow } from "../SettingsRow";
 import { AgentsSettingsTab } from "../../agents/AgentsSettingsTab";
@@ -41,7 +35,8 @@ interface OfficeAiTabProps {
 export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApproval }: OfficeAiTabProps) {
   const { t } = useTranslation();
   const { agents } = useAgentRegistrySlice();
-  const [schedules, setSchedules] = useState<SchedulerSchedule[]>([]);
+  const [jobsRevision, setJobsRevision] = useState(0);
+  const canUseJobs = scheduledJobsAvailable();
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [scheduleDrafts, setScheduleDrafts] = useState<Record<string, RecommendedSchedule>>({});
@@ -51,87 +46,45 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
     [agents],
   );
 
-  const refresh = useCallback(async () => {
-    try {
-      setSchedules(await listSchedules(workPath));
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [workPath]);
-
-  useEffect(() => { void refresh(); }, [refresh]);
-
   const updateAgent = async (agent: AgentRecord, patch: Partial<AgentRecord>) => {
     setBusyId(agent.id);
     try {
       await upsertAgent({ ...agent, ...patch });
-      await agentRuntimeController.refreshAgents();
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setBusyId(null);
-    }
-  };
-
-  const toggleSchedule = async (schedule: SchedulerSchedule) => {
-    setBusyId(schedule.id);
-    try {
-      await setScheduleEnabled(workPath, schedule.id, !schedule.enabled);
-      await refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const deleteSchedule = async (schedule: SchedulerSchedule) => {
-    if (!(await confirmDialog(t("drafts.automation.removeConfirm", { name: schedule.name })))) return;
-    setBusyId(schedule.id);
-    try {
-      await removeSchedule(workPath, schedule.id);
-      await refresh();
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
+      await agentRuntimeController.refreshAgents();
+      setJobsRevision((revision) => revision + 1);
       setBusyId(null);
     }
   };
 
   const addAutomationSchedule = async (agent: AgentRecord) => {
-    if (!canSchedule(agent)) return;
+    if (!canUseJobs || !canSchedule(agent)) return;
     const when = scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] };
+    const time = formatScheduleTime(when.hour, when.minute);
+    const calendar = when.daysOfWeek.length
+      ? t("system.jobs.schedule.weekdays", { days: when.daysOfWeek.map((day) => t(`drafts.weekday.${day}`)).join(", "), time })
+      : `${time} · ${t("agents.schedule.daily")}`;
     setBusyId(agent.id);
     try {
       const approvalId = await onConfirmApproval({
         kind: SCHEDULE_ADD_APPROVAL_KIND,
         summary: t("agents.schedule.approval", { name: t(agent.labelKey ?? "agents.builtin.inboxTriage") }),
         target: workPath,
-        payloadPreview: `${formatScheduleTime(when.hour, when.minute)} · ${agent.skillName}\n\n${agent.prompt}`,
+        payloadPreview: `${calendar} · ${agent.skillName}\n\n${agent.prompt}`,
       });
       if (!approvalId) return;
-      await addSchedule(workPath, {
-        name: t(agent.labelKey ?? "agents.builtin.inboxTriage"),
-        skillId: agent.skillName,
-        runtime: agent.runtime === "inherit" ? settings.ai.defaultRuntime : agent.runtime,
-        prompt: agent.prompt,
-        hour: when.hour,
-        minute: when.minute,
-        daysOfWeek: when.daysOfWeek,
-        enabled: true,
-        agentId: agent.id,
-      }, approvalId);
-      await refresh();
+      await jobsAddAgent(workPath, { ...when, agentId: agent.id }, approvalId);
+      setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     } finally {
+      setJobsRevision((revision) => revision + 1);
       setBusyId(null);
     }
   };
-
-  const allSchedules = schedules;
 
   return (
     <div className="settings-tab wide">
@@ -167,24 +120,14 @@ export function OfficeAiTab({ workPath, settings, onSettingsChange, onConfirmApp
               disabled={busyId !== null}
               onSave={(prompt) => void updateAgent(agent, { prompt })}
             />
-            {canSchedule(agent) ? <ScheduleEditor agent={agent} value={scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] }}
+            {canUseJobs && canSchedule(agent) ? <ScheduleEditor agent={agent} value={scheduleDrafts[agent.id] ?? agent.recommendedSchedule ?? { hour: 9, minute: 0, daysOfWeek: [] }}
               disabled={busyId !== null} onChange={(value) => setScheduleDrafts((current) => ({ ...current, [agent.id]: value }))}
               onAdd={() => void addAutomationSchedule(agent)} /> : null}
           </div>
         ))}
       </SettingsSection>
 
-      <SettingsSection title={t("system.officeAi.schedules")} description={t("system.officeAi.schedulesHelp")} padded>
-        {allSchedules.length === 0 ? <p className="settings-hint">{t("system.officeAi.noSchedules")}</p> : allSchedules.map((schedule) => (
-          <SettingsRow key={schedule.id} label={schedule.name}
-            description={`${formatScheduleTime(schedule.hour, schedule.minute)} · ${schedule.daysOfWeek.length ? schedule.daysOfWeek.map((day) => t(`drafts.weekday.${day}`)).join(" ") : t("agents.schedule.daily")} · ${schedule.skillId}`}
-            control={<div className="office-ai-controls">
-              <Toggle aria-label={t("system.officeAi.scheduleEnabled", { name: schedule.name })}
-                checked={schedule.enabled} disabled={busyId !== null} onChange={() => void toggleSchedule(schedule)} />
-              <Button size="sm" variant="ghost" disabled={busyId !== null} onClick={() => void deleteSchedule(schedule)}>{t("agents.schedule.remove")}</Button>
-            </div>} />
-        ))}
-      </SettingsSection>
+      <JobsTab key={workPath} workPath={workPath} embedded revision={jobsRevision} />
     </div>
   );
 }
@@ -216,7 +159,7 @@ function AutomationPrompt({ name, savedPrompt, disabled, onSave }: {
 }
 
 function canSchedule(agent: AgentRecord): agent is AgentRecord & { skillName: string } {
-  return Boolean(agent.skillName.trim() && agent.prompt.trim());
+  return agent.enabled && agent.kind === "background" && Boolean(agent.skillName.trim() && agent.prompt.trim());
 }
 
 function ScheduleEditor({ agent, value, disabled, onChange, onAdd }: {

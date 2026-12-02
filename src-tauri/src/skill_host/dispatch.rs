@@ -471,6 +471,11 @@ fn prepare_background_command(
 /// permission, while compose and the provider builder apply the same skill
 /// and argv contracts as an app background dispatch.
 pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> {
+    let agent = standalone_agent(id)?;
+    run_headless_agent(agent, Some(id), work_path, None)
+}
+
+pub(crate) fn standalone_agent(id: &str) -> Result<crate::agents::AgentRecord, String> {
     let agent = crate::agents::get_agent_checked(id)
         .map_err(|error| {
             format!("agent_registry_failed: {error}; inspect or repair ~/.maru/agents.json")
@@ -493,19 +498,34 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
             "agent_prompt_required: {id}; save a standalone prompt in Office AI & Automation"
         ));
     }
+    Ok(agent)
+}
+
+pub(crate) fn run_headless_agent(
+    agent: crate::agents::AgentRecord,
+    agent_id: Option<&str>,
+    work_path: &str,
+    legacy_runtime: Option<&str>,
+) -> Result<i32, String> {
     let work = crate::vault::normalize_existing_dir(work_path).map_err(|error| {
         format!("dispatch_cwd_invalid: {error}; pass an existing workspace to --work")
     })?;
     let ai = crate::agents::global_ai_settings();
-    let runtime = if agent.runtime == "inherit" {
-        ai.default_runtime.as_deref().unwrap_or("claude")
-    } else {
-        agent.runtime.as_str()
-    };
+    let runtime = headless_runtime(
+        &agent.runtime,
+        ai.default_runtime.as_deref(),
+        legacy_runtime,
+    );
     let provider = headless_provider(runtime, agent.runtime == "inherit")?;
+    let scheduled_job = std::env::var("MARU_SCHEDULED_JOB_ID").ok();
+    let prompt = if scheduled_job.is_some() {
+        scheduled_prompt(&work, &agent.skill_name, &agent.prompt)
+    } else {
+        agent.prompt
+    };
     let mut composition = compose(
         agent.skill_name,
-        agent.prompt,
+        prompt,
         Some(work.to_string_lossy().into_owned()),
         Vec::new(),
     )?;
@@ -518,12 +538,16 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
     composition.prompt = append_background_contract(&composition.prompt, false, source_review);
     let mut metadata = serde_json::json!({
         "origin": "agentRun",
-        "agentId": id,
+        "agentId": agent_id,
         "skillName": composition.skill_name,
         "workspacePath": composition.cwd,
         "runtime": runtime,
         "permissionMode": permission_mode,
     });
+    if let Some(job_id) = &scheduled_job {
+        metadata["scheduler"] = serde_json::json!(true);
+        metadata["scheduleId"] = serde_json::json!(job_id);
+    }
     let command_override = headless_command_override(
         &agent.runtime,
         runtime,
@@ -552,15 +576,23 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
     command
         .current_dir(&composition.cwd)
         .envs(&composition.extra_env)
+        .env_remove("MARU_SCHEDULED_JOB_ID")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
         })
-        .stdout(Stdio::inherit())
+        .stdout(if scheduled_job.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::inherit()
+        })
         .stderr(Stdio::inherit())
         .no_window();
     let run_id = format!("ai-{}", Uuid::new_v4());
+    let writes = scheduled_job
+        .map(|_| DispatchWrites::new(&composition.cwd, &run_id, Vec::new(), Vec::new()))
+        .transpose()?;
     mission_state::run_headless_mission(&run_id, metadata, || {
         let mut child = command.spawn().map_err(|error| {
             format!(
@@ -568,21 +600,56 @@ pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> 
                 format_spawn_error(&error)
             )
         })?;
-        let result = (|| {
-            if let Some(input) = input {
-                let mut stdin = child.stdin.take().ok_or("agent_stdin_missing")?;
-                stdin
-                    .write_all(input.as_bytes())
-                    .map_err(|error| error.to_string())?;
-            }
-            child.wait().map_err(|error| error.to_string())
-        })();
+        let capture = child
+            .stdout
+            .take()
+            .map(|stdout| thread::spawn(move || capture_scheduled_output(stdout)));
+        if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+            // A provider can exit without consuming the prompt. Its status is
+            // the authoritative result even when the pipe closes while writing.
+            let _ = stdin.write_all(input.as_bytes());
+        }
+        let result = child.wait();
         if result.is_err() {
             let _ = child.kill();
             let _ = child.wait();
         }
-        result.map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))
+        let output = capture.map(|capture| capture.join());
+        let status = result
+            .map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))?;
+        if let (Some(writes), Some(output)) = (writes, output) {
+            match output {
+                Ok(Ok(output)) if !output.is_empty() => {
+                    if let Err(error) = writes.event(
+                        &composition.cwd,
+                        &run_id,
+                        "provider.output",
+                        "provider",
+                        serde_json::json!({
+                            "stream": "stdout", "line": String::from_utf8_lossy(&output),
+                        }),
+                    ) {
+                        eprintln!("maru: scheduled output could not be recorded: {error}; see the job log");
+                    }
+                }
+                Ok(Ok(_)) => {}
+                _ => eprintln!("maru: scheduled output could not be captured; see the job log"),
+            }
+        }
+        Ok(status)
     })
+}
+
+fn headless_runtime<'a>(
+    agent_runtime: &'a str,
+    default_runtime: Option<&'a str>,
+    legacy_runtime: Option<&'a str>,
+) -> &'a str {
+    if agent_runtime == "inherit" {
+        default_runtime.or(legacy_runtime).unwrap_or("claude")
+    } else {
+        agent_runtime
+    }
 }
 
 fn headless_provider(runtime: &str, inherit: bool) -> Result<CliProviderKind, String> {
@@ -638,6 +705,41 @@ fn headless_command_override(
         metadata["adaptivePolicy"] = policy.clone();
     }
     ai.command_override_for(runtime)
+}
+
+fn scheduled_prompt(work: &Path, skill_id: &str, prompt: &str) -> String {
+    if !matches!(skill_id, "inbox-process" | "maru-builtin::inbox-process") {
+        return prompt.to_owned();
+    }
+    let stripped = crate::gap::strip_gap_feedback_section(prompt);
+    let entries = crate::gap::read_gap_log_entries(work).unwrap_or_default();
+    let digest = crate::gap::build_gap_feedback_digest(
+        &entries,
+        crate::gap::GAP_FEEDBACK_DEFAULT_MAX_ENTRIES,
+    );
+    if stripped.trim().is_empty() && digest.is_empty() {
+        prompt.to_owned()
+    } else {
+        crate::gap::append_gap_feedback_digest(&stripped, &digest)
+    }
+}
+
+fn capture_scheduled_output(mut source: impl Read) -> std::io::Result<Vec<u8>> {
+    const MAX_CAPTURE: usize = 4 * 1024 * 1024;
+    let mut captured = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut destination = std::io::stdout().lock();
+    loop {
+        let count = source.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        // A broken display pipe must not prevent the child from draining.
+        let _ = destination.write_all(&buffer[..count]);
+        let preserved = count.min(MAX_CAPTURE - captured.len());
+        captured.extend_from_slice(&buffer[..preserved]);
+    }
+    Ok(captured)
 }
 
 pub(crate) fn compose(
@@ -2098,6 +2200,20 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn headless_runtime_prefers_saved_agent_then_default_then_legacy() {
+        assert_eq!(
+            headless_runtime("kimi", Some("codex"), Some("kiro")),
+            "kimi"
+        );
+        assert_eq!(
+            headless_runtime("inherit", Some("codex"), Some("kiro")),
+            "codex"
+        );
+        assert_eq!(headless_runtime("inherit", None, Some("kiro")), "kiro");
+        assert_eq!(headless_runtime("inherit", None, None), "claude");
+    }
 
     #[test]
     fn headless_provider_errors_identify_the_runtime_setting() {

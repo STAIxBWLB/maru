@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import type {} from "../src/lib/e2eInvoke";
 
 const SETTINGS_URL = "/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=ai";
 
@@ -158,4 +159,52 @@ test("the status-bar Agents stat opens the runs panel from Files", async ({ page
   await page.locator(".agent-usage-bar").getByTitle("실행 중인 에이전트 열기").click();
   await expect(page.locator(".skill-runs-panel")).toBeVisible();
   await expect(rail.getByRole("button", { name: "문서", exact: true })).toHaveClass(/\bactive\b/);
+});
+
+test("Office AI adds a weekly agent job after approval", async ({ page }) => {
+  await page.addInitScript(() => {
+    const script = {
+      id: "script",
+      title: "Workspace script",
+      installed: true,
+      loaded: true,
+      enabled: true,
+      schedule: { hour: 8, minute: 15, daysOfWeek: [1], recoveryIntervalSeconds: 0 },
+      lastRunAt: "2026-12-01T09:00:00Z",
+      lastExitCode: 2,
+    };
+    const jobs = [script];
+    window.__MARU_E2E_INVOKE__ = {
+      jobs_list: () => [...jobs],
+      jobs_read_log: () => ({ stdout: "", stderr: "Script failed" }),
+      jobs_add_agent: ({ schedule, approvalId }) => {
+        const timing = schedule as { agentId: string; hour: number; minute: number; daysOfWeek: number[] };
+        if (!String(approvalId).startsWith("mock-approval-")
+          || timing.agentId !== "vault-hygiene" || timing.hour !== 22
+          || timing.daysOfWeek.length !== 1 || timing.daysOfWeek[0] !== 0) {
+          throw new Error("Expected an approved vault hygiene job");
+        }
+        const job = {
+          ...script,
+          id: "vault-hygiene",
+          title: "Vault hygiene job",
+          schedule: { ...timing, recoveryIntervalSeconds: 0 },
+          lastExitCode: 0,
+        };
+        jobs.push(job);
+        return job;
+      },
+    };
+  });
+  await page.goto(SETTINGS_URL);
+  await expect(page.getByText("Workspace script", { exact: true })).toBeVisible();
+  await expect(page.getByText("종료 코드 2", { exact: true })).toBeVisible();
+  await expect(page.getByText("Script failed", { exact: true })).toBeVisible();
+  const row = page.locator(".office-ai-automation").filter({ hasText: "지식 그래프 정합성 점검" });
+  await row.getByRole("button", { name: "일정 추가" }).click();
+  const approval = page.locator(".approval-dialog");
+  await expect(approval).toBeVisible();
+  await expect(page.getByText("Vault hygiene job", { exact: true })).toHaveCount(0);
+  await approval.getByRole("button", { name: "승인", exact: true }).click();
+  await expect(page.getByText("Vault hygiene job", { exact: true })).toBeVisible();
 });

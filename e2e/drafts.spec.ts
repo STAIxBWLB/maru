@@ -67,21 +67,16 @@ function seedBackend(page: import("@playwright/test").Page) {
         editable: true,
       },
     ];
-    const schedules = [
-      {
-        id: "s-inbox",
-        name: "Inbox digest",
-        skillId: "inbox-process",
-        runtime: "claude",
-        prompt: "Process the inbox",
-        hour: 7,
-        minute: 30,
-        daysOfWeek: [],
-        enabled: true,
-        lastRunAt: null,
-        nextRunAt: "2026-07-30T07:30:00Z",
-      },
-    ];
+    const jobs = [{
+      id: "s-inbox",
+      title: "Inbox digest",
+      agentId: "inbox-triage",
+      installed: true,
+      loaded: true,
+      enabled: true,
+      schedule: { hour: 7, minute: 30, daysOfWeek: [] },
+      lastRunAt: null,
+    }];
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const record = (command: string, args: Record<string, unknown>) => {
       calls.push({ command, args });
@@ -198,9 +193,9 @@ function seedBackend(page: import("@playwright/test").Page) {
         drafts.push(entry);
         return { ...entry };
       },
-      scheduler_list: (args) => {
-        record("scheduler_list", args);
-        return schedules.map((entry) => ({ ...entry }));
+      jobs_list: (args) => {
+        record("jobs_list", args);
+        return jobs.map((entry) => ({ ...entry }));
       },
     };
     (

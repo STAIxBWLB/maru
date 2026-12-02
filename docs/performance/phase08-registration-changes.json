@@ -2,6 +2,13 @@
   "baselineCount": 365,
   "additions": [
     {
+      "name": "jobs_add_agent",
+      "owner": "08-15",
+      "module": "src-tauri/src/jobs.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "The approval-gated agent calendar creates a workspace job and installs its LaunchAgent using the blocking jobs pipeline."
+    },
+    {
       "name": "usage_record",
       "owner": "08-24",
       "module": "src-tauri/src/usage_log.rs",
