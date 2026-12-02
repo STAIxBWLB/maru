@@ -2100,6 +2100,13 @@ mod tests {
             error.contains("inspect or repair ~/.maru/agents.json"),
             "{error}"
         );
+        std::fs::remove_file(home.join("agents.json")).unwrap();
+        std::fs::create_dir(home.join("agents.json")).unwrap();
+        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        assert!(
+            error.starts_with("agent_registry_failed: Cannot read"),
+            "{error}"
+        );
     }
 
     #[test]
