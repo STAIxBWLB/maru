@@ -1545,6 +1545,8 @@ export const en: Record<string, string> = {
   "comms.telegram.monitorConfigOutsideMaruDetail":
     "Current path {path} is not under any .maru directory. Keep it only when that secret-file location is intentional.",
   "comms.telegram.pythonPath": "Python path",
+  "comms.telegram.pythonPathDefault": "Leave blank to use the Agent Skills shared Python environment",
+  "comms.telegram.scriptPathDefault": "Leave blank to use the installed io-telegram skill",
   "comms.telegram.scriptPath": "Script path",
   "comms.telegram.interval": "Polling interval (seconds)",
   "comms.telegram.legacyAutoDrop": "Use legacy auto-drop",
