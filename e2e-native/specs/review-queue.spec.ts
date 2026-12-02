@@ -18,7 +18,7 @@ describe("native review queue", () => {
     await fs.writeFile(path.join(stateDir, "jobs.json"), JSON.stringify({
       schema: 1,
       jobs: [{
-        id: "review-queue-failure", title: "Native review failure", enabled: false,
+        id: "review-queue-failure", title: "Native review failure", enabled: true,
         program: { command: "/bin/sh", args: ["-c", "printf 'native failure tail\n' >&2; exit 23"], env: {} },
         schedule: { hour: 0, minute: 0, recoveryIntervalSeconds: 0, recoveryMode: "repeat", runAtLoad: false },
         logs: { dir: ".maru/native-review-logs" },
