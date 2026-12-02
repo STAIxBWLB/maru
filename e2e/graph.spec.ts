@@ -1,4 +1,4 @@
-import { openMode } from "./helpers/workspace";
+import { openMode, workspaceButton, workspaceTab } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 // Graph mode e2e (V5) — real-Sigma edition. Interactions are driven against
@@ -783,6 +783,9 @@ test("Neighborhood opens the exact note as a Local graph target", async ({ page 
 
   await openSelectedNode(page, "maru-glossary");
   await expect(page.getByTestId("graph-mode")).toHaveCount(0);
+  await openMode(page, "다이어그램");
+  await expect(workspaceTab(page, "diagram")).toHaveAttribute("aria-selected", "true");
+  await openMode(page, "문서");
   const showOutline = page.getByRole("button", { name: "오른쪽 패널 보이기" });
   if (await showOutline.count()) await showOutline.click();
   await page.getByRole("tab", { name: "개요", exact: true }).click();
@@ -794,6 +797,10 @@ test("Neighborhood opens the exact note as a Local graph target", async ({ page 
   await expect(page.getByTestId("graph-focus-bar")).toContainText("Maru 용어집");
   await openViewMenu(page);
   await expect(page.getByTestId("graph-view-local")).toHaveAttribute("aria-checked", "true");
+
+  await workspaceButton(page, "today").click();
+  await workspaceButton(page, "knowledge").click();
+  await expect(workspaceTab(page, "graph")).toHaveAttribute("aria-selected", "true");
 
   expect(forbidden).toEqual([]);
 });

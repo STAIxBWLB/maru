@@ -161,7 +161,7 @@ export function WorkspaceHost({
   return (
     <section className="workspace-host">
       {workspace && modes.length > 1 && (
-        <div className="workspace-tabs" role="tablist" aria-label={t(workspace.labelKey)}>
+        <div className="workspace-host-tabs" role="tablist" aria-label={t(workspace.labelKey)}>
           {modes.map((mode, index) => (
             <button key={mode} type="button" role="tab" data-mode-id={mode} aria-controls="workspace-content"
               aria-selected={mode === visibleAppMode} tabIndex={mode === visibleAppMode ? 0 : -1} data-right-active={mode === rightWorkbenchMode || undefined}

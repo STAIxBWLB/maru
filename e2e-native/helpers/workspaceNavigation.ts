@@ -30,7 +30,7 @@ export async function openNativeMode(mode: MaruAppMode): Promise<void> {
     return;
   }
 
-  const selector = `.workspace-tabs button[data-mode-id="${mode}"]`;
+  const selector = `.workspace-host-tabs button[data-mode-id="${mode}"]`;
   const shown = await browser.execute(
     (selector: string) => Boolean(document.querySelector(selector)?.getClientRects().length),
     selector,

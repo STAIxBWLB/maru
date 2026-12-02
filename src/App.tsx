@@ -2058,12 +2058,11 @@ export function MainApp() {
       userPickedAppModeRef.current = "graph";
       setAppMode("graph");
       updateSettings((current) => ({
-        ...current,
-        ui: { ...current.ui, activeAppMode: "graph" },
+        ...withActiveAppMode(current, "graph"),
         graph: target
           ? { ...current.graph, source: target.source, mode: "local" }
           : current.graph,
-      }));
+      }), { guardedIntent: ["ui.activeAppMode"] });
       // Full graph mode replaces a graph-surfaced tool panel (same rule as
       // openGraphWorkspace) so two canvases never show at once.
       if (layoutSettings.toolPanelSurface === "graph") {
