@@ -333,8 +333,14 @@ fn agents_transaction<T>(
 
 fn load_file() -> Result<AgentsFile, String> {
     let path = agents_path()?;
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Cannot read {}: expected a regular file",
+                path.display()
+            ))
+        }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(AgentsFile {
                 version: AGENTS_FILE_VERSION,
@@ -342,7 +348,9 @@ fn load_file() -> Result<AgentsFile, String> {
             });
         }
         Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
-    };
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
     // A corrupt file surfaces an error rather than being silently replaced:
     // agents are user data.
     serde_json::from_str(&raw).map_err(|err| format!("Cannot parse {}: {err}", path.display()))
