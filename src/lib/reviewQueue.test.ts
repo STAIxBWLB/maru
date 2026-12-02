@@ -40,6 +40,7 @@ describe("review queue sources", () => {
     const loaded = loadReviewSources("/work", (source, result) => results.set(source, result));
     await vi.waitFor(() => expect(results.size).toBe(4));
     expect(results.get("inbox")).toEqual({ status: "error", message: "inbox unavailable" });
+    expect(data.listDrafts).toHaveBeenCalledWith("/work", { readOnly: true });
     expect(results.get("drafts")).toMatchObject({ status: "ready", items: [
       { kind: "task", open: { mode: "drafts", draftId: "task" } },
       { kind: "draft", open: { mode: "drafts", draftId: "idea" } },

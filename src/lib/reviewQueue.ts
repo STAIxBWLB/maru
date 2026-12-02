@@ -39,7 +39,7 @@ export async function loadReviewSources(
         sourcePath: entry.manifestPath ?? entry.path, waitingSince: entry.receivedAt,
         open: { mode: "inbox", entryId: entry.id },
       })),
-    drafts: async () => (await listDrafts(workPath))
+    drafts: async () => (await listDrafts(workPath, { readOnly: true }))
       .filter((draft) => draft.status === "new" || draft.status === "in-review")
       .map((draft) => ({
         id: `draft:${draft.id}`, kind: draft.kind === "task" ? "task" : "draft",

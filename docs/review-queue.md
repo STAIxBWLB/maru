@@ -10,6 +10,6 @@ The first tab in Today lists items waiting in the current workspace. Each sectio
 | Job state | Jobs whose last exit was nonzero, with a tail from the job log | Settings, Jobs |
 | Skill mission list | Failed runs scoped to the current workspace, with a tail from the run log | Skill Runs |
 
-The queue reads existing lists and log tails. Route decisions and draft status changes happen in their owning views. A route proposal and its pending Inbox item share one row. Task candidates are represented by their persisted drafts after ingestion.
+The queue reads existing lists and log tails. The Drafts list runs in read-only mode, so it leaves unindexed files for Drafts to adopt. Route decisions and draft status changes happen in their owning views. A route proposal and its pending Inbox item share one row. Task candidates are represented by their persisted drafts after ingestion.
 
 Inbox, draft and mission events refresh the list. Returning to the queue or refocusing the window also refreshes it. While the queue is visible, it periodically rechecks Jobs and meeting sources, which do not emit their own change events.
