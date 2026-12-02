@@ -238,13 +238,13 @@ export const InboxPane = memo(function InboxPane({
     [entryGroups, fileGroups],
   );
   const reviewRequest = useReviewTarget(workPath, "inbox");
-  const clearedReviewFilters = useRef<typeof reviewRequest>(null);
+  const clearedReviewFilters = useRef<NonNullable<typeof reviewRequest>["target"] | null>(null);
   useEffect(() => {
     if (!reviewRequest || loading || reviewRequest.inboxScanEntries !== entries) return;
     const key = `entry:${reviewRequest.target.entryId}`;
     if (!rows.some((row) => row.key === key)) {
-      if (clearedReviewFilters.current !== reviewRequest && (intakeFilter !== null || sourceFilter !== null)) {
-        clearedReviewFilters.current = reviewRequest;
+      if (clearedReviewFilters.current !== reviewRequest.target && (intakeFilter !== null || sourceFilter !== null)) {
+        clearedReviewFilters.current = reviewRequest.target;
         setIntakeFilter(null);
         onSourceFilter(null);
       } else {

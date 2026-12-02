@@ -40,7 +40,7 @@ export function consumeReviewTarget(request: ReviewRequest) {
 
 
 export function pendingInboxReviewTarget(workPath: string): ReviewRequest | null {
-  return current?.workPath === workPath && current.target.mode === "inbox" && !current.inboxScanEntries
+  return current?.workPath === workPath && current.target.mode === "inbox"
     ? current : null;
 }
 
