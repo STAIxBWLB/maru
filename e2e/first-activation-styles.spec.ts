@@ -26,7 +26,7 @@ const MODES = [
   { label: "태스크", root: ".tasks-pane" },
   { label: "대시보드", root: ".dashboard-pane" },
   { label: "아이디어", root: ".drafts-pane" },
-  { label: "카탈로그", root: ".catalog-pane" },
+  { label: "프로젝트", root: ".catalog-pane" },
   { label: "스튜디오", root: ".studio-pane" },
   { label: "사이트", root: ".sites-pane" },
   { label: "그래프", root: ".graph-view" },

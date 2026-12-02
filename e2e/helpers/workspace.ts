@@ -9,7 +9,7 @@ const modes = {
   "회의록": ["intake", "meetings"],
   "메시지": ["intake", "comms"],
   "태스크": ["work", "tasks"],
-  "카탈로그": ["work", "catalog"],
+  "프로젝트": ["work", "catalog"],
   "문서": ["documents", "pkm"],
   "파일": ["documents", "files"],
   "스크래치패드": ["documents", "scratchpad"],

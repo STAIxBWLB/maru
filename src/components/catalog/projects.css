@@ -1,0 +1,66 @@
+.projects-pane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.projects-pane > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: .75rem 1rem;
+  border-bottom: 1px solid var(--line);
+}
+
+.projects-body {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) minmax(0, 3fr);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.projects-body aside, .projects-detail {
+  padding: 1rem;
+}
+
+.projects-body aside {
+  border-inline-end: 1px solid var(--line);
+}
+
+.projects-body ul {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+.projects-body aside li ul {
+  padding-inline-start: 1rem;
+}
+
+.projects-body li button {
+  display: flex;
+  gap: .375rem;
+  flex-wrap: wrap;
+  width: 100%;
+  padding: .4rem;
+  text-align: start;
+  border-bottom: 1px solid var(--line);
+}
+
+.projects-body li button[aria-current="true"] {
+  background: var(--active-surface);
+}
+
+.projects-body small {
+  color: var(--muted);
+}
+
+.projects-section {
+  margin-block: .75rem;
+}
+
+@media (max-width: 650px) {
+  .projects-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

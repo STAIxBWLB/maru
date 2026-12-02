@@ -1,3 +1,4 @@
+import { consumeProjectLocation, useProjectLocation } from "../../lib/projectNavigation";
 // calendar.css first: tasks.css's taskmain container rules override .cal-*.
 import "../calendar/calendar.css";
 import "./tasks.css";
@@ -416,6 +417,20 @@ export function TasksPane({
     },
     [detailDirty, selectedRelPath, t],
   );
+
+  const projectLocation = useProjectLocation(workPath, "tasks");
+  useEffect(() => {
+    if (!projectLocation) return;
+    const task = entries.find((entry) => entry.relPath === projectLocation.relPath);
+    if (!task) return;
+    consumeProjectLocation(projectLocation);
+    setQuery("");
+    setProjectFilter("all");
+    setPriorityFilter("all");
+    setView(task.bucket === "archive" ? "done" : task.bucket === "backlog" ? "backlog"
+      : task.due || task.calendarStart ? "scheduled" : "unscheduled");
+    void selectTask(task.relPath);
+  }, [entries, projectLocation, selectTask]);
 
   // Schedule-from-text and Sync now run as tracked, reviewable missions (mirror
   // of meeting-notes): a proposal-first background run that surfaces in the

@@ -58,23 +58,36 @@ pub(crate) fn scan_catalog_impl_in_transaction(
         .ensure_covered(super::catalog_mutation_paths(workspace_root)?)
         .map_err(io::Error::other)?;
     let started = std::time::Instant::now();
-    let mut warnings = Vec::new();
-    let mut entries: Vec<CatalogEntry> = Vec::new();
-
-    if !workspace_root.exists() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("workspace_root not found: {}", workspace_root.display()),
-        ));
-    }
-
-    // 이 스캔은 projects/ + admin/ + meetings/ + tasks/ + inbox/ 를 전부 순회한다.
-    // force_refresh 가 false 이고 캐시가 CACHE_TTL_SECS 이내면 그대로 복원한다.
     if !force_refresh {
         if let Some(report) = cached_report(workspace_root, started) {
             return Ok(report);
         }
     }
+    let (index, warnings) = scan_catalog_index(workspace_root)?;
+    let json = serde_json::to_string_pretty(&index).map_err(io::Error::other)?;
+    super::write_catalog_cache(lease, workspace_root, json.as_bytes())?;
+    Ok(CatalogScanReport {
+        scanned_at: index.generated_at,
+        entries_count: index.entries.len(),
+        by_kind: aggregate_by_kind(&index.entries),
+        bus_seen: index.bus_seen,
+        warnings,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+    })
+}
+
+pub(crate) fn scan_catalog_index(workspace_root: &Path) -> io::Result<(CatalogIndex, Vec<String>)> {
+    if !workspace_root.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "workspace_root not found: {}; select an existing workspace",
+                workspace_root.display()
+            ),
+        ));
+    }
+    let mut warnings = Vec::new();
+    let mut entries: Vec<CatalogEntry> = Vec::new();
 
     // Step 1-2: BU configs
     let bu_configs = collect_bu_configs(workspace_root, &mut warnings);
@@ -112,26 +125,15 @@ pub(crate) fn scan_catalog_impl_in_transaction(
         entries.truncate(MAX_ENTRIES);
     }
 
-    // by_kind 집계
-    let by_kind = aggregate_by_kind(&entries);
-
-    let index = CatalogIndex {
-        version: 1,
-        generated_at: Utc::now().to_rfc3339(),
-        entries: entries.clone(),
-        bus_seen: bus_seen.clone(),
-    };
-    let json = serde_json::to_string_pretty(&index).map_err(io::Error::other)?;
-    super::write_catalog_cache(lease, workspace_root, json.as_bytes())?;
-
-    Ok(CatalogScanReport {
-        scanned_at: index.generated_at.clone(),
-        entries_count: entries.len(),
-        by_kind,
-        bus_seen,
+    Ok((
+        CatalogIndex {
+            version: 1,
+            generated_at: Utc::now().to_rfc3339(),
+            entries,
+            bus_seen,
+        },
         warnings,
-        elapsed_ms: started.elapsed().as_millis() as u64,
-    })
+    ))
 }
 
 /// 캐시가 충분히 신선하면 재스캔 없이 CatalogScanReport 를 복원한다.

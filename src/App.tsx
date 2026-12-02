@@ -1,3 +1,4 @@
+import { requestProjectLocation } from "./lib/projectNavigation";
 import { useHwpxSaveRefresh } from "./lib/useHwpxSaveRefresh";
 import { lockHwpxEditorNavigation, guardHwpxEditorNavigationAsync, guardHwpxEditorNavigation, hasHwpxEditorChanges, requestHwpxEditorNavigation, saveFocusedHwpxEditor } from "./lib/hwpxEditorGuard";
 import { hasDirtyMeetingSourceDrafts } from "./lib/meetingSourceEditorStore";
@@ -8146,10 +8147,18 @@ export function MainApp() {
     },
     catalog: {
       workspaceRoot: inboxWorkspacePath ?? settingsWorkPath,
-      onReveal: (path) => {
+      onOpen: (target) => guardHwpxEditorNavigation(() => {
         const root = inboxWorkspacePath ?? settingsWorkPath;
-        if (root) void revealInFileManager(root, path);
-      },
+        if (!root) return;
+        if (target.mode === "pkm") openDashboardDocument(target.entry);
+        else if (target.mode === "files") {
+          const visibility = workspaceRegistry.workspaces.find(({ path }) => path === root)?.visibility ?? explorerVisibility;
+          revealPathInFiles(root, visibility, `${root}/${target.relPath}`);
+        } else {
+          requestProjectLocation({ workPath: root, mode: target.mode, relPath: target.relPath });
+          openPrimaryWorkbenchMode(target.mode);
+        }
+      }),
     },
   }), [
     activeDocumentWorkspacePath,
@@ -8216,6 +8225,10 @@ export function MainApp() {
     queueExternalFiles,
     applyStudioBody,
     freezeStudioPackage,
+    openDashboardDocument,
+    openPrimaryWorkbenchMode,
+    revealPathInFiles,
+    workspaceRegistry.workspaces,
   ]);
 
   // Gate first paint on the active locale dictionary: the dicts are lazy

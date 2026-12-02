@@ -1,7 +1,8 @@
 import type { CatalogEntry } from "./catalog";
 import { resolveTaskProject } from "./taskProjectLabels";
 import { filterTasksByQuery, OPEN_TASK_STATUSES, resolveTaskEntryProjects, rowsToTaskEntries } from "./tasks";
-import type { ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
+import { rowsToMeetingEntries } from "./meetings";
+import type { MeetingNoteRow, ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
 
 export interface ProjectTreeNode {
   project: ProjectPickerEntry;
@@ -49,9 +50,49 @@ export function resolveProjectOpenTasks(
   projectId: string,
   today?: string,
 ) {
-  const projectKey = resolveTaskProject(projectId, projects).key;
+  return createProjectTaskSelector(rows, projects, today)(projectId);
+}
+
+export function createProjectTaskSelector(
+  rows: readonly TaskNoteRow[],
+  projects: readonly ProjectPickerEntry[],
+  today?: string,
+) {
   const entries = resolveTaskEntryProjects(rowsToTaskEntries([...rows]), projects);
-  return filterTasksByQuery(entries, "", { projects: [projectKey], statuses: OPEN_TASK_STATUSES, today });
+  return (projectId: string) => filterTasksByQuery(entries, "", {
+    projects: [resolveTaskProject(projectId, projects).key], statuses: OPEN_TASK_STATUSES, today,
+  });
+}
+
+interface ProjectSignals {
+  deadlines: CatalogEntry[];
+  approvals: CatalogEntry[];
+  missingEvidenceLinks: CatalogEntry[];
+}
+
+function emptyProjectSignals(): ProjectSignals {
+  return { deadlines: [], approvals: [], missingEvidenceLinks: [] };
+}
+
+export function indexProjectCatalogSignals(
+  entries: readonly CatalogEntry[],
+  projects: readonly ProjectPickerEntry[],
+  today: string,
+) {
+  const index = new Map(projects.map((project) => [project.id, emptyProjectSignals()]));
+  for (const entry of entries) {
+    const owner = projectForPath(normalizePath(entry.path), projects)?.id ?? entry.business_unit;
+    if (!owner) continue;
+    const signals = index.get(owner);
+    if (!signals) continue;
+    if (entry.deadline && entry.deadline >= today && entry.kind !== "inbox-pending") signals.deadlines.push(entry);
+    if (entry.kind === "approval-in-flight") signals.approvals.push(entry);
+    if (entry.kind === "evidence-unlinked") signals.missingEvidenceLinks.push(entry);
+  }
+  for (const { deadlines } of index.values()) {
+    deadlines.sort((a, b) => (a.deadline ?? "").localeCompare(b.deadline ?? "") || a.path.localeCompare(b.path));
+  }
+  return (projectId: string) => index.get(projectId) ?? emptyProjectSignals();
 }
 
 export function projectCatalogSignals(
@@ -60,16 +101,7 @@ export function projectCatalogSignals(
   projectId: string,
   today: string,
 ) {
-  const matching = entries.filter((entry) => {
-    const owner = projectForPath(normalizePath(entry.path), projects);
-    return owner ? owner.id === projectId : entry.business_unit === projectId;
-  });
-  return {
-    deadlines: matching.filter((entry) => entry.deadline && entry.deadline >= today)
-      .sort((a, b) => (a.deadline ?? "").localeCompare(b.deadline ?? "") || a.path.localeCompare(b.path)),
-    approvals: matching.filter((entry) => entry.kind === "approval-in-flight"),
-    missingEvidenceLinks: matching.filter((entry) => entry.kind === "evidence-unlinked"),
-  };
+  return indexProjectCatalogSignals(entries, projects, today)(projectId);
 }
 
 export function recentProjectDocuments(
@@ -81,4 +113,21 @@ export function recentProjectDocuments(
   return entries.filter((entry) => within(normalizePath(entry.relPath), root))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.relPath.localeCompare(b.relPath))
     .slice(0, limit);
+}
+
+export function recentProjectMeetings(
+  rows: readonly MeetingNoteRow[],
+  projects: readonly ProjectPickerEntry[],
+  project: ProjectPickerEntry,
+  limit = 10,
+) {
+  const matching = rows.filter((row) => {
+    const owner = projectForPath(normalizePath(row.relPath), projects);
+    if (owner) return owner.id === project.id;
+    const raw = row.frontmatter.projects ?? row.frontmatter.project;
+    const values = Array.isArray(raw) ? raw : [raw];
+    return values.some((value) => typeof value === "string" &&
+      resolveTaskProject(value, projects).key === resolveTaskProject(project.id, projects).key);
+  });
+  return rowsToMeetingEntries(matching).slice(0, limit);
 }

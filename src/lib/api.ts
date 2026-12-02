@@ -407,7 +407,10 @@ export async function scanMeetingNotes(
   workPath: string,
   root?: string | null,
 ): Promise<MeetingNoteRow[]> {
-  if (!isTauri()) return mockMeetingNoteRows(workPath);
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<MeetingNoteRow[]>("scan_meeting_notes", { workPath, root: root ?? null });
+    return override ?? mockMeetingNoteRows(workPath);
+  }
   return invoke<MeetingNoteRow[]>("scan_meeting_notes", { workPath, root: root ?? null });
 }
 

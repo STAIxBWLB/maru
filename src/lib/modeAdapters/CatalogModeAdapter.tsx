@@ -1,9 +1,14 @@
-import { CatalogPane } from "../../components/catalog/CatalogPane";
+import { ProjectsPane } from "../../components/catalog/ProjectsPane";
 import { useCatalogModeSlice } from "../documentOpsModeStore";
 import type { ModeAdapterProps } from "../modeRegistry";
+import { useMeetingsModeSlice, useTasksModeSlice } from "../planningModeStore";
+import { useWorkspaceEntries } from "../workspaceStore";
 
-/** Dedicated lazy Catalog surface retaining its document-ops controller contract. */
+/** Projects keeps the Catalog mode ID and uses the existing workspace indexes. */
 export function CatalogModeAdapter(_props: ModeAdapterProps) {
-  const catalog = useCatalogModeSlice();
-  return catalog.host ? <CatalogPane {...catalog.host} /> : null;
+  const { host } = useCatalogModeSlice();
+  const entries = useWorkspaceEntries(host?.workspaceRoot ?? null);
+  const taskRoot = useTasksModeSlice().host?.effectiveSettings.root;
+  const meetingRoot = useMeetingsModeSlice().host?.effectiveSettings.root;
+  return host ? <ProjectsPane {...host} entries={entries} taskRoot={taskRoot} meetingRoot={meetingRoot} /> : null;
 }
