@@ -1,3 +1,5 @@
+import { ReleaseStatusPanel } from "./ReleaseStatusPanel";
+import "./release-status.css";
 import {
   BookOpen,
   ChevronLeft,
@@ -117,6 +119,7 @@ export function StudioMode({
 }: StudioModeProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<StudioState | null>(null);
+  const [releaseStatusOpen, setReleaseStatusOpen] = useState(false);
   const [summaries, setSummaries] = useState<StudioStateSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -871,6 +874,10 @@ export function StudioMode({
         subtitle={t("studio.subtitle")}
         actions={(
           <div className="studio-header-actions">
+          <Button variant="ghost" size="sm" aria-pressed={releaseStatusOpen}
+            disabled={!workspaceRoot} onClick={() => setReleaseStatusOpen((open) => !open)}>
+            {t("studio.release.title")}
+          </Button>
           <Button
             variant="secondary"
             size="sm"
@@ -932,7 +939,13 @@ export function StudioMode({
           ) : null}
         </aside>
 
-        <section className="studio-workbench">
+        {releaseStatusOpen && workspaceRoot ? (
+          <ReleaseStatusPanel key={`${workspaceRoot}:${state.docId}`} workPath={workspaceRoot} docId={state.docId}
+            pastDraft={activeDocument?.path === state.source.documentPath &&
+              typeof activeDocument.meta.status === "string" &&
+              ["review", "in-review", "ready", "approved", "final", "published"].includes(activeDocument.meta.status.trim().toLowerCase())}
+            onOpenStep={(step) => { setReleaseStatusOpen(false); goTo(step); }} />
+        ) : <section className="studio-workbench">
           {state.currentStep === "source" ? (
             <SourceStep
               state={state}
@@ -1033,7 +1046,7 @@ export function StudioMode({
               {t("studio.nav.next")}
             </Button>
           </footer>
-        </section>
+        </section>}
       </div>
     </main>
   );
