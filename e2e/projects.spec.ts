@@ -18,7 +18,7 @@ test("joins project rows, preserves exact task counts, and opens owning views", 
         { id: "project", name: "Reference project", path: "references", status: "active" },
         { id: "child", name: "Reference child", path: "references/child", status: "paused" },
       ],
-      scan_task_notes: () => [task("Parent task", ["project"], "2099-12-03"), task("Child task", ["child"]), task("Shared task", ["project", "child"])],
+      scan_task_notes: () => [task("Parent task", ["project"], "2099-12-01"), task("Child task", ["child"]), task("Shared task", ["project", "child"])],
       scan_meeting_notes: () => [{
         path: `mock://maru-sample-workspace/${meeting}`, relPath: meeting,
         fileName: "261201-meeting-project.md", updatedAt: "2026-12-01T00:00Z", sizeBytes: 20,
@@ -40,11 +40,14 @@ test("joins project rows, preserves exact task counts, and opens owning views", 
   const pane = page.locator(".projects-pane");
   const parent = pane.getByRole("button", { name: /Reference project/ });
   await expect(parent).toContainText("열린 작업 2건");
+  await expect(parent.locator("time").first()).toHaveAttribute("datetime", "2099-12-01");
   const detail = pane.locator(".projects-detail");
   const openTasks = detail.getByRole("region", { name: "열린 작업" });
   await expect(openTasks.getByRole("button")).toHaveCount(2);
   await expect(openTasks).not.toContainText("Child task");
-  await expect(detail).toContainText("Upcoming proposal");
+  const deadlines = detail.getByRole("region", { name: "다가오는 마감" });
+  await expect(deadlines.getByRole("button").first()).toContainText("Parent task");
+  await expect(deadlines).toContainText("Upcoming proposal");
   await expect(detail.getByRole("region", { name: "승인 대기" })).toContainText("Approval draft");
   await expect(detail.getByRole("region", { name: "증빙 연결 누락" })).toContainText("Unlinked receipt");
   await expect(detail).toContainText("최근 활동 2026-12-02");

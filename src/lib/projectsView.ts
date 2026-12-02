@@ -1,6 +1,6 @@
 import type { CatalogEntry } from "./catalog";
 import { resolveTaskProject } from "./taskProjectLabels";
-import { filterTasksByQuery, OPEN_TASK_STATUSES, resolveTaskEntryProjects, rowsToTaskEntries } from "./tasks";
+import { filterTasksByQuery, OPEN_TASK_STATUSES, resolveTaskEntryProjects, rowsToTaskEntries, type TaskEntry } from "./tasks";
 import { rowsToMeetingEntries } from "./meetings";
 import type { MeetingNoteRow, ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
 
@@ -85,7 +85,7 @@ export function indexProjectCatalogSignals(
     if (!owner) continue;
     const signals = index.get(owner);
     if (!signals) continue;
-    if (entry.deadline && entry.deadline >= today && entry.kind !== "inbox-pending") signals.deadlines.push(entry);
+    if (entry.deadline && entry.deadline >= today && entry.kind !== "inbox-pending" && entry.kind !== "task-due") signals.deadlines.push(entry);
     if (entry.kind === "approval-in-flight") signals.approvals.push(entry);
     if (entry.kind === "evidence-unlinked") signals.missingEvidenceLinks.push(entry);
   }
@@ -93,6 +93,29 @@ export function indexProjectCatalogSignals(
     deadlines.sort((a, b) => (a.deadline ?? "").localeCompare(b.deadline ?? "") || a.path.localeCompare(b.path));
   }
   return (projectId: string) => index.get(projectId) ?? emptyProjectSignals();
+}
+
+export type ProjectDeadline =
+  | { kind: "task"; path: string; title: string; date: string }
+  | { kind: "document"; path: string; title: string; date: string };
+
+export function upcomingProjectDeadlines(
+  tasks: readonly TaskEntry[],
+  documents: readonly CatalogEntry[],
+  today: string,
+): ProjectDeadline[] {
+  const deadlines: ProjectDeadline[] = [];
+  for (const task of tasks) {
+    if (task.due && task.due >= today) {
+      deadlines.push({ kind: "task", path: task.relPath, title: task.title, date: task.due });
+    }
+  }
+  for (const document of documents) {
+    if (document.deadline && document.deadline >= today) {
+      deadlines.push({ kind: "document", path: document.path, title: document.title, date: document.deadline });
+    }
+  }
+  return deadlines.sort((a, b) => a.date.localeCompare(b.date) || a.path.localeCompare(b.path));
 }
 
 export function projectCatalogSignals(

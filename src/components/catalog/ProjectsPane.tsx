@@ -10,6 +10,7 @@ import {
   recentProjectDocuments,
   recentProjectMeetings,
   createProjectTaskSelector,
+  upcomingProjectDeadlines,
   type ProjectTreeNode,
 } from "../../lib/projectsView";
 import type { VaultEntry } from "../../lib/types";
@@ -45,7 +46,7 @@ const readProjects = (root: string) => listWorkspaceProjects(root, true);
 const readActivity = (root: string) => scanProjectActivity(root, null, true);
 const readSignals = (root: string) => catalogQuery({
   workspaceRoot: root, readOnlySnapshot: true, limit: 0,
-  kinds: ["approval-in-flight", "deadline-due", "task-due", "evidence-unlinked"],
+  kinds: ["approval-in-flight", "deadline-due", "evidence-unlinked"],
 });
 
 export function ProjectsPane(props: ProjectsPaneProps) {
@@ -82,14 +83,15 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
     if (!visible(node)) return null;
     const { project, children } = node;
     const current = projectActivity(project.id);
-    const deadline = projectSignals(project.id).deadlines[0]?.deadline;
+    const openTasks = projectTaskRows(project.id);
+    const deadline = upcomingProjectDeadlines(openTasks, projectSignals(project.id).deadlines, today)[0]?.date;
     return (
       <li key={project.id}>
         <button type="button" aria-current={project.id === selected?.id || undefined}
           disabled={!matches(node)} onClick={() => setSelectedId(project.id)}>
           <strong>{project.name}</strong>
           <small>{project.status}</small>
-          {tasks?.value && <span>{t("projects.openCount", { count: projectTaskRows(project.id).length })}</span>}
+          {tasks?.value && <span>{t("projects.openCount", { count: openTasks.length })}</span>}
           {deadline && <time dateTime={deadline}>{deadline}</time>}
           {current?.lastActivityAt && <time dateTime={current.lastActivityAt}>{current.lastActivityAt.slice(0, 10)}</time>}
         </button>
@@ -103,6 +105,7 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
     return entry ? { mode: "pkm", entry } : { mode: "files", relPath };
   };
   const selectedSignals = selected ? projectSignals(selected.id) : null;
+  const selectedTasks = selected ? projectTaskRows(selected.id) : [];
   const selectedActivity = selected ? projectActivity(selected.id) : null;
   return (
     <section className="catalog-pane projects-pane">
@@ -132,14 +135,14 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
               {selectedActivity?.lastMeetingDay && <p>{t("projects.lastMeeting", { date: selectedActivity.lastMeetingDay })}</p>}
               {activity?.error && <p role="alert">{t("projects.error", { error: activity.error })}</p>}
               <ProjectSection title={t("projects.tasks")} resource={tasks}
-                rows={projectTaskRows(selected.id).map((row) => ({
+                rows={selectedTasks.map((row) => ({
                   id: row.relPath, title: row.title, detail: row.due,
                   target: { mode: "tasks", relPath: row.relPath },
                 }))} onOpen={onOpen} />
-              <ProjectSection title={t("projects.deadlines")} resource={signals}
-                rows={selectedSignals.deadlines.map((row) => ({
-                  id: row.path, title: row.title, detail: row.deadline,
-                  target: row.kind === "task-due" ? { mode: "tasks", relPath: row.path } : fileTarget(row.path),
+              <ProjectSection title={t("projects.deadlines")} resource={signals ?? tasks}
+                rows={upcomingProjectDeadlines(selectedTasks, selectedSignals.deadlines, today).map((row) => ({
+                  id: `${row.kind}:${row.path}`, title: row.title, detail: row.date,
+                  target: row.kind === "task" ? { mode: "tasks", relPath: row.path } : fileTarget(row.path),
                 }))} onOpen={onOpen} />
               <ProjectSection title={t("projects.approvals")} resource={signals}
                 rows={selectedSignals.approvals.map((row) => ({ id: row.path, title: row.title, detail: row.approval_status, target: fileTarget(row.path) }))} onOpen={onOpen} />
@@ -175,8 +178,8 @@ function ProjectSection({ title, rows, resource, onOpen }: {
       <h4>{title}</h4>
       {!resource ? <p role="status">{t("projects.loading")}</p>
         : resource.error ? <p role="alert">{t("projects.error", { error: resource.error })}</p>
-        : !rows.length ? <p>{t("projects.noItems")}</p>
-        : <ul>{rows.map((row) => <li key={row.id}>
+        : !rows.length ? <p>{t("projects.noItems")}</p> : null}
+      {rows.length > 0 && <ul>{rows.map((row) => <li key={row.id}>
           <button type="button" onClick={() => onOpen?.(row.target)}>
             <span>{row.title}</span>{row.detail && <small>{row.detail}</small>}
           </button>

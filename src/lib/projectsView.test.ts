@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CatalogEntry } from "./catalog";
-import { buildProjectTree, projectCatalogSignals, recentProjectDocuments, resolveProjectOpenTasks } from "./projectsView";
+import { buildProjectTree, projectCatalogSignals, recentProjectDocuments, resolveProjectOpenTasks, upcomingProjectDeadlines } from "./projectsView";
 import { filterTasksByQuery, resolveTaskEntryProjects, rowsToTaskEntries } from "./tasks";
 import type { ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
 
@@ -51,6 +51,23 @@ describe("projects view joins", () => {
     ], projects, "parent", "2026-12-02")).toEqual({
       deadlines: [deadline, approvals], approvals: [approvals], missingEvidenceLinks: [missing],
     });
+  });
+
+  it("combines open task and document dates without trusting catalog task rows", () => {
+    const rows = [
+      task("Upcoming", ["parent"], "2099-12-02"),
+      task("Completed", ["parent"], "2099-12-01", "archive"),
+      task("Child only", ["child"], "2099-12-01"),
+      task("Overdue", ["parent"], "2025-01-01"),
+    ];
+    const catalog = (kind: CatalogEntry["kind"], title: string): CatalogEntry => ({
+      path: `projects/parent/${title}.md`, kind, title, business_unit: "parent", category: null,
+      deadline: "2099-12-03", approval_status: null, evidence_kind: null, last_updated: "",
+    });
+    const today = "2026-12-02";
+    const signals = projectCatalogSignals([catalog("deadline-due", "Proposal"), catalog("task-due", "Stale task")], projects, "parent", today);
+    expect(upcomingProjectDeadlines(resolveProjectOpenTasks(rows, projects, "parent", today), signals.deadlines, today)
+      .map(({ kind, title }) => [kind, title])).toEqual([["task", "Upcoming"], ["document", "Proposal"]]);
   });
 
   it("orders existing document index entries by recency and respects path boundaries", () => {

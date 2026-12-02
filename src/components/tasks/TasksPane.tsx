@@ -428,8 +428,7 @@ export function TasksPane({
     setQuery("");
     setProjectFilter("all");
     setPriorityFilter("all");
-    setView(task.bucket === "archive" ? "done" : task.bucket === "backlog" ? "backlog"
-      : task.due || task.calendarStart ? "scheduled" : "unscheduled");
+    setView(task.due || task.calendarStart ? "scheduled" : "unscheduled");
     void selectTask(task.relPath);
   }, [entries, projectLocation, selectTask]);
 
