@@ -32,6 +32,9 @@ export interface ShareOutboxEnsureResult {
 
 /** One entry of `scan_share_outbox().items`. */
 export interface ShareOutboxRecentItem {
+  source?: string | null;
+  sourceSha256?: string | null;
+  createdAt?: string | null;
   output: string;
   name: string;
   title: string;
@@ -45,6 +48,7 @@ export interface ShareOutboxScan {
   rootResolved: string | null;
   rootExists: boolean;
   indexExists: boolean;
+  receiptPath?: string | null;
   items: ShareOutboxRecentItem[];
   totalReceipts: number;
   skippedLines: number;
