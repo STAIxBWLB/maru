@@ -2406,7 +2406,7 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "675cc00188c6d545d7a430a8e10e9d8ae2ae80fe95fc7dbe90ceb3a7a17ece9b"
+      "sha256": "a8f5de765082ce6573fe6c8b0bcb78bedbc322aba144b4b5d5296882ef74ffbe"
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
@@ -2517,5 +2517,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "84292a27c2a5df19f04ccad432eb52fa674b8bd4"
+  "sourceCommit": "c817c6234eeadab5763de3c1b3660128bd17d593"
 }
