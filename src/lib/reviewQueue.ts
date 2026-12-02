@@ -1,5 +1,6 @@
 import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
+import { trackedMissionSnapshot } from "./useActiveMissions";
 import { isTrackedAgentMission, skillRunView } from "./skillRuns";
 
 export type ReviewKind = "inbox" | "draft" | "meeting" | "task" | "jobFailure" | "runFailure";
@@ -30,6 +31,7 @@ export type ReviewSourceResult =
 export async function loadReviewSources(
   workPath: string,
   onSourceResult: (source: ReviewSource, result: ReviewSourceResult) => void,
+  sources: readonly ReviewSource[] = reviewSources,
 ): Promise<void> {
   const loaders: Record<ReviewSource, () => Promise<ReviewItem[]>> = {
     inbox: async () => (await scanInboxEntries(workPath, undefined, "all"))
@@ -54,20 +56,22 @@ export async function loadReviewSources(
         open: { mode: "meetings", sourceSessionId: session.id },
       })),
     jobs: async () => (await jobsList(workPath)).flatMap((job) => {
-      const receipt = job.receipts?.find((entry) => entry.exitCode !== null);
-      const exitCode = job.lastExitCode ?? receipt?.exitCode ?? null;
+      const receipt = job.receipts?.reduce<NonNullable<typeof job.receipts>[number] | undefined>((latest, entry) =>
+        entry.finishedAt !== null && (latest?.finishedAt == null || entry.finishedAt > latest.finishedAt) ? entry : latest,
+      undefined);
+      const exitCode = receipt ? receipt.exitCode : job.lastExitCode;
       if (exitCode === null || exitCode === 0) return [];
       const processOutcome = receipt?.exitCode === exitCode ? receipt.processOutcome : undefined;
       const finishedAt = receipt?.finishedAt;
       return [{
         id: `job:${job.id}`, kind: "jobFailure", title: job.title,
         sourcePath: job.plistPath,
-        waitingSince: job.lastRunAt ?? (finishedAt == null ? null : new Date(finishedAt * 1000).toISOString()),
+        waitingSince: finishedAt == null ? job.lastRunAt : new Date(finishedAt * 1000).toISOString(),
         detail: { exitCode, errorCode: processOutcome && processOutcome !== "exited" ? processOutcome : "job_failed" },
         open: { mode: "jobs", jobId: job.id },
       }];
     }),
-    runs: async () => (await listAiMissions())
+    runs: async () => trackedMissionSnapshot(await listAiMissions())
       .filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed" && mission.metadata?.workspacePath === workPath)
       .map((mission) => {
         const metadata = mission.metadata;
@@ -82,7 +86,7 @@ export async function loadReviewSources(
       }),
   };
 
-  await Promise.all(reviewSources.map(async (source) => {
+  await Promise.all(sources.map(async (source) => {
     let result: ReviewSourceResult;
     try {
       result = { status: "ready", items: await loaders[source]() };

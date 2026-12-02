@@ -51,7 +51,7 @@ describe("review queue sources", () => {
     expect(results.get("meetings")).toMatchObject({ items: [{ open: { sourceSessionId: "meeting" } }] });
     expect(results.get("runs")).toMatchObject({ items: [{ title: "writer", detail: { exitCode: 2 } }] });
     finishJobs([
-      { id: "failed", title: "Weekly", lastExitCode: 1, receipts: [{ exitCode: 1, processOutcome: "failed" }] },
+      { id: "failed", title: "Weekly", lastExitCode: 1, receipts: [{ exitCode: 1, processOutcome: "failed", finishedAt: 100 }] },
       { id: "success", lastExitCode: 0 },
       { id: "new", lastExitCode: null },
     ]);
@@ -59,6 +59,34 @@ describe("review queue sources", () => {
     expect(results.get("jobs")).toMatchObject({
       items: [{ title: "Weekly", detail: { errorCode: "failed", exitCode: 1 }, open: { jobId: "failed" } }],
     });
+  });
+
+  it("uses the latest finished receipt over a stale launchd exit", async () => {
+    data.jobsList.mockResolvedValue([
+      { id: "new-failure", title: "Manual failure", lastExitCode: 0, receipts: [
+        { finishedAt: 10, exitCode: 0 }, { finishedAt: 20, exitCode: 23 }, { finishedAt: null, exitCode: null },
+      ] },
+      { id: "new-success", title: "Manual success", lastExitCode: 23, receipts: [{ finishedAt: 30, exitCode: 0 }] },
+    ]);
+    const receive = vi.fn();
+    await loadReviewSources("/work", receive, ["jobs"]);
+    expect(receive).toHaveBeenCalledExactlyOnceWith("jobs", {
+      status: "ready", items: [expect.objectContaining({ id: "job:new-failure", detail: { exitCode: 23, errorCode: "job_failed" } })],
+    });
+    expect(data.scanInboxEntries).not.toHaveBeenCalled();
+  });
+
+  it("limits failed runs to the same mission history as Skill Runs", async () => {
+    data.listAiMissions.mockResolvedValue(Array.from({ length: 81 }, (_, index) => ({
+      id: `run-${index}`, kind: "skill", status: "failed", exitCode: 1,
+      startedAt: new Date(index * 1_000).toISOString(), lastOutputAt: new Date(index * 1_000).toISOString(),
+      metadata: { workspacePath: "/work" },
+    })));
+    const receive = vi.fn();
+    await loadReviewSources("/work", receive, ["runs"]);
+    const items = receive.mock.calls[0][1].items;
+    expect(items).toHaveLength(80);
+    expect(items.map(({ id }: { id: string }) => id)).not.toContain("run:run-0");
   });
 
   it("reads a bounded failure tail from the owning surface", async () => {

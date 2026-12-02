@@ -1,10 +1,10 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { isTauri } from "./api";
 import { listen } from "@tauri-apps/api/event";
-import { loadReviewSources, type ReviewSource, type ReviewSourceResult } from "./reviewQueue";
+import type { MissionRecord } from "./types";
+import { loadReviewSources, reviewSources, type ReviewSource, type ReviewSourceResult } from "./reviewQueue";
 
 type Results = Partial<Record<ReviewSource, ReviewSourceResult>>;
-const events = ["inbox://file_events", "drafts://changed", "ai://mission_update"];
 
 const EMPTY: Results = {};
 const listeners = new Set<() => void>();
@@ -22,29 +22,43 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
   useEffect(() => {
     if (!workPath) return;
     let stopped = false;
-    let generation = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const load = () => {
-      const request = ++generation;
+    const generations = new Map<ReviewSource, number>();
+    const timers = new Map<ReviewSource, ReturnType<typeof setTimeout>>();
+    const statuses = new Map<string, MissionRecord["status"]>();
+    const load = (source: ReviewSource) => {
+      const request = (generations.get(source) ?? 0) + 1;
+      generations.set(source, request);
       void loadReviewSources(workPath, (source, result) => {
-        if (stopped || request !== generation) return;
+        if (stopped || request !== generations.get(source)) return;
         snapshot = { workPath, results: { ...(snapshot?.workPath === workPath ? snapshot.results : {}), [source]: result } };
         for (const listener of listeners) listener();
-      });
+      }, [source]);
     };
-    const refresh = () => {
-      clearTimeout(timer);
-      timer = setTimeout(load, 200);
+    const schedule = (source: ReviewSource) => {
+      if (stopped) return;
+      clearTimeout(timers.get(source));
+      timers.set(source, setTimeout(() => load(source), 200));
     };
-    load();
-    // Jobs and meeting source sessions have no change event. While the queue
-    // is visible, refresh their snapshots along with the watched sources.
-    const interval = visible ? setInterval(load, 30_000) : undefined;
+    const refresh = () => reviewSources.forEach(schedule);
+    reviewSources.forEach(load);
+    // These sources have no change event. Recheck while the queue is visible.
+    const interval = visible ? setInterval(() => {
+      load("jobs");
+      load("meetings");
+    }, 30_000) : undefined;
     window.addEventListener("focus", refresh);
-    const subscriptions = isTauri() ? events.map((event) => listen(event, refresh).catch(() => null)) : [];
+    const subscriptions = isTauri() ? [
+      listen("inbox://file_events", () => schedule("inbox")),
+      listen("drafts://changed", () => schedule("drafts")),
+      listen<MissionRecord>("ai://mission_update", ({ payload }) => {
+        if (statuses.get(payload.id) === payload.status) return;
+        statuses.set(payload.id, payload.status);
+        schedule("runs");
+      }),
+    ].map((subscription) => subscription.catch(() => null)) : [];
     return () => {
       stopped = true;
-      clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
       clearInterval(interval);
       window.removeEventListener("focus", refresh);
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten?.());

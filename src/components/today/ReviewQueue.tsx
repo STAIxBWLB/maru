@@ -71,7 +71,10 @@ export function ReviewQueue({ workPath, onOpen }: {
                 {item.detail && workPath && <>
                   <p>{t("reviewQueue.failure", { code: item.detail.errorCode, exit: item.detail.exitCode ?? t("reviewQueue.noExit") })}</p>
                   <p>{t(item.kind === "jobFailure" ? "reviewQueue.jobNext" : "reviewQueue.runNext")}</p>
-                  {selected?.id === item.id && <FailureTail key={item.id} workPath={workPath} target={item.open} />}
+                  {selected?.id === item.id && item.open.mode === "jobs" &&
+                    <FailureTail key={item.id} workPath={workPath} mode="jobs" targetId={item.open.jobId} />}
+                  {selected?.id === item.id && item.open.mode === "runs" &&
+                    <FailureTail key={item.id} workPath={workPath} mode="runs" targetId={item.open.invocationId} />}
                 </>}
               </div>
             ))}
@@ -82,17 +85,17 @@ export function ReviewQueue({ workPath, onOpen }: {
   );
 }
 
-function FailureTail({ workPath, target }: { workPath: string; target: ReviewTarget }) {
+function FailureTail({ workPath, mode, targetId }: { workPath: string; mode: "jobs" | "runs"; targetId: string }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<{ lines: string[] } | { error: string } | null>(null);
   useEffect(() => {
     let active = true;
-    void loadReviewFailureLog(workPath, target).then(
+    void loadReviewFailureLog(workPath, mode === "jobs" ? { mode, jobId: targetId } : { mode, invocationId: targetId }).then(
       (lines) => { if (active) setResult({ lines }); },
       (error: unknown) => { if (active) setResult({ error: String(error) }); },
     );
     return () => { active = false; };
-  }, [workPath, target]);
+  }, [workPath, mode, targetId]);
   if (!result) return null;
   if ("error" in result) return <p role="alert">{t("reviewQueue.logError", { error: result.error })}</p>;
   return result.lines.length > 0 ? <pre>{result.lines.join("\n")}</pre> : null;

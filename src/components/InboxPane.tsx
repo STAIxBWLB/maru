@@ -238,19 +238,25 @@ export const InboxPane = memo(function InboxPane({
     [entryGroups, fileGroups],
   );
   const reviewRequest = useReviewTarget(workPath, "inbox");
+  const clearedReviewFilters = useRef<typeof reviewRequest>(null);
   useEffect(() => {
-    if (!reviewRequest) return;
+    if (!reviewRequest || loading) return;
     const key = `entry:${reviewRequest.target.entryId}`;
     if (!rows.some((row) => row.key === key)) {
-      setIntakeFilter(null);
-      onSourceFilter(null);
+      if (clearedReviewFilters.current !== reviewRequest && (intakeFilter !== null || sourceFilter !== null)) {
+        clearedReviewFilters.current = reviewRequest;
+        setIntakeFilter(null);
+        onSourceFilter(null);
+      } else {
+        consumeReviewTarget(reviewRequest);
+      }
       return;
     }
     consumeReviewTarget(reviewRequest);
     setSelectedKeys(new Set([key]));
     setLastSelectedKey(key);
     setFocusedKey(key);
-  }, [reviewRequest, rows, onSourceFilter]);
+  }, [reviewRequest, rows, loading, intakeFilter, sourceFilter, onSourceFilter]);
 
   const selected = useMemo(
     () => rows.filter((row) => selectedKeys.has(row.key)),
