@@ -7,8 +7,7 @@ import { openNativeMode, openNativeWorkspace, workspaceRailSelector } from "../h
 
 describe("native webview shell", () => {
   it("navigates the workspace rail and remembers the selected document tab", async () => {
-    const activityRail = await browser.$(".activity-rail");
-    await activityRail.waitForDisplayed({ timeout: 30_000 });
+    await waitForShellSurface(".activity-rail");
     const workspaceIds = await browser.execute(
       (selector: string) => Array.from(
         document.querySelectorAll<HTMLElement>(selector),
@@ -21,21 +20,35 @@ describe("native webview shell", () => {
     ]);
 
     await openNativeMode("files");
-    const files = await browser.$(".files-workbench");
-    await files.waitForDisplayed({ timeout: 30_000 });
+    await waitForShellSurface(".files-workbench");
 
     await openNativeWorkspace("today");
-    await (await browser.$('button[data-mode-id="today"]')).waitForDisplayed({ timeout: 30_000 });
-    await files.waitForDisplayed({ timeout: 30_000, reverse: true });
+    await waitForShellSurface('.workspace-tabs [data-mode-id="today"][aria-selected="true"]');
+    await waitForShellSurface(".files-workbench", false);
     await openNativeWorkspace("documents");
-    await files.waitForDisplayed({ timeout: 30_000 });
+    await waitForShellSurface(".files-workbench");
 
     await openNativeMode("pkm");
-    const documentList = await browser.$(".document-list");
-    await documentList.waitForDisplayed({ timeout: 30_000 });
-    await browser.waitUntil(async () => (await documentList.getText()).includes(FIXTURE_DOC_NAME), {
+    await waitForShellSurface(".document-list");
+    await browser.waitUntil(() => browser.execute(
+      (name: string) => document.querySelector(".document-list")?.textContent?.includes(name) ?? false,
+      FIXTURE_DOC_NAME,
+    ), {
       timeout: 30_000,
       timeoutMsg: `expected the document list to show the seeded "${FIXTURE_DOC_NAME}" document`,
     });
   });
 });
+
+
+async function waitForShellSurface(selector: string, visible = true): Promise<void> {
+  await browser.waitUntil(
+    () => browser.execute(
+      (selector: string, visible: boolean) =>
+        Boolean(document.querySelector(selector)?.getClientRects().length) === visible,
+      selector,
+      visible,
+    ),
+    { timeout: 30_000, interval: 250, timeoutMsg: `Expected ${selector} to be ${visible ? "visible" : "hidden"}` },
+  );
+}

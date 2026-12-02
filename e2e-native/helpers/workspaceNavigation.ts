@@ -4,10 +4,22 @@ import { getWorkspaceForMode, type WorkspaceId } from "../../src/lib/workspaceRe
 
 export const workspaceRailSelector = ".activity-rail button[data-workspace-id]";
 
+async function clickShellButton(selector: string): Promise<void> {
+  // Locate and activate in one WebKit command so a shell render cannot
+  // invalidate a native element reference between lookup and click.
+  await browser.waitUntil(
+    () => browser.execute((selector: string) => {
+      const button = document.querySelector<HTMLButtonElement>(selector);
+      if (!button?.getClientRects().length || button.disabled) return false;
+      button.click();
+      return true;
+    }, selector),
+    { timeout: 30_000, interval: 250, timeoutMsg: `Missing shell navigation control: ${selector}` },
+  );
+}
+
 export async function openNativeWorkspace(id: WorkspaceId): Promise<void> {
-  const button = await browser.$(`${workspaceRailSelector}[data-workspace-id="${id}"]`);
-  await button.waitForDisplayed({ timeout: 30_000 });
-  await button.click();
+  await clickShellButton(`${workspaceRailSelector}[data-workspace-id="${id}"]`);
 }
 
 export async function openNativeMode(mode: MaruAppMode): Promise<void> {
@@ -18,11 +30,11 @@ export async function openNativeMode(mode: MaruAppMode): Promise<void> {
     return;
   }
 
-  const selector = `button[data-mode-id="${mode}"]`;
-  if (!(await (await browser.$(selector)).isDisplayed())) {
-    await openNativeWorkspace(workspace.id);
-  }
-  const tab = await browser.$(selector);
-  await tab.waitForDisplayed({ timeout: 30_000 });
-  await tab.click();
+  const selector = `.workspace-tabs button[data-mode-id="${mode}"]`;
+  const shown = await browser.execute(
+    (selector: string) => Boolean(document.querySelector(selector)?.getClientRects().length),
+    selector,
+  );
+  if (!shown) await openNativeWorkspace(workspace.id);
+  await clickShellButton(selector);
 }
