@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import { loadReviewSources, type ReviewSource, type ReviewSourceResult } from "./reviewQueue";
 
@@ -17,7 +17,8 @@ export function useReviewQueueResults(workPath: string | null): Results {
   return useSyncExternalStore(subscribe, () => snapshot?.workPath === workPath ? snapshot.results : EMPTY);
 }
 
-export function ReviewQueueLifecycle({ workPath, visible }: { workPath: string | null; visible: boolean }) {
+export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | null; mode: string }) {
+  const visible = mode === "review";
   useEffect(() => {
     if (!workPath) return;
     let stopped = false;

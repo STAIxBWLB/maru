@@ -8372,7 +8372,7 @@ export function MainApp() {
           translate={t}
           onOpenToday={openTodayForCurrentDay}
         />
-        <ReviewQueueLifecycle workPath={inboxWorkspacePath} visible={surfaceMode === "review"} />
+        <ReviewQueueLifecycle workPath={inboxWorkspacePath} mode={surfaceMode} />
         <ActivityRail
           reviewWorkPath={inboxWorkspacePath}
           visibleAppMode={visibleAppMode}

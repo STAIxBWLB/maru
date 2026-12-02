@@ -101,7 +101,7 @@ describe("modeRegistry", () => {
 
   it("covers every Maru app mode exactly once with a dedicated lazy descriptor", () => {
     expect(getRegisteredModeIds()).toEqual([
-      "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "today", "tasks", "dashboard",
+      "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "review", "today", "tasks", "dashboard",
       "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
     ]);
   });
