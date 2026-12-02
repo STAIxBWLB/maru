@@ -7600,7 +7600,10 @@ export function MainApp() {
       requestReviewTarget(inboxWorkspacePath, target);
     }
     if (target.mode === "jobs") openSettings("jobs");
-    else if (target.mode === "runs") openRunningAgents();
+    else if (target.mode === "runs") {
+      openRunningAgents();
+      void refreshProcessingMissions();
+    }
     else {
       if (target.mode === "drafts") {
         updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab: "ideas" } }));

@@ -24,11 +24,11 @@ export function requestReviewTarget(workPath: string, target: ReviewTarget) {
 }
 
 export function useReviewTarget<K extends ReviewTarget["mode"]>(
-  workPath: string | null,
+  workPath: string | null | undefined,
   mode: K,
 ): (ReviewRequest & { target: Extract<ReviewTarget, { mode: K }> }) | null {
   const request = useSyncExternalStore(subscribe, () => current);
-  if (request?.workPath !== workPath || request.target.mode !== mode) return null;
+  if (!request || request.target.mode !== mode || (workPath !== undefined && request.workPath !== workPath)) return null;
   return request as ReviewRequest & { target: Extract<ReviewTarget, { mode: K }> };
 }
 

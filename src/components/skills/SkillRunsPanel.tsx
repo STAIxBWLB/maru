@@ -98,8 +98,8 @@ export function SkillRunsPanel({
   }, [storageKey]);
 
   const visibleMissions = useMemo(
-    () => missions.filter((mission) => !clearedIds.has(mission.id)),
-    [clearedIds, missions],
+    () => missions.filter((mission) => mission.id === selectedReviewRun || !clearedIds.has(mission.id)),
+    [clearedIds, missions, selectedReviewRun],
   );
 
   const clearRun = useCallback((id: string) => {

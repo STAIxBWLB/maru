@@ -1,9 +1,10 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { DraftsPane } from "../../components/drafts/DraftsPane";
 import { GapPane } from "../../components/gap/GapPane";
 import { useAgentRegistrySlice } from "../agentRuntimeModeStore";
 import { knowledgeModeController, useDraftsModeSlice, useGapModeSlice } from "../knowledgeModeStore";
+import { useReviewTarget } from "../reviewNavigation";
 import type { ModeAdapterProps } from "../modeRegistry";
 import { useShellAiSlice, useShellLayoutSlice } from "../shellSettingsStore";
 import { useWorkspaceEntries, useWorkspaceRegistry } from "../workspaceStore";
@@ -11,7 +12,12 @@ import { useWorkspaceEntries, useWorkspaceRegistry } from "../workspaceStore";
 /** Dedicated lazy Drafts surface composed from canonical workspace, agent, and visual owners. */
 export function DraftsModeAdapter({ commands }: ModeAdapterProps) {
   const workspaceRegistry = useWorkspaceRegistry();
-  const workPath =
+  const review = useReviewTarget(undefined, "drafts");
+  const [reviewWorkPath, setReviewWorkPath] = useState<string | null>(null);
+  useEffect(() => {
+    if (review) setReviewWorkPath(review.workPath);
+  }, [review]);
+  const workPath = review?.workPath ?? reviewWorkPath ??
     workspaceRegistry.activeByVisibility.private ??
     workspaceRegistry.workspaces.find((workspace) => workspace.visibility === "private")?.path ??
     workspaceRegistry.activeByVisibility.public ??

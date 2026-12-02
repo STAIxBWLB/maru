@@ -37,7 +37,11 @@ interface JobsTabProps {
   revision?: number;
 }
 
-export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) {
+export function JobsTab({ workPath: defaultWorkPath, embedded = false, revision }: JobsTabProps) {
+  const request = useReviewTarget(undefined, "jobs");
+  const reviewRequest = embedded ? null : request;
+  const [reviewWorkPath, setReviewWorkPath] = useState<string | null>(null);
+  const workPath = reviewRequest?.workPath ?? reviewWorkPath ?? defaultWorkPath;
   const { t, locale } = useTranslation();
   const available = scheduledJobsAvailable();
   const [jobs, setJobs] = useState<JobStatus[] | null>(null);
@@ -46,12 +50,14 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
   const [openLogs, setOpenLogs] = useState<Set<string>>(() => new Set());
   const [logs, setLogs] = useState<Record<string, JobLogsTail>>({});
   const revisionRequest = useRef(0);
+  const loadedWorkPath = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const request = ++revisionRequest.current;
     try {
       const result = await jobsList(workPath);
       if (revisionRequest.current === request) {
+        loadedWorkPath.current = workPath;
         setJobs(result);
         setError(null);
       }
@@ -97,16 +103,16 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
     }
   }, [openLogs, workPath]);
 
-  const reviewRequest = useReviewTarget(workPath, "jobs");
   const reviewJobRef = useRef<HTMLLIElement>(null);
   const [reviewJobId, setReviewJobId] = useState<string | null>(null);
   useEffect(() => {
-    if (embedded || !reviewRequest || !jobs?.some((job) => job.id === reviewRequest.target.jobId)) return;
+    if (!reviewRequest || loadedWorkPath.current !== workPath || !jobs?.some((job) => job.id === reviewRequest.target.jobId)) return;
     consumeReviewTarget(reviewRequest);
     const jobId = reviewRequest.target.jobId;
+    setReviewWorkPath(workPath);
     setReviewJobId(jobId);
     if (!openLogs.has(jobId)) void toggleLogs(jobId);
-  }, [embedded, jobs, openLogs, reviewRequest, toggleLogs]);
+  }, [jobs, openLogs, reviewRequest, toggleLogs, workPath]);
   useEffect(() => { reviewJobRef.current?.scrollIntoView?.({ block: "nearest" }); }, [reviewJobId]);
 
   const jobList = (

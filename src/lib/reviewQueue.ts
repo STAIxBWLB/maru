@@ -1,6 +1,6 @@
 import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
-import { skillRunView } from "./skillRuns";
+import { isTrackedAgentMission, skillRunView } from "./skillRuns";
 
 export type ReviewKind = "inbox" | "draft" | "meeting" | "task" | "jobFailure" | "runFailure";
 
@@ -68,7 +68,7 @@ export async function loadReviewSources(
       }];
     }),
     runs: async () => (await listAiMissions())
-      .filter((mission) => mission.status === "failed" && mission.metadata?.workspacePath === workPath)
+      .filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed" && mission.metadata?.workspacePath === workPath)
       .map((mission) => {
         const metadata = mission.metadata;
         const errorCode = metadata && "errorCode" in metadata && typeof metadata.errorCode === "string"
