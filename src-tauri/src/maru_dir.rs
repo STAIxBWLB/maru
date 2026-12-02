@@ -39,6 +39,7 @@ const SCHEMA_VERSION: u32 = 1;
 
 const GLOBAL_SETTINGS_PATHS: &[&[&str]] = &[
     &["ui", "activeAppMode"],
+    &["ui", "workspaceLastUsedModes"],
     &["ui", "draftsTab"],
     &["ui", "activeWorkspaceVisibility"],
     &["ui", "editorViewMode"],
@@ -382,6 +383,7 @@ fn default_settings_json() -> JsonValue {
         "version": SCHEMA_VERSION,
         "ui": {
             "activeAppMode": "pkm",
+            "workspaceLastUsedModes": {},
             "activeWorkspaceVisibility": "private",
             "editorViewMode": "source",
             "editorPaneViewModes": {
@@ -2459,6 +2461,41 @@ mod tests {
             effective.pointer("/ui/layout/draftsListWidth"),
             Some(&json!(460))
         );
+    }
+
+    #[test]
+    fn workspace_mode_history_merges_picks_from_stale_settings_reads() {
+        let work_a = fresh_work();
+        let work_b = fresh_work();
+        let home = fresh_work();
+        let global = home.path().join(".maru/settings.json");
+
+        let base_a = read_maru_settings_internal(work_a.path(), &global).unwrap();
+        let stale_base_b = read_maru_settings_internal(work_b.path(), &global).unwrap();
+        let mut next_a = base_a.clone();
+        insert_path(
+            &mut next_a,
+            &["ui", "workspaceLastUsedModes", "documents"],
+            json!("drafts"),
+        );
+        save_maru_settings_internal_with_base(work_a.path(), &global, next_a, Some(base_a))
+            .unwrap();
+
+        let mut next_b = stale_base_b.clone();
+        insert_path(
+            &mut next_b,
+            &["ui", "workspaceLastUsedModes", "intake"],
+            json!("comms"),
+        );
+        save_maru_settings_internal_with_base(work_b.path(), &global, next_b, Some(stale_base_b))
+            .unwrap();
+
+        let effective = read_maru_settings_internal(work_b.path(), &global).unwrap();
+        assert_eq!(
+            effective.pointer("/ui/workspaceLastUsedModes"),
+            Some(&json!({ "documents": "drafts", "intake": "comms" }))
+        );
+        assert!(!workspace_state_json_path(work_b.path()).exists());
     }
 
     #[test]

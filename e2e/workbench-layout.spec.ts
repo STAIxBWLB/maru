@@ -1,4 +1,4 @@
-import { rightWorkbenchLabel } from "./helpers/platform";
+import { openMode, openModeRight, workspaceButton, workspaceTab } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 import { DEFAULT_MARU_SETTINGS } from "../src/lib/settings";
 
@@ -216,7 +216,7 @@ for (const width of [1024, 1280, 1440]) {
     await dockTerminalRight(page);
 
     for (const [label, selector] of PRIMARY_MODES) {
-      await page.getByRole("button", { name: label, exact: true }).click();
+      await openMode(page, label);
       const root = page.locator(selector);
       await expect(root).toHaveCount(1);
       await expect(root).toBeVisible();
@@ -257,9 +257,7 @@ for (const width of [1024, 1280]) {
     for (const [label, selector] of PRIMARY_MODES.filter(
       ([modeLabel]) => modeLabel !== "스크래치패드",
     )) {
-      await page.getByRole("button", {
-        name: await rightWorkbenchLabel(page, label),
-      }).click();
+      await openModeRight(page, label);
 
       const workbench = page.locator(".app-workbench.workbench-secondary-open");
       const secondary = workbench.locator(".workbench-secondary-surface");
@@ -298,7 +296,7 @@ for (const width of [1024, 1280]) {
 test("gives Scratchpad a resizable main navigator and editor", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await page.getByRole("button", { name: "스크래치패드", exact: true }).click();
+  await openMode(page, "스크래치패드");
 
   const workspace = page.locator(".scratchpad-workspace");
   const tree = workspace.locator(".scratchpad-tree-pane");
@@ -352,7 +350,7 @@ test("keeps the Scratchpad folder tree beside the list at a mid-width workbench"
 }) => {
   await page.setViewportSize({ width: 1000, height: 800 });
   await page.goto("/");
-  await page.getByRole("button", { name: "스크래치패드", exact: true }).click();
+  await openMode(page, "스크래치패드");
 
   const workspace = page.locator(".scratchpad-workspace");
   const tree = workspace.locator(".scratchpad-tree-pane");
@@ -387,7 +385,7 @@ test("stacks the Scratchpad navigator above the editor in a compact workbench", 
 }) => {
   await page.setViewportSize({ width: 720, height: 800 });
   await page.goto("/");
-  await page.getByRole("button", { name: "스크래치패드", exact: true }).click();
+  await openMode(page, "스크래치패드");
 
   const workspace = page.locator(".scratchpad-workspace");
   const navigator = workspace.locator(".scratchpad-navigator");
@@ -411,7 +409,7 @@ test("keeps Scratchpad text and primary action legible in dark mode", async ({ p
   await page.emulateMedia({ colorScheme: "dark" });
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
-  await page.getByRole("button", { name: "스크래치패드", exact: true }).click();
+  await openMode(page, "스크래치패드");
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
   const ratios = await page.locator(".scratchpad-workspace").evaluate((workspace) => {
@@ -522,9 +520,7 @@ test("contains the opt-in E2E workbench in main and right placements", async ({ 
   await expect(page.locator(".e2e-pane")).toHaveCount(1);
   await expect(page.locator(".e2e-pane")).toBeVisible();
 
-  await page
-    .getByRole("button", { name: await rightWorkbenchLabel(page, "E2E 플로우") })
-    .click();
+  await openModeRight(page, "E2E 플로우");
   const secondary = page.locator(
     ".workbench-secondary-surface > .e2e-pane",
   );
@@ -559,14 +555,16 @@ test("falls back from a persisted Diagram split when Diagram is disabled", async
     );
   }, settings);
 
-  await expect(page.getByRole("button", { name: "다이어그램", exact: true })).toHaveCount(0);
   await expect(page.locator(".workbench-secondary-surface")).toHaveCount(0);
   await expect(page.locator(".editor-pane")).toBeVisible();
+  await workspaceButton(page, "knowledge").click();
+  await expect(page.locator(".graph-view")).toBeVisible();
+  await expect(workspaceTab(page, "diagram")).toHaveCount(0);
 });
 
 test("opens a pinned site from the command palette in the right workbench", async ({ page }) => {
   await page.goto("/");
-  await page.locator('.activity-rail button[aria-label="문서"]').click();
+  await openMode(page, "문서");
   await expect(page.locator(".app-workbench .document-list")).toBeVisible();
   await page.evaluate(() => localStorage.setItem("maru:sites:fallback:v1", JSON.stringify({
     version: 2,

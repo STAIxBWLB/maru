@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -31,11 +32,6 @@ const MODES = [
   { label: "그래프", root: ".graph-view" },
   { label: "다이어그램", root: ".maru-diagram" },
 ] as const;
-
-/** Toggle one non-default mode on from a fresh first activation. */
-async function activateMode(page: Page, label: string) {
-  await page.locator(".activity-rail").getByRole("button", { name: label, exact: true }).click();
-}
 
 /** Poll a root surface until its mode stylesheet has painted. */
 async function expectModeSurfaceStyled(page: Page, root: string) {
@@ -90,7 +86,7 @@ test.describe("colorScheme: light", () => {
   for (const mode of MODES) {
     test(`${mode.label} (${mode.root}) paints on first activation`, async ({ page }) => {
       await page.goto("/");
-      await activateMode(page, mode.label);
+      await openMode(page, mode.label);
       await expect(page.locator(mode.root).first()).toBeAttached();
       await expectModeSurfaceStyled(page, mode.root);
     });
@@ -98,7 +94,7 @@ test.describe("colorScheme: light", () => {
 
   test("Promotion Gap paints on first activation inside Drafts", async ({ page }) => {
     await page.goto("/");
-    await activateMode(page, "아이디어");
+    await openMode(page, "아이디어");
     await page
       .locator(".drafts-pane")
       .getByRole("group", { name: "초안 보기" })
@@ -110,7 +106,7 @@ test.describe("colorScheme: light", () => {
 
   test("e2e 플로우 paints on first activation via its enablement hook", async ({ page }) => {
     await page.goto("/?maru-e2e=1");
-    await activateMode(page, "E2E 플로우");
+    await openMode(page, "E2E 플로우");
     await expect(page.locator(".e2e-pane").first()).toBeAttached();
     await expectModeSurfaceStyled(page, ".e2e-pane");
   });
@@ -139,7 +135,7 @@ test.describe("colorScheme: light", () => {
 
   test("shared .task-new-dialog chrome is styled before Tasks ever loads (Sites dialog)", async ({ page }) => {
     await page.goto("/");
-    await activateMode(page, "사이트");
+    await openMode(page, "사이트");
     await page.getByRole("button", { name: "사이트 추가", exact: true }).click();
     await expect
       .poll(
@@ -158,7 +154,7 @@ test.describe("colorScheme: light", () => {
 
   test("empty-state stays single-homed in styles.css on first activation", async ({ page }) => {
     await page.goto("/");
-    await activateMode(page, "아이디어");
+    await openMode(page, "아이디어");
     await page
       .locator(".drafts-pane")
       .getByRole("group", { name: "초안 보기" })
@@ -203,7 +199,7 @@ test.describe("colorScheme: dark", () => {
   for (const mode of MODES) {
     test(`${mode.label} (${mode.root}) paints on first activation in dark`, async ({ page }) => {
       await page.goto("/");
-      await activateMode(page, mode.label);
+      await openMode(page, mode.label);
       await expect(page.locator(mode.root).first()).toBeAttached();
       await expectModeSurfaceStyled(page, mode.root);
     });
@@ -211,7 +207,7 @@ test.describe("colorScheme: dark", () => {
 
   test("Promotion Gap paints on first activation inside Drafts in dark", async ({ page }) => {
     await page.goto("/");
-    await activateMode(page, "아이디어");
+    await openMode(page, "아이디어");
     await page
       .locator(".drafts-pane")
       .getByRole("group", { name: "초안 보기" })

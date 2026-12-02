@@ -1,17 +1,26 @@
 import { useEffect, type MutableRefObject } from "react";
 
 import type { MaruAppMode, MaruSettings } from "./settings";
+import { getWorkspaceForMode } from "./workspaceRegistry";
 
 /** Settings patch shared by setPersistedAppMode and the pick re-application. */
 export function withActiveAppMode(
   settings: MaruSettings,
   activeAppMode: MaruAppMode,
 ): MaruSettings {
+  const workspaceLastUsedModes = { ...settings.ui.workspaceLastUsedModes };
+  const previousMode = settings.ui.activeAppMode;
+  const previousWorkspace = getWorkspaceForMode(previousMode);
+  // Capture a previously saved start mode when leaving it for the first time.
+  if (previousWorkspace) workspaceLastUsedModes[previousWorkspace.id] ??= previousMode;
+  const workspace = getWorkspaceForMode(activeAppMode);
+  if (workspace) workspaceLastUsedModes[workspace.id] = activeAppMode;
   return {
     ...settings,
     ui: {
       ...settings.ui,
       activeAppMode,
+      workspaceLastUsedModes,
       explorerPaneMode:
         activeAppMode === "files"
           ? "files"

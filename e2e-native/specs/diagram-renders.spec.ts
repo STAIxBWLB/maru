@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import { fixtureRootDir } from "../helpers/fixtureWorkspace";
 
 interface Probe { source: "diagram-render-probe"; theme: string | null; ipc: string; parent: string }
@@ -64,8 +65,7 @@ describe("native saved Diagram renders", () => {
         if ((event.data as { source?: string } | null)?.source === "diagram-render-probe") target.__renderProbes!.push(event.data);
       });
     });
-    const rail = await browser.$('.activity-rail button[aria-label="다이어그램"]');
-    await rail.waitForDisplayed({ timeout: 30_000 }); await (await browser.$('.activity-rail button[aria-label="다이어그램"]')).click();
+    await openNativeMode("diagram");
     await (await browser.$('[role="tab"]*=파일')).click();
     await (await browser.$('button*=렌더')).click();
     const entry = await browser.$('[data-testid="diagram-render-entry"]');

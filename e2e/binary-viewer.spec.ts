@@ -1,8 +1,9 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 async function openAttachments(page: Page) {
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await expect(files).toBeVisible();
   await files.locator(".files-list-row", { hasText: "attachments" }).dblclick();

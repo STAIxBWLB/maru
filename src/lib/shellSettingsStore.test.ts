@@ -15,6 +15,7 @@ import {
 } from "./shellSettingsStore";
 import { DEFAULT_MARU_SETTINGS, normalizeMaruSettings, serializeMaruSettings, type MaruSettings } from "./settings";
 import { createContextualDebouncedSaver } from "./debouncedSave";
+import { withActiveAppMode } from "./appModePickLifecycle";
 
 function layout(patch: Partial<MaruSettings["ui"]["layout"]>): MaruSettings {
   return updateShellSettings((current) => ({ ...current, ui: { ...current.ui, layout: { ...current.ui.layout, ...patch } } }));
@@ -66,6 +67,20 @@ describe("shellSettingsStore", () => {
     expect(effective.ui.collapsedTreeFolders).toEqual(["incoming-workspace-folder"]);
     expect(effective.ui.themeMode).toBe("dark");
     expect(getPendingShellSettingsRevision()).toBeGreaterThan(0);
+  });
+
+  it("retains workspace picks through stale echoes and preserves unrelated history", () => {
+    const oldPick = updateShellSettings((current) => withActiveAppMode(current, "meetings"));
+    const latest = updateShellSettings((current) => withActiveAppMode(current, "comms"));
+    const incoming = copied(oldPick);
+    incoming.ui.workspaceLastUsedModes.today = "dashboard";
+    const effective = applyIncomingShellSettings(incoming, getShellSettingsSaveOrigin(oldPick));
+    expect(effective.ui.workspaceLastUsedModes).toEqual({
+      documents: "pkm",
+      intake: "comms",
+      today: "dashboard",
+    });
+    expect(shellSettingsSaveBase(effective, latest).ui.workspaceLastUsedModes.intake).toBe("meetings");
   });
 
   it("does not let an old matching ABA echo acknowledge the latest intent", () => {

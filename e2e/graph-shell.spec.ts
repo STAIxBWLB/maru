@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 // Graph shell geometry regression (V5). The original bug: with a RIGHT-DOCKED
@@ -16,7 +17,7 @@ test.beforeEach(async ({ page }) => {
 
 async function enterGraph(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
 }
 
@@ -95,7 +96,7 @@ test("bottom-docked terminal keeps graph geometry", async ({ page }) => {
   await page.locator(".terminal-title").click();
   await expect(page.locator(".terminal-panel")).not.toHaveClass(/collapsed/);
   await expect(page.locator(".app-shell")).toHaveClass(/terminal-dock-bottom/);
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
   await expectShellGeometry(page);
 });
@@ -106,7 +107,7 @@ test("right-docked terminal keeps the graph canvas alive (original bug)", async 
   await runCommandPaletteAction(page, "패널을 오른쪽에 배치");
   await expect(page.locator(".app-shell")).toHaveClass(/terminal-dock-right/);
 
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
 
   const viewBox = await page.locator(".graph-view").boundingBox();
@@ -136,7 +137,7 @@ test("right-docked terminal resize keeps the graph canvas minimum", async ({ pag
   await page.goto("/");
   await runCommandPaletteAction(page, "패널을 오른쪽에 배치");
   await expect(page.locator(".app-shell")).toHaveClass(/terminal-dock-right/);
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
 
   // Drag the terminal resize handle 200px wider (to the left).
@@ -162,7 +163,7 @@ test("terminal maximize hides and restore revives the graph canvas", async ({ pa
   await page.setViewportSize({ width: 1440, height: 920 });
   await page.goto("/");
   await runCommandPaletteAction(page, "패널을 오른쪽에 배치");
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
 
   await page.getByRole("button", { name: "터미널 최대화" }).click();

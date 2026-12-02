@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 // Maru Today — Playwright e2e over the deterministic mocked-provider
 // fixture (e2e/helpers/todayFixtures.ts). The dev server has no Tauri
 // backend; every Today command resolves through the in-page fake registered
@@ -59,10 +60,7 @@ test("first eligible daily launch auto-opens Today; later launches restore the p
     .toBe(FIXTURE_DAY);
 
   // Switch to another mode and let it persist into the settings fallback.
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "인박스", exact: true })
-    .click();
+  await openMode(page, "인박스");
   await expect(page.locator(".inbox-pane")).toBeVisible();
   await expect
     .poll(() =>

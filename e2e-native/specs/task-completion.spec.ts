@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import { fixtureRootDir } from "../helpers/fixtureWorkspace";
 
 const title = "Native completion evidence fixture";
@@ -104,13 +105,7 @@ async function stage(name: string, ready: () => Promise<boolean>): Promise<void>
 }
 
 async function openTask(filterName = "Unscheduled"): Promise<void> {
-  await stage("Tasks mode", () => browser.execute(() => {
-    const rail = [...document.querySelectorAll<HTMLButtonElement>(".activity-rail button")]
-      .find((button) => /^(태스크|Tasks)$/.test(button.getAttribute("aria-label") ?? ""));
-    if (!rail) return false;
-    rail.click();
-    return true;
-  }));
+  await openNativeMode("tasks");
   await stage("Tasks surface", () => browser.execute(() => Boolean(document.querySelector(".tasks-pane:not(.tasks-empty)"))));
   await stage("Tasks refresh", () => browser.execute(() => {
     const refresh = [...document.querySelectorAll<HTMLButtonElement>(".tasks-header button")]

@@ -15,6 +15,7 @@
 // polls run in-page, one WebDriver command per wait.
 import assert from "node:assert/strict";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 
 import { FIXTURE_DOC_CONTENT, FIXTURE_DOC_NAME } from "../helpers/fixtureWorkspace";
 
@@ -205,12 +206,7 @@ describe("native macOS quit route (app.quit)", () => {
    *  ime.spec.ts's openRichEditor, duplicated locally since each spec file
    *  is an independent mocha module. */
   async function openRichEditor(): Promise<void> {
-    await browser.execute(() => {
-      const button =
-        document.querySelector<HTMLButtonElement>('.activity-rail button[aria-label="문서"]') ??
-        document.querySelector<HTMLButtonElement>('.activity-rail button[aria-label="Documents"]');
-      button?.click();
-    });
+    await openNativeMode("pkm");
 
     const rowClicked = await browser.executeAsync(
       (docName: string, timeout: number, done: (ok: boolean) => void) => {

@@ -1,4 +1,4 @@
-import { rightWorkbenchLabel } from "./helpers/platform";
+import { openMode, openModeRight, workspaceButton } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
@@ -202,7 +202,7 @@ test("keeps the Sites address bar at the top and closes the active tab with Cmd+
   page,
 }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "사이트", exact: true }).click();
+  await openMode(page, "사이트");
 
   const tabstrip = page.locator(".sites-tabstrip");
   const toolbar = page.locator(".sites-toolbar");
@@ -242,7 +242,7 @@ test("opens Sites as a singleton beside the active document", async ({ page }) =
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto("/");
 
-  await page.getByRole("button", { name: "사이트", exact: true }).click({ modifiers: ["Alt"] });
+  await workspaceButton(page, "hub").click({ modifiers: ["Alt"] });
 
   const workbench = page.locator(".app-workbench.workbench-secondary-open");
   const editor = workbench.locator(":scope > .editor-pane");
@@ -265,7 +265,7 @@ test("opens Sites as a singleton beside the active document", async ({ page }) =
     navigator.platform.toLowerCase().includes("mac") ? "Meta+w" : "Control+w",
   );
 
-  await page.getByRole("button", { name: await rightWorkbenchLabel(page, "회의록") }).click();
+  await openModeRight(page, "회의록");
   const meetings = workbench.locator(":scope > .workbench-secondary-surface > .meetings-pane");
   await expect(meetings).toBeVisible();
   const [meetingsSidebarBox, meetingsMainBox] = await Promise.all([
@@ -284,7 +284,7 @@ test("opens Sites as a singleton beside the active document", async ({ page }) =
   await page.keyboard.press(closeShortcut);
   await expect(workbench).toBeHidden();
 
-  await page.getByRole("button", { name: await rightWorkbenchLabel(page, "사이트") }).click();
+  await openModeRight(page, "사이트");
   await expect(sites).toBeVisible();
   const leftDocumentTabs = editor.locator(".document-tab");
   const leftDocumentTabCount = await leftDocumentTabs.count();
@@ -299,7 +299,7 @@ test("opens Sites as a singleton beside the active document", async ({ page }) =
   await page.keyboard.press(closeShortcut);
   await expect(workbench).toBeHidden();
 
-  await page.getByRole("button", { name: await rightWorkbenchLabel(page, "사이트") }).click();
+  await openModeRight(page, "사이트");
   await expect(sites).toBeVisible();
   await page.getByRole("button", { name: "메인 화면으로 이동" }).click();
   await expect(page.locator(".sites-pane")).toHaveCount(1);
@@ -452,7 +452,7 @@ test("switches between public provider roots and gates read-only actions", async
   await expect(menu.getByRole("menuitem", { name: "복제..." })).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "삭제" })).toBeDisabled();
 
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.getByRole("tree").getByRole("button", { name: "references", exact: true }).click();
   await files.locator(".files-list-row", { hasText: "maru-glossary.md" }).click();
@@ -587,8 +587,7 @@ test("docks the terminal to a resizable uncapped right column", async ({ page })
 test("restores the previous app state on startup", async ({ page }) => {
   await page.goto("/");
 
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "인박스", exact: true }).click();
+  await openMode(page, "인박스");
   await expect(page.locator(".inbox-pane")).toBeVisible();
   await expect
     .poll(() =>
@@ -602,12 +601,12 @@ test("restores the previous app state on startup", async ({ page }) => {
 
   await page.reload();
   await expect(page.locator(".inbox-pane")).toBeVisible();
-  await rail.getByRole("button", { name: "문서", exact: true }).click();
+  await openMode(page, "문서");
 
   await ensureRightPaneVisible(page);
   await page.locator(".tab-trigger", { hasText: "미리보기" }).click();
   await page.getByLabel("오른쪽으로 분할").first().click();
-  await page.getByRole("tab", { name: "파일" }).click();
+  await page.locator(".outline-pane").getByRole("tab", { name: "파일" }).click();
   await expect
     .poll(() =>
       page.evaluate(() =>
@@ -644,7 +643,7 @@ test("restores the previous app state on startup", async ({ page }) => {
   await expect(
     page.locator(".activity-rail").getByRole("button", { name: "문서", exact: true }),
   ).toHaveClass(/active/);
-  await expect(page.getByRole("tab", { name: "파일" })).toHaveAttribute(
+  await expect(page.locator(".outline-pane").getByRole("tab", { name: "파일" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
@@ -661,10 +660,7 @@ test("opens meetings mode with list, detail, and calendar views", async ({ page 
   await page.clock.setFixedTime(new Date("2026-04-20T09:00:00"));
   await page.goto("/");
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "회의록", exact: true })
-    .click();
+  await openMode(page, "회의록");
   await expect(page.locator(".meetings-pane")).toBeVisible();
   const meetingsPane = page.locator(".meetings-pane");
   await expect(
@@ -767,10 +763,7 @@ test("opens meetings mode with list, detail, and calendar views", async ({ page 
 
   await page.reload();
   const reloadedMeetingsPane = page.locator(".meetings-pane");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "회의록", exact: true })
-    .click();
+  await openMode(page, "회의록");
   await reloadedMeetingsPane.getByRole("button", { name: /녹취록/ }).click();
   await reviewPastedSource("새 회의록 작업으로 저장된 패널 높이를 확인한다.");
   await reloadedMeetingsPane.getByRole("button", { name: "회의록 생성" }).click();
@@ -795,10 +788,7 @@ test("opens meetings mode with list, detail, and calendar views", async ({ page 
 test("opens document studio with the seven-step shell", async ({ page }) => {
   await page.goto("/");
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "스튜디오", exact: true })
-    .click();
+  await openMode(page, "스튜디오");
   await expect(page.locator(".studio-pane")).toBeVisible();
   await expect(page.locator(".studio-header")).toContainText("Document Studio");
   await expect(page.locator(".studio-step-button")).toHaveCount(7);
@@ -869,10 +859,7 @@ test("offers ignoring an entry from every workspace listing", async ({ page }) =
   await page.keyboard.press("Escape");
 
   // Files workbench.
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "파일", exact: true })
-    .click();
+  await openMode(page, "파일");
   await page.locator(".files-list-row").first().click({ button: "right" });
   await expect(
     page.locator(".files-context-menu").getByRole("menuitem", { name: /숨김 목록에 추가/ }),
@@ -1152,7 +1139,7 @@ test("keeps macOS window controls outside custom drag regions", async ({ page })
 
 test("drives the Files folder tree and reveals only the target's chain", async ({ page }) => {
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
 
   const files = page.locator(".files-workbench");
   const tree = files.getByRole("tree");
@@ -1180,7 +1167,7 @@ test("drives the Files folder tree and reveals only the target's chain", async (
 
 test("scopes Files select-all to rows, search text, or preview text", async ({ page }) => {
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
 
   const files = page.locator(".files-workbench");
   const rows = files.locator(".files-list-row");
@@ -1229,7 +1216,7 @@ test("scopes Files select-all to rows, search text, or preview text", async ({ p
 
 test("edits Markdown in Files and shares the saved draft with Documents", async ({ page }) => {
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
 
   const files = page.locator(".files-workbench");
   const meeting = files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" });
@@ -1277,7 +1264,7 @@ test("keeps a Files draft intact when revision-checked save conflicts", async ({
     };
   });
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" }).click();
   const editor = files.locator(".inline-document-editor");
@@ -1297,7 +1284,7 @@ test("switches between standalone Documents and Files workspaces", async ({ page
   await page.goto("/");
 
   await expect(page.locator(".document-list")).toBeVisible();
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
 
   const files = page.locator(".files-workbench");
   await expect(files).toBeVisible();
@@ -1323,7 +1310,7 @@ test("switches between standalone Documents and Files workspaces", async ({ page
   await files.getByRole("button", { name: "폴더 트리 보이기" }).click();
   await expect(files.locator(".files-tree-pane")).toBeVisible();
 
-  await page.locator(".activity-rail").getByRole("button", { name: "문서", exact: true }).click();
+  await openMode(page, "문서");
   await expect(page.locator(".document-list")).toBeVisible();
   await expect(page.locator(".files-workbench")).toHaveCount(0);
 });
@@ -1331,12 +1318,11 @@ test("switches between standalone Documents and Files workspaces", async ({ page
 test("queues selected files in the right Files pane and applies explicitly", async ({ page }) => {
   await page.goto("/");
 
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" }).click();
   await files.getByRole("button", { name: "선택 파일 추가" }).click();
-  await rail.getByRole("button", { name: "문서", exact: true }).click();
+  await openMode(page, "문서");
 
   const rightPane = page.locator(".outline-pane");
   await expect(rightPane.getByRole("tab", { name: "파일" })).toHaveAttribute("aria-selected", "true");
@@ -1353,15 +1339,14 @@ test("queues selected files in the right Files pane and applies explicitly", asy
 test("clears selected and all file shelf items explicitly", async ({ page }) => {
   await page.goto("/");
 
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" }).click();
   await files.getByRole("button", { name: "선택 파일 추가" }).click();
   await files.getByPlaceholder("파일명, 경로 검색").fill("minutes-template");
   await files.locator(".files-list-row", { hasText: "minutes-template.md" }).click();
   await files.getByRole("button", { name: "선택 파일 추가" }).click();
-  await rail.getByRole("button", { name: "문서", exact: true }).click();
+  await openMode(page, "문서");
 
   const rightPane = page.locator(".outline-pane");
   await rightPane.getByRole("tab", { name: "파일" }).click();
@@ -1380,7 +1365,7 @@ test("clears selected and all file shelf items explicitly", async ({ page }) => 
 test("copies selected Files items with the internal clipboard", async ({ page }) => {
   await page.goto("/");
 
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.getByPlaceholder("파일명, 경로 검색").fill(".md");
   await files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" }).click();
@@ -1402,7 +1387,7 @@ test("drags a Documents list item into the right Files shelf", async ({ page }) 
   await explorer.getByRole("button", { name: "목록" }).click();
   await page
     .locator(".document-list .doc-row", { hasText: "Maru 사업 주간 점검 회의" })
-    .dragTo(page.getByRole("tab", { name: "파일" }));
+    .dragTo(page.locator(".outline-pane").getByRole("tab", { name: "파일" }));
 
   const rightPane = page.locator(".outline-pane");
   await expect(rightPane.getByRole("tab", { name: "파일" })).toHaveAttribute(
@@ -1434,7 +1419,7 @@ test("drags explorer items directly onto left tree targets", async ({ page }) =>
 test("drags multi-selected Files rows onto a folder tree target", async ({ page }) => {
   await page.goto("/");
 
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.getByPlaceholder("파일명, 경로 검색").fill(".md");
   await files.locator(".files-list-row", { hasText: "maru-weekly-meeting.md" }).click();

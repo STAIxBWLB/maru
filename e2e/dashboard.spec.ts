@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 // Maru Dashboard — Playwright e2e over the deterministic mocked-provider
 // fixture (e2e/helpers/todayFixtures.ts, extended with catalog_scan /
 // catalog_query stubs). The dev server has no Tauri backend; every dashboard
@@ -283,10 +284,7 @@ test("widget actions deep-link into the owning modes", async ({ page }) => {
   await expect(page.locator(".tasks-pane")).toBeVisible();
   await expect(page.locator(".dashboard-pane")).toHaveCount(0);
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "대시보드", exact: true })
-    .click();
+  await openMode(page, "대시보드");
   await expect(page.locator(".dashboard-pane")).toBeVisible();
 
   await widget(page, "inbox").locator(".dashboard-widget-action").click();

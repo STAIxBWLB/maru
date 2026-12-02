@@ -1,3 +1,4 @@
+import { openMode, workspaceTab } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 import { SEMANTIC_FIXTURES } from "../src/lib/diagram/__fixtures__/semantic";
@@ -26,17 +27,17 @@ function watchForbiddenRequests(page: Page): string[] {
   return forbidden;
 }
 
-test("shows Diagram mode behind the feature flag with localized activity labels", async ({ page }) => {
+test("shows Diagram mode behind the feature flag with localized workspace tabs", async ({ page }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
 
-  await expect(page.getByRole("button", { name: "다이어그램", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
+  await expect(workspaceTab(page, "diagram")).toHaveAccessibleName("다이어그램");
   await expect(page.getByTestId("diagram-mode")).toBeVisible();
   await expect(page.getByRole("tab", { name: "파일" })).toBeVisible();
 
   await page.getByRole("button", { name: "언어" }).click();
-  await expect(page.getByRole("button", { name: "Diagram", exact: true })).toBeVisible();
+  await expect(workspaceTab(page, "diagram")).toHaveAccessibleName("Diagram");
   await expect(page.getByRole("tab", { name: "File" })).toBeVisible();
   expect(forbidden).toEqual([]);
 });
@@ -65,7 +66,7 @@ test("opens Diagram from the command palette and restores the last saved documen
   await expect(page.locator(".maru-diagram-status", { hasText: "저장됨" })).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await expect(page.getByRole("textbox", { name: "제목 없음" })).toHaveValue("E2E Diagram");
   await expect(page.locator(".maru-diagram-node")).toHaveCount(1);
   expect(forbidden).toEqual([]);
@@ -74,7 +75,7 @@ test("opens Diagram from the command palette and restores the last saved documen
 test("exercises templates, Mermaid import/export, and filled ribbon tabs", async ({ page }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
 
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "템플릿" }).click();
@@ -118,7 +119,7 @@ test("exercises templates, Mermaid import/export, and filled ribbon tabs", async
 test("opens the generation dialog from the File ribbon in new-diagram mode", async ({ page }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
 
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "다이어그램 생성" }).click();
@@ -136,7 +137,7 @@ test("imports pasted Mermaid and reports unsupported constructs as diagnostics",
 }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
 
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "다이어그램 생성" }).click();
@@ -167,7 +168,7 @@ test("imports pasted Mermaid and reports unsupported constructs as diagnostics",
 test("surfaces an honest failure state when the agent host is unavailable", async ({ page }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
 
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "다이어그램 생성" }).click();
@@ -195,7 +196,7 @@ for (const { name, output } of [
   test(`imports a pinned Archify spec in the browser with ${name}`, async ({ page }) => {
     await page.goto("/");
     expect(await page.evaluate(() => typeof (globalThis as { Buffer?: unknown }).Buffer)).toBe("undefined");
-    await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+    await openMode(page, "다이어그램");
     await page.getByRole("tab", { name: "파일" }).click();
     await page.getByRole("button", { name: "가져오기" }).click();
     const dialog = page.locator(".dialog-content", { hasText: "가져오기" });
@@ -220,7 +221,7 @@ for (const { name, output } of [
 test("rejects a Unicode output segment exceeding the pinned UTF-8 budget in the browser", async ({ page }) => {
   await page.goto("/");
   expect(await page.evaluate(() => typeof (globalThis as { Buffer?: unknown }).Buffer)).toBe("undefined");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "가져오기" }).click();
   const dialog = page.locator(".dialog-content", { hasText: "가져오기" });
@@ -243,7 +244,7 @@ test("rejects a Unicode output segment exceeding the pinned UTF-8 budget in the 
 
 async function importSemanticSpec(page: Page, type: SemanticDiagramType) {
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "가져오기" }).click();
   const dialog = page.locator(".dialog-content", { hasText: "가져오기" });
@@ -371,7 +372,7 @@ test("reorders an imported sequence message, undoes it, and persists the order",
   await expect(page.locator(".maru-diagram-status", { hasText: "저장됨" })).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await expect(page.locator(".maru-diagram-edge")).toHaveCount(4);
   await selectEdge(page, "msg3");
   await expect(page.getByTestId("semantic-order")).toHaveText("2/4");
@@ -442,7 +443,7 @@ test("asks before deleting a semantic member and keeps everything on cancel", as
 test("lists six diagram types and routes pasted Mermaid sequences to generation", async ({ page }) => {
   const forbidden = watchForbiddenRequests(page);
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "다이어그램 생성" }).click();
   const dialog = page.locator(".dialog-content", { hasText: "다이어그램 생성" });
@@ -488,7 +489,7 @@ test("adds and removes a semantic state with one-step undo and a cascade preview
 
 test("Renders in the browser requires the desktop app and invents no entries", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일", exact: true }).click();
   await page.getByRole("button", { name: "렌더", exact: true }).click();
   const dialog = page.getByRole("dialog");
@@ -512,7 +513,7 @@ test("Renders lists orphaned receipts and shows the native refusal without mount
       export const rerenderDocument = async () => { throw new Error("source missing; restore it"); };`,
   }));
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일", exact: true }).click();
   await page.getByRole("button", { name: "렌더", exact: true }).click();
   const dialog = page.getByRole("dialog");
@@ -554,7 +555,7 @@ test("imports a floorplan map, edits a node kind, undoes, saves and reloads (iss
   await expect(page.locator(".maru-diagram-status", { hasText: "저장됨" })).toBeVisible();
 
   await page.reload();
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await expect(page.locator(".maru-diagram-node")).toHaveCount(21);
   await page.locator('.maru-diagram-node[data-node-id="ahub.cli"]').click();
   await expect(page.getByTestId("semantic-floorplan-kind")).toHaveValue("worker");

@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 
 test("batches local surface activations from both windows", async ({ context, page }) => {
@@ -13,7 +14,7 @@ test("batches local surface activations from both windows", async ({ context, pa
   for (const window of [page, await context.newPage()]) {
     await window.clock.setFixedTime(new Date(2026, 11, 2, 12));
     await window.goto("/");
-    await window.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+    await openMode(window, "파일");
     await expect(window.locator(".files-workbench")).toBeVisible();
   }
 

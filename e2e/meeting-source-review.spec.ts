@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 import type {} from "../src/lib/e2eInvoke";
 
@@ -12,7 +13,7 @@ const placeholderPattern = /외부 서비스에서 복사한 회의록|Paste a m
 
 async function openSourceReview(page: import("@playwright/test").Page) {
   await page.goto("/?maru-e2e=1");
-  await page.getByRole("button", { name: "회의록", exact: true }).click();
+  await openMode(page, "회의록");
   const pane = page.locator(".meetings-pane");
   await expect(pane).toBeVisible();
   await pane.getByRole("button", { name: /외부 회의록 교정|Review external meeting note/ }).click();
@@ -81,7 +82,7 @@ test("resumes an external note review and keeps the original alongside the corre
   await expect(pane.getByText(/저장되지 않은 수정|Unsaved changes/)).toBeVisible();
   await pane.getByRole("button", { name: /임시저장|Save draft/ }).click();
   await page.reload();
-  await page.getByRole("button", { name: "회의록", exact: true }).click();
+  await openMode(page, "회의록");
   await page.locator(".meetings-pane").getByRole("button", { name: /외부 회의록 교정|Review external meeting note/ }).click();
   await expect(page.locator(".meeting-source-editors textarea").last()).toHaveValue(`${pastedNote}\n불확실: 참석자 역할은 확인 필요`);
   await expect(page.locator(".meeting-source-editors textarea").first()).toHaveValue(pastedNote);

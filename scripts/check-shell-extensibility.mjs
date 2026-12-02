@@ -6,6 +6,7 @@ const appPath = "src/App.tsx";
 const documentListPath = "src/components/DocumentList.tsx";
 const settingsPath = "src/lib/settings.ts";
 const registryPath = "src/lib/modeRegistry.tsx";
+const workspaceRegistryPath = "src/lib/workspaceRegistry.ts";
 const registryTestPath = "src/lib/modeRegistry.test.ts";
 const drillAdapterPath = "src/lib/modeAdapters/Phase5DrillModeAdapter.tsx";
 
@@ -54,7 +55,7 @@ async function runAddStateDrill() {
 }
 
 async function runAddModeDrill() {
-  await withRestoration([appPath, settingsPath, registryPath, registryTestPath], async () => {
+  await withRestoration([appPath, settingsPath, registryPath, registryTestPath, workspaceRegistryPath], async () => {
     const settings = await readFile(settingsPath, "utf8");
     await writeFile(settingsPath, replaceOnce(
       settings,
@@ -83,6 +84,13 @@ async function runAddModeDrill() {
       "lazy adapter insertion",
     );
     await writeFile(registryPath, registry);
+    const workspaces = await readFile(workspaceRegistryPath, "utf8");
+    await writeFile(workspaceRegistryPath, replaceOnce(
+      workspaces,
+      'workspace("documents", ["pkm",',
+      'workspace("documents", ["pkm", "phase5-drill",',
+      "workspace membership insertion",
+    ));
     const registryTest = await readFile(registryTestPath, "utf8");
     await writeFile(registryTestPath, replaceOnce(
       registryTest,
@@ -98,7 +106,7 @@ async function runAddModeDrill() {
     run("pnpm", ["typecheck"]);
     run(
       "node",
-      ["scripts/run-vitest.mjs", "src/lib/shellDecomposition.test.ts", "src/lib/modeRegistry.test.ts"],
+      ["scripts/run-vitest.mjs", "src/lib/shellDecomposition.test.ts", "src/lib/modeRegistry.test.ts", "src/lib/workspaceRegistry.test.ts"],
       { PHASE5_EXTENSIBILITY_DRILL: "1" },
     );
     run("pnpm", ["build"]);

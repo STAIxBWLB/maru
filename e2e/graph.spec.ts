@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 // Graph mode e2e (V5) — real-Sigma edition. Interactions are driven against
@@ -104,7 +105,7 @@ const nodeClickReady = (page: Page, id: string) =>
 async function enterGraph(page: Page) {
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/");
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
   await page.waitForFunction(
     () => {
@@ -710,7 +711,7 @@ test("graph view/filter settings persist across a mode switch", async ({ page })
   // Leave graph (open a note), then return via the activity rail.
   await openSelectedNode(page, "maru-glossary");
   await expect(page.getByTestId("graph-mode")).toHaveCount(0);
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
 
   // Both settings survived (seeded from persisted MaruSettings).
@@ -981,7 +982,7 @@ test("dense vault (1,200 nodes) reaches first meaningful render within budget", 
   await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/");
   const startedAt = Date.now();
-  await page.getByRole("button", { name: "그래프", exact: true }).click();
+  await openMode(page, "그래프");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
   await page.waitForFunction(
     () => {

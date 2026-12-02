@@ -16,32 +16,15 @@ import {
 import type React from "react";
 import {
   AlertTriangle,
-  CalendarCheck,
   Clock3,
   Command,
-  FileText,
-  FolderOpen,
-  Globe,
   Inbox,
-  LayoutDashboard,
-  LayoutGrid,
-  ListTodo,
-  MessageSquare,
-  Network,
-  PanelRightClose,
-  PanelRightOpen,
   PanelTopOpen,
-  PenLine,
   RefreshCcw,
-  Route,
-  Settings2,
-  StickyNote,
-  UsersRound,
   WandSparkles,
-  Waypoints,
-  Workflow,
   X,
 } from "lucide-react";
+import { ActivityRail, WorkspaceHost } from "./components/shell/WorkspaceHost";
 import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import maruSealMicroUrl from "./assets/brand/maru-seal-micro.svg";
 import { CommandPalette } from "./components/CommandPalette";
@@ -293,7 +276,7 @@ import {
   registerMenuCommandDispatcher,
   registerNativeAppStateReader,
 } from "./lib/nativeE2eBridge";
-import { alternateClickModifier, currentPlatform, formatShortcut, isMacPlatform } from "./lib/platform";
+import { currentPlatform, formatShortcut, isMacPlatform } from "./lib/platform";
 import {
   buildInboxProcessPrompt,
   buildInboxItemStates,
@@ -673,192 +656,6 @@ function joinWorkspaceRelPath(workspacePath: string, relPath: string): string {
 }
 
 type AppMode = MaruAppMode;
-
-interface ActivityModeButtonProps {
-  label: string;
-  active: boolean;
-  secondaryActive?: boolean;
-  icon: React.ReactNode;
-  onOpenPrimary: () => void;
-  onOpenRight?: () => void;
-  openRightLabel?: string;
-}
-
-function ActivityModeButton({
-  label,
-  active,
-  secondaryActive = false,
-  icon,
-  onOpenPrimary,
-  onOpenRight,
-  openRightLabel,
-}: ActivityModeButtonProps) {
-  return (
-    <div className={secondaryActive ? "activity-item secondary-active" : "activity-item"}>
-      <button
-        type="button"
-        className={active ? "activity-button active" : "activity-button"}
-        onClick={(event) => {
-          if (event.altKey && onOpenRight) onOpenRight();
-          else onOpenPrimary();
-        }}
-        title={onOpenRight && openRightLabel ? `${label} · ${openRightLabel}` : label}
-        aria-label={label}
-      >
-        {icon}
-      </button>
-      {onOpenRight ? (
-        <button
-          type="button"
-          className="activity-open-right"
-          onClick={onOpenRight}
-          title={openRightLabel ?? label}
-          aria-label={openRightLabel ?? label}
-        >
-          <PanelRightOpen size={11} />
-        </button>
-      ) : null}
-    </div>
-  );
-}
-
-interface ActivityRailProps {
-  visibleAppMode: AppMode;
-  rightWorkbenchMode: AppMode | null;
-  rightWorkbenchOpen: boolean;
-  e2eFlowEnabled: boolean;
-  diagramEnabled: boolean;
-  outlineOpen: boolean;
-  documentsPaneOpen: boolean;
-  settingsWorkPath: string | null;
-  onOpenPrimary: (mode: Exclude<AppMode, "pkm">) => void;
-  onOpenRight: (mode: RightWorkbenchMode) => void;
-  onOpenPkm: () => void;
-  onOpenCommandPalette: () => void;
-  onToggleOutline: () => void;
-  onToggleDocuments: () => void;
-  onOpenPreferences: () => void;
-}
-
-const ActivityRail = memo(function ActivityRail({
-  visibleAppMode,
-  rightWorkbenchMode,
-  rightWorkbenchOpen,
-  e2eFlowEnabled,
-  diagramEnabled,
-  outlineOpen,
-  documentsPaneOpen,
-  settingsWorkPath,
-  onOpenPrimary,
-  onOpenRight,
-  onOpenPkm,
-  onOpenCommandPalette,
-  onToggleOutline,
-  onToggleDocuments,
-  onOpenPreferences,
-}: ActivityRailProps) {
-  recordShellSurfaceRender("ActivityRail");
-  const { t } = useTranslation();
-
-  return (
-    <nav className="activity-rail" aria-label={t("activity.label")}>
-      <ActivityModeButton
-        label={t("mode.dashboard")}
-        active={visibleAppMode === "dashboard"}
-        secondaryActive={rightWorkbenchMode === "dashboard"}
-        icon={<LayoutDashboard size={20} strokeWidth={1.9} />}
-        onOpenPrimary={() => onOpenPrimary("dashboard")}
-        onOpenRight={() => onOpenRight("dashboard")}
-        openRightLabel={t("workbench.openRight", { name: t("mode.dashboard"), modifier: alternateClickModifier() })}
-      />
-      <ActivityModeButton
-        label={t("mode.pkm")}
-        active={visibleAppMode === "pkm" && !rightWorkbenchOpen}
-        icon={<FileText size={20} />}
-        onOpenPrimary={onOpenPkm}
-      />
-      <ActivityModeButton
-        label={t("mode.scratchpad")}
-        active={visibleAppMode === "scratchpad"}
-        icon={<StickyNote size={20} strokeWidth={1.9} />}
-        onOpenPrimary={() => onOpenPrimary("scratchpad")}
-      />
-      {([
-        ["files", FolderOpen],
-        ["inbox", Inbox],
-        ["comms", MessageSquare],
-        ["meetings", UsersRound],
-        ["today", CalendarCheck],
-        ["tasks", ListTodo],
-        ["drafts", PenLine],
-        ["catalog", LayoutGrid],
-        ["studio", Workflow],
-        ["sites", Globe],
-      ] as const).map(([mode, Icon]) => (
-        <ActivityModeButton
-          key={mode}
-          label={t(`mode.${mode}`)}
-          active={visibleAppMode === mode}
-          secondaryActive={rightWorkbenchMode === mode}
-          icon={<Icon size={20} strokeWidth={1.9} />}
-          onOpenPrimary={() => onOpenPrimary(mode)}
-          onOpenRight={() => onOpenRight(mode)}
-          openRightLabel={t("workbench.openRight", { name: t(`mode.${mode}`), modifier: alternateClickModifier() })}
-        />
-      ))}
-      {e2eFlowEnabled ? (
-        <ActivityModeButton
-          label={t("mode.e2e")}
-          active={visibleAppMode === "e2e"}
-          secondaryActive={rightWorkbenchMode === "e2e"}
-          icon={<Route size={20} strokeWidth={1.9} />}
-          onOpenPrimary={() => onOpenPrimary("e2e")}
-          onOpenRight={() => onOpenRight("e2e")}
-          openRightLabel={t("workbench.openRight", { name: t("mode.e2e"), modifier: alternateClickModifier() })}
-        />
-      ) : null}
-      {diagramEnabled ? (
-        <ActivityModeButton
-          label={t("mode.diagram")}
-          active={visibleAppMode === "diagram"}
-          secondaryActive={rightWorkbenchMode === "diagram"}
-          icon={<Network size={20} strokeWidth={1.9} />}
-          onOpenPrimary={() => onOpenPrimary("diagram")}
-          onOpenRight={() => onOpenRight("diagram")}
-          openRightLabel={t("workbench.openRight", { name: t("mode.diagram"), modifier: alternateClickModifier() })}
-        />
-      ) : null}
-      <ActivityModeButton
-        label={t("mode.graph")}
-        active={visibleAppMode === "graph"}
-        secondaryActive={rightWorkbenchMode === "graph"}
-        icon={<Waypoints size={20} strokeWidth={1.9} />}
-        onOpenPrimary={() => onOpenPrimary("graph")}
-        onOpenRight={() => onOpenRight("graph")}
-        openRightLabel={t("workbench.openRight", { name: t("mode.graph"), modifier: alternateClickModifier() })}
-      />
-      <button type="button" className="activity-button" onClick={onOpenCommandPalette} title={t("sidebar.commandPalette")} aria-label={t("sidebar.commandPalette")}>
-        <Command size={19} />
-      </button>
-      {visibleAppMode === "pkm" || visibleAppMode === "inbox" ? (
-        <button type="button" className={outlineOpen ? "activity-button active" : "activity-button"} onClick={onToggleOutline} title={outlineOpen ? t("layout.hideRightPane") : t("layout.showRightPane")} aria-label={outlineOpen ? t("layout.hideRightPane") : t("layout.showRightPane")}>
-          {outlineOpen ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
-        </button>
-      ) : null}
-      {visibleAppMode === "pkm" ? (
-        <button type="button" className={documentsPaneOpen ? "activity-button active" : "activity-button"} onClick={onToggleDocuments} title={documentsPaneOpen ? t("layout.hideDocuments") : t("layout.showDocuments")} aria-label={documentsPaneOpen ? t("layout.hideDocuments") : t("layout.showDocuments")}>
-          <FileText size={19} />
-        </button>
-      ) : null}
-      <span className="activity-spacer" />
-      {settingsWorkPath ? (
-        <button type="button" className="activity-button" onClick={onOpenPreferences} title={t("mode.system")} aria-label={t("mode.system")}>
-          <Settings2 size={20} />
-        </button>
-      ) : null}
-    </nav>
-  );
-});
 
 interface InboxCarry {
   decision: InboxDecision;
@@ -8544,7 +8341,7 @@ export function MainApp() {
         <ActivityRail
           visibleAppMode={visibleAppMode}
           rightWorkbenchMode={rightWorkbenchMode}
-          rightWorkbenchOpen={rightWorkbenchOpen}
+          lastUsedModes={maruSettings.ui.workspaceLastUsedModes}
           e2eFlowEnabled={e2eFlowEnabled}
           diagramEnabled={diagramEnabled}
           outlineOpen={outlineOpen}
@@ -8559,6 +8356,9 @@ export function MainApp() {
           onOpenPreferences={openPreferences}
         />
 
+        <WorkspaceHost visibleAppMode={visibleAppMode} rightWorkbenchMode={rightWorkbenchMode}
+          diagramEnabled={diagramEnabled} onOpenPrimary={openPrimaryWorkbenchMode}
+          onOpenRight={openWorkbenchModeRight} onOpenPkm={openPkmFromActivityRail}>
         <div
           className={
             rightWorkbenchOpen
@@ -8786,6 +8586,8 @@ export function MainApp() {
           />
         ) : null}
         </div>
+
+        </WorkspaceHost>
 
         <TerminalPanel
           ref={terminalPanelRef}

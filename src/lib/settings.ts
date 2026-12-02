@@ -8,6 +8,7 @@ import {
   normalizeKakaoRelayUiUrl,
 } from "./kakaoRelay";
 import { clampTodayLayoutWidth, TODAY_LAYOUT_LIMITS } from "./todayLayout";
+import { WORKSPACES, type WorkspaceId } from "./workspaceRegistry";
 
 export type DocumentBrowserMode = "list" | "tree";
 export type DocumentLabelMode = "title" | "filename" | "both";
@@ -198,6 +199,7 @@ export interface MaruSettings {
   version: 1;
   ui: {
     activeAppMode: MaruAppMode;
+    workspaceLastUsedModes: Partial<Record<WorkspaceId, MaruAppMode>>;
     draftsTab: DraftsTab;
     activeWorkspaceVisibility: WorkspaceVisibilitySetting;
     /** Legacy mirror of the left pane mode for downgrade compatibility. */
@@ -516,6 +518,7 @@ export const DEFAULT_MARU_SETTINGS: MaruSettings = {
   version: 1,
   ui: {
     activeAppMode: "pkm",
+    workspaceLastUsedModes: {},
     draftsTab: "ideas",
     activeWorkspaceVisibility: "private",
     editorViewMode: "source",
@@ -746,6 +749,7 @@ export function normalizeMaruSettings(value: unknown): MaruSettings {
     version: 1,
     ui: {
       activeAppMode: normalizeActiveAppMode(ui),
+      workspaceLastUsedModes: normalizeWorkspaceLastUsedModes(ui.workspaceLastUsedModes),
       draftsTab: ui.activeAppMode === "gap" || ui.rightWorkbenchSurface === "gap" || ui.draftsTab === "gap"
         ? "gap"
         : "ideas",
@@ -1152,6 +1156,7 @@ function cloneDefaultSettings(): MaruSettings {
     ...DEFAULT_MARU_SETTINGS,
     ui: {
       ...DEFAULT_MARU_SETTINGS.ui,
+      workspaceLastUsedModes: {},
       binaryFileIncludePatterns: [
         ...DEFAULT_MARU_SETTINGS.ui.binaryFileIncludePatterns,
       ],
@@ -1978,6 +1983,16 @@ function parseRightWorkbenchSurface(value: unknown): RightWorkbenchSurface | nul
   if (value === "editor") return value;
   const mode = parseMaruAppMode(value);
   return mode && mode !== "pkm" && mode !== "scratchpad" ? mode : null;
+}
+
+function normalizeWorkspaceLastUsedModes(value: unknown): MaruSettings["ui"]["workspaceLastUsedModes"] {
+  const result: MaruSettings["ui"]["workspaceLastUsedModes"] = {};
+  if (!isRecord(value)) return result;
+  for (const { id, modes } of WORKSPACES) {
+    const mode = modes.find((candidate) => candidate === value[id]);
+    if (mode) result[id] = mode;
+  }
+  return result;
 }
 
 function normalizeActiveAppMode(ui: Record<string, unknown>): MaruAppMode {

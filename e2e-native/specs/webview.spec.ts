@@ -1,28 +1,36 @@
-// D-13 surface 1: the runner reads the real WKWebView DOM. Minimum size on
-// purpose - one path, no second flow (see 06-01-PLAN.md Task 2 objective).
+// D-13 surface 1: the runner reads the real WKWebView DOM.
 import assert from "node:assert/strict";
-// Type-only: pulls in webdriverio's `declare global { namespace WebdriverIO
-// { interface Browser ... } }` augmentation so the ambient `browser` global
-// (from @wdio/globals/types) actually has the `$`/`$$` command surface,
-// rather than the bare interface @wdio/globals/types.d.ts declares itself.
 import type {} from "webdriverio";
 
 import { FIXTURE_DOC_NAME } from "../helpers/fixtureWorkspace";
+import { openNativeMode, openNativeWorkspace, workspaceRailSelector } from "../helpers/workspaceNavigation";
 
 describe("native webview shell", () => {
-  it("shows the activity rail and the seeded fixture document", async () => {
+  it("navigates the workspace rail and remembers the selected document tab", async () => {
     const activityRail = await browser.$(".activity-rail");
     await activityRail.waitForDisplayed({ timeout: 30_000 });
-    assert.equal(await activityRail.isDisplayed(), true, ".activity-rail must be displayed");
+    const workspaceIds = await browser.execute(
+      (selector: string) => Array.from(
+        document.querySelectorAll<HTMLElement>(selector),
+        (entry) => entry.dataset.workspaceId,
+      ),
+      workspaceRailSelector,
+    );
+    assert.deepEqual(workspaceIds, [
+      "today", "intake", "work", "documents", "official", "knowledge", "hub",
+    ]);
 
-    // A fresh profile lands on the Today view, so the document list does
-    // not exist until the documents (pkm) view is opened. The Korean
-    // aria-label follows the Playwright suite's convention
-    // (e2e/binary-viewer.spec.ts clicks "파일" the same way).
-    const documentsButton = await browser.$('.activity-rail button[aria-label="문서"]');
-    await documentsButton.waitForDisplayed({ timeout: 30_000 });
-    await documentsButton.click();
+    await openNativeMode("files");
+    const files = await browser.$(".files-workbench");
+    await files.waitForDisplayed({ timeout: 30_000 });
 
+    await openNativeWorkspace("today");
+    await (await browser.$('button[data-mode-id="today"]')).waitForDisplayed({ timeout: 30_000 });
+    await files.waitForDisplayed({ timeout: 30_000, reverse: true });
+    await openNativeWorkspace("documents");
+    await files.waitForDisplayed({ timeout: 30_000 });
+
+    await openNativeMode("pkm");
     const documentList = await browser.$(".document-list");
     await documentList.waitForDisplayed({ timeout: 30_000 });
     await browser.waitUntil(async () => (await documentList.getText()).includes(FIXTURE_DOC_NAME), {

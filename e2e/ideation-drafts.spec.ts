@@ -1,3 +1,4 @@
+import { openMode, workspaceButton, workspaceTab } from "./helpers/workspace";
 import { rightWorkbenchLabel } from "./helpers/platform";
 import { expect, test } from "@playwright/test";
 
@@ -198,10 +199,7 @@ function seedCompletedMission(page: import("@playwright/test").Page) {
 
 async function openDraftsMode(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "아이디어", exact: true })
-    .click();
+  await openMode(page, "아이디어");
   const pane = page.locator(".drafts-pane");
   await expect(pane).toBeVisible();
   return pane;
@@ -316,16 +314,21 @@ async function openScratchpad(page: import("@playwright/test").Page) {
   return pane;
 }
 
-test("opens Scratchpad from the activity rail as a main-only workbench", async ({ page }) => {
+test("opens Scratchpad from the Documents workspace as a main-only workbench", async ({ page }) => {
   await page.goto("/");
-  const activityButton = page.getByRole("button", { name: "스크래치패드", exact: true });
-  await expect(activityButton).toBeVisible();
+  await workspaceButton(page, "documents").click();
+  const tab = workspaceTab(page, "scratchpad");
+  await expect(tab).toBeVisible();
+  const rightPicker = page.locator('button[data-workspace-right="documents"]');
+  await rightPicker.click();
+  await expect(page.locator(".workspace-right-picker")).toBeVisible();
   await expect(
     page.getByRole("button", { name: await rightWorkbenchLabel(page, "스크래치패드") }),
   ).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
-  await activityButton.click();
-  await expect(activityButton).toHaveClass(/active/);
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".workbench-primary-surface > .scratchpad-workspace"))
     .toBeVisible();
 });
