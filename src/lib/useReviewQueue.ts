@@ -1,3 +1,4 @@
+import { clearedSkillRunsKey, subscribeClearedSkillRuns } from "./clearedSkillRuns";
 import { useEffect, useSyncExternalStore } from "react";
 import { isTauri } from "./api";
 import { listen } from "@tauri-apps/api/event";
@@ -48,6 +49,9 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
       load("meetings");
     }, 30_000) : undefined;
     window.addEventListener("focus", refresh);
+    const unlistenClears = subscribeClearedSkillRuns((key) => {
+      if (key === clearedSkillRunsKey(workPath)) load("runs");
+    });
     const subscriptions = isTauri() ? [
       listen("inbox://file_events", () => schedule("inbox")),
       listen("drafts://changed", () => schedule("drafts")),
@@ -62,6 +66,7 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
       for (const timer of timers.values()) clearTimeout(timer);
       clearInterval(interval);
       window.removeEventListener("focus", refresh);
+      unlistenClears();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten?.());
     };
   }, [workPath, visible]);

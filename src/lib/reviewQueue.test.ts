@@ -1,3 +1,4 @@
+import { clearedSkillRunsKey } from "./clearedSkillRuns";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { compareReviewItems, loadReviewFailureLog, loadReviewSources, type ReviewSourceResult } from "./reviewQueue";
 
@@ -101,6 +102,28 @@ describe("review queue sources", () => {
     const items = receive.mock.calls[0][1].items;
     expect(items).toHaveLength(80);
     expect(items.map(({ id }: { id: string }) => id)).not.toContain("run:run-0");
+  });
+
+  it("omits a failed run cleared in its owning workspace without writing storage", async () => {
+    const getItem = vi.fn((key: string) => key === clearedSkillRunsKey("/work") ? '["hidden"]' : null);
+    const setItem = vi.fn();
+    vi.stubGlobal("window", { localStorage: { getItem, setItem } });
+    try {
+      data.listAiMissions.mockResolvedValue(["hidden", "visible"].map((id) => ({
+        id, kind: "skill", status: "failed", exitCode: 1,
+        startedAt: "2026-12-02T00:00Z", lastOutputAt: "2026-12-02T01:00Z",
+        metadata: { workspacePath: "/work" },
+      })));
+      const receive = vi.fn();
+      await loadReviewSources("/work", receive, ["runs"]);
+      expect(receive).toHaveBeenCalledExactlyOnceWith("runs", {
+        status: "ready", items: [expect.objectContaining({ id: "run:visible" })],
+      });
+      expect(getItem).toHaveBeenCalledWith(clearedSkillRunsKey("/work"));
+      expect(setItem).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("reads a bounded failure tail from the owning surface", async () => {

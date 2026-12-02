@@ -1,3 +1,4 @@
+import { clearedSkillRunsKey, readClearedRunIds } from "./clearedSkillRuns";
 import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
 import { trackedMissionSnapshot } from "./useActiveMissions";
@@ -74,9 +75,11 @@ export async function loadReviewSources(
         open: { mode: "jobs", jobId: job.id },
       }];
     }),
-    runs: async () => trackedMissionSnapshot(await listAiMissions())
-      .filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed" && mission.metadata?.workspacePath === workPath)
-      .map((mission) => {
+    runs: async () => {
+      const missions = trackedMissionSnapshot(await listAiMissions());
+      const cleared = readClearedRunIds(clearedSkillRunsKey(workPath));
+      return missions.filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed"
+        && mission.metadata?.workspacePath === workPath && !cleared.has(mission.id)).map((mission) => {
         const metadata = mission.metadata;
         const errorCode = metadata && "errorCode" in metadata && typeof metadata.errorCode === "string"
           ? metadata.errorCode : "run_failed";
@@ -86,7 +89,8 @@ export async function loadReviewSources(
           detail: { exitCode: mission.exitCode, errorCode },
           open: { mode: "runs", invocationId: mission.id },
         };
-      }),
+      });
+    },
   };
 
   await Promise.all(sources.map(async (source) => {

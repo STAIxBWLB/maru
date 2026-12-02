@@ -1,3 +1,4 @@
+import { clearedSkillRunsKey, readClearedRunIds, writeClearedRunIds } from "../../lib/clearedSkillRuns";
 import { consumeReviewTarget, useReviewTarget } from "../../lib/reviewNavigation";
 import {
   BarChart3,
@@ -66,10 +67,7 @@ export function SkillRunsPanel({
   onConfirmApproval,
 }: SkillRunsPanelProps) {
   const { t } = useTranslation();
-  const storageKey = useMemo(
-    () => `maru:skill-runs:cleared:${workPath ?? "no-workspace"}`,
-    [workPath],
-  );
+  const storageKey = clearedSkillRunsKey(workPath);
   const [clearedIds, setClearedIds] = useState<Set<string>>(() => readClearedRunIds(storageKey));
   const [expandedLogs, setExpandedLogs] = useState<Set<string>>(() => new Set());
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -103,19 +101,17 @@ export function SkillRunsPanel({
   );
 
   const clearRun = useCallback((id: string) => {
-    setClearedIds((current) => {
-      const next = new Set(current);
-      next.add(id);
-      writeClearedRunIds(storageKey, next);
-      return next;
-    });
+    const next = new Set([...readClearedRunIds(storageKey), ...clearedIds, id]);
+    writeClearedRunIds(storageKey, next);
+    setClearedIds(next);
+    if (selectedReviewRun === id) setSelectedReviewRun(null);
     if (activeRunId === id) {
       reviewRequestSeq.current += 1;
       setActiveRunId(null);
       setReviewProposal(null);
       setReviewLoading(false);
     }
-  }, [activeRunId, storageKey]);
+  }, [activeRunId, clearedIds, selectedReviewRun, storageKey]);
 
   async function reviewRun(mission: MissionRecord) {
     const cwd = workspacePathFromMission(mission) ?? workPath;
@@ -384,27 +380,6 @@ function workspacePathFromMission(mission: MissionRecord): string | null {
   if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) return null;
   const workspacePath = (metadata as Record<string, unknown>).workspacePath;
   return typeof workspacePath === "string" && workspacePath.trim() ? workspacePath : null;
-}
-
-function readClearedRunIds(key: string): Set<string> {
-  if (typeof window === "undefined") return new Set();
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-
-function writeClearedRunIds(key: string, ids: Set<string>) {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(key, JSON.stringify([...ids].slice(-250)));
-  } catch {
-    // Best-effort UI state only.
-  }
 }
 
 /**

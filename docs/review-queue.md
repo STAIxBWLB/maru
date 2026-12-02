@@ -8,7 +8,7 @@ The first tab in Today lists items waiting in the current workspace. Each sectio
 | Draft list | New and in-review drafts. Task-kind drafts appear under Task candidates | Drafts |
 | Meeting source sessions | Sessions without a confirmed version | Meetings, External sources |
 | Job state | Jobs whose last exit was nonzero, with a tail from the job log | Settings, Jobs |
-| Skill mission list | Failed runs scoped to the current workspace, with a tail from the run log | Skill Runs |
+| Skill mission list | Uncleared failed runs scoped to the current workspace, with a tail from the run log | Skill Runs |
 
 The queue reads existing lists and log tails. The Drafts list runs in read-only mode, so it leaves unindexed files for Drafts to adopt. Route decisions and draft status changes happen in their owning views. A route proposal and its pending Inbox item share one row. Task candidates are represented by their persisted drafts after ingestion.
 

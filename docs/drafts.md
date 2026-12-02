@@ -70,11 +70,11 @@ bad file can never wedge the workflow; all writes go through `atomic_file`.
 
 ### Adopting dropped bodies
 
-`drafts_list` also adopts any `*.md` in the collection that no index entry
+A normal `drafts_list` call adopts any `*.md` in the collection that no index entry
 points at, so a body written outside the app (the headless pipeline, or a
 person) becomes a real draft on the next listing rather than staying invisible.
 Adoption reads what it can from the file's own frontmatter and degrades instead
-of failing, because a malformed drop must never wedge the list:
+of failing, because a malformed drop must never wedge the list. The Review queue passes `readOnly` to read existing index entries without adopting files.
 
 | Frontmatter | Maps to | Missing or unrecognized |
 |---|---|---|
