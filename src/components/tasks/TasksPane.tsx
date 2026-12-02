@@ -49,6 +49,7 @@ import {
   buildTaskManagementSchedulePrompt,
   buildTaskManagementSyncPrompt,
   filterTasksByQuery,
+  OPEN_TASK_STATUSES,
   groupTasksByStatus,
   rowsToTaskEntries,
   resolveTaskEntryProjects,
@@ -197,7 +198,7 @@ export function TasksPane({
   }, [entries, projectFilter, priorityFilter, query, today, view, bodyHits]);
   const unscheduledEntries = useMemo(() => {
     return filterTasksByQuery(entries, query, {
-      statuses: ["active", "in-progress"],
+      statuses: OPEN_TASK_STATUSES,
       projects: projectFilter === "all" ? [] : [projectFilter],
       priorities: priorityFilter === "all" ? [] : [priorityFilter],
       due: "unscheduled",
@@ -807,10 +808,10 @@ function TaskList({
 
 export function filtersForView(view: TasksFilterView) {
   if (view === "scheduled") {
-    return { statuses: ["active", "in-progress"] as const, due: "scheduled" as const };
+    return { statuses: OPEN_TASK_STATUSES, due: "scheduled" as const };
   }
   if (view === "today" || view === "overdue" || view === "unscheduled") {
-    return { statuses: ["active", "in-progress"] as const, due: view };
+    return { statuses: OPEN_TASK_STATUSES, due: view };
   }
   if (view === "backlog") {
     return { statuses: ["backlog"] as const, buckets: ["backlog"] as const };
