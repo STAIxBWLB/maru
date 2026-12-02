@@ -93,7 +93,38 @@ fn migrate_workspace(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn installed_release() -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    std::env::current_exe()
+        .ok()
+        .as_deref()
+        .is_some_and(is_macos_bundle_executable)
+}
+
+fn is_macos_bundle_executable(exe: &Path) -> bool {
+    let Some(macos) = exe.parent() else {
+        return false;
+    };
+    let Some(contents) = macos.parent() else {
+        return false;
+    };
+    macos.ends_with("MacOS")
+        && contents.ends_with("Contents")
+        && contents
+            .parent()
+            .is_some_and(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
+}
+
 pub(crate) fn migrate_workspace_schedules() {
+    if !installed_release() {
+        eprintln!("maru: schedule migration skipped because this executable is outside an installed release build; open the installed Maru app to migrate");
+        return;
+    }
     match crate::vault_list::load_registry() {
         Ok(registry) => {
             for workspace in registry.workspaces {
@@ -145,7 +176,7 @@ pub(crate) fn run_legacy_schedule(id: &str, work_path: &str) -> Result<i32, Stri
             label_key: None,
             description: None,
             skill_name: schedule.skill_id,
-            runtime: schedule.runtime,
+            runtime: schedule.runtime.clone(),
             permission_mode: "plan".into(),
             prompt: schedule.prompt,
             kind: "background".into(),
@@ -154,12 +185,33 @@ pub(crate) fn run_legacy_schedule(id: &str, work_path: &str) -> Result<i32, Stri
             customized: false,
             recommended_schedule: None,
         });
-    crate::skill_host::dispatch::run_headless_agent(agent, schedule.agent_id.as_deref(), work_path)
+    crate::skill_host::dispatch::run_headless_agent(
+        agent,
+        schedule.agent_id.as_deref(),
+        work_path,
+        Some(&schedule.runtime),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_startup_requires_a_release_and_macos_bundle() {
+        if cfg!(debug_assertions) {
+            assert!(!installed_release());
+        }
+        assert!(is_macos_bundle_executable(Path::new(
+            "/Applications/Maru.app/Contents/MacOS/maru"
+        )));
+        assert!(!is_macos_bundle_executable(Path::new(
+            "/work/target/release/maru"
+        )));
+        assert!(!is_macos_bundle_executable(Path::new(
+            "/work/Maru/Contents/MacOS/maru"
+        )));
+    }
 
     #[test]
     fn migrates_legacy_calendars_and_leaves_disabled_jobs_uninstalled() {
@@ -171,6 +223,7 @@ mod tests {
         let source = root.join("schedules.json");
         let raw = br#"[{"id":"one","name":"Weekly","skillId":"vault-lint","runtime":"codex","prompt":"Check","hour":9,"minute":15,"daysOfWeek":[0,3],"enabled":false}]"#;
         fs::write(&source, raw).unwrap();
+        // Exercise the migration worker explicitly in an isolated workspace.
         migrate_workspace(&work).unwrap();
         assert!(!source.exists());
         assert_eq!(fs::read(root.join("schedules.json.migrated")).unwrap(), raw);

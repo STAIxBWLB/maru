@@ -42,7 +42,7 @@ headless producers must use it instead of assuming `scratchpad/drafts/`.
 | `permissionMode` | `inherit` \| `plan` \| `acceptEdits` \| `default` \| `bypassPermissions`. |
 | `prompt` | Literal text. Empty on a feature-bound builtin, whose owning surface builds one per run. |
 | `kind` | `background` = tracked, stoppable mission. `inline` = request/response. |
-| `enabled` | `false` stops the agent's feature, not just its row: `runAgent` refuses a disabled agent, the inline callers check `inlineAgentRuntime().enabled`, and the ticker skips any schedule naming it. |
+| `enabled` | `false` stops the agent's feature, not just its row: `runAgent` refuses a disabled agent, the inline callers check `inlineAgentRuntime().enabled`, and scheduled jobs refuse to run it. |
 | `recommendedSchedule` | Derived from the seed; pre-fills the 일정 추가 form. Never creates a schedule by itself. |
 
 ## Storage

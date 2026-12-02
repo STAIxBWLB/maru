@@ -472,7 +472,7 @@ fn prepare_background_command(
 /// and argv contracts as an app background dispatch.
 pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> {
     let agent = standalone_agent(id)?;
-    run_headless_agent(agent, Some(id), work_path)
+    run_headless_agent(agent, Some(id), work_path, None)
 }
 
 pub(crate) fn standalone_agent(id: &str) -> Result<crate::agents::AgentRecord, String> {
@@ -505,16 +505,17 @@ pub(crate) fn run_headless_agent(
     agent: crate::agents::AgentRecord,
     agent_id: Option<&str>,
     work_path: &str,
+    legacy_runtime: Option<&str>,
 ) -> Result<i32, String> {
     let work = crate::vault::normalize_existing_dir(work_path).map_err(|error| {
         format!("dispatch_cwd_invalid: {error}; pass an existing workspace to --work")
     })?;
     let ai = crate::agents::global_ai_settings();
-    let runtime = if agent.runtime == "inherit" {
-        ai.default_runtime.as_deref().unwrap_or("claude")
-    } else {
-        agent.runtime.as_str()
-    };
+    let runtime = headless_runtime(
+        &agent.runtime,
+        ai.default_runtime.as_deref(),
+        legacy_runtime,
+    );
     let provider = headless_provider(runtime, agent.runtime == "inherit")?;
     let scheduled_job = std::env::var("MARU_SCHEDULED_JOB_ID").ok();
     let prompt = if scheduled_job.is_some() {
@@ -637,6 +638,18 @@ pub(crate) fn run_headless_agent(
         }
         Ok(status)
     })
+}
+
+fn headless_runtime<'a>(
+    agent_runtime: &'a str,
+    default_runtime: Option<&'a str>,
+    legacy_runtime: Option<&'a str>,
+) -> &'a str {
+    if agent_runtime == "inherit" {
+        default_runtime.or(legacy_runtime).unwrap_or("claude")
+    } else {
+        agent_runtime
+    }
 }
 
 fn headless_provider(runtime: &str, inherit: bool) -> Result<CliProviderKind, String> {
@@ -2187,6 +2200,20 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn headless_runtime_prefers_saved_agent_then_default_then_legacy() {
+        assert_eq!(
+            headless_runtime("kimi", Some("codex"), Some("kiro")),
+            "kimi"
+        );
+        assert_eq!(
+            headless_runtime("inherit", Some("codex"), Some("kiro")),
+            "codex"
+        );
+        assert_eq!(headless_runtime("inherit", None, Some("kiro")), "kiro");
+        assert_eq!(headless_runtime("inherit", None, None), "claude");
+    }
 
     #[test]
     fn headless_provider_errors_identify_the_runtime_setting() {
