@@ -87,3 +87,12 @@
     inset-block-start: calc(100% + var(--space-2));
   }
 }
+
+/* Leave the file list reachable when the workspace tabs reduce pane height. */
+.workspace-host .right-tool-pane:has(.file-shelf-toolbar) {
+  overflow-y: auto;
+}
+
+.workspace-host .file-drop-zone + .right-list {
+  min-block-size: 6rem;
+}
