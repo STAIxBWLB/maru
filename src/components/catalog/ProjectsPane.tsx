@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { scanMeetingNotes, scanProjectActivity, scanTaskNotes } from "../../lib/api";
+import { scanProjectActivity, scanTaskNotes } from "../../lib/api";
 import { catalogQuery } from "../../lib/catalog";
 import { useTranslation } from "../../lib/i18n";
 import { listWorkspaceProjects } from "../../lib/maruDir";
@@ -8,7 +8,6 @@ import {
   buildProjectTree,
   indexProjectCatalogSignals,
   recentProjectDocuments,
-  recentProjectMeetings,
   createProjectTaskSelector,
   upcomingProjectDeadlines,
   type ProjectTreeNode,
@@ -20,7 +19,6 @@ export interface ProjectsPaneProps {
   workspaceRoot: string | null;
   entries: VaultEntry[];
   taskRoot?: string | null;
-  meetingRoot?: string | null;
   onOpen?: (target: ProjectTarget) => void;
 }
 
@@ -53,7 +51,7 @@ export function ProjectsPane(props: ProjectsPaneProps) {
   return <ProjectsWorkspace key={props.workspaceRoot} {...props} />;
 }
 
-function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOpen }: ProjectsPaneProps) {
+function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, onOpen }: ProjectsPaneProps) {
   const { t } = useTranslation();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -61,9 +59,7 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
   const [refresh, setRefresh] = useState(0);
   const projects = useProjectResource(workspaceRoot, readProjects, refresh);
   const taskLoader = useMemo(() => (root: string) => scanTaskNotes(root, taskRoot), [taskRoot]);
-  const meetingLoader = useMemo(() => (root: string) => scanMeetingNotes(root, meetingRoot), [meetingRoot]);
   const tasks = useProjectResource(workspaceRoot, taskLoader, refresh);
-  const meetings = useProjectResource(workspaceRoot, meetingLoader, refresh);
   const activity = useProjectResource(workspaceRoot, readActivity, refresh);
   const signals = useProjectResource(workspaceRoot, readSignals, refresh);
   const registry = projects?.value;
@@ -148,9 +144,9 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
                 rows={selectedSignals.approvals.map((row) => ({ id: row.path, title: row.title, detail: row.approval_status, target: fileTarget(row.path) }))} onOpen={onOpen} />
               <ProjectSection title={t("projects.evidence")} resource={signals}
                 rows={selectedSignals.missingEvidenceLinks.map((row) => ({ id: row.path, title: row.title, target: fileTarget(row.path) }))} onOpen={onOpen} />
-              <ProjectSection title={t("projects.meetings")} resource={meetings}
-                rows={recentProjectMeetings(meetings?.value ?? [], registry, selected).map((row) => ({
-                  id: row.relPath, title: row.title, detail: row.date, target: { mode: "meetings", relPath: row.relPath },
+              <ProjectSection title={t("projects.meetings")} resource={activity}
+                rows={(selectedActivity?.recentMeetings ?? []).map((row) => ({
+                  id: row.relPath, title: row.title, detail: row.day, target: { mode: "meetings", relPath: row.relPath },
                 }))} onOpen={onOpen} />
               <ProjectSection title={t("projects.documents")} resource={{ value: entries }}
                 rows={recentProjectDocuments(entries, selected.path).map((entry) => ({

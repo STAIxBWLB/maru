@@ -12,7 +12,7 @@ test("joins project rows, preserves exact task counts, and opens owning views", 
         frontmatter: { title: name, status: "active", projects, due },
       };
     };
-    const meeting = "references/meetings/2026/2026-12/261201-meeting-project.md";
+    const meeting = "meetings/2026/2026-12/261201-meeting-project.md";
     window.__MARU_E2E_INVOKE__ = {
       list_workspace_projects: () => [
         { id: "project", name: "Reference project", path: "references", status: "active" },
@@ -22,11 +22,13 @@ test("joins project rows, preserves exact task counts, and opens owning views", 
       scan_meeting_notes: () => [{
         path: `mock://maru-sample-workspace/${meeting}`, relPath: meeting,
         fileName: "261201-meeting-project.md", updatedAt: "2026-12-01T00:00Z", sizeBytes: 20,
-        frontmatter: { title: "Project discussion", type: "회의", topic: "Planning" },
+        frontmatter: { title: "Project discussion", related_projects: ["[[references#topic|Reference]]"], type: "회의", topic: "Planning" },
       }],
       scan_project_activity: () => ({
         generatedAt: "", warnings: [], elapsedMs: 0,
-        rows: [{ id: "project", path: "references", lastMeetingDay: "2026-12-01", lastActivityAt: "2026-12-02T03:00Z" }],
+        rows: [{ id: "project", path: "references", lastMeetingDay: "2026-12-01", lastActivityAt: "2026-12-02T03:00Z",
+          recentMeetings: [{ relPath: meeting, title: "Project discussion", day: "2026-12-01" }],
+        }],
       }),
       catalog_query: () => [
         { title: "Upcoming proposal", path: "references/proposal.md", kind: "deadline-due", deadline: "2099-12-03" },

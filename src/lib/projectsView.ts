@@ -1,8 +1,7 @@
 import type { CatalogEntry } from "./catalog";
 import { resolveTaskProject } from "./taskProjectLabels";
 import { filterTasksByQuery, OPEN_TASK_STATUSES, resolveTaskEntryProjects, rowsToTaskEntries, type TaskEntry } from "./tasks";
-import { rowsToMeetingEntries } from "./meetings";
-import type { MeetingNoteRow, ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
+import type { ProjectPickerEntry, TaskNoteRow, VaultEntry } from "./types";
 
 export interface ProjectTreeNode {
   project: ProjectPickerEntry;
@@ -136,21 +135,4 @@ export function recentProjectDocuments(
   return entries.filter((entry) => within(normalizePath(entry.relPath), root))
     .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.relPath.localeCompare(b.relPath))
     .slice(0, limit);
-}
-
-export function recentProjectMeetings(
-  rows: readonly MeetingNoteRow[],
-  projects: readonly ProjectPickerEntry[],
-  project: ProjectPickerEntry,
-  limit = 10,
-) {
-  const matching = rows.filter((row) => {
-    const owner = projectForPath(normalizePath(row.relPath), projects);
-    if (owner) return owner.id === project.id;
-    const raw = row.frontmatter.projects ?? row.frontmatter.project;
-    const values = Array.isArray(raw) ? raw : [raw];
-    return values.some((value) => typeof value === "string" &&
-      resolveTaskProject(value, projects).key === resolveTaskProject(project.id, projects).key);
-  });
-  return rowsToMeetingEntries(matching).slice(0, limit);
 }
