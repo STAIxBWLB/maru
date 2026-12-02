@@ -3,7 +3,6 @@ import { lockHwpxEditorNavigation, guardHwpxEditorNavigationAsync, guardHwpxEdit
 import { hasDirtyMeetingSourceDrafts } from "./lib/meetingSourceEditorStore";
 import {
   lazy,
-  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -18,7 +17,6 @@ import {
   AlertTriangle,
   Clock3,
   Command,
-  Inbox,
   PanelTopOpen,
   RefreshCcw,
   WandSparkles,
@@ -268,7 +266,7 @@ import {
   buildGmailScanQuery,
   normalizeGmailScanLimit,
 } from "./lib/gmail";
-import { LocaleContext, useLocaleState, useTranslation } from "./lib/i18n";
+import { LocaleContext, useLocaleState } from "./lib/i18n";
 import { listenForMenuCommand } from "./lib/menu";
 import {
   nativeE2eEnabled,
