@@ -243,6 +243,7 @@ function ModeUsage({ mode, placement, workspacePath }: {
   let surface: string | null = null;
   if (placement === "primary") surface = mode;
   else if (placement === "right") surface = `right:${mode}`;
+  // Opening the read-only queue must not write workspace usage files.
   useSurfaceOpen(workspacePath, mode === "review" ? null : surface);
   return null;
 }

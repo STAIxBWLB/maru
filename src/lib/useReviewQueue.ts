@@ -18,7 +18,9 @@ export function useReviewQueueResults(workPath: string | null): Results {
   return useSyncExternalStore(subscribe, () => snapshot?.workPath === workPath ? snapshot.results : EMPTY);
 }
 
-export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | null; mode: string }) {
+export function ReviewQueueLifecycle({ workPath, mode, draftsWorkPath }: {
+  workPath: string | null; mode: string; draftsWorkPath: string | null;
+}) {
   const visible = mode === "review";
   useEffect(() => {
     if (!workPath) return;
@@ -33,7 +35,7 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
         if (stopped || request !== generations.get(source)) return;
         snapshot = { workPath, results: { ...(snapshot?.workPath === workPath ? snapshot.results : {}), [source]: result } };
         for (const listener of listeners) listener();
-      }, [source]);
+      }, [source], draftsWorkPath);
     };
     const schedule = (source: ReviewSource) => {
       if (stopped) return;
@@ -69,6 +71,6 @@ export function ReviewQueueLifecycle({ workPath, mode }: { workPath: string | nu
       unlistenClears();
       for (const subscription of subscriptions) void subscription.then((unlisten) => unlisten?.());
     };
-  }, [workPath, visible]);
+  }, [workPath, visible, draftsWorkPath]);
   return null;
 }

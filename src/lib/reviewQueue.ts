@@ -33,6 +33,7 @@ export async function loadReviewSources(
   workPath: string,
   onSourceResult: (source: ReviewSource, result: ReviewSourceResult) => void,
   sources: readonly ReviewSource[] = reviewSources,
+  draftsWorkPath: string | null = workPath,
 ): Promise<void> {
   const loaders: Record<ReviewSource, () => Promise<ReviewItem[]>> = {
     inbox: async () => (await scanInboxEntries(workPath, undefined, "all"))
@@ -42,7 +43,7 @@ export async function loadReviewSources(
         sourcePath: entry.manifestPath ?? entry.path, waitingSince: entry.receivedAt,
         open: { mode: "inbox", entryId: entry.id },
       })),
-    drafts: async () => (await listDrafts(workPath, { readOnly: true }))
+    drafts: async () => (workPath === draftsWorkPath ? await listDrafts(workPath, { readOnly: true }) : [])
       .filter((draft) => draft.status === "new" || draft.status === "in-review")
       .map((draft) => ({
         id: `draft:${draft.id}`, kind: draft.kind === "task" ? "task" : "draft",

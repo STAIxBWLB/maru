@@ -62,6 +62,16 @@ describe("review queue sources", () => {
     });
   });
 
+  it("treats drafts as unavailable by scope in non-primary workspaces", async () => {
+    const receive = vi.fn();
+    await loadReviewSources("/public", receive, ["drafts"], "/private");
+    expect(data.listDrafts).not.toHaveBeenCalled();
+    expect(receive).toHaveBeenCalledExactlyOnceWith("drafts", { status: "ready", items: [] });
+
+    await loadReviewSources("/private", receive, ["drafts"], "/private");
+    expect(data.listDrafts).toHaveBeenCalledExactlyOnceWith("/private", { readOnly: true });
+  });
+
   it("uses the latest finished receipt over a stale launchd exit", async () => {
     data.jobsList.mockResolvedValue([
       { id: "new-failure", title: "Manual failure", lastExitCode: 0, receipts: [

@@ -8375,7 +8375,8 @@ export function MainApp() {
           translate={t}
           onOpenToday={openTodayForCurrentDay}
         />
-        <ReviewQueueLifecycle workPath={inboxWorkspacePath} mode={surfaceMode} />
+        <ReviewQueueLifecycle workPath={inboxWorkspacePath} mode={surfaceMode}
+          draftsWorkPath={workspaceRegistry.activeByVisibility.private} />
         <ActivityRail
           reviewWorkPath={inboxWorkspacePath}
           visibleAppMode={visibleAppMode}
