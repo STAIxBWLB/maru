@@ -130,3 +130,13 @@ fn retired_skills_commands_exit_1_with_askill_migration_guidance() {
     assert!(stderr.contains("npm i -g @staix/agent-skills"), "{stderr}");
     assert!(stderr.contains("askill env sync --apply"), "{stderr}");
 }
+
+#[test]
+fn headless_agent_help_and_usage_errors_are_scriptable() {
+    let help = maru(&["help", "agent"], &[]);
+    assert_eq!(help.status.code(), Some(0));
+    assert!(text(&help.stdout).contains("maru agent run <agent-id> --work <path>"));
+    let invalid = maru(&["agent", "run", "vault-hygiene"], &[]);
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(text(&invalid.stderr).contains("--work <path>"));
+}

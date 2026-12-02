@@ -317,31 +317,16 @@ pub(crate) fn skills_dispatch_background_with_parents<R: tauri::Runtime>(
         };
         let mut run_request =
             build_agent_run_request(&composition, &runtime, "background", metadata.clone())?;
-        let completion_request = CompletionRequest {
-            schema_version: COMPLETION_REQUEST_SCHEMA_VERSION.to_string(),
-            provider: runtime.clone(),
-            prompt: composition.prompt.clone(),
-            cwd: composition.cwd.clone(),
-            mode: "background".to_string(),
-            metadata: metadata.clone(),
-        };
         let provider = CliProviderKind::parse(&runtime)?;
-        let (mut cmd, stdin_payload, resolution) =
-            crate::agent_host::provider::build_cli_command_with_skill_env(
-                provider,
-                &completion_request,
-                &add_dirs,
-                command_override.as_deref(),
-                &permission_mode,
-                Some(&composition.extra_env),
-            )?;
+        let (mut cmd, stdin_payload, resolution) = prepare_background_command(
+            &composition,
+            provider,
+            &add_dirs,
+            command_override.as_deref(),
+            &permission_mode,
+            metadata.clone(),
+        )?;
         if let Some(resolution) = &resolution {
-            if ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
-                .iter()
-                .any(|key| env.contains_key(*key))
-            {
-                return Err("adaptive_policy_environment_override_forbidden".into());
-            }
             run_request.runtime_provider = resolution.agent.clone();
             let effective_permission = if permission_mode == "plan" {
                 "plan"
@@ -440,6 +425,219 @@ pub(crate) fn skills_dispatch_background_with_parents<R: tauri::Runtime>(
         }
     }
     result
+}
+
+type BackgroundCommand = (
+    Command,
+    Option<String>,
+    Option<crate::agent_host::runtime_policy::Resolution>,
+);
+
+fn prepare_background_command(
+    composition: &DispatchComposition,
+    provider: CliProviderKind,
+    add_dirs: &[String],
+    command_override: Option<&str>,
+    permission_mode: &str,
+    metadata: Option<JsonValue>,
+) -> Result<BackgroundCommand, String> {
+    let request = CompletionRequest {
+        schema_version: COMPLETION_REQUEST_SCHEMA_VERSION.to_string(),
+        provider: provider.id().to_string(),
+        prompt: composition.prompt.clone(),
+        cwd: composition.cwd.clone(),
+        mode: "background".to_string(),
+        metadata,
+    };
+    let result = crate::agent_host::provider::build_cli_command_with_skill_env(
+        provider,
+        &request,
+        add_dirs,
+        command_override,
+        permission_mode,
+        Some(&composition.extra_env),
+    )?;
+    if result.2.is_some()
+        && ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+            .iter()
+            .any(|key| composition.extra_env.contains_key(*key))
+    {
+        return Err("adaptive_policy_environment_override_forbidden".into());
+    }
+    Ok(result)
+}
+
+/// Runs a saved agent without Tauri. The agent registry supplies intent and
+/// permission, while compose and the provider builder apply the same skill
+/// and argv contracts as an app background dispatch.
+pub(crate) fn run_saved_agent(id: &str, work_path: &str) -> Result<i32, String> {
+    let agent = crate::agents::get_agent_checked(id)
+        .map_err(|error| {
+            format!("agent_registry_failed: {error}; inspect or repair ~/.maru/agents.json")
+        })?
+        .ok_or_else(|| {
+            format!("agent_not_found: {id}; choose a configured agent in Office AI & Automation")
+        })?;
+    if !agent.enabled {
+        return Err(format!(
+            "agent_disabled: {id}; enable it in Settings > Office AI & Automation"
+        ));
+    }
+    if agent.kind != "background" || agent.skill_name.trim().is_empty() {
+        return Err(format!(
+            "agent_feature_bound: {id}; run it from its workspace feature instead"
+        ));
+    }
+    if agent.prompt.trim().is_empty() {
+        return Err(format!(
+            "agent_prompt_required: {id}; save a standalone prompt in Office AI & Automation"
+        ));
+    }
+    let work = crate::vault::normalize_existing_dir(work_path).map_err(|error| {
+        format!("dispatch_cwd_invalid: {error}; pass an existing workspace to --work")
+    })?;
+    let ai = crate::agents::global_ai_settings();
+    let runtime = if agent.runtime == "inherit" {
+        ai.default_runtime.as_deref().unwrap_or("claude")
+    } else {
+        agent.runtime.as_str()
+    };
+    let provider = headless_provider(runtime, agent.runtime == "inherit")?;
+    let mut composition = compose(
+        agent.skill_name,
+        agent.prompt,
+        Some(work.to_string_lossy().into_owned()),
+        Vec::new(),
+    )?;
+    let source_review = composition.skill_name == "meeting-source-review";
+    let permission_mode = if source_review || agent.permission_mode == "inherit" {
+        "plan"
+    } else {
+        normalize_permission_mode(&agent.permission_mode)
+    };
+    composition.prompt = append_background_contract(&composition.prompt, false, source_review);
+    let mut metadata = serde_json::json!({
+        "origin": "agentRun",
+        "agentId": id,
+        "skillName": composition.skill_name,
+        "workspacePath": composition.cwd,
+        "runtime": runtime,
+        "permissionMode": permission_mode,
+    });
+    let command_override = headless_command_override(
+        &agent.runtime,
+        runtime,
+        &ai,
+        crate::agents::read_global_ai_block()
+            .and_then(|settings| settings.get("adaptivePolicy").cloned()),
+        &mut metadata,
+    );
+    let (mut command, input, policy) = prepare_background_command(
+        &composition,
+        provider,
+        &[],
+        command_override.as_deref(),
+        permission_mode,
+        Some(metadata.clone()),
+    )
+    .map_err(headless_preparation_error)?;
+    if let Some(policy) = policy {
+        metadata["runtime"] = serde_json::json!(policy.agent);
+        metadata["adaptivePolicyResolution"] =
+            serde_json::to_value(policy).map_err(|error| error.to_string())?;
+        if permission_mode != "plan" {
+            metadata["permissionMode"] = serde_json::json!("auto-review");
+        }
+    }
+    command
+        .current_dir(&composition.cwd)
+        .envs(&composition.extra_env)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .no_window();
+    let run_id = format!("ai-{}", Uuid::new_v4());
+    mission_state::run_headless_mission(&run_id, metadata, || {
+        let mut child = command.spawn().map_err(|error| {
+            format!(
+                "{}; check the runtime command in Office AI & Automation",
+                format_spawn_error(&error)
+            )
+        })?;
+        let result = (|| {
+            if let Some(input) = input {
+                let mut stdin = child.stdin.take().ok_or("agent_stdin_missing")?;
+                stdin
+                    .write_all(input.as_bytes())
+                    .map_err(|error| error.to_string())?;
+            }
+            child.wait().map_err(|error| error.to_string())
+        })();
+        if result.is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        result.map_err(|error| format!("agent_process_failed: {error}; check the runtime output"))
+    })
+}
+
+fn headless_provider(runtime: &str, inherit: bool) -> Result<CliProviderKind, String> {
+    CliProviderKind::parse(runtime).map_err(|error| {
+        let setting = if inherit { "Default runtime" } else { "the agent's Runtime" };
+        format!(
+            "{error}; set {setting} in Settings > Office AI & Automation to Claude, Codex, Kimi, or Kiro"
+        )
+    })
+}
+
+fn headless_preparation_error(error: String) -> String {
+    let code = error
+        .split_once(':')
+        .map_or(error.as_str(), |(code, _)| code);
+    let next_step = match code {
+        "cli_missing" => "install the runtime CLI or set its command in Settings > Office AI & Automation",
+        "adaptive_policy_dot_missing" => "install dot and make it available on PATH before running the agent again",
+        "adaptive_policy_environment_override_forbidden" => {
+            "remove HOME, CODEX_HOME, and CLAUDE_CONFIG_DIR overrides from the skill or review Adaptive Policy in Settings"
+        }
+        "adaptive_policy_command_override_forbidden" => {
+            "remove the runtime command override or review Adaptive Policy in Settings"
+        }
+        "auto_review_unsupported_for_provider" => {
+            "select Claude or Codex, or change the permission mode in Settings > Office AI & Automation"
+        }
+        "completion_cwd_required" => "pass an existing workspace to --work",
+        "completion_prompt_required" => "save a standalone prompt in Office AI & Automation",
+        code if code.starts_with("adaptive_policy_") => {
+            "check Adaptive Policy in Settings, including the active runtime account for this workspace"
+        }
+        _ => "check the agent and workspace configuration in Settings > Office AI & Automation",
+    };
+    format!("{error}; {next_step}")
+}
+
+fn headless_command_override(
+    agent_runtime: &str,
+    runtime: &str,
+    ai: &crate::agents::GlobalAiSettings,
+    mut policy: Option<JsonValue>,
+    metadata: &mut JsonValue,
+) -> Option<String> {
+    if let Some(policy) = policy.as_mut() {
+        if policy.get("enabled").and_then(JsonValue::as_bool) == Some(true) {
+            if agent_runtime != "inherit" {
+                policy["agent"] = serde_json::json!(agent_runtime);
+            }
+            metadata["adaptivePolicy"] = policy.clone();
+            return None;
+        }
+        metadata["adaptivePolicy"] = policy.clone();
+    }
+    ai.command_override_for(runtime)
 }
 
 pub(crate) fn compose(
@@ -1900,6 +2098,87 @@ mod tests {
     use std::fs;
     #[cfg(unix)]
     use std::path::PathBuf;
+
+    #[test]
+    fn headless_provider_errors_identify_the_runtime_setting() {
+        for (inherit, setting) in [(true, "Default runtime"), (false, "the agent's Runtime")] {
+            let error = headless_provider("unsupported", inherit).unwrap_err();
+            assert!(
+                error.starts_with("unsupported_provider: unsupported"),
+                "{error}"
+            );
+            assert!(error.contains(setting), "{error}");
+            assert!(error.contains("Claude, Codex, Kimi, or Kiro"), "{error}");
+        }
+    }
+
+    #[test]
+    fn headless_prepare_errors_offer_cause_specific_recovery() {
+        for (cause, recovery) in [
+            ("cli_missing: codex not found", "install the runtime CLI"),
+            ("adaptive_policy_dot_missing", "install dot"),
+            ("adaptive_policy_resolve_failed", "check Adaptive Policy"),
+            (
+                "adaptive_policy_environment_override_forbidden",
+                "remove HOME",
+            ),
+            ("completion_cwd_required", "--work"),
+        ] {
+            let error = headless_preparation_error(cause.into());
+            assert!(error.starts_with(cause), "{error}");
+            assert!(error.contains(recovery), "{error}");
+            assert_eq!(
+                error.contains("install the runtime CLI"),
+                cause.starts_with("cli_missing")
+            );
+        }
+    }
+
+    #[test]
+    fn headless_adaptive_policy_pins_explicit_runtime_without_an_override() {
+        let ai = crate::agents::GlobalAiSettings {
+            command_overrides: BTreeMap::from([("claude".into(), "/unneeded/claude".into())]),
+            ..Default::default()
+        };
+        let policy = serde_json::json!({ "enabled": true, "workload": "auto", "agent": "codex" });
+        for (runtime, expected) in [("claude", "claude"), ("inherit", "codex")] {
+            let mut metadata = serde_json::json!({});
+            assert!(headless_command_override(
+                runtime,
+                "claude",
+                &ai,
+                Some(policy.clone()),
+                &mut metadata
+            )
+            .is_none());
+            let options =
+                crate::agent_host::runtime_policy::options_with_fallback(Some(&metadata), || None)
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(options.agent.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn headless_lookup_preserves_registry_failure() {
+        let _home = host_fs::test_home_for_bundle_tests();
+        let home = host_fs::maru_home().unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("agents.json"), "not JSON").unwrap();
+        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        assert!(error.starts_with("agent_registry_failed:"), "{error}");
+        assert!(
+            error.contains("inspect or repair ~/.maru/agents.json"),
+            "{error}"
+        );
+        std::fs::remove_file(home.join("agents.json")).unwrap();
+        std::fs::create_dir(home.join("agents.json")).unwrap();
+        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        assert!(
+            error.starts_with("agent_registry_failed: Cannot read"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn compose_refuses_a_skill_with_invalid_frontmatter() {

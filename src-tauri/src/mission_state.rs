@@ -862,6 +862,44 @@ fn spawn_idle_watch<R: tauri::Runtime>(app: AppHandle<R>, id: String) {
     });
 }
 
+/// Publish a terminal record atomically. The desktop has no handle to this
+/// CLI's process, so publishing a running record would let it mark a live
+/// headless run stopped during disk hydration.
+pub(crate) fn run_headless_mission(
+    id: &str,
+    metadata: JsonValue,
+    run: impl FnOnce() -> Result<std::process::ExitStatus, String>,
+) -> Result<i32, String> {
+    let path = mission_json_path(id)?;
+    let started_at = Utc::now().to_rfc3339();
+    let outcome = run();
+    let exit_code = outcome.as_ref().ok().and_then(|status| status.code());
+    let record = MissionRecord {
+        id: id.into(),
+        kind: "skill".into(),
+        started_at,
+        last_output_at: Utc::now().to_rfc3339(),
+        status: if outcome.as_ref().is_ok_and(|status| status.success()) {
+            MissionStatus::Done
+        } else {
+            MissionStatus::Failed
+        },
+        exit_code,
+        output_log_path: None,
+        metadata: Some(metadata),
+    };
+    mission_transaction(id, |lease| {
+        check_mission_lease(id, lease)?;
+        lease.before_effect()?;
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|error| {
+            format!("mission_serialize_failed: {error}; inspect the job output")
+        })?;
+        crate::atomic_file::write_atomic_private(&path, &bytes)
+            .map_err(|error| format!("mission_write_failed: {error}; inspect the job output"))
+    })?;
+    outcome.map(|status| status.code().unwrap_or(1))
+}
+
 fn emit_update<R: tauri::Runtime>(app: &AppHandle<R>, record: &MissionRecord) {
     let _ = app.emit("ai://mission_update", record);
 }

@@ -333,14 +333,24 @@ fn agents_transaction<T>(
 
 fn load_file() -> Result<AgentsFile, String> {
     let path = agents_path()?;
-    if !path.is_file() {
-        return Ok(AgentsFile {
-            version: AGENTS_FILE_VERSION,
-            ..AgentsFile::default()
-        });
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => {
+            return Err(format!(
+                "Cannot read {}: expected a regular file",
+                path.display()
+            ))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(AgentsFile {
+                version: AGENTS_FILE_VERSION,
+                ..AgentsFile::default()
+            });
+        }
+        Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
     }
     let raw = fs::read_to_string(&path)
-        .map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
+        .map_err(|error| format!("Cannot read {}: {error}", path.display()))?;
     // A corrupt file surfaces an error rather than being silently replaced:
     // agents are user data.
     serde_json::from_str(&raw).map_err(|err| format!("Cannot parse {}: {err}", path.display()))
@@ -647,11 +657,11 @@ pub mod ipc {
 /// Effective record for `id`, or `None`. Used by the scheduler to resolve a
 /// schedule's `agentId` at dispatch time.
 pub fn get_agent(id: &str) -> Option<AgentRecord> {
-    let file = load_file().ok()?;
-    merged(&file)
-        .ok()?
-        .into_iter()
-        .find(|record| record.id == id)
+    get_agent_checked(id).ok().flatten()
+}
+
+pub(crate) fn get_agent_checked(id: &str) -> Result<Option<AgentRecord>, String> {
+    Ok(agents_list()?.into_iter().find(|record| record.id == id))
 }
 
 // ---------------------------------------------------------------------------
