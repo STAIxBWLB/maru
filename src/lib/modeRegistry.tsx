@@ -8,13 +8,14 @@ import { isE2EFlowEnabled } from "./e2eFlow";
 import type { FavoriteTarget } from "../components/FavoritesSection";
 import type { DraftsTab, FavoriteKind, MaruAppMode, MaruSettings } from "./settings";
 
+import type { ReviewTarget } from "./reviewQueue";
 import { useSurfaceOpen } from "./usageLog";
 
 export type ModePlacement = "primary" | "right" | "panel";
 export type RegisteredModeId = MaruAppMode;
 
 const registeredModeIds = [
-  "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "today", "tasks", "dashboard",
+  "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "review", "today", "tasks", "dashboard",
   "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
 ] as const satisfies readonly RegisteredModeId[];
 
@@ -44,6 +45,7 @@ export interface ModeHostCommands {
   updateSettings?(updater: MaruSettings | ((current: MaruSettings) => MaruSettings)): void;
   translate?(key: string, vars?: Record<string, string | number>): string;
   openOfficeAi?(): void;
+  openReviewTarget?(target: ReviewTarget): void;
   draftsTab?: DraftsTab;
   onDraftsTabChange?(tab: DraftsTab): void;
   openGraphPanel?(): void;
@@ -120,6 +122,13 @@ const modeRegistry: Record<RegisteredModeId, ModeDescriptor> = {
     isAvailable: () => true,
     fallback: "mode-loading",
   },
+  review: {
+    id: "review",
+    load: () => import("./modeAdapters/ReviewModeAdapter").then((module) => ({ default: module.ReviewModeAdapter })),
+    placements: ["primary", "right"],
+    isAvailable: () => true,
+    fallback: "mode-loading",
+  },
   today: {
     id: "today",
     load: () => import("./modeAdapters/TodayModeAdapter").then((module) => ({ default: module.TodayModeAdapter })),
@@ -187,6 +196,7 @@ const lazyAdapters: Record<RegisteredModeId, ReturnType<typeof lazy<ComponentTyp
   inbox: lazy(modeRegistry.inbox.load),
   comms: lazy(modeRegistry.comms.load),
   meetings: lazy(modeRegistry.meetings.load),
+  review: lazy(modeRegistry.review.load),
   today: lazy(modeRegistry.today.load),
   tasks: lazy(modeRegistry.tasks.load),
   dashboard: lazy(modeRegistry.dashboard.load),
@@ -233,6 +243,6 @@ function ModeUsage({ mode, placement, workspacePath }: {
   let surface: string | null = null;
   if (placement === "primary") surface = mode;
   else if (placement === "right") surface = `right:${mode}`;
-  useSurfaceOpen(workspacePath, surface);
+  useSurfaceOpen(workspacePath, mode === "review" ? null : surface);
   return null;
 }

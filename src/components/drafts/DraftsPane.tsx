@@ -1,3 +1,4 @@
+import { consumeReviewTarget, useReviewTarget } from "../../lib/reviewNavigation";
 import "./drafts.css";
 
 import { listen } from "@tauri-apps/api/event";
@@ -275,7 +276,7 @@ export function DraftsPane({
   );
 
   const openDraft = useCallback(
-    async (draft: DraftEntry) => {
+    async (draft: DraftEntry, markReview = true) => {
       if (!workPath || !(await confirmDiscardEdits())) return;
       const requestId = ++detailReadSequenceRef.current;
       onExitReferenceFocus?.();
@@ -288,7 +289,7 @@ export function DraftsPane({
         let doc = await readDraft(workPath, draft.id);
         if (detailReadSequenceRef.current !== requestId) return;
         // Opening a fresh draft moves it into review.
-        if (doc.status === "new") {
+        if (markReview && doc.status === "new") {
           const updated = await setDraftStatus(workPath, doc.id, "in-review");
           if (detailReadSequenceRef.current !== requestId) return;
           doc = { ...doc, status: updated.status, updatedAt: updated.updatedAt };
@@ -312,6 +313,17 @@ export function DraftsPane({
     },
     [confirmDiscardEdits, onExitReferenceFocus, workPath],
   );
+
+  const reviewRequest = useReviewTarget(workPath, "drafts");
+  useEffect(() => {
+    if (!reviewRequest) return;
+    const draft = drafts.find((entry) => entry.id === reviewRequest.target.draftId);
+    if (!draft) return;
+    consumeReviewTarget(reviewRequest);
+    setKindFilter("all");
+    setStatusFilter("open");
+    void openDraft(draft, false);
+  }, [drafts, openDraft, reviewRequest]);
 
   const handleOpenDraft = useCallback((draft: DraftEntry) => void openDraft(draft), [openDraft]);
   const handleDraftsChanged = useCallback(() => void refresh(), [refresh]);

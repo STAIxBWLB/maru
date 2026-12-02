@@ -1,3 +1,4 @@
+import { consumeReviewTarget, useReviewTarget } from "../../lib/reviewNavigation";
 import {
   BarChart3,
   CheckCircle2,
@@ -80,6 +81,17 @@ export function SkillRunsPanel({
   const [summaries, setSummaries] = useState<Record<string, RunReplaySummary>>({});
   const [summaryBusyId, setSummaryBusyId] = useState<string | null>(null);
   const reviewRequestSeq = useRef(0);
+  const reviewRequest = useReviewTarget(workPath, "runs");
+  const [selectedReviewRun, setSelectedReviewRun] = useState<string | null>(null);
+  const selectedReviewRunRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!reviewRequest || !missions.some((mission) => mission.id === reviewRequest.target.invocationId)) return;
+    consumeReviewTarget(reviewRequest);
+    const id = reviewRequest.target.invocationId;
+    setSelectedReviewRun(id);
+    setExpandedLogs((previous) => new Set([...previous, id]));
+  }, [missions, reviewRequest]);
+  useEffect(() => { selectedReviewRunRef.current?.scrollIntoView?.({ block: "nearest" }); }, [selectedReviewRun]);
 
   useEffect(() => {
     setClearedIds(readClearedRunIds(storageKey));
@@ -246,7 +258,9 @@ export function SkillRunsPanel({
             const expanded = expandedLogs.has(mission.id);
             const formattedLines = (logLines[mission.id] ?? []).map(formatSkillRunLogLine);
             return (
-              <article className={`skill-run-card ${view.phase}`} key={mission.id}>
+              <article className={`skill-run-card ${view.phase}`} key={mission.id}
+                aria-current={selectedReviewRun === mission.id || undefined}
+                ref={selectedReviewRun === mission.id ? selectedReviewRunRef : undefined}>
                 <div className="skill-run-card-head">
                   <div>
                     <strong>{view.skillName}</strong>

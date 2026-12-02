@@ -1,4 +1,8 @@
 import { requestProjectLocation } from "./lib/projectNavigation";
+import { ReviewQueueLifecycle } from "./lib/useReviewQueue";
+import { requestReviewTarget } from "./lib/reviewNavigation";
+import { requestMeetingSourceSession } from "./lib/meetingSourceNavigation";
+import type { ReviewTarget } from "./lib/reviewQueue";
 import { useHwpxSaveRefresh } from "./lib/useHwpxSaveRefresh";
 import { lockHwpxEditorNavigation, guardHwpxEditorNavigationAsync, guardHwpxEditorNavigation, hasHwpxEditorChanges, requestHwpxEditorNavigation, saveFocusedHwpxEditor } from "./lib/hwpxEditorGuard";
 import { hasDirtyMeetingSourceDrafts } from "./lib/meetingSourceEditorStore";
@@ -7587,6 +7591,23 @@ export function MainApp() {
     updateLayoutSettings({ outlineOpen: true, editorSplitOpen: false, terminalMaximized: false });
     setPersistedRightPaneTab("skills");
   }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
+  const openReviewTarget = (target: ReviewTarget) => guardHwpxEditorNavigation(() => {
+    if (!inboxWorkspacePath) return;
+    if (target.mode === "meetings") {
+      requestMeetingSourceSession(inboxWorkspacePath, target.sourceSessionId);
+      planningModeController.requestMeetingsView("external");
+    } else {
+      requestReviewTarget(inboxWorkspacePath, target);
+    }
+    if (target.mode === "jobs") openSettings("jobs");
+    else if (target.mode === "runs") openRunningAgents();
+    else {
+      if (target.mode === "drafts") {
+        updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab: "ideas" } }));
+      }
+      openPrimaryWorkbenchMode(target.mode);
+    }
+  });
   const dashboardModeHost = useMemo(
     () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings, onOpenRunningAgents: openRunningAgents }),
     [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument, openRunningAgents],
@@ -8348,7 +8369,9 @@ export function MainApp() {
           translate={t}
           onOpenToday={openTodayForCurrentDay}
         />
+        <ReviewQueueLifecycle workPath={inboxWorkspacePath} visible={surfaceMode === "review"} />
         <ActivityRail
+          reviewWorkPath={inboxWorkspacePath}
           visibleAppMode={visibleAppMode}
           rightWorkbenchMode={rightWorkbenchMode}
           lastUsedModes={maruSettings.ui.workspaceLastUsedModes}
@@ -8465,6 +8488,7 @@ export function MainApp() {
               updateSettings,
               translate: t,
               openOfficeAi: () => openSettings("ai"),
+              openReviewTarget,
               draftsTab: maruSettings.ui.draftsTab,
               onDraftsTabChange: (draftsTab) => {
                 updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab } }));

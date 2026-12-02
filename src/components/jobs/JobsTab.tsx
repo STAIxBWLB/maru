@@ -1,3 +1,4 @@
+import { consumeReviewTarget, useReviewTarget } from "../../lib/reviewNavigation";
 // JobsTab — scheduled jobs (launchd) declared in `<work>/.maru/jobs.json`.
 // Maru owns install/uninstall/start/stop/run-now plus a log tail view.
 
@@ -79,7 +80,7 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
     }
   };
 
-  const toggleLogs = async (jobId: string) => {
+  const toggleLogs = useCallback(async (jobId: string) => {
     const next = new Set(openLogs);
     if (next.has(jobId)) {
       next.delete(jobId);
@@ -94,7 +95,19 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
     } catch (err) {
       setError(String(err));
     }
-  };
+  }, [openLogs, workPath]);
+
+  const reviewRequest = useReviewTarget(workPath, "jobs");
+  const reviewJobRef = useRef<HTMLLIElement>(null);
+  const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  useEffect(() => {
+    if (embedded || !reviewRequest || !jobs?.some((job) => job.id === reviewRequest.target.jobId)) return;
+    consumeReviewTarget(reviewRequest);
+    const jobId = reviewRequest.target.jobId;
+    setReviewJobId(jobId);
+    if (!openLogs.has(jobId)) void toggleLogs(jobId);
+  }, [embedded, jobs, openLogs, reviewRequest, toggleLogs]);
+  useEffect(() => { reviewJobRef.current?.scrollIntoView?.({ block: "nearest" }); }, [reviewJobId]);
 
   const jobList = (
       <SettingsSection
@@ -111,7 +124,7 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
         ) : (
           <ul className="jobs-list">
             {jobs.map((job) => (
-              <li key={job.id} className="jobs-list-item">
+              <li key={job.id} className="jobs-list-item" aria-current={reviewJobId === job.id || undefined} ref={reviewJobId === job.id ? reviewJobRef : undefined}>
                 <div className="jobs-list-header">
                   <div className="jobs-list-title">
                     <strong>{job.title}</strong>

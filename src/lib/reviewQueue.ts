@@ -60,21 +60,23 @@ export async function loadReviewSources(
         return {
           id: `job:${job.id}`, kind: "jobFailure", title: job.title,
           sourcePath: job.plistPath, waitingSince: job.lastRunAt,
-          detail: { exitCode: job.lastExitCode, errorCode: receipt?.processOutcome || "job_failed" },
+          detail: { exitCode: job.lastExitCode, errorCode: receipt?.processOutcome && receipt.processOutcome !== "exited" ? receipt.processOutcome : "job_failed" },
           open: { mode: "jobs", jobId: job.id },
         };
       }),
     runs: async () => (await listAiMissions())
       .filter((mission) => mission.status === "failed" && mission.metadata?.workspacePath === workPath)
-      .map((mission) => ({
-        id: `run:${mission.id}`, kind: "runFailure", title: skillRunView(mission).skillName,
-        sourcePath: mission.outputLogPath, waitingSince: mission.lastOutputAt,
-        detail: {
-          exitCode: mission.exitCode,
-          errorCode: typeof mission.metadata?.errorCode === "string" ? mission.metadata.errorCode : "run_failed",
-        },
-        open: { mode: "runs", invocationId: mission.id },
-      })),
+      .map((mission) => {
+        const metadata = mission.metadata;
+        const errorCode = metadata && "errorCode" in metadata && typeof metadata.errorCode === "string"
+          ? metadata.errorCode : "run_failed";
+        return {
+          id: `run:${mission.id}`, kind: "runFailure", title: skillRunView(mission).skillName,
+          sourcePath: mission.outputLogPath, waitingSince: mission.lastOutputAt,
+          detail: { exitCode: mission.exitCode, errorCode },
+          open: { mode: "runs", invocationId: mission.id },
+        };
+      }),
   };
 
   await Promise.all(reviewSources.map(async (source) => {

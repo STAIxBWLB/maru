@@ -5,6 +5,7 @@ import { alternateClickModifier } from "../../lib/platform";
 import type { MaruAppMode, MaruSettings, RightWorkbenchMode } from "../../lib/settings";
 import { recordShellSurfaceRender } from "../../lib/shellSurfaceRenderProbe";
 import { WORKSPACES, getWorkspaceForMode, type WorkspaceDescriptor, type WorkspaceId } from "../../lib/workspaceRegistry";
+import { useReviewQueueResults } from "../../lib/useReviewQueue";
 import "./workspace-host.css";
 
 const icons = {
@@ -32,6 +33,7 @@ type ModeNavigationProps = {
 
 type ActivityRailProps = ModeNavigationProps & {
   lastUsedModes: MaruSettings["ui"]["workspaceLastUsedModes"];
+  reviewWorkPath?: string | null;
   e2eFlowEnabled: boolean;
   outlineOpen: boolean;
   documentsPaneOpen: boolean;
@@ -44,12 +46,14 @@ type ActivityRailProps = ModeNavigationProps & {
 
 export const ActivityRail = memo(function ActivityRail({
   visibleAppMode, rightWorkbenchMode, diagramEnabled, lastUsedModes,
-  e2eFlowEnabled, outlineOpen, documentsPaneOpen, settingsWorkPath,
+  reviewWorkPath, e2eFlowEnabled, outlineOpen, documentsPaneOpen, settingsWorkPath,
   onOpenPrimary, onOpenRight, onOpenPkm, onOpenCommandPalette,
   onToggleOutline, onToggleDocuments, onOpenPreferences,
 }: ActivityRailProps) {
   recordShellSurfaceRender("ActivityRail");
   const { t } = useTranslation();
+  const review = useReviewQueueResults(reviewWorkPath ?? null);
+  const waiting = Object.values(review).reduce((total, result) => total + (result?.status === "ready" ? result.items.length : 0), 0);
   const [rightPicker, setRightPicker] = useState<WorkspaceId | null>(null);
   const activeWorkspace = getWorkspaceForMode(visibleAppMode);
   const rightWorkspace = rightWorkbenchMode && getWorkspaceForMode(rightWorkbenchMode);
@@ -91,6 +95,8 @@ export const ActivityRail = memo(function ActivityRail({
             else onOpenPrimary(target);
           }}>
           <Icon size={20} strokeWidth={1.9} />
+          {workspace.id === "today" && waiting > 0 && <span
+            className="workspace-review-count" title={t("reviewQueue.waiting", { count: waiting })}>{waiting}</span>}
         </button>
         {rightModes.length > 0 && <button type="button" className="activity-open-right"
           data-workspace-right={workspace.id} aria-label={rightLabel} title={rightLabel}

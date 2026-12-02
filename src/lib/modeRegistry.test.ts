@@ -73,7 +73,7 @@ describe("modeRegistry", () => {
   });
 
   it("registers Meetings, Today, Tasks, and Dashboard as dedicated lazy planning surfaces", () => {
-    for (const mode of ["meetings", "today", "tasks", "dashboard"] as const) {
+    for (const mode of ["meetings", "review", "today", "tasks", "dashboard"] as const) {
       expect(getModeDescriptor(mode)).toMatchObject({ id: mode, fallback: "mode-loading" });
       expect(typeof getModeDescriptor(mode)?.load).toBe("function");
     }

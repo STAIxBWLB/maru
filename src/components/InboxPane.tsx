@@ -1,3 +1,4 @@
+import { consumeReviewTarget, useReviewTarget } from "../lib/reviewNavigation";
 import {
   Brain,
   Check,
@@ -236,6 +237,21 @@ export const InboxPane = memo(function InboxPane({
     ],
     [entryGroups, fileGroups],
   );
+  const reviewRequest = useReviewTarget(workPath, "inbox");
+  useEffect(() => {
+    if (!reviewRequest) return;
+    const key = `entry:${reviewRequest.target.entryId}`;
+    if (!rows.some((row) => row.key === key)) {
+      setIntakeFilter(null);
+      onSourceFilter(null);
+      return;
+    }
+    consumeReviewTarget(reviewRequest);
+    setSelectedKeys(new Set([key]));
+    setLastSelectedKey(key);
+    setFocusedKey(key);
+  }, [reviewRequest, rows, onSourceFilter]);
+
   const selected = useMemo(
     () => rows.filter((row) => selectedKeys.has(row.key)),
     [rows, selectedKeys],

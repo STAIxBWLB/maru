@@ -1,0 +1,62 @@
+import { expect, test } from "@playwright/test";
+import type {} from "../src/lib/e2eInvoke";
+import { workspaceButton, workspaceTab } from "./helpers/workspace";
+
+test("shows a failed job even when Inbox fails, then opens that job's logs", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__MARU_E2E_INVOKE__ = {
+      scan_inbox_entries: () => { throw new Error("Inbox fixture unavailable"); },
+      jobs_list: () => [{
+        id: "failed-job", title: "Failed fixture job", description: "",
+        installed: false, loaded: false, enabled: false, plistPath: "", label: "",
+        schedule: { hour: 9, minute: 0, recoveryIntervalSeconds: 0, recoveryMode: "repeat", runAtLoad: false },
+        lastExitCode: 23, lastRunAt: "2026-12-01T03:00:00Z",
+      }],
+      jobs_read_log: () => ({ stdout: "", stderr: "fixture exited early" }),
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+  const queue = page.locator(".review-queue");
+  await expect(queue.getByRole("alert").first()).toContainText("Inbox fixture unavailable");
+  await expect(queue).toContainText("종료 코드 23");
+  const failedJob = queue.getByRole("button", { name: /Failed fixture job/ });
+  await failedJob.focus();
+  await expect(queue).toContainText("fixture exited early");
+  await expect(workspaceButton(page, "today")).toContainText("1");
+  await failedJob.click();
+  const job = page.locator(".settings-overlay .jobs-list-item[aria-current=true]");
+  await expect(job).toContainText("Failed fixture job");
+  await expect(job).toContainText("fixture exited early");
+});
+
+test("opens the keyboard-selected Inbox row and restores focus on return", async ({ page }) => {
+  await page.addInitScript(() => {
+    const pending = (id: string, title: string, receivedAt: string) => ({
+      id, title, receivedAt, kind: "pendingItem", path: `/work/inbox/${id}`, relPath: `inbox/${id}`,
+      channel: "email", sourceKind: null, dropPath: null, configuredRoot: "/work/inbox",
+      itemId: id, status: "pending", manifestPath: null, summaryPath: null, routePath: null,
+      sizeBytes: 0, intakeMode: "manual",
+    });
+    window.__MARU_E2E_INVOKE__ = {
+      scan_inbox_entries: () => [
+        pending("later", "Later note", "2026-12-01T10:00:00Z"),
+        pending("earlier", "Earlier note", "2026-12-01T09:00:00Z"),
+      ],
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+  const queue = page.locator(".review-queue");
+  const earlier = queue.getByRole("button", { name: /Earlier note/ });
+  const later = queue.getByRole("button", { name: /Later note/ });
+  await earlier.focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(later).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator('[data-inbox-row-key="entry:later"]')).toHaveClass(/selected/);
+  await workspaceButton(page, "today").click();
+  await expect(later).toBeFocused();
+});
