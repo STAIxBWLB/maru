@@ -8,6 +8,8 @@ import { isE2EFlowEnabled } from "./e2eFlow";
 import type { FavoriteTarget } from "../components/FavoritesSection";
 import type { DraftsTab, FavoriteKind, MaruAppMode, MaruSettings } from "./settings";
 
+import { useSurfaceOpen } from "./usageLog";
+
 export type ModePlacement = "primary" | "right" | "panel";
 export type RegisteredModeId = MaruAppMode;
 
@@ -217,7 +219,17 @@ export function ModeSurfaceHost({ mode, placement, scope, commands }: ModeSurfac
   const Adapter = lazyAdapters[descriptor.id];
   return (
     <Suspense fallback={<div className={descriptor.fallback} role="status">…</div>}>
+      <ModeUsage mode={descriptor.id} placement={placement} workspacePath={scope.workspacePath} />
       <Adapter scope={scope} commands={commands} />
     </Suspense>
   );
+}
+
+function ModeUsage({ mode, placement, workspacePath }: {
+  mode: RegisteredModeId;
+  placement: ModePlacement;
+  workspacePath: string | null;
+}) {
+  useSurfaceOpen(workspacePath, placement === "panel" ? null : placement === "right" ? `right:${mode}` : mode);
+  return null;
 }

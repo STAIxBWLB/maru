@@ -112,10 +112,11 @@ describe("native repository scan", () => {
     await (await browser.$('[role="tab"]*=파일')).waitForDisplayed({ timeout: 30_000 });
     await browser.pause(4_000);
     const afterReturn = await listing(maruDir).catch(() => [] as string[]);
-    // workspace.json records lastActiveMode on every activity switch: that is
-    // the navigation this step performs, not a write caused by the proposal.
+    // Activity navigation writes lastActiveMode and the local usage log.
     // Snapshot history, workspace state and settings are still compared.
-    const proposalScoped = (entries: string[]) => entries.filter((entry) => !entry.startsWith("workspace.json:"));
+    const proposalScoped = (entries: string[]) => entries.filter((entry) =>
+      !entry.startsWith("workspace.json:") && !entry.startsWith("usage:") && !entry.startsWith("usage/"),
+    );
     const changed = proposalScoped(afterReturn).filter((entry) => !maruBefore.includes(entry))
       .concat(proposalScoped(maruBefore).filter((entry) => !afterReturn.includes(entry)));
     assert.deepEqual(changed, [], `Leaving and returning to Diagram wrote under .maru before Save: ${changed.join(", ")}`);

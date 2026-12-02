@@ -6,6 +6,7 @@ import {
   type EditorPaneOperationSlice,
   type EditorPanePresentationSlice,
 } from "../lib/editorPaneStore";
+import { useSurfaceOpen } from "../lib/usageLog";
 import { EditorPane, type EditorPaneProps, type EditorViewMode } from "./EditorPane";
 
 export interface EditorPaneFacadeProps extends EditorPaneProps {
@@ -26,6 +27,7 @@ export function EditorPaneFacade({
   viewMode,
   ...editorPaneProps
 }: EditorPaneFacadeProps) {
+  useSurfaceOpen(scope.workspacePath, scope.group === "right" ? "right:editor" : null);
   useLayoutEffect(() => {
     setEditorPanePresentation(scope, presentation, operation);
     patchEditorPaneViewPreview(scope, { viewMode });

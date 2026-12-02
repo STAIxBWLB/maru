@@ -2,6 +2,13 @@
   "baselineCount": 365,
   "additions": [
     {
+      "name": "usage_record",
+      "owner": "08-24",
+      "module": "src-tauri/src/usage_log.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Workspace-only surface count delta merges use an awaited blocking worker and shared mutation admission."
+    },
+    {
       "name": "system_jobs_list",
       "owner": "08-15",
       "module": "src-tauri/src/system_jobs.rs",
