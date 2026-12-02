@@ -2374,7 +2374,7 @@
     },
     {
       "path": "src-tauri/src/project_activity.rs",
-      "sha256": "8c18b52f3388812cfd5eef4d13ed9dfcca4ccf5df2f87a75c40b99e839626727"
+      "sha256": "b1b177ad616c809568bbae0ecc82e4caf87d248d7ae6949a3fa8ccadc50c42a4"
     },
     {
       "path": "src-tauri/src/scratchpad.rs",
@@ -2517,5 +2517,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "eac999a8c25cd744f25b21daaeaaba2b49ed664b"
+  "sourceCommit": "84292a27c2a5df19f04ccad432eb52fa674b8bd4"
 }
