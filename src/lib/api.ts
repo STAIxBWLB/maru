@@ -486,6 +486,7 @@ export async function scanTaskNotes(
 export async function scanProjectActivity(
   workPath: string,
   meetingWindowDays?: number | null,
+  includeInactive?: boolean,
 ): Promise<ProjectActivityReport> {
   const empty: ProjectActivityReport = {
     generatedAt: "",
@@ -497,12 +498,14 @@ export async function scanProjectActivity(
     const override = await invokeE2EOverride<ProjectActivityReport>("scan_project_activity", {
       workPath,
       meetingWindowDays: meetingWindowDays ?? null,
+      ...(includeInactive ? { includeInactive } : {}),
     });
     return override ?? empty;
   }
   return invoke<ProjectActivityReport>("scan_project_activity", {
     workPath,
     meetingWindowDays: meetingWindowDays ?? null,
+    ...(includeInactive ? { includeInactive } : {}),
   });
 }
 

@@ -256,6 +256,7 @@ export const en: Record<string, string> = {
   "projects.allStatuses": "All statuses",
   "projects.noMatches": "No projects match these filters.",
   "projects.openCount": "{count} open tasks",
+  "projects.lastMeeting": "Last meeting {date}",
   "projects.lastActivity": "Last activity {date}",
   "projects.tasks": "Open tasks",
   "projects.deadlines": "Upcoming deadlines",

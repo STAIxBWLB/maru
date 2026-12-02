@@ -42,6 +42,7 @@ function useProjectResource<T>(root: string | null, read: (root: string) => Prom
 }
 
 const readProjects = (root: string) => listWorkspaceProjects(root, true);
+const readActivity = (root: string) => scanProjectActivity(root, null, true);
 const readSignals = (root: string) => catalogQuery({
   workspaceRoot: root, readOnlySnapshot: true, limit: 0,
   kinds: ["approval-in-flight", "deadline-due", "task-due", "evidence-unlinked"],
@@ -62,7 +63,7 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
   const meetingLoader = useMemo(() => (root: string) => scanMeetingNotes(root, meetingRoot), [meetingRoot]);
   const tasks = useProjectResource(workspaceRoot, taskLoader, refresh);
   const meetings = useProjectResource(workspaceRoot, meetingLoader, refresh);
-  const activity = useProjectResource(workspaceRoot, scanProjectActivity, refresh);
+  const activity = useProjectResource(workspaceRoot, readActivity, refresh);
   const signals = useProjectResource(workspaceRoot, readSignals, refresh);
   const registry = projects?.value;
   const today = localDay();
@@ -128,6 +129,7 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, meetingRoot, onOp
               <h3>{selected.name}</h3>
               <p>{selected.path}</p>
               {selectedActivity?.lastActivityAt && <p>{t("projects.lastActivity", { date: selectedActivity.lastActivityAt.slice(0, 10) })}</p>}
+              {selectedActivity?.lastMeetingDay && <p>{t("projects.lastMeeting", { date: selectedActivity.lastMeetingDay })}</p>}
               {activity?.error && <p role="alert">{t("projects.error", { error: activity.error })}</p>}
               <ProjectSection title={t("projects.tasks")} resource={tasks}
                 rows={projectTaskRows(selected.id).map((row) => ({

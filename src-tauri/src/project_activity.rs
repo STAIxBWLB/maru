@@ -48,21 +48,27 @@ pub struct ProjectActivityReport {
 pub fn scan_project_activity(
     work_path: String,
     meeting_window_days: Option<u32>,
+    include_inactive: Option<bool>,
 ) -> Result<ProjectActivityReport, String> {
     let work = normalize_existing_dir(&work_path)?;
-    scan_project_activity_impl(&work, meeting_window_days)
+    scan_project_activity_impl(
+        &work,
+        meeting_window_days,
+        include_inactive.unwrap_or(false),
+    )
 }
 
 pub(crate) fn scan_project_activity_impl(
     work: &Path,
     meeting_window_days: Option<u32>,
+    include_inactive: bool,
 ) -> Result<ProjectActivityReport, String> {
     let started = std::time::Instant::now();
     let mut warnings = Vec::new();
 
     // This lookup reads .maru/projects.json or project-registry.yaml directly;
     // it does not call ensure_maru_dir or migrate/write workspace configuration.
-    let projects = workspace_project_entries(work, false)?;
+    let projects = workspace_project_entries(work, include_inactive)?;
     let window_days = meeting_window_days.unwrap_or(DEFAULT_MEETING_WINDOW_DAYS);
 
     // 매칭 후보: id, 경로 마지막 세그먼트, vault_note stem 을 모두 프로젝트 id 로 이어둔다.
@@ -397,7 +403,7 @@ projects:
         crate::atomic_file::phase08_06::boundary(
             home.root.path().into(),
             "scan_project_activity",
-            ipc::scan_project_activity(home.root.path().to_string_lossy().into_owned(), None),
+            ipc::scan_project_activity(home.root.path().to_string_lossy().into_owned(), None, None),
         );
         assert!(!home.root.path().join(".maru").exists());
     }
@@ -414,7 +420,7 @@ projects:
             "project: rise\n",
         );
         let work = root.to_string_lossy().into_owned();
-        let report = run(ipc::scan_project_activity(work.clone(), Some(30))).unwrap();
+        let report = run(ipc::scan_project_activity(work.clone(), Some(30), None)).unwrap();
         assert_eq!(report.rows.len(), 4);
         let rise = report.rows.iter().find(|row| row.id == "rise").unwrap();
         assert!(rise.last_activity_at.is_some());
@@ -424,16 +430,21 @@ projects:
             "registry lookup must not initialize or migrate state"
         );
         fs::write(root.join("project-registry.yaml"), "projects: [").unwrap();
-        assert!(run(ipc::scan_project_activity(work.clone(), None))
+        assert!(run(ipc::scan_project_activity(work.clone(), None, None))
             .unwrap_err()
             .starts_with("Cannot parse project-registry.yaml:"));
         assert!(!root.join(".maru").exists());
-        assert!(run(ipc::scan_project_activity(format!("{work}/missing"), None)).is_err());
+        assert!(run(ipc::scan_project_activity(
+            format!("{work}/missing"),
+            None,
+            None
+        ))
+        .is_err());
         fs::remove_file(root.join("project-registry.yaml")).unwrap();
         fs::create_dir(root.join(".maru")).unwrap();
         let json = r#"{"projects":[{"id":"json-project","name":"JSON","path":"projects/rise"}]}"#;
         fs::write(root.join(".maru/projects.json"), json).unwrap();
-        let report = run(ipc::scan_project_activity(work, None)).unwrap();
+        let report = run(ipc::scan_project_activity(work, None, None)).unwrap();
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].id, "json-project");
         assert_eq!(
@@ -448,7 +459,7 @@ projects:
         let tmp = tempfile::tempdir().expect("tempdir");
         setup(tmp.path());
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let ids: Vec<&str> = report.rows.iter().map(|row| row.id.as_str()).collect();
 
         assert!(ids.contains(&"oda-koica-tiu"));
@@ -500,7 +511,7 @@ projects:
             "project: \"[[nobody-knows-this]]\"\n",
         );
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let by_id: HashMap<&str, Option<&str>> = report
             .rows
             .iter()
@@ -528,7 +539,7 @@ projects:
             "project: oda-koica-tiu\n",
         );
 
-        let report = scan_project_activity_impl(tmp.path(), Some(180)).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), Some(180), false).expect("scan");
         let row = report
             .rows
             .iter()
@@ -536,7 +547,7 @@ projects:
             .expect("row");
         assert_eq!(row.last_meeting_day, None);
 
-        let wide = scan_project_activity_impl(tmp.path(), Some(365)).expect("scan wide");
+        let wide = scan_project_activity_impl(tmp.path(), Some(365), false).expect("scan wide");
         let row = wide
             .rows
             .iter()
@@ -558,7 +569,7 @@ projects:
         )
         .expect("write");
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let by_id: HashMap<&str, Option<&str>> = report
             .rows
             .iter()
@@ -586,7 +597,7 @@ projects:
         .expect("write");
         fs::create_dir_all(tmp.path().join("projects/rise")).expect("mkdir");
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let row = report
             .rows
             .iter()
@@ -603,7 +614,7 @@ projects:
         let tmp = tempfile::tempdir().expect("tempdir");
         setup(tmp.path());
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let touched = report
             .rows
             .iter()
@@ -619,7 +630,7 @@ projects:
     #[test]
     fn empty_workspace_returns_no_rows() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         assert!(report.rows.is_empty());
     }
 
@@ -654,6 +665,7 @@ pub mod ipc {
     pub async fn scan_project_activity(
         work_path: String,
         meeting_window_days: Option<u32>,
+        include_inactive: Option<bool>,
     ) -> Result<ProjectActivityReport, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -661,7 +673,7 @@ pub mod ipc {
                 &[std::path::PathBuf::from(&work_path)],
                 "worker:scan_project_activity",
             );
-            super::scan_project_activity(work_path, meeting_window_days)
+            super::scan_project_activity(work_path, meeting_window_days, include_inactive)
         })
         .await
         .map_err(|error| format!("scan_project_activity_task_failed: {error}"))?

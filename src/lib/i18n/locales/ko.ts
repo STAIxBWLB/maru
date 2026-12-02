@@ -255,6 +255,7 @@ export const ko: Record<string, string> = {
   "projects.allStatuses": "모든 상태",
   "projects.noMatches": "조건에 맞는 프로젝트가 없습니다.",
   "projects.openCount": "열린 작업 {count}건",
+  "projects.lastMeeting": "최근 회의 {date}",
   "projects.lastActivity": "최근 활동 {date}",
   "projects.tasks": "열린 작업",
   "projects.deadlines": "다가오는 마감",
