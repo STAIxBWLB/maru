@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
@@ -53,7 +54,7 @@ function mixedSpec(type: EngineDiagramType): Record<string, unknown> {
 
 async function importSpec(page: Page, type: EngineDiagramType, spec: Record<string, unknown>): Promise<void> {
   await page.goto("/");
-  await page.getByRole("button", { name: "다이어그램", exact: true }).click();
+  await openMode(page, "다이어그램");
   await page.getByRole("tab", { name: "파일" }).click();
   await page.getByRole("button", { name: "가져오기" }).click();
   const dialog = page.locator(".dialog-content", { hasText: "가져오기" });

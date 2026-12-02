@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 
 // Seeds the gap-analysis backend through the browser e2e seam
@@ -199,10 +200,7 @@ function seedBackend(page: import("@playwright/test").Page) {
 
 async function openPromotionGap(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "아이디어", exact: true })
-    .click();
+  await openMode(page, "아이디어");
   await page
     .locator(".drafts-pane")
     .getByRole("group", { name: "초안 보기" })
@@ -371,10 +369,7 @@ test("saves the viewed analysis to the log and refreshes the log zone", async ({
 
 test("opens Promotion Gap from an accepted draft with that draft preselected", async ({ page }) => {
   await page.goto("/");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "아이디어", exact: true })
-    .click();
+  await openMode(page, "아이디어");
   const draftsPane = page.locator(".drafts-pane");
   await expect(draftsPane).toBeVisible();
 

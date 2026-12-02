@@ -54,26 +54,29 @@ Rule SSOTs for the working environment live at:
 Settings opens as an overlay and is not counted as an app mode. Diagram and
 Graph are enabled by default; E2E Flow is flag-gated.
 
-| Mode | Korean label | Purpose |
-|------|--------------|---------|
-| `dashboard` | 대시보드 | Today, tasks, schedule, inbox, agents, drafts, git, recent documents, and sync status |
-| `pkm` | 문서 | Markdown and HTML document tree, multi-tab editor, outline, references, and utility rail |
-| `scratchpad` | 스크래치패드 | Durable memos and disposable result files with Rich, Source, and Preview editing |
-| `files` | 파일 | Finder-style folders, direct children, previews, editing, and safe file operations |
-| `inbox` | 인박스 | Drop, pending, processed, provider, classification, approval, and processing flows |
-| `comms` | 메시지 | Telegram, Outlook/Microsoft 365, and provider readiness configuration |
-| `meetings` | 회의록 | Plaud and external meeting-note review, transcript references, meeting review, and follow-through |
-| `today` | 오늘 | Prepare, execute, review, capacity, calendar selection, and explicit sync |
-| `tasks` | 태스크 | File-backed task list, calendar, detail editing, status changes, and AI runs |
-| `drafts` | 아이디어 | Idea lifecycle, implementation drafts, promotion, and recurring automation |
-| `gap` | 갭 분석 | Compare promoted drafts with frozen baselines and record human revision patterns |
-| `agents` | 에이전트 | Runtime status, chat, runs, permissions, schedules, and user-created agents |
-| `catalog` | 카탈로그 | Operations catalog for deadlines, approvals, evidence, and inbox signals |
-| `studio` | 스튜디오 | Seven-step document authoring, template, guideline, HWP field, export, and package flow |
-| `diagram` | 다이어그램 | Concept maps, report patterns, templates, history, and managed report assets |
-| `graph` | 그래프 | WebGL vault/workspace graph, neighborhoods, saved views, and reviewed relationship writes |
-| `sites` | 사이트 | Site switcher and embedded native browser surface |
-| `e2e` | E2E 플로우 | Hidden end-to-end flow console for development and verification |
+The rail opens six workspaces and the App Hub. Multi-mode workspaces show tabs
+and remember the last selected member. Saved start modes and existing mode
+shortcuts still address the same mode ids. Use the rail’s right-pane controls
+or Alt-click a mode tab to open it in the right workbench.
+
+| Workspace | Mode | Korean label | Purpose |
+|-----------|------|--------------|---------|
+| Today · 오늘 | `today` | 오늘 | Prepare, execute, review, capacity, calendar selection, and explicit sync |
+| Today · 오늘 | `dashboard` | 대시보드 | Today, tasks, schedule, inbox, agents, drafts, git, recent documents, and sync status |
+| Intake · 수신 | `inbox` | 인박스 | Drop, pending, processed, provider, classification, approval, and processing flows |
+| Intake · 수신 | `meetings` | 회의록 | Plaud and external meeting-note review, transcript references, meeting review, and follow-through |
+| Intake · 수신 | `comms` | 메시지 | Telegram, Outlook/Microsoft 365, and provider readiness configuration |
+| Work · 업무 | `tasks` | 태스크 | File-backed task list, calendar, detail editing, status changes, and AI runs |
+| Work · 업무 | `catalog` | 카탈로그 | Operations catalog for deadlines, approvals, evidence, and inbox signals |
+| Documents · 문서 | `pkm` | 문서 | Markdown and HTML document tree, multi-tab editor, outline, references, and utility rail |
+| Documents · 문서 | `files` | 파일 | Finder-style folders, direct children, previews, editing, and safe file operations |
+| Documents · 문서 | `scratchpad` | 스크래치패드 | Durable memos and disposable result files with Rich, Source, and Preview editing |
+| Documents · 문서 | `drafts` | 아이디어 | Idea lifecycle, implementation drafts, promotion, and recurring automation |
+| Official Documents · 공문서 | `studio` | 스튜디오 | Seven-step document authoring, template, guideline, HWP field, export, and package flow |
+| Knowledge · 지식 | `graph` | 그래프 | WebGL vault/workspace graph, neighborhoods, saved views, and reviewed relationship writes |
+| Knowledge · 지식 | `diagram` | 다이어그램 | Concept maps, report patterns, templates, history, and managed report assets |
+| App Hub · 앱 허브 | `sites` | 사이트 | Site switcher and embedded native browser surface |
+| Development | `e2e` | E2E 플로우 | Hidden end-to-end flow console for development and verification |
 
 ## Install
 

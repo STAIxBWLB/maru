@@ -43,6 +43,7 @@
 // test.
 import assert from "node:assert/strict";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 
 import { readTerminalText } from "../helpers/ptyAssertions";
 import { openShellSession } from "../helpers/shellSession";
@@ -227,12 +228,7 @@ describe("native IME sub-spike — rich editor contenteditable", () => {
    *  to BlockNote's `div.tiptap.ProseMirror.bn-editor` — rather than pinning a
    *  BlockNote internal class name. */
   async function openRichEditor(): Promise<void> {
-    await browser.execute(() => {
-      const button =
-        document.querySelector<HTMLButtonElement>('.activity-rail button[aria-label="문서"]') ??
-        document.querySelector<HTMLButtonElement>('.activity-rail button[aria-label="Documents"]');
-      button?.click();
-    });
+    await openNativeMode("pkm");
 
     // The document list defaults to tree mode; the seeded document row is a
     // .tree-row.file button (list mode would be .doc-row).

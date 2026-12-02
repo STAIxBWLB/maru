@@ -1,3 +1,4 @@
+import { openMode, workspaceTab } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 import type {} from "../src/lib/e2eInvoke";
 
@@ -151,14 +152,13 @@ test("main window footer renders agent usage chips from the mock", async ({ page
 
 test("the status-bar Agents stat opens the runs panel from Files", async ({ page }) => {
   await page.goto("/");
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   await expect(page.locator(".files-workbench")).toBeVisible();
   await expect(page.locator(".skill-runs-panel")).toHaveCount(0);
 
   await page.locator(".agent-usage-bar").getByTitle("실행 중인 에이전트 열기").click();
   await expect(page.locator(".skill-runs-panel")).toBeVisible();
-  await expect(rail.getByRole("button", { name: "문서", exact: true })).toHaveClass(/\bactive\b/);
+  await expect(workspaceTab(page, "pkm")).toHaveAttribute("aria-selected", "true");
 });
 
 test("Office AI adds a weekly agent job after approval", async ({ page }) => {

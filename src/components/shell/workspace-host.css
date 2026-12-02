@@ -1,0 +1,98 @@
+.workspace-host {
+  grid-area: workbench;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.terminal-maximized .workspace-host {
+  display: none;
+}
+
+.workspace-content {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  grid-template: "workbench" minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.workspace-host-tabs {
+  display: flex;
+  flex: none;
+  gap: var(--space-1);
+  overflow-x: auto;
+  padding-inline: var(--space-2);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+
+.workspace-host-tabs button {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  font-size: var(--type-label-size);
+  cursor: pointer;
+}
+
+.workspace-host-tabs button:hover,
+.workspace-host-tabs button[aria-selected="true"] {
+  color: var(--text);
+}
+
+.workspace-host-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--rail-indicator);
+}
+
+.workspace-host-tabs button:focus-visible {
+  outline-offset: -2px;
+}
+
+.workspace-right-picker {
+  position: absolute;
+  z-index: 20;
+  inset-inline-start: calc(100% + 4px);
+  inset-block-start: 0;
+  min-width: max-content;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.workspace-right-picker button {
+  display: block;
+  width: 100%;
+  padding: var(--space-2) var(--space-3);
+  text-align: start;
+  cursor: pointer;
+}
+
+.workspace-right-picker button:hover,
+.workspace-right-picker button:focus-visible {
+  background: var(--panel-2);
+}
+
+.activity-rail:has(.workspace-right-picker) {
+  overflow: visible;
+  z-index: 5;
+}
+
+@media (max-width: 759px) {
+  .workspace-right-picker {
+    inset-inline-start: 0;
+    inset-block-start: calc(100% + var(--space-2));
+  }
+}
+
+/* Leave the file list reachable when the workspace tabs reduce pane height. */
+.workspace-host .right-tool-pane:has(.file-shelf-toolbar) {
+  overflow-y: auto;
+}
+
+.workspace-host .file-drop-zone + .right-list {
+  min-block-size: 6rem;
+}

@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import { fixtureRootDir } from "../helpers/fixtureWorkspace";
 
 async function listing(root: string): Promise<string[]> {
@@ -49,10 +50,8 @@ describe("native repository scan", () => {
     // settings) lives under .maru; opening a proposal must change none of it.
     const maruDir = path.join(workspace, ".maru");
 
-    const rail = await browser.$('.activity-rail button[aria-label="다이어그램"]');
-    await rail.waitForDisplayed({ timeout: 30_000 });
-    await (await browser.$('.activity-rail button[aria-label="다이어그램"]')).click();
-    await (await browser.$('[role="tab"]*=파일')).click();
+    await openNativeMode("diagram");
+    await (await (await browser.$(".maru-diagram")).$('[role="tab"]*=파일')).click();
     await (await browser.$("button*=저장소 스캔")).click();
     const dialog = await browser.$('[data-testid="diagram-scan-dialog"]');
     await dialog.waitForDisplayed({ timeout: 30_000 });
@@ -102,14 +101,16 @@ describe("native repository scan", () => {
     // The hold belongs to the document, not the Diagram mount: switch to the
     // Documents activity (Diagram unmounts), come back to the still-open
     // proposal and wait past the snapshot debounce.
-    await (await browser.$('.activity-rail button[aria-label="문서"]')).click();
+    await openNativeMode("pkm");
     await (await browser.$('[data-testid="diagram-scan-dialog"]')).waitForExist({ reverse: true, timeout: 10_000 });
-    await browser.waitUntil(async () => !(await (await browser.$('[role="tab"]*=파일')).isExisting()), {
+    await browser.waitUntil(() => browser.execute(() => document.querySelector(".maru-diagram") === null), {
       timeout: 15_000, timeoutMsg: "Diagram did not unmount when leaving to Documents; the remount check would prove nothing",
     });
     await browser.pause(1_000);
-    await (await browser.$('.activity-rail button[aria-label="다이어그램"]')).click();
-    await (await browser.$('[role="tab"]*=파일')).waitForDisplayed({ timeout: 30_000 });
+    await openNativeMode("diagram");
+    await browser.waitUntil(() => browser.execute(() => document.querySelector(".maru-diagram") !== null), {
+      timeout: 30_000, timeoutMsg: "Diagram did not remount after returning to Knowledge",
+    });
     await browser.pause(4_000);
     const afterReturn = await listing(maruDir).catch(() => [] as string[]);
     // Activity navigation writes lastActiveMode and the local usage log.

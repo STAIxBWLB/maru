@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 // KG reference visualization e2e (kg_refs Phase 4). Seeds a fake
@@ -236,10 +237,7 @@ test("a late editor reference response cannot replace a newer gap overlay", asyn
   await openMeetingDoc(page);
   await page.getByTestId("kg-visualize-refs").click();
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "아이디어", exact: true })
-    .click();
+  await openMode(page, "아이디어");
   await page
     .locator(".drafts-pane")
     .getByRole("group", { name: "초안 보기" })

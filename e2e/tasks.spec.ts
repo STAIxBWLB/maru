@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 // Maru Tasks — Playwright e2e for the standalone tasks mode (.tasks-pane),
 // split out of the Today planner. Same deterministic mocked-provider fixture
 // as e2e/today.spec.ts (e2e/helpers/todayFixtures.ts): the dev server has no
@@ -49,15 +50,12 @@ test("boots into the standalone tasks pane when tasks is the persisted mode", as
   await expect(page.locator(".tasks-pane")).toContainText(TASK_A_TITLE);
 });
 
-test("opens the standalone tasks mode from the 태스크 rail button", async ({ page }) => {
+test("opens the standalone tasks mode from the 업무 workspace", async ({ page }) => {
   await installTodayMocks(page, buildTodaySeed({ markerDay: FIXTURE_DAY }));
   await page.goto("/");
   await expect(page.locator(".tasks-pane")).toHaveCount(0);
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "태스크", exact: true })
-    .click();
+  await openMode(page, "태스크");
   await expect(page.locator(".tasks-pane")).toBeVisible();
   await expect(page.locator(".today-pane")).toHaveCount(0);
   await expect
@@ -166,10 +164,7 @@ test("tasks calendar fills the compact pane with a right-docked graph and keeps 
   // The Graph surface intentionally returns the primary app mode to Docs
   // when it is activated. Open it there first, then return to Tasks; this is
   // the supported way to keep a primary workbench beside the shared panel.
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "문서", exact: true })
-    .click();
+  await openMode(page, "문서");
   await expect(page.locator(".document-list")).toBeVisible();
 
   const calendar = page.locator(".unified-calendar");
@@ -190,10 +185,7 @@ test("tasks calendar fills the compact pane with a right-docked graph and keeps 
   await expect(graphTab).toHaveAttribute("aria-selected", "true");
   await expect(terminalPanel.locator(".graph-view")).toBeVisible();
 
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "태스크", exact: true })
-    .click();
+  await openMode(page, "태스크");
   await expect(page.locator(".tasks-pane")).toBeVisible();
   await expect(calendar).toBeVisible();
   await expect(tasksMain).toBeVisible();

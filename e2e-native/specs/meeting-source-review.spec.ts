@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 
 import { fixtureGlobalSettingsFile, fixtureRootDir } from "../helpers/fixtureWorkspace";
 
@@ -56,8 +57,6 @@ async function fill(selector: string, value: string): Promise<void> {
   await element.setValue(value);
 }
 
-const MEETINGS_BUTTON = '.activity-rail button[aria-label="회의록"]';
-
 async function storedAppMode(): Promise<string | undefined> {
   try {
     const settings = JSON.parse(await fs.readFile(fixtureGlobalSettingsFile(), "utf8")) as {
@@ -78,8 +77,7 @@ async function storedAppMode(): Promise<string | undefined> {
  */
 async function openMeetings(): Promise<void> {
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  await waitFor(MEETINGS_BUTTON);
-  await click(MEETINGS_BUTTON);
+  await openNativeMode("meetings");
   await waitFor(".meetings-pane");
   const deadline = Date.now() + 30_000;
   while ((await storedAppMode()) !== "meetings") {
@@ -188,7 +186,7 @@ describe("native external meeting-note source review", () => {
     // real application reload with the original still beside the correction.
     await browser.reloadSession();
     await waitFor(".activity-rail");
-    await click('.activity-rail button[aria-label="회의록"]');
+    await openNativeMode("meetings");
     await waitFor(".meetings-pane");
     await click('.meetings-sidebar-item button, .meetings-sidebar-item');
     await waitFor(".meeting-source-editors");

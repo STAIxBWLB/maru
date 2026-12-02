@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 
 const IDEA_PATH = "ideas/maru-vault-graph.md";
@@ -211,10 +212,7 @@ function seedBackend(page: import("@playwright/test").Page) {
 
 async function openDraftsMode(page: import("@playwright/test").Page) {
   await page.goto("/");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "아이디어", exact: true })
-    .click();
+  await openMode(page, "아이디어");
   const pane = page.locator(".drafts-pane");
   await expect(pane).toBeVisible();
   return pane;

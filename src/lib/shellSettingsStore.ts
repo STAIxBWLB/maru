@@ -53,6 +53,7 @@ function guardedLeaves(value: MaruSettings): Map<string, unknown> {
     } else leaves.set(prefix, entry);
   };
   walk(value.ui.layout, "ui.layout");
+  walk(value.ui.workspaceLastUsedModes, "ui.workspaceLastUsedModes");
   return leaves;
 }
 function readPath(value: MaruSettings, path: string): unknown {

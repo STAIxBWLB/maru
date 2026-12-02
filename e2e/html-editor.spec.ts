@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
 
 /**
@@ -31,7 +32,7 @@ const VISUAL_FRAME = '[data-testid="html-editor-frame"]';
 async function openHtmlDocument(page: Page, name: RegExp, relPath: string) {
   await page.goto("/?mockHtml=1");
 
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await expect(files).toBeVisible();
   await files.locator(".files-list-row", { hasText: name }).dblclick();
@@ -67,7 +68,7 @@ test("opens an .html document in Visual mode by default", async ({ page }) => {
 
 test("uses Visual, Source, and Preview safely inside Files", async ({ page }) => {
   await page.goto("/?mockHtml=1");
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   const files = page.locator(".files-workbench");
   await files.locator(".files-list-row", { hasText: "clean-report.html" }).click();
 
@@ -165,7 +166,7 @@ test("preserves the document shell through visual editing and saving", async ({ 
     .click();
   await expect(page.locator(".document-tab[title='sample-page.html']")).toHaveCount(0);
 
-  await page.locator(".activity-rail").getByRole("button", { name: "파일", exact: true }).click();
+  await openMode(page, "파일");
   await page
     .locator(".files-workbench .files-list-row", { hasText: "sample-page.html" })
     .dblclick();

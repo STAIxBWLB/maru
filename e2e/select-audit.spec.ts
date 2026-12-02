@@ -3,6 +3,7 @@
 // chevron image away while the reserved padding stays, which is the exact bug
 // this style was added to fix.
 import { expect, test, type Page } from "@playwright/test";
+import { openMode, workspaceModeLabels } from "./helpers/workspace";
 
 interface SelectAudit {
   cls: string;
@@ -25,7 +26,7 @@ async function auditSelects(page: Page): Promise<SelectAudit[]> {
   );
 }
 
-// Audit every rail entry across independent pages: lazy-loading all modes in
+// Audit every workspace mode across independent pages: lazy-loading all modes in
 // one test couples the style guard to the total cold-start time of the app.
 for (let batch = 0; batch < 4; batch += 1) {
   test(`every select shares the base chrome (batch ${batch + 1})`, async ({ page }) => {
@@ -35,16 +36,9 @@ for (let batch = 0; batch < 4; batch += 1) {
     await expect(page.locator(".mode-loading")).toHaveCount(0);
     rows.push(...(await auditSelects(page)));
 
-    const rail = page.locator(".activity-bar, .activity-rail");
-    // Contextual rail buttons change position across modes. Preserve identity
-    // rather than reusing nth locators against a changing button collection.
-    const labels = await rail.locator(".activity-button").evaluateAll((buttons) =>
-      buttons.map((button) => button.getAttribute("aria-label")).filter(Boolean),
-    );
-    for (const label of labels.filter((_, index) => index % 4 === batch)) {
-      if (!label) continue;
+    for (const label of workspaceModeLabels.filter((_, index) => index % 4 === batch)) {
       try {
-        await rail.getByRole("button", { name: label, exact: true }).click({ timeout: 2000 });
+        await openMode(page, label, 2000);
         await expect(page.locator(".mode-loading")).toHaveCount(0);
         rows.push(...(await auditSelects(page)));
       } catch {

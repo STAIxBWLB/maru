@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 // Maru Today — visual design QA against the reference render
 // (docs/design-qa.md has the analysis). Captures deterministic screenshots
 // of the three Today stages at the reference viewport (1487x1058, Korean,
@@ -139,10 +140,7 @@ test("design QA screenshots, pixel anchors, and side-by-side", async ({ page }) 
 
   // --- Prepare at 1440x920 (responsive note) --------------------------------
   await page.setViewportSize(WIDE_VIEWPORT);
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "오늘", exact: true })
-    .click();
+  await openMode(page, "오늘");
   await expect(page.locator(".today-pane")).toBeVisible();
   await page.locator(".today-sidebar").getByRole("button", { name: "오늘 준비" }).click();
   await expect(page.locator(".today-panel-braindump")).toBeVisible();

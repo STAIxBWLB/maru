@@ -23,6 +23,31 @@ describe("normalizeMaruSettings", () => {
     expect(normalizeMaruSettings("not-json")).toEqual(DEFAULT_MARU_SETTINGS);
   });
 
+  it("keeps a previously saved start mode without creating workspace history", () => {
+    const settings = normalizeMaruSettings({ ui: { activeAppMode: "drafts" } });
+    expect(settings.ui.activeAppMode).toBe("drafts");
+    expect(settings.ui.workspaceLastUsedModes).toEqual({});
+  });
+
+  it("accepts remembered modes only within their current workspace", () => {
+    const settings = normalizeMaruSettings({
+      ui: {
+        activeAppMode: "today",
+        workspaceLastUsedModes: {
+          documents: "drafts",
+          today: "dashboard",
+          intake: "pkm",
+          work: "e2e",
+          official: "unknown",
+          knowledge: 42,
+          removed: "sites",
+        },
+      },
+    });
+    expect(settings.ui.activeAppMode).toBe("today");
+    expect(settings.ui.workspaceLastUsedModes).toEqual({ documents: "drafts", today: "dashboard" });
+  });
+
   it("normalizes the per-workspace document submodule scope", () => {
     const settings = normalizeMaruSettings({
       ui: {

@@ -1,3 +1,4 @@
+import { openMode } from "./helpers/workspace";
 import { expect, test } from "@playwright/test";
 
 test.beforeEach(async ({ page }) => {
@@ -11,8 +12,7 @@ test.beforeEach(async ({ page }) => {
 test("opens the Messages per-source processing dashboard", async ({ page }) => {
   await page.goto("/");
 
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "메시지", exact: true }).click();
+  await openMode(page, "메시지");
 
   const pane = page.locator(".comms-pane");
   await expect(pane).toBeVisible();
@@ -33,8 +33,7 @@ test("opens the Messages per-source processing dashboard", async ({ page }) => {
 test("shows the kakao relay panel and auth badge against browser mocks", async ({ page }) => {
   await page.goto("/");
 
-  const rail = page.locator(".activity-rail");
-  await rail.getByRole("button", { name: "메시지", exact: true }).click();
+  await openMode(page, "메시지");
 
   const pane = page.locator(".comms-pane");
   await expect(pane).toBeVisible();
@@ -170,10 +169,7 @@ test("filters processed results on the backend and refreshes without clearing th
     ).__MARU_INITIAL_SNAPSHOT_RESOLVED__ = () => initialSnapshotResolved;
   });
   await page.goto("/");
-  await page
-    .locator(".activity-rail")
-    .getByRole("button", { name: "메시지", exact: true })
-    .click();
+  await openMode(page, "메시지");
 
   const pane = page.locator(".comms-pane");
   const gmailFilter = pane
@@ -286,7 +282,7 @@ test("opens the kakao relay console in the browser with the resolved theme", asy
     };
   });
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "메시지", exact: true }).click();
+  await openMode(page, "메시지");
   const pane = page.locator(".comms-pane");
   await pane.locator(".comms-source-selector").getByRole("button", { name: /카카오톡/ }).click();
   const console_ = pane.locator(".kakao-relay-console");
@@ -311,7 +307,7 @@ test("shows browser handoff failures without embedding the relay", async ({ page
     window.open = () => { throw new Error("browser unavailable"); };
   });
   await page.goto("/");
-  await page.locator(".activity-rail").getByRole("button", { name: "메시지", exact: true }).click();
+  await openMode(page, "메시지");
   const pane = page.locator(".comms-pane");
   await pane.locator(".comms-source-selector").getByRole("button", { name: /카카오톡/ }).click();
   const console_ = pane.locator(".kakao-relay-console");

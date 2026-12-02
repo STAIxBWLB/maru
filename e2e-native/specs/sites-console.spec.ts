@@ -6,6 +6,7 @@ import { consoleFixture } from "../helpers/consoleFixture";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import { fixtureRootDir } from "../helpers/fixtureWorkspace";
 
 const shellQuote = (text: string) => `'${text.replaceAll("'", "'\"'\"'")}'`;
@@ -51,8 +52,7 @@ describe("native console site launch", () => {
     for (const name of ["acon-ready.json", "acon-proof.json", "acon-starts.log"]) {
       await fs.rm(path.join(home, name), { force: true });
     }
-    const sites = await browser.$('.activity-rail button[aria-label="사이트"]');
-    await sites.waitForDisplayed({ timeout: 30_000 }); await sites.click();
+    await openNativeMode("sites");
     const entry = await browser.$(".sites-item-primary");
     await entry.waitForDisplayed({ timeout: 30_000 }); await entry.click();
     const proofFile = path.join(home, "acon-proof.json");

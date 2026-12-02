@@ -1,4 +1,5 @@
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 
 async function waitFor(description: string, ready: () => Promise<boolean>): Promise<void> {
   await browser.waitUntil(ready, {
@@ -8,19 +9,9 @@ async function waitFor(description: string, ready: () => Promise<boolean>): Prom
   });
 }
 
-async function clickRailMode(modeLabel: string): Promise<void> {
-  await waitFor(`${modeLabel} rail button`, () => browser.execute((label: string) => {
-    const button = [...document.querySelectorAll<HTMLButtonElement>(".activity-rail button")]
-      .find((item) => item.getAttribute("aria-label") === label);
-    if (!button) return false;
-    button.click();
-    return true;
-  }, modeLabel));
-}
-
 describe("native Drafts gap and Office AI placement", () => {
   it("opens the Gap tab inside Drafts and reaches Office AI from its normal placement", async () => {
-    await clickRailMode("아이디어");
+    await openNativeMode("drafts");
     await waitFor("Drafts pane", () => browser.execute(() => Boolean(document.querySelector(".drafts-pane"))));
 
     await waitFor("Drafts Gap tab", () => browser.execute(() => {

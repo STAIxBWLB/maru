@@ -14,6 +14,7 @@
 //    Pan/zoom/selection therefore dispatch PointerEvents at the app's own
 //    handlers; the canvas state they produce is what is asserted.
 import assert from "node:assert/strict";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
@@ -193,17 +194,7 @@ async function openDocument(
   // Later cases stay inside diagram mode; only the first one has to enter it.
   const mounted = await browser.execute(() => Boolean(document.querySelector(".maru-diagram-canvas")));
   if (!mounted) {
-    // The rail's mode buttons are icon-only; their accessible name is the
-    // aria-label the app sets from `mode.diagram`.
-    const entered = await browser.execute(() => {
-      const labels = ["다이어그램", "Diagram"];
-      const button = [...document.querySelectorAll<HTMLElement>("button[aria-label]")]
-        .find((node) => labels.includes((node.getAttribute("aria-label") ?? "").trim()));
-      if (!button) return false;
-      button.click();
-      return true;
-    });
-    assert.equal(entered, true, "The diagram activity button is missing on the home screen");
+    await openNativeMode("diagram");
     await browser.waitUntil(async () => browser.execute(() => Boolean(document.querySelector(".maru-diagram-canvas"))), {
       timeout: 30_000,
       interval: 250,

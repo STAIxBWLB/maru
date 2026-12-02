@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {} from "webdriverio";
+import { openNativeMode } from "../helpers/workspaceNavigation";
 import { readHwpxHostState, type HwpxHostState } from "../helpers/hwpxHostState";
 
 import {
@@ -315,13 +316,11 @@ describe("native hwpx editor", () => {
 
     // 1-2. Open the document from Files. The read-only preview is the default
     // view, so the editor must not be mounted yet.
+    await openNativeMode("files");
     await step("open the .hwpx preview", (name: string, pollMs: number, done: (report: StepReport) => void) => {
       const deadline = Date.now() + pollMs;
       let clicked = false;
       const tick = () => {
-        const rail = [...document.querySelectorAll<HTMLButtonElement>(".activity-rail .activity-button")]
-          .find((button) => /^(파일|Files)$/.test((button.getAttribute("aria-label") ?? "").trim()));
-        if (rail && !rail.classList.contains("active")) rail.click();
         if (document.querySelector(".files-workbench .binary-viewer--hwpx")) {
           done({ ok: true });
           return;
@@ -336,7 +335,6 @@ describe("native hwpx editor", () => {
           done({
             ok: false,
             detail: JSON.stringify({
-              rail: Boolean(rail),
               workbench: Boolean(document.querySelector(".files-workbench")),
               row: Boolean(row),
               rows: [...document.querySelectorAll(".files-workbench .files-list-row")]
