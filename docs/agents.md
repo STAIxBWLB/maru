@@ -100,15 +100,17 @@ Two rules it must keep:
 | `task-extract` | `task-management` | background | enabled, feature-bound |
 | `ideation-draft` | `ideation-drafts` | background | enabled, feature-bound |
 | `commit-message` | — | inline | enabled |
-| `vault-hygiene` | `vault-lint` | background | enabled, 일 22:00 recommended |
-| `vault-proposal` | `vault-sync` | background | enabled, 금 18:00 recommended |
-| `daily-digest` | `draft-writer` | background | **disabled** — produces and sends |
-| `git-sync` | `git-sync` | background | **disabled** — pushes to a remote |
 
 Read-only and proposal-only agents ship enabled; anything that pushes to a
 remote or sends a message ships disabled. Enable an agent in Office AI to allow
 it to run. **Nothing fires on a timer until the user adds a schedule**, which
 requires `scheduler.add` approval. Seeds never create schedules.
+
+Maru does not seed recurring vault or Git automations (maru#691). Vault
+hygiene, vault proposals, a daily digest or a Git sync run as user agents you
+add yourself; an override saved for one of the retired seed ids stays in
+`~/.maru/agents.json` and is ignored. Maru's own Git panel and the on-demand
+`git-sync` skill quick action are unchanged.
 
 ## Feature-bound vs standalone
 

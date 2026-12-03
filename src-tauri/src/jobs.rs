@@ -2078,6 +2078,7 @@ mod tests {
     #[test]
     fn add_agent_job_without_approval_writes_nothing() {
         let home = Home::new();
+        crate::agents::write_test_standalone_agent("fixture-hygiene", "vault-lint", true);
         let work = tempfile::tempdir().unwrap();
         let app = tauri::test::mock_builder()
             .manage(crate::approval::ApprovalState::default())
@@ -2087,7 +2088,7 @@ mod tests {
             app.handle().clone(),
             work.path().to_string_lossy().into_owned(),
             agent_jobs::AgentJobSchedule {
-                agent_id: "vault-hygiene".into(),
+                agent_id: "fixture-hygiene".into(),
                 hour: 9,
                 minute: 0,
                 days_of_week: vec![0],
@@ -2106,6 +2107,7 @@ mod tests {
         let home = Home::new();
         let work = home.root.path().join("workspace");
         phase08_15_fixture(home.root.path(), &work);
+        crate::agents::write_test_standalone_agent("fixture-hygiene", "vault-lint", true);
         crate::skill_resolver::write_test_skill(
             "vault-lint",
             "---\nname: vault-lint\ndescription: Job fixture\n---\n# Vault lint",
@@ -2133,7 +2135,7 @@ mod tests {
             app.handle().clone(),
             work.to_string_lossy().into_owned(),
             agent_jobs::AgentJobSchedule {
-                agent_id: "vault-hygiene".into(),
+                agent_id: "fixture-hygiene".into(),
                 hour: 9,
                 minute: 15,
                 days_of_week: vec![0, 5],
@@ -2142,11 +2144,11 @@ mod tests {
         ))
         .unwrap();
         assert!(status.installed);
-        assert_eq!(status.agent_id.as_deref(), Some("vault-hygiene"));
+        assert_eq!(status.agent_id.as_deref(), Some("fixture-hygiene"));
         let file = load_jobs(&work).unwrap();
         assert_eq!(file.schema, JOBS_SCHEMA);
         let job = find_job(&file, &status.id).unwrap();
-        assert_eq!(&job.program.args[1..4], ["agent", "run", "vault-hygiene"]);
+        assert_eq!(&job.program.args[1..4], ["agent", "run", "fixture-hygiene"]);
         assert_eq!(job.schedule.days_of_week, [0, 5]);
         let plist = fs::read_to_string(status.plist_path).unwrap();
         assert_eq!(plist.matches("<key>Weekday</key>").count(), 2);

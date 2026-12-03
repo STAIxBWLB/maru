@@ -2202,7 +2202,7 @@
     },
     {
       "path": "src-tauri/src/agents.rs",
-      "sha256": "bce4dc00eb126ab79d2d2f1f9ca70ba7a2832592ac096fe1a1acfbf5546aae91"
+      "sha256": "6a626e1229d62fe6a5bbbf7764efaabd6a030fedbf84421ba191c1f2441724ed"
     },
     {
       "path": "src-tauri/src/ai_router.rs",
@@ -2314,7 +2314,7 @@
     },
     {
       "path": "src-tauri/src/jobs.rs",
-      "sha256": "32442da626b78e081195c4ad6bb12f0f66d106c58ad78b8e358b63a9f913b4ff"
+      "sha256": "4db8a2bd3d66aae749af35c411ceb90b26829344a8d7b918f7d4629747365bfa"
     },
     {
       "path": "src-tauri/src/kakao_relay.rs",
@@ -2402,7 +2402,7 @@
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
-      "sha256": "a8f5de765082ce6573fe6c8b0bcb78bedbc322aba144b4b5d5296882ef74ffbe"
+      "sha256": "735b3cf65d7dec15f01d4ff5094f9eebbd02d35c9eea1579549cd35fcd98b04b"
     },
     {
       "path": "src-tauri/src/skill_resolver.rs",
@@ -2513,5 +2513,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "41158eff23cfe43868367ef480038563765c318d"
+  "sourceCommit": "b11a6ef754847f2d6044119f277d380aceb8554b"
 }

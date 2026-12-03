@@ -147,12 +147,8 @@ struct AgentSeed {
     schedule: Option<(u32, u32, &'static [u32])>,
 }
 
-const WEEKDAYS: &[u32] = &[1, 2, 3, 4, 5];
-const SUNDAY: &[u32] = &[0];
-const FRIDAY: &[u32] = &[5];
-
-/// Every AI feature Maru ships, plus the four recurring agents registered for
-/// this workspace. Read-only and proposal-only agents ship enabled; anything
+/// Every AI feature Maru ships. Recurring vault and Git automations are not
+/// seeded here (maru#691): users add them as their own agents. Read-only and proposal-only agents ship enabled; anything
 /// that pushes to a remote or sends a message ships disabled. `enabled` only
 /// makes an agent visible and runnable — nothing fires until the user attaches
 /// a schedule through the approval dialog.
@@ -230,51 +226,6 @@ const SEEDS: &[AgentSeed] = &[
         enabled: true,
         schedule: None,
     },
-    AgentSeed {
-        id: "vault-hygiene",
-        label_key: "agents.builtin.vaultHygiene",
-        skill_name: "vault-lint",
-        prompt: "vault/ + work/ 정합성 검증 리포트를 vault/reports/lint-YYMMDD.md 로 생성. \
-dead wiki-link, orphan note, 스키마 위반, 명명규칙 위반, stale seed, 로그 포맷 위반을 포함. \
-자동 수정 금지 — 제안만 기록.",
-        kind: "background",
-        permission_mode: "inherit",
-        enabled: true,
-        schedule: Some((22, 0, SUNDAY)),
-    },
-    AgentSeed {
-        id: "vault-proposal",
-        label_key: "agents.builtin.vaultProposal",
-        skill_name: "vault-sync",
-        prompt: "work/ 변경분을 스캔해 vault 추출 후보를 제안. \
-확인 없이 vault 에 쓰지 말 것 — 제안 목록만 출력.",
-        kind: "background",
-        permission_mode: "inherit",
-        enabled: true,
-        schedule: Some((18, 0, FRIDAY)),
-    },
-    AgentSeed {
-        id: "daily-digest",
-        label_key: "agents.builtin.dailyDigest",
-        skill_name: "draft-writer",
-        prompt: "어제 처리한 inbox 항목, 오늘·내일 마감 task, 미결 승인 건을 개조식으로 요약해 \
-$MARU_DRAFTS 아래 하루 브리핑 초안으로 작성. 확정 트리 수정 금지.",
-        kind: "background",
-        permission_mode: "inherit",
-        enabled: false,
-        schedule: Some((7, 50, WEEKDAYS)),
-    },
-    AgentSeed {
-        id: "git-sync",
-        label_key: "agents.builtin.gitSync",
-        skill_name: "git-sync",
-        prompt: "workspace 변경분을 의미 단위로 커밋하고 push. \
-충돌과 force-push 는 보고만 하고 중단. secrets/ 는 제외.",
-        kind: "background",
-        permission_mode: "acceptEdits",
-        enabled: false,
-        schedule: Some((18, 30, WEEKDAYS)),
-    },
 ];
 
 pub(crate) fn builtin_skill_names() -> impl Iterator<Item = &'static str> {
@@ -329,6 +280,30 @@ fn agents_transaction<T>(
     work: impl FnOnce(&PathTransactionLease) -> Result<T, String>,
 ) -> Result<T, String> {
     with_path_transactions(PathTransactionRequest::new(agents_mutation_paths()?)?, work)
+}
+
+/// Test-only: saves a user (non-seed) agent that can run standalone, so
+/// headless run and job tests do not depend on a shipped seed.
+#[cfg(test)]
+pub(crate) fn write_test_standalone_agent(id: &str, skill_name: &str, enabled: bool) {
+    let mut file = load_file().unwrap();
+    file.agents.retain(|agent| agent.id != id);
+    file.agents.push(AgentRecord {
+        id: id.to_string(),
+        label_key: None,
+        label: Some(format!("Fixture {id}")),
+        description: None,
+        skill_name: skill_name.to_string(),
+        runtime: "inherit".to_string(),
+        permission_mode: "inherit".to_string(),
+        prompt: "Fixture standalone prompt. Report only.".to_string(),
+        kind: "background".to_string(),
+        enabled,
+        builtin: false,
+        customized: false,
+        recommended_schedule: None,
+    });
+    save_file(&file).unwrap();
 }
 
 fn load_file() -> Result<AgentsFile, String> {
@@ -816,13 +791,13 @@ mod tests {
     #[test]
     fn reset_restores_the_seed() {
         let _home = test_home_for_bundle_tests();
-        let mut edited = seed_record(find_seed("git-sync").unwrap());
-        edited.enabled = true;
+        let mut edited = seed_record(find_seed("task-extract").unwrap());
+        edited.enabled = false;
         edited.runtime = "codex".to_string();
         agents_upsert(edited).unwrap();
 
-        let restored = agents_reset("git-sync".to_string()).unwrap();
-        assert!(!restored.enabled);
+        let restored = agents_reset("task-extract".to_string()).unwrap();
+        assert!(restored.enabled);
         assert_eq!(restored.runtime, "inherit");
         assert!(load_file().unwrap().overrides.is_empty());
     }
@@ -880,14 +855,20 @@ mod tests {
         let _home = test_home_for_bundle_tests();
         // Upserting a seed id always lands on the builtin override path, so a
         // second record with that id can never exist in `agents`.
-        let mut shadow = user_agent("git-sync");
+        let mut shadow = user_agent("task-extract");
         shadow.runtime = "codex".to_string();
         agents_upsert(shadow).unwrap();
 
         assert!(load_file().unwrap().agents.is_empty());
         let listed = agents_list().unwrap();
-        assert_eq!(listed.iter().filter(|a| a.id == "git-sync").count(), 1);
-        assert!(listed.iter().find(|a| a.id == "git-sync").unwrap().builtin);
+        assert_eq!(listed.iter().filter(|a| a.id == "task-extract").count(), 1);
+        assert!(
+            listed
+                .iter()
+                .find(|a| a.id == "task-extract")
+                .unwrap()
+                .builtin
+        );
     }
 
     #[test]
@@ -914,11 +895,11 @@ mod tests {
     #[test]
     fn get_agent_reads_the_merged_record() {
         let _home = test_home_for_bundle_tests();
-        let mut edited = seed_record(find_seed("vault-hygiene").unwrap());
+        let mut edited = seed_record(find_seed("task-extract").unwrap());
         edited.runtime = "kimi".to_string();
         agents_upsert(edited).unwrap();
 
-        assert_eq!(get_agent("vault-hygiene").unwrap().runtime, "kimi");
+        assert_eq!(get_agent("task-extract").unwrap().runtime, "kimi");
         assert!(get_agent("nope").is_none());
     }
 
@@ -928,7 +909,7 @@ mod tests {
         // Hand-edited or written by an older release with a different type.
         let mut file = AgentsFile::default();
         file.overrides.insert(
-            "vault-hygiene".to_string(),
+            "task-extract".to_string(),
             serde_json::json!({ "enabled": "yes" }),
         );
         save_file(&file).unwrap();
@@ -938,8 +919,8 @@ mod tests {
         // the user would reset it from.
         let listed = agents_list().unwrap();
         assert_eq!(listed.len(), SEEDS.len());
-        let hygiene = listed.iter().find(|a| a.id == "vault-hygiene").unwrap();
-        assert!(hygiene.enabled);
+        let extract = listed.iter().find(|a| a.id == "task-extract").unwrap();
+        assert!(extract.enabled);
         assert!(listed.iter().any(|a| a.id == "inbox-triage"));
     }
 
@@ -950,14 +931,61 @@ mod tests {
         // would otherwise be listed twice, uneditable (upsert routes to the
         // builtin) and undeletable (delete refuses builtins).
         let mut file = AgentsFile::default();
-        let mut squatter = user_agent("git-sync");
+        let mut squatter = user_agent("task-extract");
         squatter.label = Some("내 동기화".to_string());
         file.agents.push(squatter);
         save_file(&file).unwrap();
 
         let listed = agents_list().unwrap();
-        assert_eq!(listed.iter().filter(|a| a.id == "git-sync").count(), 1);
-        assert!(listed.iter().find(|a| a.id == "git-sync").unwrap().builtin);
+        assert_eq!(listed.iter().filter(|a| a.id == "task-extract").count(), 1);
+        assert!(
+            listed
+                .iter()
+                .find(|a| a.id == "task-extract")
+                .unwrap()
+                .builtin
+        );
+    }
+
+    #[test]
+    fn an_override_for_a_removed_seed_loads_and_stays_in_the_file() {
+        let _home = test_home_for_bundle_tests();
+        // maru#691 removed the vault-hygiene, vault-proposal, daily-digest and
+        // git-sync seeds. A user who customized one keeps that override on disk.
+        let mut file = AgentsFile::default();
+        for id in [
+            "vault-hygiene",
+            "vault-proposal",
+            "daily-digest",
+            "git-sync",
+        ] {
+            file.overrides.insert(
+                id.to_string(),
+                serde_json::json!({ "enabled": true, "runtime": "codex" }),
+            );
+        }
+        save_file(&file).unwrap();
+
+        let listed = agents_list().unwrap();
+        assert_eq!(listed.len(), SEEDS.len());
+        assert!(!listed
+            .iter()
+            .any(|a| a.id == "git-sync" || a.id == "vault-hygiene"));
+        assert!(get_agent("git-sync").is_none());
+
+        let mut edited = seed_record(find_seed("task-extract").unwrap());
+        edited.runtime = "kimi".to_string();
+        agents_upsert(edited).unwrap();
+        let overrides = load_file().unwrap().overrides;
+        for id in [
+            "vault-hygiene",
+            "vault-proposal",
+            "daily-digest",
+            "git-sync",
+        ] {
+            assert!(overrides.contains_key(id), "override {id} was dropped");
+        }
+        assert!(overrides.contains_key("task-extract"));
     }
 }
 
@@ -1025,12 +1053,12 @@ mod phase08_16 {
         assert!(!saved.builtin);
         assert_eq!(run(ipc::agents_list()).unwrap().len(), SEEDS.len() + 1);
 
-        let mut edited = seed_record(find_seed("git-sync").unwrap());
+        let mut edited = seed_record(find_seed("task-extract").unwrap());
         edited.runtime = "codex".to_string();
         let patched = run(ipc::agents_upsert(edited)).unwrap();
         assert!(patched.builtin);
         assert_eq!(patched.runtime, "codex");
-        assert!(load_file().unwrap().overrides.contains_key("git-sync"));
+        assert!(load_file().unwrap().overrides.contains_key("task-extract"));
 
         let mut bad_id = user_agent("Bad Id");
         bad_id.runtime = "claude".to_string();

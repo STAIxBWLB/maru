@@ -57,7 +57,7 @@ describe("Office AI automations", () => {
     };
     mocks.jobsList.mockResolvedValue([
       script,
-      { ...script, id: "agent-job", agentId: "vault-hygiene", title: "Agent job", lastExitCode: 0 },
+      { ...script, id: "agent-job", agentId: "meeting-source-review", title: "Agent job", lastExitCode: 0 },
     ]);
     mocks.jobsReadLog.mockResolvedValue({ stdout: "", stderr: "Script failure details" });
     await agentRuntimeController.refreshAgents();
@@ -136,14 +136,18 @@ describe("Office AI automations", () => {
       .find((button) => button.textContent === "agents.schedule.add");
   }
 
-  it("lists every builtin and enables a disabled standalone agent without seeding schedules", async () => {
+  it("lists every builtin and toggles a standalone agent without seeding schedules", async () => {
     expect(container.querySelectorAll(".office-ai-automation")).toHaveLength(MOCK_BUILTIN_AGENTS.length);
-    const toggle = automationRow("gitSync").querySelector<HTMLButtonElement>('[role="switch"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await act(async () => toggle.click());
-    expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "git-sync", enabled: true }));
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(findScheduleButton(automationRow("vaultHygiene"))?.disabled).toBe(false);
+    const toggle = () => automationRow("meetingSourceReview").querySelector<HTMLButtonElement>('[role="switch"]')!;
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    await act(async () => toggle().click());
+    expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "meeting-source-review", enabled: false }));
+    expect(toggle().getAttribute("aria-checked")).toBe("false");
+    expect(findScheduleButton(automationRow("meetingSourceReview"))).toBeUndefined();
+    await act(async () => toggle().click());
+    expect(mocks.upsertAgent).toHaveBeenCalledWith(expect.objectContaining({ id: "meeting-source-review", enabled: true }));
+    expect(toggle().getAttribute("aria-checked")).toBe("true");
+    expect(findScheduleButton(automationRow("meetingSourceReview"))?.disabled).toBe(false);
     expect(approve).not.toHaveBeenCalled();
     expect(mocks.jobsAddAgent).not.toHaveBeenCalled();
   });
@@ -159,7 +163,7 @@ describe("Office AI automations", () => {
 
   it("leaves jobs untouched when scheduling is declined", async () => {
     approve.mockResolvedValueOnce(null);
-    await act(async () => findScheduleButton(automationRow("vaultHygiene"))!.click());
+    await act(async () => findScheduleButton(automationRow("meetingSourceReview"))!.click());
     expect(approve).toHaveBeenCalledOnce();
     expect(mocks.jobsAddAgent).not.toHaveBeenCalled();
   });
@@ -171,6 +175,6 @@ describe("Office AI automations", () => {
     expect(container.textContent).toContain("Workspace script");
     expect(container.textContent).toContain("Agent job");
     expect(container.textContent).not.toContain("system.jobs.runNow");
-    expect(findScheduleButton(automationRow("vaultHygiene"))).toBeUndefined();
+    expect(findScheduleButton(automationRow("meetingSourceReview"))).toBeUndefined();
   });
 });
