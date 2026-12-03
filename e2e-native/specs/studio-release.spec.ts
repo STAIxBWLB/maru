@@ -42,6 +42,12 @@ nativeRelease("Studio release with the real ahwp engine", () => {
     const ahwp = process.env.MARU_HWP_BIN ?? "ahwp";
     execFileSync(ahwp, ["edit", filled, "--set-meta", `author=${author}`, "--output", output, "--verify"], { stdio: "pipe" });
     await fs.copyFile(output, copy);
+    const modified = Date.now() / 1_000;
+    await Promise.all([
+      fs.utimes(source, modified - 3, modified - 3),
+      fs.utimes(filled, modified - 2, modified - 2),
+      fs.utimes(output, modified - 1, modified - 1),
+    ]);
     const [sourceBytes, exportBytes] = await Promise.all([fs.readFile(source), fs.readFile(output)]);
     const hash = sha256(exportBytes);
     const now = new Date().toISOString();
@@ -86,5 +92,13 @@ nativeRelease("Studio release with the real ahwp engine", () => {
     assert.deepEqual(await fs.readFile(source), sourceBytes);
     assert.deepEqual(await fs.readFile(output), exportBytes);
     assert.notEqual(sha256(await fs.readFile(copy)), hash);
+
+    await fs.appendFile(source, "\nUpdated after export.\n");
+    await clickLabel(".studio-release-status", ["Refresh", "새로고침"]);
+    await browser.waitUntil(() => browser.execute(() => {
+      const rows = [...document.querySelectorAll(".studio-release-status ol > li")];
+      return rows.length === 5 && rows.slice(2).every((row) =>
+        ["Stale", "최신 아님"].includes(row.querySelector("p")?.textContent ?? ""));
+    }), { timeout: 30_000, timeoutMsg: "Source update did not mark the export, staged copy, and receipt stale" });
   });
 });

@@ -133,15 +133,18 @@ fn matched_receipt(
                 .timestamp_millis()
                 .checked_add(999)?;
             let output = PathBuf::from(receipt.output);
-            if !output.starts_with(&root)
+            if !output.is_absolute()
                 || output
                     .components()
                     .any(|part| matches!(part, std::path::Component::ParentDir))
+                || fs::symlink_metadata(&output)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
             {
                 return None;
             }
-            let target = output.canonicalize().unwrap_or_else(|_| output.clone());
-            if target != output || target == index || target == export_path {
+            let parent = output.parent()?.canonicalize().ok()?;
+            let target = parent.join(output.file_name()?);
+            if !target.starts_with(&root) || target == index || target == export_path {
                 return None;
             }
             Some(ReleaseReceipt {
