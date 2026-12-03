@@ -63,6 +63,7 @@ export interface CatalogQueryParams {
   category?: DocCategory;
   kinds?: CatalogItemKind[];
   limit?: number;
+  readOnlySnapshot?: boolean;
 }
 
 export async function catalogQuery(params: CatalogQueryParams): Promise<CatalogEntry[]> {
@@ -72,6 +73,7 @@ export async function catalogQuery(params: CatalogQueryParams): Promise<CatalogE
     category: params.category,
     kinds: params.kinds,
     limit: params.limit,
+    ...(params.readOnlySnapshot ? { read_only_snapshot: true } : {}),
   };
   const override = await invokeE2EOverride<CatalogEntry[]>("catalog_query", { req });
   if (override !== null) return override;

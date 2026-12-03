@@ -299,6 +299,16 @@ pub(crate) fn assert_primary_private_workspace(workspace_path: &Path) -> Result<
     assert_primary_private_workspace_in_registry(&registry, workspace_path)
 }
 
+pub(crate) fn assert_primary_private_workspace_readonly(
+    workspace_path: &Path,
+) -> Result<(), String> {
+    if !workspace_registry_path()?.exists() && !legacy_vault_list_path()?.exists() {
+        return Ok(());
+    }
+    let registry = load_registry_readonly()?;
+    assert_primary_private_workspace_in_registry(&registry, workspace_path)
+}
+
 fn assert_primary_private_workspace_in_registry(
     registry: &WorkspaceRegistry,
     workspace_path: &Path,

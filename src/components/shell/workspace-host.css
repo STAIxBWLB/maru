@@ -96,3 +96,14 @@
 .workspace-host .file-drop-zone + .right-list {
   min-block-size: 6rem;
 }
+
+.workspace-review-count {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-end: 0;
+  padding-inline: .2rem;
+  border-radius: var(--radius-sm);
+  background: var(--panel);
+  color: var(--text);
+  font-size: var(--type-micro-size);
+}

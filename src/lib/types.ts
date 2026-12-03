@@ -448,6 +448,7 @@ export interface ProjectActivityRow {
   id: string;
   path: string;
   lastMeetingDay: string | null;
+  recentMeetings?: Array<{ relPath: string; title: string; day: string }>;
   lastActivityAt: string | null;
 }
 

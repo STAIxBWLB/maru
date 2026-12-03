@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type { ComponentProps } from "react";
 
-import type { CatalogPane } from "../components/catalog/CatalogPane";
+import type { ProjectsPaneProps } from "../components/catalog/ProjectsPane";
 import type { FilesWorkbench } from "../components/FilesWorkbench";
 import type { InlineDocumentEditor } from "../components/InlineDocumentEditor";
 import type { StudioMode } from "../components/studio/StudioMode";
@@ -14,7 +14,7 @@ import {
 export type FilesWorkbenchModeProps = Omit<ComponentProps<typeof FilesWorkbench>, "documentEditorNode">;
 export type InlineDocumentEditorModeProps = ComponentProps<typeof InlineDocumentEditor>;
 export type StudioModeProps = ComponentProps<typeof StudioMode>;
-export type CatalogModeProps = ComponentProps<typeof CatalogPane>;
+export type CatalogModeProps = Pick<ProjectsPaneProps, "workspaceRoot" | "onOpen">;
 
 /** A narrow mode-local bridge. Canonical workspace, draft, and settings owners stay external. */
 export interface DocumentOpsModeHost {

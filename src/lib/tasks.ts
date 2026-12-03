@@ -194,6 +194,8 @@ function normalizeTaskSyncStatus(value: unknown): TaskSyncStatus | null {
     : null;
 }
 
+export const OPEN_TASK_STATUSES = ["active", "in-progress"] as const;
+
 export function filterTasksByQuery(
   entries: TaskEntry[],
   query: string,

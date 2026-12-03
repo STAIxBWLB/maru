@@ -1,3 +1,8 @@
+import { requestProjectLocation } from "./lib/projectNavigation";
+import { ReviewQueueLifecycle } from "./lib/useReviewQueue";
+import { completeInboxReviewScan, pendingInboxReviewTarget, requestReviewTarget } from "./lib/reviewNavigation";
+import { requestMeetingSourceSession } from "./lib/meetingSourceNavigation";
+import type { ReviewTarget } from "./lib/reviewQueue";
 import { useHwpxSaveRefresh } from "./lib/useHwpxSaveRefresh";
 import { lockHwpxEditorNavigation, guardHwpxEditorNavigationAsync, guardHwpxEditorNavigation, hasHwpxEditorChanges, requestHwpxEditorNavigation, saveFocusedHwpxEditor } from "./lib/hwpxEditorGuard";
 import { hasDirtyMeetingSourceDrafts } from "./lib/meetingSourceEditorStore";
@@ -2484,6 +2489,7 @@ export function MainApp() {
           setInboxEntries([]);
           continue;
         }
+        const reviewRequest = pendingInboxReviewTarget(workspacePath);
         setInboxLoading(true);
         setError(null);
         try {
@@ -2496,6 +2502,7 @@ export function MainApp() {
           if (inboxScanInputRef.current.workspacePath === workspacePath) {
             setInboxDrops(drops);
             setInboxEntries(entries);
+            completeInboxReviewScan(reviewRequest, entries);
           }
         } catch (err) {
           setError(err instanceof Error ? err.message : String(err));
@@ -7586,6 +7593,27 @@ export function MainApp() {
     updateLayoutSettings({ outlineOpen: true, editorSplitOpen: false, terminalMaximized: false });
     setPersistedRightPaneTab("skills");
   }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
+  const openReviewTarget = (target: ReviewTarget) => guardHwpxEditorNavigation(() => {
+    if (!inboxWorkspacePath) return;
+    if (target.mode === "meetings") {
+      requestMeetingSourceSession(inboxWorkspacePath, target.sourceSessionId);
+      planningModeController.requestMeetingsView("external");
+    } else {
+      requestReviewTarget(inboxWorkspacePath, target);
+    }
+    if (target.mode === "jobs") openSettings("jobs");
+    else if (target.mode === "runs") {
+      openRunningAgents();
+      void refreshProcessingMissions();
+    }
+    else {
+      if (target.mode === "drafts") {
+        updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab: "ideas" } }));
+      }
+      openPrimaryWorkbenchMode(target.mode);
+      if (target.mode === "inbox") void refreshInbox();
+    }
+  });
   const dashboardModeHost = useMemo(
     () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings, onOpenRunningAgents: openRunningAgents }),
     [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument, openRunningAgents],
@@ -8155,10 +8183,18 @@ export function MainApp() {
     },
     catalog: {
       workspaceRoot: inboxWorkspacePath ?? settingsWorkPath,
-      onReveal: (path) => {
+      onOpen: (target) => guardHwpxEditorNavigation(() => {
         const root = inboxWorkspacePath ?? settingsWorkPath;
-        if (root) void revealInFileManager(root, path);
-      },
+        if (!root) return;
+        if (target.mode === "pkm") openDashboardDocument(target.entry);
+        else if (target.mode === "files") {
+          const visibility = workspaceRegistry.workspaces.find(({ path }) => path === root)?.visibility ?? explorerVisibility;
+          revealPathInFiles(root, visibility, `${root}/${target.relPath}`);
+        } else {
+          requestProjectLocation({ workPath: root, mode: target.mode, relPath: target.relPath });
+          openPrimaryWorkbenchMode(target.mode);
+        }
+      }),
     },
   }), [
     activeDocumentWorkspacePath,
@@ -8229,6 +8265,9 @@ export function MainApp() {
     openDashboardDocument,
     setPersistedAppMode,
     setPersistedRightPaneTab,
+    openPrimaryWorkbenchMode,
+    revealPathInFiles,
+    workspaceRegistry.workspaces,
   ]);
 
   // Gate first paint on the active locale dictionary: the dicts are lazy
@@ -8348,7 +8387,10 @@ export function MainApp() {
           translate={t}
           onOpenToday={openTodayForCurrentDay}
         />
+        <ReviewQueueLifecycle workPath={inboxWorkspacePath} mode={surfaceMode}
+          draftsWorkPath={workspaceRegistry.activeByVisibility.private} />
         <ActivityRail
+          reviewWorkPath={inboxWorkspacePath}
           visibleAppMode={visibleAppMode}
           rightWorkbenchMode={rightWorkbenchMode}
           lastUsedModes={maruSettings.ui.workspaceLastUsedModes}
@@ -8465,6 +8507,7 @@ export function MainApp() {
               updateSettings,
               translate: t,
               openOfficeAi: () => openSettings("ai"),
+              openReviewTarget,
               draftsTab: maruSettings.ui.draftsTab,
               onDraftsTabChange: (draftsTab) => {
                 updateSettings((current) => ({ ...current, ui: { ...current.ui, draftsTab } }));

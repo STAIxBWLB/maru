@@ -14,7 +14,7 @@ identifier and on-disk migration to Maru.
 |------|-------|----------|
 | Product release | v1.1.33 | Signed desktop bundles for macOS, Windows, and Linux; the standalone CLI ships for macOS only |
 | Planning milestone | v1.1 Felt Quality and Native Proof, closed | Closed 2026-09-27: phases 6-11 (56 plans), audit `tech_debt` with the debt accepted |
-| Application shell | Complete | 15 production modes; 18 lazy mode adapters including supporting and flag-gated surfaces; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
+| Application shell | Complete | 16 production modes; 19 lazy mode adapters including supporting and flag-gated surfaces; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
 | Verification | Passing | Typecheck, ESLint, unit tests, Rust fmt/clippy, E2E, build, and bundle budgets |
 | Typed IPC | ERR-06 closed | Every conflict-emitting command preserves `{ code, message }`; recursive source guard active |
 | Main-thread isolation | PERF-01/02 closed | Phase 08 baseline classified 388 production commands: 379 isolated off the UI thread, 9 kept on it for main-thread affinity; Phase 08 baseline native load proof keeps loaded p95 at 2ms with the negative control at 4789ms |
@@ -61,13 +61,14 @@ or Alt-click a mode tab to open it in the right workbench.
 
 | Workspace | Mode | Korean label | Purpose |
 |-----------|------|--------------|---------|
+| Today · 오늘 | `review` | 검토 대기 | Open pending Inbox items, drafts, meeting sources, and failed jobs or runs |
 | Today · 오늘 | `today` | 오늘 | Prepare, execute, review, capacity, calendar selection, and explicit sync |
 | Today · 오늘 | `dashboard` | 대시보드 | Today, tasks, schedule, inbox, agents, drafts, git, recent documents, and sync status |
 | Intake · 수신 | `inbox` | 인박스 | Drop, pending, processed, provider, classification, approval, and processing flows |
 | Intake · 수신 | `meetings` | 회의록 | Plaud and external meeting-note review, transcript references, meeting review, and follow-through |
 | Intake · 수신 | `comms` | 메시지 | Telegram, Outlook/Microsoft 365, and provider readiness configuration |
 | Work · 업무 | `tasks` | 태스크 | File-backed task list, calendar, detail editing, status changes, and AI runs |
-| Work · 업무 | `catalog` | 카탈로그 | Operations catalog for deadlines, approvals, evidence, and inbox signals |
+| Work · 업무 | `catalog` | 프로젝트 | Project tasks, deadlines, meetings, documents, and local approval and evidence signals |
 | Documents · 문서 | `pkm` | 문서 | Markdown and HTML document tree, multi-tab editor, outline, references, and utility rail |
 | Documents · 문서 | `files` | 파일 | Finder-style folders, direct children, previews, editing, and safe file operations |
 | Documents · 문서 | `scratchpad` | 스크래치패드 | Durable memos and disposable result files with Rich, Source, and Preview editing |
@@ -111,7 +112,7 @@ brew upgrade maru-cli
 +---------------------------------------------------------------+
 | Tauri WebView: React 19 + TypeScript                          |
 |                                                               |
-| 15 production modes + supporting lazy surfaces                |
+| 16 production modes + supporting lazy surfaces                |
 | BlockNote / CodeMirror / DOMPurify / Radix UI                 |
 | Sigma WebGL / Graphology / diagram canvas / terminal canvas   |
 +-------------------------------+-------------------------------+

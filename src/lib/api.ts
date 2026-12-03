@@ -407,7 +407,10 @@ export async function scanMeetingNotes(
   workPath: string,
   root?: string | null,
 ): Promise<MeetingNoteRow[]> {
-  if (!isTauri()) return mockMeetingNoteRows(workPath);
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<MeetingNoteRow[]>("scan_meeting_notes", { workPath, root: root ?? null });
+    return override ?? mockMeetingNoteRows(workPath);
+  }
   return invoke<MeetingNoteRow[]>("scan_meeting_notes", { workPath, root: root ?? null });
 }
 
@@ -483,6 +486,7 @@ export async function scanTaskNotes(
 export async function scanProjectActivity(
   workPath: string,
   meetingWindowDays?: number | null,
+  includeInactive?: boolean,
 ): Promise<ProjectActivityReport> {
   const empty: ProjectActivityReport = {
     generatedAt: "",
@@ -494,12 +498,14 @@ export async function scanProjectActivity(
     const override = await invokeE2EOverride<ProjectActivityReport>("scan_project_activity", {
       workPath,
       meetingWindowDays: meetingWindowDays ?? null,
+      ...(includeInactive ? { includeInactive } : {}),
     });
     return override ?? empty;
   }
   return invoke<ProjectActivityReport>("scan_project_activity", {
     workPath,
     meetingWindowDays: meetingWindowDays ?? null,
+    ...(includeInactive ? { includeInactive } : {}),
   });
 }
 
@@ -3509,13 +3515,14 @@ export async function stopScratchpadWatcher(): Promise<void> {
 
 // === Drafts ===
 
-export async function listDrafts(workPath: string): Promise<DraftEntry[]> {
+export async function listDrafts(workPath: string, options?: { readOnly: boolean }): Promise<DraftEntry[]> {
+  const args = options ? { workPath, readOnly: options.readOnly } : { workPath };
   if (!isTauri()) {
-    const override = await invokeE2EOverride<DraftEntry[]>("drafts_list", { workPath });
+    const override = await invokeE2EOverride<DraftEntry[]>("drafts_list", args);
     if (override) return override;
     return [];
   }
-  return invoke<DraftEntry[]>("drafts_list", { workPath });
+  return invoke<DraftEntry[]>("drafts_list", args);
 }
 
 export async function getDraftsPromoteDefaultDir(workPath: string): Promise<string> {

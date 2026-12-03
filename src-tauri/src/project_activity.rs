@@ -22,6 +22,15 @@ use crate::vault::{normalize_existing_dir, parse_frontmatter};
 
 /// 회의 조회 기본 창(일). 이보다 오래된 회의는 "최근 회의 없음"으로 표시된다.
 const DEFAULT_MEETING_WINDOW_DAYS: u32 = 180;
+const RECENT_MEETING_LIMIT: usize = 10;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectMeetingActivity {
+    pub rel_path: String,
+    pub day: String,
+    pub title: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +41,7 @@ pub struct ProjectActivityRow {
     pub path: String,
     /// 최근 회의일 (YYYY-MM-DD). 회의 파일명의 YYMMDD 에서 뽑는다.
     pub last_meeting_day: Option<String>,
+    pub recent_meetings: Vec<ProjectMeetingActivity>,
     /// 프로젝트 경로 아래 파일 mtime 의 최댓값 (RFC3339).
     pub last_activity_at: Option<String>,
 }
@@ -48,21 +58,27 @@ pub struct ProjectActivityReport {
 pub fn scan_project_activity(
     work_path: String,
     meeting_window_days: Option<u32>,
+    include_inactive: Option<bool>,
 ) -> Result<ProjectActivityReport, String> {
     let work = normalize_existing_dir(&work_path)?;
-    scan_project_activity_impl(&work, meeting_window_days)
+    scan_project_activity_impl(
+        &work,
+        meeting_window_days,
+        include_inactive.unwrap_or(false),
+    )
 }
 
 pub(crate) fn scan_project_activity_impl(
     work: &Path,
     meeting_window_days: Option<u32>,
+    include_inactive: bool,
 ) -> Result<ProjectActivityReport, String> {
     let started = std::time::Instant::now();
     let mut warnings = Vec::new();
 
     // This lookup reads .maru/projects.json or project-registry.yaml directly;
     // it does not call ensure_maru_dir or migrate/write workspace configuration.
-    let projects = workspace_project_entries(work, false)?;
+    let projects = workspace_project_entries(work, include_inactive)?;
     let window_days = meeting_window_days.unwrap_or(DEFAULT_MEETING_WINDOW_DAYS);
 
     // 매칭 후보: id, 경로 마지막 세그먼트, vault_note stem 을 모두 프로젝트 id 로 이어둔다.
@@ -87,16 +103,20 @@ pub(crate) fn scan_project_activity_impl(
         }
     }
 
-    let last_meeting = scan_meeting_days(work, window_days, &aliases, &mut warnings);
+    let mut recent_meetings = scan_recent_meetings(work, window_days, &aliases, &mut warnings);
     let last_activity = scan_last_activity(work, &projects, &mut warnings);
 
     let mut rows: Vec<ProjectActivityRow> = projects
         .into_iter()
-        .map(|project| ProjectActivityRow {
-            last_meeting_day: last_meeting.get(&project.id).cloned(),
-            last_activity_at: last_activity.get(&project.id).cloned(),
-            id: project.id,
-            path: project.path,
+        .map(|project| {
+            let meetings = recent_meetings.remove(&project.id).unwrap_or_default();
+            ProjectActivityRow {
+                last_meeting_day: meetings.first().map(|meeting| meeting.day.clone()),
+                recent_meetings: meetings,
+                last_activity_at: last_activity.get(&project.id).cloned(),
+                id: project.id,
+                path: project.path,
+            }
         })
         .collect();
     rows.sort_by(|a, b| a.id.cmp(&b.id));
@@ -117,13 +137,13 @@ pub(crate) fn scan_project_activity_impl(
 /// 공존하므로(2026년 503건 기준) 전부 읽는다.
 const MEETING_PROJECT_KEYS: [&str; 4] = ["project", "projects", "related_projects", "related"];
 
-fn scan_meeting_days(
+fn scan_recent_meetings(
     work: &Path,
     window_days: u32,
     aliases: &HashMap<String, String>,
     warnings: &mut Vec<String>,
-) -> HashMap<String, String> {
-    let mut out: HashMap<String, String> = HashMap::new();
+) -> HashMap<String, Vec<ProjectMeetingActivity>> {
+    let mut out: HashMap<String, Vec<ProjectMeetingActivity>> = HashMap::new();
     let root = work.join("meetings");
     if !root.is_dir() {
         return out;
@@ -164,15 +184,31 @@ fn scan_meeting_days(
             continue;
         };
         let meta = parse_frontmatter(&raw).meta;
-        let day_text = day.format("%Y-%m-%d").to_string();
-        for project_id in meeting_project_ids(&meta, aliases) {
-            out.entry(project_id)
-                .and_modify(|existing| {
-                    if day_text > *existing {
-                        *existing = day_text.clone();
-                    }
-                })
-                .or_insert_with(|| day_text.clone());
+        let ids = meeting_project_ids(&meta, aliases);
+        if ids.is_empty() {
+            continue;
+        }
+        let title = ["title", "name", "topic"]
+            .iter()
+            .find_map(|key| {
+                meta.get(*key)
+                    .and_then(YamlValue::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(file_name);
+        let meeting = ProjectMeetingActivity {
+            rel_path: crate::vault::relative_slash_path(path, work),
+            day: day.format("%Y-%m-%d").to_string(),
+            title: title.to_owned(),
+        };
+        for project_id in ids {
+            let meetings = out.entry(project_id).or_default();
+            meetings.push(meeting.clone());
+            meetings.sort_unstable_by(|a, b| {
+                b.day.cmp(&a.day).then_with(|| a.rel_path.cmp(&b.rel_path))
+            });
+            meetings.truncate(RECENT_MEETING_LIMIT);
         }
     }
     out
@@ -397,7 +433,7 @@ projects:
         crate::atomic_file::phase08_06::boundary(
             home.root.path().into(),
             "scan_project_activity",
-            ipc::scan_project_activity(home.root.path().to_string_lossy().into_owned(), None),
+            ipc::scan_project_activity(home.root.path().to_string_lossy().into_owned(), None, None),
         );
         assert!(!home.root.path().join(".maru").exists());
     }
@@ -414,7 +450,7 @@ projects:
             "project: rise\n",
         );
         let work = root.to_string_lossy().into_owned();
-        let report = run(ipc::scan_project_activity(work.clone(), Some(30))).unwrap();
+        let report = run(ipc::scan_project_activity(work.clone(), Some(30), None)).unwrap();
         assert_eq!(report.rows.len(), 4);
         let rise = report.rows.iter().find(|row| row.id == "rise").unwrap();
         assert!(rise.last_activity_at.is_some());
@@ -424,16 +460,21 @@ projects:
             "registry lookup must not initialize or migrate state"
         );
         fs::write(root.join("project-registry.yaml"), "projects: [").unwrap();
-        assert!(run(ipc::scan_project_activity(work.clone(), None))
+        assert!(run(ipc::scan_project_activity(work.clone(), None, None))
             .unwrap_err()
             .starts_with("Cannot parse project-registry.yaml:"));
         assert!(!root.join(".maru").exists());
-        assert!(run(ipc::scan_project_activity(format!("{work}/missing"), None)).is_err());
+        assert!(run(ipc::scan_project_activity(
+            format!("{work}/missing"),
+            None,
+            None
+        ))
+        .is_err());
         fs::remove_file(root.join("project-registry.yaml")).unwrap();
         fs::create_dir(root.join(".maru")).unwrap();
         let json = r#"{"projects":[{"id":"json-project","name":"JSON","path":"projects/rise"}]}"#;
         fs::write(root.join(".maru/projects.json"), json).unwrap();
-        let report = run(ipc::scan_project_activity(work, None)).unwrap();
+        let report = run(ipc::scan_project_activity(work, None, None)).unwrap();
         assert_eq!(report.rows.len(), 1);
         assert_eq!(report.rows[0].id, "json-project");
         assert_eq!(
@@ -448,7 +489,7 @@ projects:
         let tmp = tempfile::tempdir().expect("tempdir");
         setup(tmp.path());
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let ids: Vec<&str> = report.rows.iter().map(|row| row.id.as_str()).collect();
 
         assert!(ids.contains(&"oda-koica-tiu"));
@@ -486,7 +527,7 @@ projects:
         meeting(
             tmp.path(),
             &format!("{}-meeting-c.md", today_stamp(4)),
-            "related_projects:\n  - rise\n",
+            "title: Related meeting\nrelated_projects:\n  - \"[[projects/rise#topic|reference]]\"\n",
         );
         meeting(
             tmp.path(),
@@ -500,7 +541,7 @@ projects:
             "project: \"[[nobody-knows-this]]\"\n",
         );
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let by_id: HashMap<&str, Option<&str>> = report
             .rows
             .iter()
@@ -516,6 +557,15 @@ projects:
         assert_eq!(by_id["oda-koica-tiu"], Some(expect_day(3).as_str()));
         assert_eq!(by_id["rise"], Some(expect_day(4).as_str()));
         assert_eq!(by_id["rise-5g3t-a2cl"], Some(expect_day(2).as_str()));
+        let rise = report.rows.iter().find(|row| row.id == "rise").unwrap();
+        let list = &rise.recent_meetings;
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Related meeting");
+        assert_eq!(list[0].day, expect_day(4));
+        assert_eq!(
+            list[0].rel_path,
+            format!("meetings/2026/2026-08/{}-meeting-c.md", today_stamp(4))
+        );
     }
 
     #[test]
@@ -528,7 +578,7 @@ projects:
             "project: oda-koica-tiu\n",
         );
 
-        let report = scan_project_activity_impl(tmp.path(), Some(180)).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), Some(180), false).expect("scan");
         let row = report
             .rows
             .iter()
@@ -536,7 +586,7 @@ projects:
             .expect("row");
         assert_eq!(row.last_meeting_day, None);
 
-        let wide = scan_project_activity_impl(tmp.path(), Some(365)).expect("scan wide");
+        let wide = scan_project_activity_impl(tmp.path(), Some(365), false).expect("scan wide");
         let row = wide
             .rows
             .iter()
@@ -558,7 +608,7 @@ projects:
         )
         .expect("write");
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let by_id: HashMap<&str, Option<&str>> = report
             .rows
             .iter()
@@ -586,7 +636,7 @@ projects:
         .expect("write");
         fs::create_dir_all(tmp.path().join("projects/rise")).expect("mkdir");
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let row = report
             .rows
             .iter()
@@ -603,7 +653,7 @@ projects:
         let tmp = tempfile::tempdir().expect("tempdir");
         setup(tmp.path());
 
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         let touched = report
             .rows
             .iter()
@@ -619,7 +669,7 @@ projects:
     #[test]
     fn empty_workspace_returns_no_rows() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let report = scan_project_activity_impl(tmp.path(), None).expect("scan");
+        let report = scan_project_activity_impl(tmp.path(), None, false).expect("scan");
         assert!(report.rows.is_empty());
     }
 
@@ -654,6 +704,7 @@ pub mod ipc {
     pub async fn scan_project_activity(
         work_path: String,
         meeting_window_days: Option<u32>,
+        include_inactive: Option<bool>,
     ) -> Result<ProjectActivityReport, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -661,7 +712,7 @@ pub mod ipc {
                 &[std::path::PathBuf::from(&work_path)],
                 "worker:scan_project_activity",
             );
-            super::scan_project_activity(work_path, meeting_window_days)
+            super::scan_project_activity(work_path, meeting_window_days, include_inactive)
         })
         .await
         .map_err(|error| format!("scan_project_activity_task_failed: {error}"))?

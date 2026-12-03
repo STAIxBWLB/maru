@@ -23,7 +23,7 @@ describe("native webview shell", () => {
     await waitForShellSurface(".files-workbench");
 
     await openNativeWorkspace("today");
-    await waitForShellSurface('.workspace-host-tabs [data-mode-id="today"][aria-selected="true"]');
+    await waitForShellSurface('.workspace-host-tabs [data-mode-id="review"][aria-selected="true"]');
     await waitForShellSurface(".files-workbench", false);
     await openNativeWorkspace("documents");
     await waitForShellSurface(".files-workbench");
