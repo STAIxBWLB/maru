@@ -190,7 +190,7 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("jobs", "maru jobs status"),
     (
         "agent",
-        "maru agent run vault-hygiene --work /path/to/workspace",
+        "maru agent run meeting-source-review --work /path/to/workspace",
     ),
     ("calendar-sync", "maru calendar-sync --dry-run"),
     ("help", "maru help skills"),
@@ -1150,12 +1150,14 @@ mod tests {
                 work.to_string_lossy().into_owned(),
             ])
         };
+        crate::agents::write_test_standalone_agent("fixture-hygiene", "vault-lint", true);
+        crate::agents::write_test_standalone_agent("fixture-disabled", "vault-lint", false);
         let skill = crate::skill_resolver::write_test_skill("vault-lint", "# Missing frontmatter");
         for id in [
-            "daily-digest",
+            "fixture-disabled",
             "commit-message",
             "inbox-triage",
-            "vault-hygiene",
+            "fixture-hygiene",
         ] {
             assert_eq!(run(id), 1, "{id}");
             assert!(!marker.exists());
@@ -1167,9 +1169,9 @@ mod tests {
         )
         .unwrap();
         fs::write(&exit, "7").unwrap();
-        assert_eq!(run("vault-hygiene"), 7);
+        assert_eq!(run("fixture-hygiene"), 7);
         fs::write(&exit, "0").unwrap();
-        assert_eq!(run("vault-hygiene"), 0);
+        assert_eq!(run("fixture-hygiene"), 0);
         assert!(fs::read_to_string(marker)
             .unwrap()
             .contains("--sandbox\nread-only\n"));
@@ -1185,7 +1187,7 @@ mod tests {
         )
         .unwrap();
         fs::write(&exit, "23").unwrap();
-        assert_eq!(run("vault-hygiene"), 23);
+        assert_eq!(run("fixture-hygiene"), 23);
         let records: Vec<crate::mission_state::MissionRecord> =
             fs::read_dir(crate::mission_state::mission_dir().unwrap())
                 .unwrap()
@@ -1198,7 +1200,7 @@ mod tests {
         assert_eq!(records.len(), 3);
         assert!(records.iter().all(|record| {
             let metadata = record.metadata.as_ref().unwrap();
-            metadata["origin"] == "agentRun" && metadata["agentId"] == "vault-hygiene"
+            metadata["origin"] == "agentRun" && metadata["agentId"] == "fixture-hygiene"
         }));
         assert!(records.iter().any(|record| record.exit_code == Some(7)));
         assert!(records.iter().any(|record| record.exit_code == Some(0)));

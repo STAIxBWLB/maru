@@ -508,24 +508,15 @@ describe("MOCK_BUILTIN_AGENTS", () => {
 
   it("mirrors the standalone and sensitive builtin defaults", () => {
     const byId = new Map(MOCK_BUILTIN_AGENTS.map((agent) => [agent.id, agent]));
-    expect(byId.get("vault-hygiene")).toMatchObject({
+    expect(byId.get("meeting-source-review")).toMatchObject({
       enabled: true,
-      prompt: expect.stringContaining("dead wiki-link"),
-      recommendedSchedule: { hour: 22, minute: 0, daysOfWeek: [0] },
+      permissionMode: "plan",
+      prompt: expect.stringContaining("근거가 있는 수정 제안만 반환"),
     });
-    expect(byId.get("vault-proposal")).toMatchObject({
-      enabled: true,
-      prompt: expect.stringContaining("제안 목록만 출력"),
-      recommendedSchedule: { hour: 18, minute: 0, daysOfWeek: [5] },
-    });
-    expect(byId.get("daily-digest")).toMatchObject({
-      enabled: false,
-      recommendedSchedule: { hour: 7, minute: 50, daysOfWeek: [1, 2, 3, 4, 5] },
-    });
-    expect(byId.get("git-sync")).toMatchObject({
-      enabled: false,
-      permissionMode: "acceptEdits",
-      recommendedSchedule: { hour: 18, minute: 30, daysOfWeek: [1, 2, 3, 4, 5] },
-    });
+    // maru#691: recurring vault and Git automations are no longer seeded.
+    for (const removed of ["vault-hygiene", "vault-proposal", "daily-digest", "git-sync"]) {
+      expect(byId.has(removed)).toBe(false);
+    }
+    expect(MOCK_BUILTIN_AGENTS.every((agent) => agent.recommendedSchedule == null)).toBe(true);
   });
 });

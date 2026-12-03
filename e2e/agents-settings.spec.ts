@@ -39,11 +39,10 @@ test("Office AI keeps automation controls available beside runtime settings", as
 
   await expect(page.getByText("업무 자동화", { exact: true })).toBeVisible();
   const automations = page.locator(".office-ai-automation");
-  await expect(automations).toHaveCount(11);
+  await expect(automations).toHaveCount(7);
   await expect(automations.first().getByRole("switch")).toBeVisible();
-  await expect(automations.filter({ hasText: "Git 자동 동기화" }).getByRole("switch"))
-    .toHaveAttribute("aria-checked", "false");
-  await expect(automations.filter({ hasText: "지식 그래프 정합성 점검" }).getByRole("button", { name: "일정 추가" }))
+  await expect(automations.filter({ hasText: "Git 자동 동기화" })).toHaveCount(0);
+  await expect(automations.filter({ hasText: "회의록 원문 교정" }).getByRole("button", { name: "일정 추가" }))
     .toBeVisible();
 });
 
@@ -180,14 +179,14 @@ test("Office AI adds a weekly agent job after approval", async ({ page }) => {
       jobs_add_agent: ({ schedule, approvalId }) => {
         const timing = schedule as { agentId: string; hour: number; minute: number; daysOfWeek: number[] };
         if (!String(approvalId).startsWith("mock-approval-")
-          || timing.agentId !== "vault-hygiene" || timing.hour !== 22
-          || timing.daysOfWeek.length !== 1 || timing.daysOfWeek[0] !== 0) {
-          throw new Error("Expected an approved vault hygiene job");
+          || timing.agentId !== "meeting-source-review" || timing.hour !== 9
+          || timing.daysOfWeek.length !== 0) {
+          throw new Error("Expected an approved meeting source review job");
         }
         const job = {
           ...script,
-          id: "vault-hygiene",
-          title: "Vault hygiene job",
+          id: "meeting-source-review",
+          title: "Source review job",
           schedule: { ...timing, recoveryIntervalSeconds: 0 },
           lastExitCode: 0,
         };
@@ -200,11 +199,11 @@ test("Office AI adds a weekly agent job after approval", async ({ page }) => {
   await expect(page.getByText("Workspace script", { exact: true })).toBeVisible();
   await expect(page.getByText("종료 코드 2", { exact: true })).toBeVisible();
   await expect(page.getByText("Script failed", { exact: true })).toBeVisible();
-  const row = page.locator(".office-ai-automation").filter({ hasText: "지식 그래프 정합성 점검" });
+  const row = page.locator(".office-ai-automation").filter({ hasText: "회의록 원문 교정" });
   await row.getByRole("button", { name: "일정 추가" }).click();
   const approval = page.locator(".approval-dialog");
   await expect(approval).toBeVisible();
-  await expect(page.getByText("Vault hygiene job", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Source review job", { exact: true })).toHaveCount(0);
   await approval.getByRole("button", { name: "승인", exact: true }).click();
-  await expect(page.getByText("Vault hygiene job", { exact: true })).toBeVisible();
+  await expect(page.getByText("Source review job", { exact: true })).toBeVisible();
 });

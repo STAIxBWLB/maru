@@ -136,7 +136,7 @@ fn headless_agent_help_and_usage_errors_are_scriptable() {
     let help = maru(&["help", "agent"], &[]);
     assert_eq!(help.status.code(), Some(0));
     assert!(text(&help.stdout).contains("maru agent run <agent-id> --work <path>"));
-    let invalid = maru(&["agent", "run", "vault-hygiene"], &[]);
+    let invalid = maru(&["agent", "run", "meeting-source-review"], &[]);
     assert_eq!(invalid.status.code(), Some(2));
     assert!(text(&invalid.stderr).contains("--work <path>"));
 }

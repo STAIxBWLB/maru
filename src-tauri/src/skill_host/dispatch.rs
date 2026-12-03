@@ -2329,12 +2329,13 @@ mod tests {
         )
         .unwrap();
         create_dispatch_test_skill("vault-lint");
-        let agent = standalone_agent("vault-hygiene").unwrap();
+        crate::agents::write_test_standalone_agent("fixture-hygiene", "vault-lint", true);
+        let agent = standalone_agent("fixture-hygiene").unwrap();
         let work_path = work.to_string_lossy();
         assert_eq!(
             run_headless_agent_with_job(
                 agent,
-                Some("vault-hygiene"),
+                Some("fixture-hygiene"),
                 &work_path,
                 None,
                 Some("overnight"),
@@ -2363,7 +2364,7 @@ mod tests {
         let home = host_fs::maru_home().unwrap();
         std::fs::create_dir_all(&home).unwrap();
         std::fs::write(home.join("agents.json"), "not JSON").unwrap();
-        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        let error = run_saved_agent("fixture-hygiene", "/workspace").unwrap_err();
         assert!(error.starts_with("agent_registry_failed:"), "{error}");
         assert!(
             error.contains("inspect or repair ~/.maru/agents.json"),
@@ -2371,7 +2372,7 @@ mod tests {
         );
         std::fs::remove_file(home.join("agents.json")).unwrap();
         std::fs::create_dir(home.join("agents.json")).unwrap();
-        let error = run_saved_agent("vault-hygiene", "/workspace").unwrap_err();
+        let error = run_saved_agent("fixture-hygiene", "/workspace").unwrap_err();
         assert!(
             error.starts_with("agent_registry_failed: Cannot read"),
             "{error}"
