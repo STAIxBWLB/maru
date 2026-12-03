@@ -653,18 +653,6 @@
     },
     {
       "surface": "app",
-      "name": "graph_link_apply",
-      "registrationPath": "src-tauri/src/lib.rs::graph_authoring::ipc::graph_link_apply",
-      "sourcePath": "src-tauri/src/graph_authoring.rs"
-    },
-    {
-      "surface": "app",
-      "name": "graph_link_preview",
-      "registrationPath": "src-tauri/src/lib.rs::graph_authoring::ipc::graph_link_preview",
-      "sourcePath": "src-tauri/src/graph_authoring.rs"
-    },
-    {
-      "surface": "app",
       "name": "hwp_cli_template_fields",
       "registrationPath": "src-tauri/src/lib.rs::hwp_cli_template::ipc::hwp_cli_template_fields",
       "sourcePath": "src-tauri/src/hwp_cli_template.rs"
@@ -2063,6 +2051,18 @@
     },
     {
       "surface": "app",
+      "name": "vmem_graph_link",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_graph_link",
+      "sourcePath": "src-tauri/src/vault_graph.rs"
+    },
+    {
+      "surface": "app",
+      "name": "vmem_graph_snapshot",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_graph_snapshot",
+      "sourcePath": "src-tauri/src/vault_graph.rs"
+    },
+    {
+      "surface": "app",
       "name": "web_action_repair_task_list_linkage",
       "registrationPath": "src-tauri/src/lib.rs::web_actions::ipc::web_action_repair_task_list_linkage",
       "sourcePath": "src-tauri/src/web_actions.rs"
@@ -2285,10 +2285,6 @@
       "sha256": "3496c285f212888af41d10bb6ff113952a9277eb7939ef4c656113bb3ff64906"
     },
     {
-      "path": "src-tauri/src/graph_authoring.rs",
-      "sha256": "7f674f250205b7ec0411c11b93c99d10c31c557145c774bd56c728c799e366d7"
-    },
-    {
       "path": "src-tauri/src/html_editor.rs",
       "sha256": "36dd18cc88dc8579088e909f8b0cc0535b47abbbd5bb7e0f7d39b68621972ed5"
     },
@@ -2338,7 +2334,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "15bc2dea69489ac6978f0b1eb38ea1bcbd86e6cccd7f3ff47ee94cb0a483db3e"
+      "sha256": "937220a8157d76036039a59fb5cecd014bcd791437c0d6ff589fa8655da13a7b"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2486,7 +2482,7 @@
     },
     {
       "path": "src-tauri/src/vault_graph.rs",
-      "sha256": "acc9277e4efcd4359ab0856e24c2a894430bbe7f1c7eaef35f13e05492dbfd90"
+      "sha256": "5fb8598d9a288b95772ddc1cabf1c5b558c0fbf36b9fb7c4f46b08231527567b"
     },
     {
       "path": "src-tauri/src/vault_guard.rs",
@@ -2517,5 +2513,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "ddd1e4be7bcb5cea7399abeb5529e5590dd88db7"
+  "sourceCommit": "41158eff23cfe43868367ef480038563765c318d"
 }
