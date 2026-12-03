@@ -147,6 +147,71 @@ pub(super) fn snapshot(request: VmemGraphSnapshotRequest) -> Result<Value, Strin
     decode(&invoke_vmem(&tool, &root, &args)?)
 }
 
+pub(super) fn proposals(workspace: String) -> Result<Value, String> {
+    let vault = super::vault_graph_root(workspace.clone()).unwrap_or(workspace);
+    let root = normalize_existing_dir(&vault)?;
+    let tool = trusted_vmem()?;
+    let (id, _) = registered_vault(&tool, &root)?;
+    list_proposals(&id, |args| invoke_vmem(&tool, &root, args))
+}
+
+fn list_proposals(
+    id: &str,
+    mut run: impl FnMut(&[OsString]) -> Result<Vec<u8>, String>,
+) -> Result<Value, String> {
+    let mut items = Vec::new();
+    let mut cursors = std::collections::HashSet::new();
+    let mut next = None::<String>;
+    loop {
+        let mut args = vec!["proposal".into(), "list".into(), id.into(), "--json".into()];
+        if let Some(cursor) = next.take() {
+            args.extend([OsString::from("--after"), cursor.into()]);
+        }
+        let response = decode(&run(&args)?)?;
+        let issues = response["issues"]
+            .as_array()
+            .ok_or("vmem_proposal_invalid_response: update vmem and refresh the review queue")?;
+        if issues.iter().any(|issue| issue["severity"] == "error") {
+            return Err(
+                "vmem_proposal_list_refused: check the proposal store in the vmem console".into(),
+            );
+        }
+        let page = response["items"]
+            .as_array()
+            .ok_or("vmem_proposal_invalid_response: update vmem and refresh the review queue")?;
+        for row in page {
+            let text = |field: &str| row[field].as_str().filter(|value| !value.is_empty());
+            let (Some(proposal_id), Some(path), Some(created_at)) =
+                (text("id"), text("path"), text("createdAt"))
+            else {
+                return Err(
+                    "vmem_proposal_invalid_row: check the proposal store in the vmem console"
+                        .into(),
+                );
+            };
+            if row["state"] != "pending" || row["vault"] != id {
+                return Err(
+                    "vmem_proposal_invalid_scope: check the selected vault in the vmem console"
+                        .into(),
+                );
+            }
+            items.push(
+                json!({ "id": proposal_id, "vault": id, "path": path, "createdAt": created_at }),
+            );
+        }
+        match response.get("nextCursor") {
+            Some(Value::Null) => return Ok(Value::Array(items)),
+            Some(Value::String(cursor)) if option_arg(cursor) && cursors.insert(cursor.clone()) => {
+                next = Some(cursor.clone());
+            }
+            _ => return Err(
+                "vmem_proposal_invalid_cursor: refresh the review queue or check the vmem console"
+                    .into(),
+            ),
+        }
+    }
+}
+
 fn link_args(vault_id: &str, request: &VmemGraphLinkRequest) -> Result<Vec<OsString>, String> {
     if request.action != "link" {
         return Err("vmem_graph_unsupported_action: select Link in Graph".into());
@@ -364,6 +429,40 @@ printf '{"nextPage":"second"}'
         .unwrap();
         assert_eq!(confirmed["applied"], true);
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn vmem_proposal_list_reads_pending_pages_without_writing() {
+        let mut calls = 0;
+        let result = list_proposals("fixture", |args| {
+            calls += 1;
+            assert_eq!(args[0], "proposal");
+            assert_eq!(args[1], "list");
+            assert_eq!(args[2], "fixture");
+            assert_eq!(args[3], "--json");
+            Ok(if calls == 1 {
+                assert_eq!(args.len(), 4);
+                br#"{"items":[{"id":"proposal","vault":"fixture","path":"notes/alpha.md","state":"pending","createdAt":"2026-12-04T00:00:00Z"}],"nextCursor":"cursor","issues":[]}"#.to_vec()
+            } else {
+                assert_eq!(args[4], "--after");
+                assert_eq!(args[5], "cursor");
+                br#"{"items":[],"nextCursor":null,"issues":[]}"#.to_vec()
+            })
+        }).unwrap();
+        assert_eq!(calls, 2);
+        assert_eq!(result[0]["path"], "notes/alpha.md");
+        assert_eq!(
+            list_proposals("fixture", |_| Ok(
+                br#"{"items":[],"nextCursor":null,"issues":[]}"#.to_vec()
+            ))
+            .unwrap(),
+            json!([])
+        );
+        assert!(list_proposals("fixture", |_| Err("vmem unavailable".into())).is_err());
+        assert!(list_proposals("fixture", |_| Ok(
+            br#"{"items":[],"nextCursor":null,"issues":[{"severity":"error"}]}"#.to_vec()
+        ))
+        .is_err());
     }
 
     #[test]

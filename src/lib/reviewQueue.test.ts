@@ -4,7 +4,7 @@ import { compareReviewItems, loadReviewFailureLog, loadReviewSources, type Revie
 
 const data = vi.hoisted(() => ({
   scanInboxEntries: vi.fn(), listDrafts: vi.fn(), listMeetingSourceSessions: vi.fn(),
-  jobsList: vi.fn(), listAiMissions: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
+  vmemProposalList: vi.fn(), jobsList: vi.fn(), listAiMissions: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
 }));
 vi.mock("./api", () => data);
 vi.mock("./meetingSources", () => data);
@@ -15,10 +15,32 @@ beforeEach(() => {
   data.listDrafts.mockResolvedValue([]);
   data.listMeetingSourceSessions.mockResolvedValue([]);
   data.jobsList.mockResolvedValue([]);
+  data.vmemProposalList.mockResolvedValue([]);
   data.listAiMissions.mockResolvedValue([]);
 });
 
 describe("review queue sources", () => {
+  it("lists pending vault proposals using the target filename and preserves the route identifiers", async () => {
+    data.vmemProposalList.mockResolvedValue([{ id: "p1", vault: "private", path: "notes/test-note.md", createdAt: "2026-12-04T00:00Z" }]);
+    const receive = vi.fn();
+    await loadReviewSources("/work", receive, ["vaultProposal"]);
+    expect(receive).toHaveBeenCalledWith("vaultProposal", { status: "ready", items: [{
+      id: "vaultProposal:private:p1", kind: "vaultProposal", title: "test-note", sourcePath: "notes/test-note.md",
+      waitingSince: "2026-12-04T00:00Z", open: { mode: "vaultProposal", vaultId: "private", proposalId: "p1" },
+    }] });
+  });
+
+  it("reports empty and unavailable proposal sources independently", async () => {
+    const receive = vi.fn();
+    await loadReviewSources("/work", receive, ["vaultProposal"]);
+    expect(receive).toHaveBeenLastCalledWith("vaultProposal", { status: "ready", items: [] });
+    for (const message of ["vmem not installed", "vmem exited with status 1"]) {
+      data.vmemProposalList.mockRejectedValue(new Error(message));
+      await loadReviewSources("/work", receive, ["vaultProposal"]);
+      expect(receive).toHaveBeenLastCalledWith("vaultProposal", { status: "error", message });
+    }
+  });
+
   it("publishes available sources independently and keeps only waiting items", async () => {
     let finishJobs!: (jobs: unknown[]) => void;
     data.jobsList.mockReturnValue(new Promise((resolve) => { finishJobs = resolve; }));
@@ -39,7 +61,7 @@ describe("review queue sources", () => {
     ]);
     const results = new Map<string, ReviewSourceResult>();
     const loaded = loadReviewSources("/work", (source, result) => results.set(source, result));
-    await vi.waitFor(() => expect(results.size).toBe(4));
+    await vi.waitFor(() => expect(results.size).toBe(5));
     expect(results.get("inbox")).toEqual({ status: "error", message: "inbox unavailable" });
     expect(data.listDrafts).toHaveBeenCalledWith("/work", { readOnly: true });
     expect(results.get("drafts")).toMatchObject({ status: "ready", items: [

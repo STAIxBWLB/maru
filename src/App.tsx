@@ -7594,6 +7594,11 @@ export function MainApp() {
   }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
   const openReviewTarget = (target: ReviewTarget) => guardHwpxEditorNavigation(() => {
     if (!inboxWorkspacePath) return;
+    if (target.mode === "vaultProposal") {
+      visualModeController.enqueueVaultProposal(target.vaultId, target.proposalId);
+      openPrimaryWorkbenchMode("sites");
+      return;
+    }
     if (target.mode === "meetings") {
       requestMeetingSourceSession(inboxWorkspacePath, target.sourceSessionId);
       planningModeController.requestMeetingsView("external");

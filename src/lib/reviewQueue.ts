@@ -1,17 +1,18 @@
 import { clearedSkillRunsKey, readClearedRunIds } from "./clearedSkillRuns";
-import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries } from "./api";
+import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries, vmemProposalList } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
 import { trackedMissionSnapshot } from "./useActiveMissions";
 import { isTrackedAgentMission, skillRunView } from "./skillRuns";
 
-export type ReviewKind = "inbox" | "draft" | "meeting" | "task" | "jobFailure" | "runFailure";
+export type ReviewKind = "inbox" | "draft" | "meeting" | "task" | "jobFailure" | "runFailure" | "vaultProposal";
 
 export type ReviewTarget =
   | { mode: "inbox"; entryId: string }
   | { mode: "drafts"; draftId: string }
   | { mode: "meetings"; sourceSessionId: string }
   | { mode: "jobs"; jobId: string }
-  | { mode: "runs"; invocationId: string };
+  | { mode: "runs"; invocationId: string }
+  | { mode: "vaultProposal"; vaultId: string; proposalId: string };
 
 export interface ReviewItem {
   id: string;
@@ -23,7 +24,7 @@ export interface ReviewItem {
   open: ReviewTarget;
 }
 
-export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs"] as const;
+export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs", "vaultProposal"] as const;
 export type ReviewSource = typeof reviewSources[number];
 export type ReviewSourceResult =
   | { status: "ready"; items: ReviewItem[] }
@@ -76,6 +77,14 @@ export async function loadReviewSources(
         open: { mode: "jobs", jobId: job.id },
       }];
     }),
+    vaultProposal: async () => (await vmemProposalList(workPath)).map((proposal) => ({
+      id: `vaultProposal:${proposal.vault}:${proposal.id}`,
+      kind: "vaultProposal",
+      title: proposal.path.split(/[\\/]/).at(-1)?.replace(/\.md$/i, "") || proposal.id,
+      sourcePath: proposal.path,
+      waitingSince: proposal.createdAt,
+      open: { mode: "vaultProposal", vaultId: proposal.vault, proposalId: proposal.id },
+    })),
     runs: async () => {
       const missions = trackedMissionSnapshot(await listAiMissions());
       const cleared = readClearedRunIds(clearedSkillRunsKey(workPath));

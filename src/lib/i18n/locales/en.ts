@@ -254,6 +254,8 @@ export const en: Record<string, string> = {
   "reviewQueue.source.meetings": "Meeting sources",
   "reviewQueue.source.jobs": "Jobs",
   "reviewQueue.source.runs": "Skill runs",
+  "reviewQueue.source.vaultProposal": "Vault proposals",
+  "reviewQueue.kind.vaultProposal": "Pending vault proposals",
   "reviewQueue.kind.inbox": "Pending inbox",
   "reviewQueue.kind.draft": "Draft candidates",
   "reviewQueue.kind.meeting": "Meeting source review",

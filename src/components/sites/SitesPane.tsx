@@ -536,7 +536,12 @@ export function SitesPane({
     for (const request of candidates) {
       const normalized = normalizeSiteUrl(request.url ?? "");
       if (!normalized) continue;
-      if (!openInNewTab(normalized, null, request.launch, request.connection)) continue;
+      // Dedicated local console routes carry their fragment in the connection.
+      // The generic URL normalizer intentionally strips bookmark fragments.
+      const connection = request.connection;
+      const url = connection?.kind === "resident-loopback" && connection.origin === normalized && connection.route
+        ? normalized + connection.route : normalized;
+      if (!openInNewTab(url, null, request.launch, connection)) continue;
       handledOpenedUrlIdsRef.current.add(request.id);
       handledIds.push(request.id);
     }

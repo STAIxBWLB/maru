@@ -49,6 +49,7 @@ export function ReviewQueueLifecycle({ workPath, mode, draftsWorkPath }: {
       load("inbox");
       load("jobs");
       load("meetings");
+      load("vaultProposal");
     }, 30_000) : undefined;
     window.addEventListener("focus", refresh);
     const unlistenClears = subscribeClearedSkillRuns((key) => {
