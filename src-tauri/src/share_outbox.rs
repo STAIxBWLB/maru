@@ -21,6 +21,9 @@ use crate::vault::resolve_inside_vault;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use crate::win_process::NoWindow;
 
+mod release;
+pub(crate) use release::{inspect_release_copy, ReleaseCopyEvidence};
+
 /// Keys the skill's `prepare_share_file.py` `require_config` enforces.
 const REQUIRED_KEYS: [&str; 6] = [
     "root",
@@ -92,6 +95,8 @@ pub struct ShareOutboxApplyOptions {
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]
+    pub redact_sha256: Option<String>,
+    #[serde(default)]
     pub timestamp: Option<String>,
 }
 
@@ -121,6 +126,9 @@ impl ShareOutboxResult {
 #[serde(rename_all = "camelCase")]
 pub struct ShareOutboxRecentItem {
     pub output: String,
+    pub source: Option<String>,
+    pub source_sha256: Option<String>,
+    pub created_at: Option<String>,
     pub name: String,
     pub title: String,
     pub author: String,
@@ -134,6 +142,7 @@ pub struct ShareOutboxScan {
     pub root_resolved: Option<String>,
     pub root_exists: bool,
     pub index_exists: bool,
+    pub receipt_path: Option<String>,
     pub items: Vec<ShareOutboxRecentItem>,
     pub total_receipts: usize,
     pub skipped_lines: usize,
@@ -145,6 +154,7 @@ impl ShareOutboxScan {
             root_resolved: None,
             root_exists: false,
             index_exists: false,
+            receipt_path: None,
             items: Vec::new(),
             total_receipts: 0,
             skipped_lines: 0,
@@ -156,6 +166,12 @@ impl ShareOutboxScan {
 /// only the fields the recent-list needs are modeled; serde ignores the rest.
 #[derive(Debug, Clone, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    schema: Option<String>,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default, rename = "sha256")]
+    source_sha256: Option<String>,
     #[serde(default)]
     created_at: String,
     #[serde(default)]
@@ -245,6 +261,7 @@ pub fn scan_share_outbox(work_path: String) -> Result<ShareOutboxScan, String> {
         root_resolved: root_resolved.clone(),
         root_exists,
         index_exists: false,
+        receipt_path: None,
         items: Vec::new(),
         total_receipts: 0,
         skipped_lines: 0,
@@ -270,6 +287,9 @@ pub fn scan_share_outbox(work_path: String) -> Result<ShareOutboxScan, String> {
             ShareOutboxRecentItem {
                 name: basename(&r.output),
                 output: r.output,
+                source: r.source,
+                source_sha256: r.source_sha256,
+                created_at: (!r.created_at.is_empty()).then_some(r.created_at),
                 title: r.title,
                 author: r.author_key,
                 timestamp: r.timestamp,
@@ -281,6 +301,7 @@ pub fn scan_share_outbox(work_path: String) -> Result<ShareOutboxScan, String> {
         root_resolved,
         root_exists,
         index_exists: true,
+        receipt_path: Some(index_path.to_string_lossy().into_owned()),
         items,
         total_receipts: total,
         skipped_lines: skipped,
@@ -292,6 +313,23 @@ pub fn prepare_share_outbox_files(
     sources: Vec<ShareOutboxSource>,
     options: ShareOutboxApplyOptions,
 ) -> Result<Vec<ShareOutboxResult>, String> {
+    if let Some(digest) = options.redact_sha256.as_deref() {
+        let [source] = sources.as_slice() else {
+            return Err("release_redact_selection: select one staged export in Studio".into());
+        };
+        if options.dry_run || options.replace {
+            return Err("release_redact_options: refresh the release panel and retry".into());
+        }
+        return release::redact_release_copy(&work_path, &source.path, digest).map(|output| {
+            vec![ShareOutboxResult {
+                source: source.path.clone(),
+                ok: true,
+                dry_run: false,
+                output: Some(output),
+                error: None,
+            }]
+        });
+    }
     let work = resolve_inside_vault(&work_path, ".")?;
     if sources.is_empty() {
         return Err("no_sources_selected".to_string());
@@ -1430,6 +1468,19 @@ not json
         sort_recent(&mut receipts);
         assert_eq!(receipts[0].output, "/b.docx"); // newest first
         assert_eq!(receipts[1].output, "/a.docx");
+    }
+
+    #[test]
+    fn parse_receipt_retains_original_export_provenance() {
+        let (receipts, skipped) = parse_receipts(
+            r#"{"source":"/work/exports/report.hwpx","output":"/work/outbox/report.hwpx","sha256":"sha256:test","created_at":"2026-12-03T08:00:00Z"}"#,
+        );
+        assert_eq!(skipped, 0);
+        assert_eq!(
+            receipts[0].source.as_deref(),
+            Some("/work/exports/report.hwpx")
+        );
+        assert_eq!(receipts[0].source_sha256.as_deref(), Some("sha256:test"));
     }
 
     #[test]

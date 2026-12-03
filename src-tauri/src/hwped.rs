@@ -251,7 +251,7 @@ fn find_hwp_tool_from(engine: impl FnOnce() -> Option<PathBuf>) -> Option<PathBu
     engine()
 }
 
-fn hwp_bin() -> Result<PathBuf, String> {
+pub(crate) fn hwp_bin() -> Result<PathBuf, String> {
     find_hwp_tool().ok_or_else(|| {
         "cli_missing: ahwp binary not found. Install agent-hwp (https://github.com/STAIxBWLB/agent-hwp) >= 0.8.7 or set MARU_HWP_BIN"
             .to_string()
@@ -313,7 +313,11 @@ fn run_hwp(bin: &Path, args: &[OsString]) -> Result<CliRun, String> {
 /// `[work dir <json>]` between the exit code and the raw stderr, so a transport
 /// holding that directory can redact it exactly instead of guessing at a path
 /// inside the text.
-fn run_hwp_ok(bin: &Path, args: &[OsString], work_dir: Option<&str>) -> Result<Vec<u8>, String> {
+pub(crate) fn run_hwp_ok(
+    bin: &Path,
+    args: &[OsString],
+    work_dir: Option<&str>,
+) -> Result<Vec<u8>, String> {
     let run = run_hwp(bin, args)?;
     if run.code != 0 {
         let subcommand = args

@@ -4095,6 +4095,7 @@ export async function prepareShareOutboxFiles(
     author?: string | null;
     replace?: boolean;
     dryRun?: boolean;
+    redactSha256?: string;
   },
   operationOptions?: ProcessingWrapperOptions,
 ): Promise<ShareOutboxResult[]> {
@@ -4113,6 +4114,7 @@ export async function prepareShareOutboxFiles(
           author: options.author ?? null,
           replace: options.replace ?? false,
           dryRun: options.dryRun ?? false,
+          redactSha256: options.redactSha256 ?? null,
         },
       }),
     classifyShareOutboxCompletion,

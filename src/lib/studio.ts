@@ -1,3 +1,4 @@
+import type { ReleaseArtifactSnapshot, ReleaseFile, ReleaseReceipt } from "./releaseFlow";
 import { invoke } from "@tauri-apps/api/core";
 import { frontmatterScalar } from "./document";
 import type { CreateDocumentExtras } from "./api";
@@ -93,6 +94,28 @@ export interface StudioPackageState {
   snapshotPath: string | null;
 }
 
+export interface StudioReleaseArtifacts {
+  pastDraft: boolean;
+  copyError: string | null;
+  copy: {
+    receipt: ReleaseReceipt;
+    stagedCopy: (NonNullable<ReleaseArtifactSnapshot["stagedCopy"]> & {
+      author: string | null;
+      clearedFields: string[];
+      maskedFields: string[];
+      error: string | null;
+    }) | null;
+  } | null;
+  source: ReleaseFile | null;
+  filledTemplate: ReleaseFile | null;
+  export: {
+    manifestPath: string;
+    source: ReleaseFile | null;
+    sourceSha256: string;
+    outputs: { file: ReleaseFile; verification: "passed" | "blocking" }[];
+  } | null;
+}
+
 export interface StudioState {
   schemaVersion: 1;
   docId: string;
@@ -106,6 +129,7 @@ export interface StudioState {
   export: StudioExportState;
   package: StudioPackageState;
   updatedAt: string;
+  releaseArtifacts?: StudioReleaseArtifacts;
 }
 
 export interface StudioStateSummary {
@@ -323,9 +347,10 @@ export async function studioStateList(workPath: string): Promise<StudioStateSumm
 export async function studioStateRead(
   workPath: string,
   docId: string,
+  includeRelease = false,
 ): Promise<StudioState | null> {
   if (!isTauri()) return null;
-  const state = await invoke<StudioState | null>("studio_state_read", { workPath, docId });
+  const state = await invoke<StudioState | null>("studio_state_read", { workPath, docId, ...(includeRelease ? { includeRelease } : {}) });
   return state ? normalizeStudioState(state) : null;
 }
 
