@@ -8135,6 +8135,15 @@ export function MainApp() {
       workspaceRoot: activeDocumentWorkspacePath ?? inboxWorkspacePath ?? settingsWorkPath,
       activeDocument: document, canCreateDocument: activeWorkspaceCanCreate, canModifyDocument: activeWorkspaceCanModify,
       onCreateDocument: createDocumentAndOpen, onApplyBody: applyStudioBody, onFreezePackage: freezeStudioPackage,
+      onOpenDocument: (path) => {
+        const entry = activeDocumentEntries.find((entry) => entry.path === path);
+        if (entry) openDashboardDocument(entry);
+      },
+      onOpenOutbox: () => {
+        setPersistedAppMode("pkm");
+        setPersistedRightPaneTab("shareOutbox");
+        updateLayoutSettings({ outlineOpen: true });
+      },
       lintDismissalsByDoc: maruSettings.composer.lintDismissals,
       onLintDismissalsChange: (docId, dismissedIds) => updateSettings((current) => ({
         ...current, composer: { ...current.composer, lintDismissals: { ...current.composer.lintDismissals, [docId]: dismissedIds } },
@@ -8216,6 +8225,10 @@ export function MainApp() {
     queueExternalFiles,
     applyStudioBody,
     freezeStudioPackage,
+    activeDocumentEntries,
+    openDashboardDocument,
+    setPersistedAppMode,
+    setPersistedRightPaneTab,
   ]);
 
   // Gate first paint on the active locale dictionary: the dicts are lazy

@@ -1,4 +1,4 @@
-import type { ReleaseFile } from "./releaseFlow";
+import type { ReleaseArtifactSnapshot, ReleaseFile, ReleaseReceipt } from "./releaseFlow";
 import { invoke } from "@tauri-apps/api/core";
 import { frontmatterScalar } from "./document";
 import type { CreateDocumentExtras } from "./api";
@@ -95,6 +95,16 @@ export interface StudioPackageState {
 }
 
 export interface StudioReleaseArtifacts {
+  pastDraft: boolean;
+  copy: {
+    receipt: ReleaseReceipt;
+    stagedCopy: (NonNullable<ReleaseArtifactSnapshot["stagedCopy"]> & {
+      author: string | null;
+      clearedFields: string[];
+      maskedFields: string[];
+      error: string | null;
+    }) | null;
+  } | null;
   source: ReleaseFile | null;
   filledTemplate: ReleaseFile | null;
   export: {

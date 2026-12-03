@@ -95,8 +95,17 @@ artifact to see its current status.
 | Record | The receipt identifies the same staged copy and records when it was staged. |
 
 Stages with missing evidence are pending. Existing artifacts linked to an
-older input are stale. The current panel reads evidence through Render and
-verify. Send copy and Record depend on the staged-copy metadata integration.
+older input are stale. Prepare a Shared Outbox copy from a verified export. Studio shows the
+personal fields that ahwp reports before the copy counts as ready. Metadata
+removal requires a writable protection verdict and operates on the staged
+copy. The export and source retain their original bytes. Other formats remain
+unchecked. The Studio rail lists saved sessions with an unfinished release.
+
+The opt-in macOS smoke test uses the installed ahwp with the protection
+verdict. Set `MARU_STUDIO_RELEASE_NATIVE=1` and select
+`e2e-native/specs/studio-release.spec.ts` in the native WebDriver runner.
+The fixture seeds a filled template, verified export, and Outbox receipt,
+then checks metadata inspection and removal in the real app.
 
 ## Related invariants
 

@@ -1,4 +1,4 @@
-import { ReleaseStatusPanel } from "./ReleaseStatusPanel";
+import { ReleaseStatusPanel, releaseStages } from "./ReleaseStatusPanel";
 import "./release-status.css";
 import {
   BookOpen,
@@ -91,6 +91,57 @@ interface StudioModeProps {
   lintDismissalsByDoc?: Record<string, string[]>;
   onLintDismissalsChange?: (docId: string, dismissedIds: string[]) => void;
   onRevealPath?: (path: string) => void;
+  onOpenDocument?: (path: string) => void;
+  onOpenOutbox?: () => void;
+}
+
+function UnfinishedReleases({ workspaceRoot, summaries, revision, onSelect }: {
+  workspaceRoot: string;
+  summaries: StudioStateSummary[];
+  revision: number;
+  onSelect: (docId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const [limit, setLimit] = useState(6);
+  const [items, setItems] = useState<Array<{ summary: StudioStateSummary; stage: string }>>([]);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let active = true;
+    async function read() {
+      const unfinished = [];
+      for (const summary of summaries.slice(0, limit)) {
+        if (!active) return;
+        if (!summary.documentPath) continue;
+        try {
+          const state = await studioStateRead(workspaceRoot, summary.docId, true);
+          if (!state?.releaseArtifacts) continue;
+          const stage = releaseStages(state.releaseArtifacts).find((item) => item.state !== "done");
+          if (stage) unfinished.push({ summary, stage: stage.id });
+        } catch {
+          if (active) setError(true);
+        }
+      }
+      if (active) setItems(unfinished);
+    }
+    void read();
+    return () => { active = false; };
+  }, [workspaceRoot, summaries, limit, revision]);
+
+  return (
+    <div className="studio-state-list">
+      <h2>{t("studio.release.unfinished")}</h2>
+      {error && <p role="status">{t("studio.release.listError")}</p>}
+      {items.map(({ summary, stage }) => (
+        <button type="button" key={summary.docId} onClick={() => onSelect(summary.docId)}>
+          <span>{summary.title || summary.docId}</span>
+          <small>{t(`studio.release.stage.${stage}`)}</small>
+        </button>
+      ))}
+      {summaries.length > limit && (
+        <button type="button" onClick={() => setLimit((value) => value + 6)}>{t("studio.release.more")}</button>
+      )}
+    </div>
+  );
 }
 
 type EditorMode = "rich" | "source";
@@ -116,9 +167,12 @@ export function StudioMode({
   lintDismissalsByDoc,
   onLintDismissalsChange,
   onRevealPath,
+  onOpenDocument,
+  onOpenOutbox,
 }: StudioModeProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<StudioState | null>(null);
+  const [releaseRevision, setReleaseRevision] = useState(0);
   const [releaseStatusOpen, setReleaseStatusOpen] = useState(false);
   const [summaries, setSummaries] = useState<StudioStateSummary[]>([]);
   const [loading, setLoading] = useState(false);
@@ -920,7 +974,10 @@ export function StudioMode({
             </button>
           ))}
 
-          {summaries.length > 0 ? (
+          {releaseStatusOpen && workspaceRoot && summaries.length > 0 ? (
+            <UnfinishedReleases key={workspaceRoot} workspaceRoot={workspaceRoot} summaries={summaries} revision={releaseRevision}
+              onSelect={(docId) => void loadState(docId)} />
+          ) : summaries.length > 0 ? (
             <div className="studio-state-list">
               <h2>{t("studio.states.title")}</h2>
               {summaries.slice(0, 6).map((summary) => (
@@ -941,9 +998,8 @@ export function StudioMode({
 
         {releaseStatusOpen && workspaceRoot ? (
           <ReleaseStatusPanel key={`${workspaceRoot}:${state.docId}`} workPath={workspaceRoot} docId={state.docId}
-            pastDraft={activeDocument?.path === state.source.documentPath &&
-              typeof activeDocument.meta.status === "string" &&
-              ["review", "in-review", "ready", "approved", "final", "published"].includes(activeDocument.meta.status.trim().toLowerCase())}
+            onEvidenceChange={() => setReleaseRevision((value) => value + 1)}
+            onOpenDocument={onOpenDocument} onOpenOutbox={onOpenOutbox}
             onOpenStep={(step) => { setReleaseStatusOpen(false); goTo(step); }} />
         ) : <section className="studio-workbench">
           {state.currentStep === "source" ? (

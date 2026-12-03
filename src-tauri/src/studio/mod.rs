@@ -4,6 +4,7 @@ use crate::document::{read_document, DocumentPayload};
 use crate::export::release::{
     read_release_export, read_release_file, ReleaseExportEvidence, ReleaseFile,
 };
+use crate::share_outbox::{inspect_release_copy, ReleaseCopyEvidence};
 use crate::vault::{lexical_normalize, resolve_inside_vault};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::Utc;
@@ -142,6 +143,8 @@ pub struct StudioReleaseArtifacts {
     pub source: Option<ReleaseFile>,
     pub filled_template: Option<ReleaseFile>,
     pub export: Option<ReleaseExportEvidence>,
+    pub past_draft: bool,
+    copy: Option<ReleaseCopyEvidence>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -219,7 +222,33 @@ fn studio_release_artifacts(
         },
         None => None,
     };
+    let past_draft = source
+        .as_ref()
+        .and_then(|file| read_document(work_path.to_string(), file.path.clone()).ok())
+        .as_ref()
+        .and_then(|doc| doc.meta.get("status"))
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|status| {
+            matches!(
+                status.trim().to_ascii_lowercase().as_str(),
+                "review" | "in-review" | "ready" | "approved" | "final" | "published"
+            )
+        });
+    let copy = export
+        .as_ref()
+        .and_then(|export| {
+            export
+                .outputs
+                .iter()
+                .find(|output| output.file.path.to_ascii_lowercase().ends_with(".hwpx"))
+                .or_else(|| export.outputs.first())
+        })
+        .map(|output| inspect_release_copy(&root, &output.file))
+        .transpose()?
+        .flatten();
     Ok(StudioReleaseArtifacts {
+        past_draft,
+        copy,
         source,
         filled_template,
         export,

@@ -21,6 +21,9 @@ use crate::vault::resolve_inside_vault;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use crate::win_process::NoWindow;
 
+mod release;
+pub(crate) use release::{inspect_release_copy, ReleaseCopyEvidence};
+
 /// Keys the skill's `prepare_share_file.py` `require_config` enforces.
 const REQUIRED_KEYS: [&str; 6] = [
     "root",
@@ -92,6 +95,8 @@ pub struct ShareOutboxApplyOptions {
     #[serde(default)]
     pub dry_run: bool,
     #[serde(default)]
+    pub redact_sha256: Option<String>,
+    #[serde(default)]
     pub timestamp: Option<String>,
 }
 
@@ -161,6 +166,8 @@ impl ShareOutboxScan {
 /// only the fields the recent-list needs are modeled; serde ignores the rest.
 #[derive(Debug, Clone, Deserialize)]
 struct Receipt {
+    #[serde(default)]
+    schema: Option<String>,
     #[serde(default)]
     source: Option<String>,
     #[serde(default, rename = "sha256")]
@@ -306,6 +313,23 @@ pub fn prepare_share_outbox_files(
     sources: Vec<ShareOutboxSource>,
     options: ShareOutboxApplyOptions,
 ) -> Result<Vec<ShareOutboxResult>, String> {
+    if let Some(digest) = options.redact_sha256.as_deref() {
+        let [source] = sources.as_slice() else {
+            return Err("release_redact_selection: select one staged export in Studio".into());
+        };
+        if options.dry_run || options.replace {
+            return Err("release_redact_options: refresh the release panel and retry".into());
+        }
+        return release::redact_release_copy(&work_path, &source.path, digest).map(|output| {
+            vec![ShareOutboxResult {
+                source: source.path.clone(),
+                ok: true,
+                dry_run: false,
+                output: Some(output),
+                error: None,
+            }]
+        });
+    }
     let work = resolve_inside_vault(&work_path, ".")?;
     if sources.is_empty() {
         return Err("no_sources_selected".to_string());
