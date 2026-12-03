@@ -13,7 +13,7 @@ const vaultGraphRoot = vi.fn<() => Promise<string | null>>();
 const startVaultWatcher = vi.fn<() => Promise<void>>();
 const stopVaultWatcher = vi.fn<() => Promise<void>>();
 const indexDeltaListeners = new Set<(event: { payload: { workspacePath: string; paths: string[] } }) => void>();
-let graphProps: { workspacePath?: string | null; entries?: VaultEntry[]; onGraphChanged?(): void } | null = null;
+let graphProps: { workspacePath?: string | null; entries?: VaultEntry[] } | null = null;
 
 vi.mock("../api", () => ({
   listWorkspaceSubmodules: async (): Promise<string[]> => [],
@@ -99,12 +99,11 @@ describe("GraphModeAdapter", () => {
   });
 
   it("loads and watches a nested graph workspace that the document shell never opened", async () => {
-    const onGraphChanged = vi.fn();
     await act(async () => {
       root.render(
         <GraphModeAdapter
           scope={{ workspacePath: parent, documentBrowserScope: { workspacePath: parent, visibility: "private" } }}
-          commands={{ renderPrimarySurface: () => null, graphScanOptions: { includeDotFolders: [] }, onGraphChanged }}
+          commands={{ renderPrimarySurface: () => null, graphScanOptions: { includeDotFolders: [] } }}
         />,
       );
       await Promise.resolve();
@@ -124,8 +123,6 @@ describe("GraphModeAdapter", () => {
     expect(startVaultWatcher).toHaveBeenCalledWith(nestedVault);
     expect(graphProps?.workspacePath).toBe(nestedVault);
     expect(graphProps?.entries?.map((item) => item.relPath)).toEqual(["initial.md"]);
-    graphProps?.onGraphChanged?.();
-    expect(onGraphChanged).toHaveBeenCalledWith(nestedVault);
     expect(indexDeltaListeners.size).toBe(1);
 
     await act(async () => {
