@@ -43,7 +43,7 @@ headless producers must use it instead of assuming `scratchpad/drafts/`.
 | `prompt` | Literal text. Empty on a feature-bound builtin, whose owning surface builds one per run. |
 | `kind` | `background` = tracked, stoppable mission. `inline` = request/response. |
 | `enabled` | `false` stops the agent's feature, not just its row: `runAgent` refuses a disabled agent, the inline callers check `inlineAgentRuntime().enabled`, and scheduled jobs refuse to run it. |
-| `recommendedSchedule` | Derived from the seed; pre-fills the 일정 추가 form. Never creates a schedule by itself. |
+| `recommendedSchedule` | Optional defaults for the 일정 추가 form. The current built-ins have no defaults. |
 
 ## Storage
 
@@ -101,10 +101,14 @@ Two rules it must keep:
 | `ideation-draft` | `ideation-drafts` | background | enabled, feature-bound |
 | `commit-message` | — | inline | enabled |
 
-Read-only and proposal-only agents ship enabled; anything that pushes to a
-remote or sends a message ships disabled. Enable an agent in Office AI to allow
-it to run. **Nothing fires on a timer until the user adds a schedule**, which
-requires `scheduler.add` approval. Seeds never create schedules.
+The listed agents ship enabled. A scheduled run starts after the user adds a
+schedule with `scheduler.add` approval.
+
+Vault hygiene runs through a workspace `vmem lint` job. The vmem proposal
+queue handles vault proposals, with pending items visible in Today. The
+`git-sync` skill remains available on demand alongside Maru's Git panel.
+The daily digest seed was retired. Overrides saved for retired seed IDs stay
+in `~/.maru/agents.json` and are ignored.
 
 Maru does not seed recurring vault or Git automations (maru#691). Vault
 hygiene, vault proposals, a daily digest or a Git sync run as user agents you

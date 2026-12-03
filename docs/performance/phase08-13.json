@@ -812,7 +812,7 @@
       "tests": [
         {
           "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib vmem_proposal_list",
-          "passed": 2,
+          "passed": 3,
           "failed": 0,
           "ignored": 0,
           "exitCode": 0
@@ -837,7 +837,7 @@
         ],
         "workerProof": "The IPC test observes the worker yield before tool resolution and exercises join failure.",
         "platformScope": "Disposable worker fixtures exercise read-only listing, paging, and failure handling.",
-        "additionalCoverage": "vmem_proposal_list_reads_pending_pages_without_writing"
+        "additionalCoverage": "vmem_proposal_list_reads_pending_pages_without_writing vmem_proposal_list_surfaces_structured_subprocess_refusal"
       }
     }
   ]

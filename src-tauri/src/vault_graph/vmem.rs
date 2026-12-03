@@ -69,12 +69,50 @@ fn invoke_vmem(tool: &TrustedTool, root: &Path, args: &[OsString]) -> Result<Vec
         return Err("vmem_graph_output_incomplete: command timed out or exceeded the response limit; refresh Graph and retry".into());
     }
     if !output.status.success() {
+        let detail = refusal_issues(&output.stdout)
+            .or_else(|| refusal_issues(&output.stderr))
+            .unwrap_or_else(|| format!("vmem exited with {}", output.status));
         return Err(format!(
-            "vmem_graph_command_refused: vmem exited with {}; check the registered vault and retry with a supported vmem release",
-            output.status
+            "vmem_graph_command_refused: {detail}; check the registered vault and retry"
         ));
     }
     Ok(output.stdout)
+}
+
+// JSON mode puts policy and validation refusals in a typed receipt. Do not
+// forward raw terminal output, which may contain unrelated content.
+fn refusal_issues(bytes: &[u8]) -> Option<String> {
+    let receipt: Value = serde_json::from_slice(bytes).ok()?;
+    let issues = receipt["issues"].as_array()?;
+    let summaries: Vec<_> = issues
+        .iter()
+        .filter(|issue| issue["severity"] == "error")
+        .filter_map(|issue| {
+            let code = issue["code"].as_str()?;
+            if code.is_empty()
+                || code.len() > 48
+                || !code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+            {
+                return None;
+            }
+            let message: String = issue["message"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(320)
+                .collect();
+            Some(if message.is_empty() {
+                code.to_owned()
+            } else {
+                format!("{code}: {message}")
+            })
+        })
+        .take(3)
+        .collect();
+    (!summaries.is_empty()).then(|| summaries.join(" · "))
 }
 
 fn decode(bytes: &[u8]) -> Result<Value, String> {
@@ -429,6 +467,29 @@ printf '{"nextPage":"second"}'
         .unwrap();
         assert_eq!(confirmed["applied"], true);
         assert_eq!(calls, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn vmem_proposal_list_surfaces_structured_subprocess_refusal() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        let entry = root.join("fake-vmem.sh");
+        std::fs::write(&entry, r#"printf '%s' '{"ok":false,"issues":[{"code":"VAULT_DRIFT","severity":"error","message":"The selected vault changed."}]}'
+printf '%s' 'unstructured diagnostic' >&2
+exit 1
+"#).unwrap();
+        let tool = TrustedTool {
+            bun: "/bin/sh".into(),
+            entry: entry.clone(),
+            program: entry,
+            home: root.into(),
+            version: "0.19.2".into(),
+            ownership: "test",
+        };
+        let error = list_proposals("fixture", |args| invoke_vmem(&tool, root, args)).unwrap_err();
+        assert!(error.contains("VAULT_DRIFT: The selected vault changed."));
+        assert!(!error.contains("unstructured diagnostic"));
     }
 
     #[test]
