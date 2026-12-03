@@ -80,6 +80,24 @@ and the command palette (`src-tauri/src/export/`):
   failure keeps the `hwp` reason on its dispatch result. Missing converters, missing outputs,
   and source-hash drift surface as partial failures rather than silent success.
 
+## Release status
+
+The Release status panel reads the saved Studio state and checks the artifacts
+in the selected workspace. Refresh after editing, exporting, or removing an
+artifact to see its current status.
+
+| Stage | Evidence |
+| --- | --- |
+| Draft | The source document exists and its frontmatter status has advanced past draft. |
+| Template fill | Studio records a successful fill and its output is at least as recent as the source. |
+| Render and verify | The export manifest binds the current source path and digest to an output that passes validation. |
+| Send copy | A Shared Outbox receipt links the export path and digest to a current staged copy with a passing metadata check. |
+| Record | The receipt identifies the same staged copy and records when it was staged. |
+
+Stages with missing evidence are pending. Existing artifacts linked to an
+older input are stale. The current panel reads evidence through Render and
+verify. Send copy and Record depend on the staged-copy metadata integration.
+
 ## Related invariants
 
 - **Frontmatter byte-identity** — every field mutation goes through

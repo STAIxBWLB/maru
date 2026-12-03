@@ -797,6 +797,14 @@ test("opens document studio with the seven-step shell", async ({ page }) => {
   await expect(page.locator(".studio-active-document")).toContainText(
     "Maru 사업 주간 점검 회의",
   );
+
+  await page.getByRole("button", { name: "릴리스 상태" }).click();
+  const release = page.getByRole("region", { name: "릴리스 상태" });
+  await expect(release.getByRole("listitem")).toHaveCount(5);
+  await expect(release.getByRole("listitem").filter({ hasText: "공유 사본" })).toContainText("대기");
+  await release.getByRole("listitem").filter({ hasText: "렌더링 및 검증" }).getByRole("button").click();
+  await expect(release).toHaveCount(0);
+  await expect(page.locator(".studio-step-button.active")).toContainText("Export");
 });
 
 test("shows the meetings settings tab in the settings window shell", async ({ page }) => {
