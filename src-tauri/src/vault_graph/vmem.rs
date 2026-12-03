@@ -226,7 +226,7 @@ fn link_with(
     let mut write_args = args;
     write_args.extend([OsString::from("--expected-root"), root.as_os_str().into()]);
     let reply = decode(&run(&write_args)?)?;
-    if reply["ok"] != true || reply["preview"] == true {
+    if reply["ok"] != true || reply["preview"] == true || !reply["applied"].is_boolean() {
         return Err("vmem_graph_invalid_write_receipt: refresh the vault and inspect its log before retrying".into());
     }
     Ok(json!({ "ok": true, "applied": reply["applied"], "receipt": reply }))
@@ -275,10 +275,16 @@ mod tests {
         std::fs::write(
             &entry,
             r#"set -eu
-test "$1" = graph && test "$2" = snapshot && test "$3" = fixture
-test "$4" = --page && test "$5" = 'opaque;token'
-test "$6" = --semantic-k && test "$7" = 3
-test "$8" = --min-score && test "$9" = 0.5 && test "${10}" = --json
+test "$1" = graph
+test "$2" = snapshot
+test "$3" = fixture
+test "$4" = --page
+test "$5" = 'opaque;token'
+test "$6" = --semantic-k
+test "$7" = 3
+test "$8" = --min-score
+test "$9" = 0.5
+test "${10}" = --json
 printf '{"nextPage":"second"}'
 "#,
         )
