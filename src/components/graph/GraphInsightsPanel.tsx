@@ -3,7 +3,7 @@
 // prediction), surprising cross-community connections, community bridges, and
 // neglected notes (orphans + stale). Rows highlight on the canvas.
 
-import { ArrowLeftRight, Copy, ExternalLink, Lightbulb, Link2, Sparkles, Waypoints } from "lucide-react";
+import { ArrowLeftRight, Copy, ExternalLink, Lightbulb, Sparkles, Waypoints } from "lucide-react";
 import { Children, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type { InsightBundle } from "../../lib/graph/analysis.worker";
@@ -19,7 +19,6 @@ interface GraphInsightsPanelProps {
   onSelectNode: (id: string) => void;
   onCopyWikilink: (id: string) => void;
   onOpenNode: (id: string) => void;
-  onConnect: (source: string, target: string) => void;
 }
 
 export function GraphInsightsPanel({
@@ -29,7 +28,6 @@ export function GraphInsightsPanel({
   onSelectNode,
   onCopyWikilink,
   onOpenNode,
-  onConnect,
 }: GraphInsightsPanelProps) {
   const { t } = useTranslation();
   const labelById = useMemo(
@@ -69,15 +67,6 @@ export function GraphInsightsPanel({
       >
         {hidden.map((link) => (
           <div className="graph-insight-rowgroup" key={`${link.source}-${link.target}`}>
-            <button
-              type="button"
-              className="graph-insight-action primary"
-              title={t("graph.relation.apply")}
-              data-testid="graph-insight-connect"
-              onClick={() => onConnect(link.source, link.target)}
-            >
-              <Link2 size={11} />
-            </button>
             <button
               type="button"
               className="graph-insight-row"

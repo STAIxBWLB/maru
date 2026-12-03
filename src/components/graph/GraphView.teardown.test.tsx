@@ -45,7 +45,6 @@ vi.mock("./GraphFilterPanel", async (original) => ({
 vi.mock("./GraphInspector", () => ({ GraphInspector: () => null }));
 vi.mock("./GraphInsightsPanel", () => ({ GraphInsightsPanel: () => null }));
 vi.mock("./GraphLegend", () => ({ GraphLegend: () => null }));
-vi.mock("./GraphRelationReviewDialog", () => ({ GraphRelationReviewDialog: () => null }));
 vi.mock("./DecisionChainLanes", () => ({ DecisionChainLanes: () => null }));
 vi.mock("./GraphToolbar", () => ({ GraphToolbar: () => null, GraphZoomCluster: () => null }));
 

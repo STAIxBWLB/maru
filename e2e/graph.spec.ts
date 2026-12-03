@@ -961,6 +961,7 @@ test("toolbar, insights panel, and inspector surfaces render and respond", async
   // Insights are lazy and open only on demand.
   await page.getByTestId("graph-toggle-workbench").click();
   await expect(page.getByTestId("graph-insights")).toBeVisible();
+  await expect(page.getByTestId("graph-insight-connect")).toHaveCount(0);
 
   // Selecting a node keeps the canvas primary and offers an explicit Details
   // action in the selection shelf.

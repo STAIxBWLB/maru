@@ -217,6 +217,20 @@
       "module": "src-tauri/src/task_completion.rs",
       "originalDisposition": "ISOLATED",
       "reason": "Issue #429: main-window-only completion policy, reviewed evidence and fresh acceptance run in an awaited worker with revision-bound shared admission."
+    },
+    {
+      "name": "vmem_graph_snapshot",
+      "owner": "08-13",
+      "module": "src-tauri/src/vault_graph.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Fetch one page or semantic neighbors through the verified vmem subprocess."
+    },
+    {
+      "name": "vmem_graph_link",
+      "owner": "08-13",
+      "module": "src-tauri/src/vault_graph.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Preview or confirm a vmem-owned link with checked preview and vault binding."
     }
   ],
   "relocations": [

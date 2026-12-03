@@ -714,57 +714,6 @@ export async function vaultGraphLayoutSave(
   }
 }
 
-export interface GraphLinkRequest {
-  sourceWorkspace: string;
-  sourceDocument: string;
-  targetWorkspace: string;
-  targetDocument: string;
-  relation: string;
-  reciprocal: boolean;
-}
-
-export interface GraphLinkPatchPreview {
-  workspace: string;
-  document: string;
-  field: string;
-  wikilink: string;
-  expectedRevision: string;
-  beforeValues: string[];
-  afterValues: string[];
-  changed: boolean;
-}
-
-export interface GraphLinkProposal {
-  request: GraphLinkRequest;
-  patches: GraphLinkPatchPreview[];
-  changed: boolean;
-}
-
-export async function graphLinkPreview(request: GraphLinkRequest): Promise<GraphLinkProposal> {
-  if (!isTauri()) {
-    return {
-      request,
-      changed: true,
-      patches: [{
-        workspace: request.sourceWorkspace,
-        document: request.sourceDocument,
-        field: request.relation,
-        wikilink: `[[${request.targetDocument.replace(/\.(md|markdown|mdx)$/i, "")}]]`,
-        expectedRevision: "browser-preview",
-        beforeValues: [],
-        afterValues: [`[[${request.targetDocument.replace(/\.(md|markdown|mdx)$/i, "")}]]`],
-        changed: true,
-      }],
-    };
-  }
-  return invoke<GraphLinkProposal>("graph_link_preview", { request });
-}
-
-export async function graphLinkApply(proposal: GraphLinkProposal): Promise<{ documents: DocumentPayload[] }> {
-  if (!isTauri()) return { documents: [] };
-  return invoke<{ documents: DocumentPayload[] }>("graph_link_apply", { proposal });
-}
-
 export async function scanInboxDrop(vaultPath: string, scanOptions?: ScanOptions): Promise<InboxDropItem[]> {
   if (!isTauri()) return mockInboxDropItems();
   return invoke<InboxDropItem[]>("scan_inbox_drop", { vaultPath, scanOptions: scanOptions ?? null });

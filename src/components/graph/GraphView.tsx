@@ -88,7 +88,6 @@ import {
 import { GraphInspector } from "./GraphInspector";
 import { GraphInsightsPanel } from "./GraphInsightsPanel";
 import { GraphLegend } from "./GraphLegend";
-import { GraphRelationReviewDialog } from "./GraphRelationReviewDialog";
 import { GraphToolbar, GraphZoomCluster } from "./GraphToolbar";
 
 interface GraphViewProps {
@@ -102,7 +101,6 @@ interface GraphViewProps {
   onGraphSettingsChange: (next: GraphSettingsV3) => void;
   isFavorite: (kind: FavoriteKind, relPath: string) => boolean;
   onToggleFavorite: (target: FavoriteTarget) => void;
-  onGraphChanged?: () => void;
   /** KG reference-focus mode (kg_refs Phase 4): vault-relative node paths the
    *  active document references + a nonce re-arming the animation. */
   referenceFocus?: {
@@ -134,7 +132,6 @@ export function GraphView({
   onGraphSettingsChange,
   isFavorite,
   onToggleFavorite,
-  onGraphChanged,
   referenceFocus = null,
   onExitReferenceFocus,
 }: GraphViewProps) {
@@ -270,7 +267,6 @@ export function GraphView({
   const [unpinSignal, setUnpinSignal] = useState<{ id: string; nonce: number } | null>(null);
   // --- separated interaction state (V5): selection / local focus / path ----
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [relationPair, setRelationPair] = useState<{ source: GraphNode; target: GraphNode } | null>(null);
   const [pathSourceId, setPathSourceId] = useState<string | null>(null);
   const [pathIds, setPathIds] = useState<string[]>([]);
   const [highlightPair, setHighlightPair] = useState<{ a: string; b: string } | null>(null);
@@ -815,13 +811,6 @@ export function GraphView({
     },
     [],
   );
-  const handleConnect = useCallback((sourceId: string, targetId: string) => {
-    const sourceNode = nodeById.get(sourceId);
-    const targetNode = nodeById.get(targetId);
-    if (!sourceNode?.relPath || !targetNode?.relPath) return;
-    setRelationPair({ source: sourceNode, target: targetNode });
-  }, [nodeById]);
-
   const clearFocus = useCallback(() => {
     setLocalTarget(null);
     setMode("global");
@@ -1125,7 +1114,6 @@ export function GraphView({
             onSelectNode={handleInsightNode}
             onCopyWikilink={copyWikilink}
             onOpenNode={openNodeById}
-            onConnect={handleConnect}
           />
         ) : null}
       </Tabs.Content>
@@ -1463,16 +1451,6 @@ export function GraphView({
           ) : null}
         </div>
       ) : null}
-      <GraphRelationReviewDialog
-        open={relationPair != null}
-        source={relationPair?.source ?? null}
-        target={relationPair?.target ?? null}
-        workspacePath={workspacePath}
-        onOpenChange={(open) => {
-          if (!open) setRelationPair(null);
-        }}
-        onApplied={() => onGraphChanged?.()}
-      />
     </div>
   );
 }

@@ -74,7 +74,7 @@ or Alt-click a mode tab to open it in the right workbench.
 | Documents · 문서 | `scratchpad` | 스크래치패드 | Durable memos and disposable result files with Rich, Source, and Preview editing |
 | Documents · 문서 | `drafts` | 아이디어 | Idea lifecycle, implementation drafts, promotion, and recurring automation |
 | Official Documents · 공문서 | `studio` | 스튜디오 | Seven-step document authoring, template, guideline, HWP field, export, and package flow |
-| Knowledge · 지식 | `graph` | 그래프 | WebGL vault/workspace graph, neighborhoods, saved views, and reviewed relationship writes |
+| Knowledge · 지식 | `graph` | 그래프 | WebGL vault/workspace graph, neighborhoods, saved views, and read-only relationship browsing |
 | Knowledge · 지식 | `diagram` | 다이어그램 | Concept maps, report patterns, templates, history, and managed report assets |
 | App Hub · 앱 허브 | `sites` | 사이트 | Site switcher and embedded native browser surface |
 | Development | `e2e` | E2E 플로우 | Hidden end-to-end flow console for development and verification |

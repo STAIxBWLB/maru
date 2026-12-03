@@ -103,9 +103,6 @@ export function GraphModeAdapter({ scope, commands }: ModeAdapterProps) {
       onToggleFavorite={(target) => commands.toggleGraphFavorite?.(target)}
       referenceFocus={graphSlice.referenceFocus}
       onExitReferenceFocus={() => visualModeController.setGraphReferenceFocus(null)}
-      onGraphChanged={() => {
-        if (graphDataPath) commands.onGraphChanged?.(graphDataPath);
-      }}
     />
   );
 }

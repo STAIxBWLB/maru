@@ -543,41 +543,6 @@
   font: inherit;
 }
 
-.graph-relation-dialog {
-  width: min(620px, calc(100vw - 32px));
-}
-
-.graph-relation-pair {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm, 6px);
-  background: var(--bg);
-}
-
-.graph-relation-preview {
-  display: grid;
-  gap: 8px;
-  max-height: 220px;
-  overflow: auto;
-}
-
-.graph-relation-preview section {
-  display: grid;
-  gap: 4px;
-  padding: 9px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm, 6px);
-}
-
-.graph-relation-preview code {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
 .graph-canvas {
   flex: 1;
   min-width: 0;
@@ -1671,10 +1636,6 @@
   padding: 4px 6px;
   cursor: pointer;
   text-align: left;
-}
-
-.graph-insight-action.primary {
-  color: var(--accent);
 }
 
 .graph-insight-pair,
