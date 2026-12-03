@@ -683,6 +683,111 @@
         "platformScope": "Executed on macOS with disposable Home/config/workspace fixtures. Exact-path TrashFixture captures Files Trash without native Trash effects. No live workspace, provider, network or subprocess exercised. Native saturation, Windows execution and feature-off release proof remain their designated later gates.",
         "readOnlyEvidence": "This command reads local metadata/content only; no implicit cache/registry write is reached."
       }
+    },
+    {
+      "name": "vmem_graph_snapshot",
+      "module": "src-tauri/src/vault_graph.rs",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_graph_snapshot",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/vault_graph/vmem.rs::snapshot validates the request and resolves the trusted vmem tool.",
+        "src-tauri/src/vault_graph/vmem.rs::invoke_vmem runs fixed arguments with bounded output and an execution timeout."
+      ],
+      "workerBoundary": "src-tauri/src/vault_graph.rs::ipc::vmem_graph_snapshot moves filesystem and process work into an awaited spawn_blocking worker.",
+      "syncCallers": [
+        "This command is available to the future Graph client over IPC; the current canvas has no caller."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "sharedAdmissionEntry": "Read-only vmem registry lookup and graph snapshot; no filesystem mutation."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib vmem_",
+          "passed": 8,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src-tauri/src/vault_graph.rs"
+        ],
+        "payload": "The IPC handler returns typed JSON or a contextual command error.",
+        "terminalNoticeOwner": "No processing notice is emitted by the unmounted caller.",
+        "classifier": "Successful JSON or invoke rejection.",
+        "successRetention": "The IPC response is returned to its invoking host.",
+        "failureReasons": "Invalid input, tool resolution refusal, process failure or an incomplete response.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "vmem_graph_workers_yield_before_resolving_the_tool"
+        ],
+        "additionalCoverage": "vmem_untrusted_binary_is_refused vmem_snapshot_fake_worker_preserves_opaque_page_and_semantic_options",
+        "workerProof": "Both IPC wrappers yield while a separately scheduled blocking worker is held. Releasing the worker with an injected panic verifies its join failure.",
+        "platformScope": "This run uses disposable fixtures and tests the process and trust boundaries without user data."
+      }
+    },
+    {
+      "name": "vmem_graph_link",
+      "module": "src-tauri/src/vault_graph.rs",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_graph_link",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/vault_graph/vmem.rs::link validates the request and resolves the trusted vmem tool.",
+        "src-tauri/src/vault_graph/vmem.rs::invoke_vmem runs fixed arguments with bounded output and an execution timeout."
+      ],
+      "workerBoundary": "src-tauri/src/vault_graph.rs::ipc::vmem_graph_link moves filesystem and process work into an awaited spawn_blocking worker.",
+      "syncCallers": [
+        "This command is available to the future Graph client over IPC; the current canvas has no caller."
+      ],
+      "mutationKey": {
+        "lexicalPaths": [
+          "The selected absolute vault directory covers all vmem note and log writes."
+        ],
+        "aliasPaths": [
+          "The canonical vault identity is also admitted and included in the preview fingerprint."
+        ],
+        "sharedAdmissionEntry": "src-tauri/src/vault_graph/vmem.rs::link admits the vault before spawning preview and confirm subprocesses.",
+        "postAdmissionPreconditions": [
+          "The vmem registry binds a vault ID to the canonical root. Confirm repeats dry-run, compares its fingerprint and passes the expected root."
+        ],
+        "domainLockOrder": "Maru admission happens before vmem acquires its vault writer lock."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib vmem_",
+          "passed": 8,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src-tauri/src/vault_graph.rs"
+        ],
+        "payload": "The IPC handler returns typed JSON or a contextual command error.",
+        "terminalNoticeOwner": "No processing notice is emitted by the unmounted caller.",
+        "classifier": "Successful JSON or invoke rejection.",
+        "successRetention": "The IPC response is returned to its invoking host.",
+        "failureReasons": "Invalid input, tool resolution refusal, process failure or an incomplete response.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "vmem_graph_workers_yield_before_resolving_the_tool"
+        ],
+        "additionalCoverage": "vmem_untrusted_binary_is_refused vmem_link_confirms_only_the_current_preview",
+        "workerProof": "Both IPC wrappers yield while a separately scheduled blocking worker is held. Releasing the worker with an injected panic verifies its join failure.",
+        "platformScope": "This run uses disposable fixtures and tests the process and trust boundaries without user data."
+      }
     }
   ]
 }
