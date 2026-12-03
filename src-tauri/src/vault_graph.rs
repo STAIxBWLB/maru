@@ -188,6 +188,22 @@ pub mod ipc {
     use super::*;
 
     #[tauri::command]
+    pub async fn vmem_proposal_list(workspace: String) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            PathTransactionLease::test_stage(
+                &[PathBuf::from(&workspace)],
+                "worker:vmem_proposal_list",
+            );
+            vmem::proposals(workspace)
+        })
+        .await
+        .map_err(|error| {
+            format!("vmem_proposal_list_task_failed: {error}; refresh the review queue")
+        })?
+    }
+
+    #[tauri::command]
     pub async fn vmem_graph_snapshot(
         request: VmemGraphSnapshotRequest,
     ) -> Result<serde_json::Value, String> {
@@ -538,6 +554,17 @@ mod phase08_13 {
             root.clone().into(),
             "vault_graph_layout_save",
             ipc::vault_graph_layout_save(root, GraphLayoutCache::default()),
+        );
+    }
+
+    #[test]
+    fn vmem_proposal_list_worker_yields_before_resolving_tool() {
+        let home = Home::new();
+        let path = home.root.path();
+        boundary(
+            path.to_path_buf(),
+            "vmem_proposal_list",
+            ipc::vmem_proposal_list(path.to_string_lossy().into_owned()),
         );
     }
 

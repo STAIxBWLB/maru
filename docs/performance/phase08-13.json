@@ -788,6 +788,57 @@
         "workerProof": "Both IPC wrappers yield while a separately scheduled blocking worker is held. Releasing the worker with an injected panic verifies its join failure.",
         "platformScope": "This run uses disposable fixtures and tests the process and trust boundaries without user data."
       }
+    },
+    {
+      "name": "vmem_proposal_list",
+      "module": "src-tauri/src/vault_graph.rs",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_proposal_list",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/vault_graph/vmem.rs::proposals resolves the selected registered vault and trusted tool.",
+        "src-tauri/src/vault_graph/vmem.rs::list_proposals reads screened pending pages and rejects malformed or cyclic replies."
+      ],
+      "workerBoundary": "src-tauri/src/vault_graph.rs::ipc::vmem_proposal_list awaits spawn_blocking before resolving a vault or running vmem.",
+      "syncCallers": [
+        "The command is invoked from the review queue proposal source."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "sharedAdmissionEntry": "Read-only proposal list; no filesystem mutation."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib vmem_proposal_list",
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/api.ts",
+          "src/lib/reviewQueue.ts",
+          "src/components/today/ReviewQueue.tsx"
+        ],
+        "payload": "The query returns screened proposal identifiers, target paths, and timestamps.",
+        "terminalNoticeOwner": "The review queue displays a status for the optional source.",
+        "classifier": "Return waiting rows or a source error independently of the core queue sources.",
+        "successRetention": "Review source results retain the current workspace proposals.",
+        "failureReasons": "No registered vault, untrusted or unavailable vmem, or invalid list response.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "vmem_proposal_list_worker_yields_before_resolving_tool"
+        ],
+        "workerProof": "The IPC test observes the worker yield before tool resolution and exercises join failure.",
+        "platformScope": "Disposable worker fixtures exercise read-only listing, paging, and failure handling.",
+        "additionalCoverage": "vmem_proposal_list_reads_pending_pages_without_writing vmem_proposal_list_surfaces_structured_subprocess_refusal"
+      }
     }
   ]
 }

@@ -714,6 +714,22 @@ export async function vaultGraphLayoutSave(
   }
 }
 
+export interface VmemProposalSummary {
+  id: string;
+  vault: string;
+  path: string;
+  createdAt: string;
+}
+
+export async function vmemProposalList(workspace: string): Promise<VmemProposalSummary[]> {
+  const args = { workspace };
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<VmemProposalSummary[]>("vmem_proposal_list", args);
+    return override ?? [];
+  }
+  return invoke("vmem_proposal_list", args);
+}
+
 export async function scanInboxDrop(vaultPath: string, scanOptions?: ScanOptions): Promise<InboxDropItem[]> {
   if (!isTauri()) return mockInboxDropItems();
   return invoke<InboxDropItem[]>("scan_inbox_drop", { vaultPath, scanOptions: scanOptions ?? null });

@@ -2063,6 +2063,12 @@
     },
     {
       "surface": "app",
+      "name": "vmem_proposal_list",
+      "registrationPath": "src-tauri/src/lib.rs::vault_graph::ipc::vmem_proposal_list",
+      "sourcePath": "src-tauri/src/vault_graph.rs"
+    },
+    {
+      "surface": "app",
       "name": "web_action_repair_task_list_linkage",
       "registrationPath": "src-tauri/src/lib.rs::web_actions::ipc::web_action_repair_task_list_linkage",
       "sourcePath": "src-tauri/src/web_actions.rs"
@@ -2147,9 +2153,9 @@
     }
   ],
   "counts": {
-    "app": 349,
+    "app": 350,
     "plugin": 8,
-    "total": 357
+    "total": 358
   },
   "sourceFiles": [
     {
@@ -2334,7 +2340,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "937220a8157d76036039a59fb5cecd014bcd791437c0d6ff589fa8655da13a7b"
+      "sha256": "eb9251884cb2a5db15dadcb41e6d66e5e823aa8ed16fa07cb7a786813bb334ae"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2482,7 +2488,7 @@
     },
     {
       "path": "src-tauri/src/vault_graph.rs",
-      "sha256": "5fb8598d9a288b95772ddc1cabf1c5b558c0fbf36b9fb7c4f46b08231527567b"
+      "sha256": "c0eed9b632462740f50d5215c9e03f473510e48c9e1b9e6507f9f073a59053ec"
     },
     {
       "path": "src-tauri/src/vault_guard.rs",
@@ -2513,5 +2519,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "b11a6ef754847f2d6044119f277d380aceb8554b"
+  "sourceCommit": "00a6803fa224b701ad1ab4e4d17adeb52cb94a20"
 }

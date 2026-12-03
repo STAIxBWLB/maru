@@ -231,6 +231,13 @@
       "module": "src-tauri/src/vault_graph.rs",
       "originalDisposition": "ISOLATED",
       "reason": "Preview or confirm a vmem-owned link with checked preview and vault binding."
+    },
+    {
+      "name": "vmem_proposal_list",
+      "owner": "08-13",
+      "module": "src-tauri/src/vault_graph.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "The read-only Today proposal source reads pending summaries through the trusted vmem worker."
     }
   ],
   "relocations": [

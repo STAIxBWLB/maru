@@ -296,6 +296,7 @@ pub fn run() {
             vault_graph::ipc::vault_graph_root,
             vault_graph::ipc::vmem_graph_snapshot,
             vault_graph::ipc::vmem_graph_link,
+            vault_graph::ipc::vmem_proposal_list,
             vault_graph::ipc::vault_graph_layout_read,
             vault_graph::ipc::vault_graph_layout_save,
             vault_guard::ipc::vault_validate_note,

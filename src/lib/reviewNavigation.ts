@@ -21,6 +21,11 @@ function subscribe(listener: () => void) {
   return () => { listeners.delete(listener); };
 }
 
+export function vaultProposalRoute(vaultId: string, proposalId: string): string {
+  const params = new URLSearchParams({ vault: vaultId, id: proposalId });
+  return `/#/local/vmem/proposals?${params}`;
+}
+
 export function requestReviewTarget(workPath: string, target: ReviewTarget) {
   publish({ workPath, target });
 }

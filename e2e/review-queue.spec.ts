@@ -86,3 +86,22 @@ test("clearing a failed skill run removes it from the queue and rail immediately
   await workspaceButton(page, "today").click();
   await expect(page.locator(".review-queue")).not.toContainText("Queue failure");
 });
+
+test("opens a screened vault proposal in the App Hub proposals panel", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__MARU_E2E_INVOKE__ = {
+      vmem_proposal_list: () => [{
+        id: "f0e7c14f-8a73-4a02-87b4-c22440de293d", vault: "fixture",
+        path: "notes/review-candidate.md", createdAt: "2026-12-04T00:00:00Z",
+      }],
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+  const queue = page.locator(".review-queue");
+  await expect(queue).toContainText("notes/review-candidate.md");
+  await queue.getByRole("button", { name: /review-candidate/ }).click();
+  await expect(page.locator(".sites-url input"))
+    .toHaveValue(/#\/local\/vmem\/proposals\?vault=fixture&id=f0e7c14f-8a73-4a02-87b4-c22440de293d/);
+});
