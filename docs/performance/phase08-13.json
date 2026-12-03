@@ -799,7 +799,7 @@
         "src-tauri/src/vault_graph/vmem.rs::proposals resolves the selected registered vault and trusted tool.",
         "src-tauri/src/vault_graph/vmem.rs::list_proposals reads screened pending pages and rejects malformed or cyclic replies."
       ],
-      "workerBoundary": "src-tauri/src/vault_graph.rs::ipc::vmem_proposal_list moves resolution and subprocess work into an awaited blocking worker.",
+      "workerBoundary": "src-tauri/src/vault_graph.rs::ipc::vmem_proposal_list awaits spawn_blocking before resolving a vault or running vmem.",
       "syncCallers": [
         "The command is invoked from the review queue proposal source."
       ],
