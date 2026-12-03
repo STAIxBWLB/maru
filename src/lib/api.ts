@@ -3515,13 +3515,14 @@ export async function stopScratchpadWatcher(): Promise<void> {
 
 // === Drafts ===
 
-export async function listDrafts(workPath: string): Promise<DraftEntry[]> {
+export async function listDrafts(workPath: string, options?: { readOnly: boolean }): Promise<DraftEntry[]> {
+  const args = options ? { workPath, readOnly: options.readOnly } : { workPath };
   if (!isTauri()) {
-    const override = await invokeE2EOverride<DraftEntry[]>("drafts_list", { workPath });
+    const override = await invokeE2EOverride<DraftEntry[]>("drafts_list", args);
     if (override) return override;
     return [];
   }
-  return invoke<DraftEntry[]>("drafts_list", { workPath });
+  return invoke<DraftEntry[]>("drafts_list", args);
 }
 
 export async function getDraftsPromoteDefaultDir(workPath: string): Promise<string> {

@@ -41,6 +41,7 @@ const MODE_SURFACES: &[&str] = &[
     "inbox",
     "comms",
     "meetings",
+    "review",
     "today",
     "tasks",
     "dashboard",

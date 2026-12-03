@@ -73,7 +73,7 @@ describe("modeRegistry", () => {
   });
 
   it("registers Meetings, Today, Tasks, and Dashboard as dedicated lazy planning surfaces", () => {
-    for (const mode of ["meetings", "today", "tasks", "dashboard"] as const) {
+    for (const mode of ["meetings", "review", "today", "tasks", "dashboard"] as const) {
       expect(getModeDescriptor(mode)).toMatchObject({ id: mode, fallback: "mode-loading" });
       expect(typeof getModeDescriptor(mode)?.load).toBe("function");
     }
@@ -101,7 +101,7 @@ describe("modeRegistry", () => {
 
   it("covers every Maru app mode exactly once with a dedicated lazy descriptor", () => {
     expect(getRegisteredModeIds()).toEqual([
-      "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "today", "tasks", "dashboard",
+      "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "review", "today", "tasks", "dashboard",
       "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
     ]);
   });

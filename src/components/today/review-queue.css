@@ -1,0 +1,29 @@
+.review-queue {
+  grid-area: 1 / 1 / -1 / -1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem;
+}
+
+.review-queue-row {
+  border-block-end: 1px solid var(--border);
+  padding-block: .375rem;
+}
+
+.review-queue-row button {
+  display: flex;
+  width: 100%;
+  justify-content: space-between;
+  gap: 1rem;
+  text-align: start;
+}
+
+.review-queue-row time {
+  color: var(--muted);
+}
+
+.review-queue-row pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

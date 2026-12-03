@@ -17,7 +17,7 @@ function workspace(
 }
 
 export const WORKSPACES: readonly WorkspaceDescriptor[] = [
-  workspace("today", ["today", "dashboard"]),
+  workspace("today", ["review", "today", "dashboard"]),
   workspace("intake", ["inbox", "meetings", "comms"]),
   workspace("work", ["tasks", "catalog"]),
   workspace("documents", ["pkm", "files", "scratchpad", "drafts"]),

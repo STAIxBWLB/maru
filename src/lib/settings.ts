@@ -34,6 +34,7 @@ export type MaruAppMode =
   | "inbox"
   | "comms"
   | "meetings"
+  | "review"
   | "today"
   | "tasks"
   | "dashboard"
@@ -1973,7 +1974,7 @@ export function parseMaruAppMode(value: unknown): MaruAppMode | null {
   if (value === "agents") return "dashboard";
   if (value === "gap") return "drafts";
   return value === "pkm" || value === "scratchpad" || value === "files" || value === "inbox" || value === "comms" || value === "meetings"
-    || value === "today" || value === "tasks" || value === "dashboard" || value === "catalog" || value === "studio" || value === "e2e"
+    || value === "review" || value === "today" || value === "tasks" || value === "dashboard" || value === "catalog" || value === "studio" || value === "e2e"
     || value === "diagram" || value === "sites" || value === "graph" || value === "drafts"
     ? value
     : null;

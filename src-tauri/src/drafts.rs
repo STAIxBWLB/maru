@@ -255,12 +255,15 @@ pub(crate) fn load_index(work: &Path) -> Result<Vec<DraftEntry>, String> {
     if FAIL_NEXT_INDEX_READ.with(|failure| failure.replace(false)) {
         return Err("drafts_index_read_injected_failure".to_string());
     }
-    let path = index_path(work);
+    read_index_file(&index_path(work))
+}
+
+fn read_index_file(path: &Path) -> Result<Vec<DraftEntry>, String> {
     if !path.is_file() {
         return Ok(Vec::new());
     }
-    let raw = fs::read_to_string(&path)
-        .map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
+    let raw =
+        fs::read_to_string(path).map_err(|err| format!("Cannot read {}: {err}", path.display()))?;
     let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap_or_default();
     Ok(rows
         .into_iter()
@@ -1367,6 +1370,24 @@ pub fn drafts_list(work_path: String) -> Result<Vec<DraftEntry>, String> {
     })
 }
 
+fn drafts_list_readonly(work_path: &str) -> Result<Vec<DraftEntry>, String> {
+    let work = crate::vault::normalize_existing_dir(work_path)?;
+    crate::vault_list::assert_primary_private_workspace_readonly(&work)?;
+    let path = match index_path(&work).canonicalize() {
+        Ok(path) if path.starts_with(&work) => path,
+        Ok(_) => {
+            return Err("drafts_index_outside_workspace: check .maru/drafts/index.json".into())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "drafts_index_read_failed: {error}; check .maru/drafts/index.json"
+            ))
+        }
+    };
+    read_index_file(&path)
+}
+
 fn drafts_list_in_transaction(
     lease: &PathTransactionLease,
     work_path: String,
@@ -1652,11 +1673,18 @@ pub mod ipc {
     use super::*;
     use tauri::Manager;
     #[tauri::command]
-    pub async fn drafts_list(work_path: String) -> Result<Vec<DraftEntry>, String> {
+    pub async fn drafts_list(
+        work_path: String,
+        read_only: Option<bool>,
+    ) -> Result<Vec<DraftEntry>, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(&[PathBuf::from(&work_path)], "worker:drafts_list");
-            super::drafts_list(work_path)
+            if read_only == Some(true) {
+                super::drafts_list_readonly(&work_path)
+            } else {
+                super::drafts_list(work_path)
+            }
         })
         .await
         .map_err(|err| format!("drafts_list_task_failed: {err}"))?
@@ -1871,6 +1899,21 @@ mod tests {
         drop_orphan(&work, "260801-plain.md", "just prose, no heading\n");
         let entries = drafts_list(work).unwrap();
         assert_eq!(entries[0].title, "260801-plain");
+    }
+
+    #[test]
+    fn read_only_list_skips_orphan_adoption() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (_temp, work) = workspace();
+        let indexed = create_task_draft(&work, "Indexed");
+        drop_orphan(&work, "unadopted.md", "# Unadopted\n");
+        let index = index_path(Path::new(&work));
+        let before = fs::read(&index).unwrap();
+        let entries = drafts_list_readonly(&work).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, indexed.id);
+        assert_eq!(fs::read(index).unwrap(), before);
+        assert_eq!(drafts_list(work).unwrap().len(), 2);
     }
 
     #[test]
@@ -2643,7 +2686,11 @@ mod phase08_08 {
         let root = home.root.path();
         let work = text(root);
         let app = app();
-        boundary(root.into(), "drafts_list", ipc::drafts_list(work.clone()));
+        boundary(
+            root.into(),
+            "drafts_list",
+            ipc::drafts_list(work.clone(), None),
+        );
         boundary(
             root.into(),
             "drafts_promote_default_dir",
@@ -2725,7 +2772,7 @@ mod phase08_08 {
         let work = text(home.root.path());
         let app = app();
         let draft = entry(&work);
-        assert_eq!(run(ipc::drafts_list(work.clone())).unwrap().len(), 1);
+        assert_eq!(run(ipc::drafts_list(work.clone(), None)).unwrap().len(), 1);
         assert!(run(ipc::drafts_read(work.clone(), draft.id.clone()))
             .unwrap()
             .content
@@ -2846,7 +2893,7 @@ mod phase08_08 {
             let id = approval(&app);
             let first = start(async move {
                 match operation {
-                    "list" => ipc::drafts_list(w).await.map(|_| ()),
+                    "list" => ipc::drafts_list(w, None).await.map(|_| ()),
                     "create" => ipc::drafts_create(
                         handle,
                         w,
@@ -3219,7 +3266,7 @@ mod phase08_08 {
         fs::create_dir_all(&foreign).unwrap();
         registry(&foreign, "direct");
         assert!(run(ipc::drafts_read(work.clone(), draft.id.clone())).is_err());
-        assert!(run(ipc::drafts_list(work.clone())).is_err());
+        assert!(run(ipc::drafts_list(work.clone(), None)).is_err());
         registry(&root, "readOnly");
         assert!(run(ipc::drafts_save(
             app.handle().clone(),

@@ -1,3 +1,4 @@
+import { consumeReviewTarget, useReviewTarget } from "../../lib/reviewNavigation";
 // JobsTab — scheduled jobs (launchd) declared in `<work>/.maru/jobs.json`.
 // Maru owns install/uninstall/start/stop/run-now plus a log tail view.
 
@@ -36,7 +37,11 @@ interface JobsTabProps {
   revision?: number;
 }
 
-export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) {
+export function JobsTab({ workPath: defaultWorkPath, embedded = false, revision }: JobsTabProps) {
+  const request = useReviewTarget(undefined, "jobs");
+  const reviewRequest = embedded ? null : request;
+  const [reviewWorkPath, setReviewWorkPath] = useState<string | null>(null);
+  const workPath = reviewRequest?.workPath ?? reviewWorkPath ?? defaultWorkPath;
   const { t, locale } = useTranslation();
   const available = scheduledJobsAvailable();
   const [jobs, setJobs] = useState<JobStatus[] | null>(null);
@@ -45,12 +50,14 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
   const [openLogs, setOpenLogs] = useState<Set<string>>(() => new Set());
   const [logs, setLogs] = useState<Record<string, JobLogsTail>>({});
   const revisionRequest = useRef(0);
+  const loadedWorkPath = useRef<string | null>(null);
 
   const refresh = useCallback(async () => {
     const request = ++revisionRequest.current;
     try {
       const result = await jobsList(workPath);
       if (revisionRequest.current === request) {
+        loadedWorkPath.current = workPath;
         setJobs(result);
         setError(null);
       }
@@ -79,7 +86,7 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
     }
   };
 
-  const toggleLogs = async (jobId: string) => {
+  const toggleLogs = useCallback(async (jobId: string) => {
     const next = new Set(openLogs);
     if (next.has(jobId)) {
       next.delete(jobId);
@@ -94,7 +101,19 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
     } catch (err) {
       setError(String(err));
     }
-  };
+  }, [openLogs, workPath]);
+
+  const reviewJobRef = useRef<HTMLLIElement>(null);
+  const [reviewJobId, setReviewJobId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!reviewRequest || loadedWorkPath.current !== workPath || !jobs?.some((job) => job.id === reviewRequest.target.jobId)) return;
+    consumeReviewTarget(reviewRequest);
+    const jobId = reviewRequest.target.jobId;
+    setReviewWorkPath(workPath);
+    setReviewJobId(jobId);
+    if (!openLogs.has(jobId)) void toggleLogs(jobId);
+  }, [jobs, openLogs, reviewRequest, toggleLogs, workPath]);
+  useEffect(() => { reviewJobRef.current?.scrollIntoView?.({ block: "nearest" }); }, [reviewJobId]);
 
   const jobList = (
       <SettingsSection
@@ -111,7 +130,7 @@ export function JobsTab({ workPath, embedded = false, revision }: JobsTabProps) 
         ) : (
           <ul className="jobs-list">
             {jobs.map((job) => (
-              <li key={job.id} className="jobs-list-item">
+              <li key={job.id} className="jobs-list-item" aria-current={reviewJobId === job.id || undefined} ref={reviewJobId === job.id ? reviewJobRef : undefined}>
                 <div className="jobs-list-header">
                   <div className="jobs-list-title">
                     <strong>{job.title}</strong>
