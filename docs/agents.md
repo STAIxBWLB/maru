@@ -110,12 +110,6 @@ queue handles vault proposals, with pending items visible in Today. The
 The daily digest seed was retired. Overrides saved for retired seed IDs stay
 in `~/.maru/agents.json` and are ignored.
 
-Maru does not seed recurring vault or Git automations (maru#691). Vault
-hygiene, vault proposals, a daily digest or a Git sync run as user agents you
-add yourself; an override saved for one of the retired seed ids stays in
-`~/.maru/agents.json` and is ignored. Maru's own Git panel and the on-demand
-`git-sync` skill quick action are unchanged.
-
 ## Feature-bound vs standalone
 
 A feature-bound run gets its prompt from the owning surface, such as Inbox,
