@@ -36,7 +36,6 @@ export interface ModeHostCommands {
   isGraphFavorite?(kind: FavoriteKind, relPath: string): boolean;
   toggleGraphFavorite?(target: FavoriteTarget): void;
   /** The Graph adapter resolves the final data root, then asks the shell to refresh that exact root. */
-  onGraphChanged?(workspacePath: string): void;
   graphScanOptions?: ScanOptions;
   sitesOverlayOpen?: boolean;
   closeRightWorkbench?(): void;

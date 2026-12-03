@@ -33,7 +33,6 @@ mod frontmatter;
 mod gap;
 mod git;
 mod gmail_gws;
-mod graph_authoring;
 mod html_editor;
 mod hwp_cli_template;
 mod hwped;
@@ -295,10 +294,10 @@ pub fn run() {
             scratchpad_watcher::ipc::stop_scratchpad_watcher,
             vault_graph::ipc::vault_graph_read,
             vault_graph::ipc::vault_graph_root,
+            vault_graph::ipc::vmem_graph_snapshot,
+            vault_graph::ipc::vmem_graph_link,
             vault_graph::ipc::vault_graph_layout_read,
             vault_graph::ipc::vault_graph_layout_save,
-            graph_authoring::ipc::graph_link_preview,
-            graph_authoring::ipc::graph_link_apply,
             vault_guard::ipc::vault_validate_note,
             document::ipc::read_document,
             document::ipc::save_document,

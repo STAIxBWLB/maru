@@ -20,6 +20,9 @@ use crate::atomic_file::{
 };
 use crate::vault::{normalize_existing_dir, resolve_inside_vault};
 
+mod vmem;
+pub use vmem::{VmemGraphLinkRequest, VmemGraphSnapshotRequest};
+
 /// Relative path of the disposable layout cache inside a workspace.
 const LAYOUT_CACHE_REL: &[&str] = &[".maru", "cache", "graph-layout.json"];
 
@@ -183,6 +186,42 @@ fn vault_graph_layout_save_in_transaction(
 
 pub mod ipc {
     use super::*;
+
+    #[tauri::command]
+    pub async fn vmem_graph_snapshot(
+        request: VmemGraphSnapshotRequest,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            PathTransactionLease::test_stage(
+                &[PathBuf::from(&request.vault)],
+                "worker:vmem_graph_snapshot",
+            );
+            vmem::snapshot(request)
+        })
+        .await
+        .map_err(|error| {
+            format!("vmem_graph_snapshot_task_failed: {error}; reopen Graph and retry")
+        })?
+    }
+
+    #[tauri::command]
+    pub async fn vmem_graph_link(
+        request: VmemGraphLinkRequest,
+    ) -> Result<serde_json::Value, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            PathTransactionLease::test_stage(
+                &[PathBuf::from(&request.vault)],
+                "worker:vmem_graph_link",
+            );
+            vmem::link(request)
+        })
+        .await
+        .map_err(|error| {
+            format!("vmem_graph_link_task_failed: {error}; refresh the vault before retrying")
+        })?
+    }
 
     #[tauri::command]
     pub async fn vault_graph_read(
@@ -499,6 +538,28 @@ mod phase08_13 {
             root.clone().into(),
             "vault_graph_layout_save",
             ipc::vault_graph_layout_save(root, GraphLayoutCache::default()),
+        );
+    }
+
+    #[test]
+    fn vmem_graph_workers_yield_before_resolving_the_tool() {
+        let home = Home::new();
+        let path = home.root.path();
+        let snapshot = serde_json::from_value(serde_json::json!({ "vault": path })).unwrap();
+        let link = serde_json::from_value(serde_json::json!({
+            "vault": path, "action": "link", "from": "notes/alpha.md", "to": "notes/beta.md",
+            "relation": "supports"
+        }))
+        .unwrap();
+        boundary(
+            path.to_path_buf(),
+            "vmem_graph_snapshot",
+            ipc::vmem_graph_snapshot(snapshot),
+        );
+        boundary(
+            path.to_path_buf(),
+            "vmem_graph_link",
+            ipc::vmem_graph_link(link),
         );
     }
 

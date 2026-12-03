@@ -7209,7 +7209,6 @@ export function MainApp() {
               createGraphNote: handleWikilinkClick,
               isGraphFavorite: isFavorite,
               toggleGraphFavorite: toggleFavorite,
-              onGraphChanged: (graphDataPath) => void rescanWorkspaceEntries(graphDataPath, scanOptions),
               graphScanOptions: scanOptions,
             }}
           />
@@ -8498,7 +8497,6 @@ export function MainApp() {
               createGraphNote: handleWikilinkClick,
               isGraphFavorite: isFavorite,
               toggleGraphFavorite: toggleFavorite,
-              onGraphChanged: (graphDataPath) => void rescanWorkspaceEntries(graphDataPath, scanOptions),
               graphScanOptions: scanOptions,
               sitesOverlayOpen,
               closeRightWorkbench: rightWorkbenchMode === "sites" ? closeRightWorkbench : undefined,

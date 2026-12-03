@@ -1,13 +1,11 @@
 # Graph mode (Phase 8)
 
-The `graph` activity-rail mode (label 그래프 / Graph) renders the vault as a
-knowledge graph and, with managed writes enabled, lets you edit note frontmatter
-under a schema gate. It ships in three layers — 8a (read-only), 8b (managed
+The `graph` activity-rail mode (label 그래프 / Graph) renders vault and workspace notes as a knowledge graph. It ships in three layers — 8a (read-only), 8b (managed
 writes), 8c (graph-driven authoring) — all landed and default-on, then refined
 by **V2** (warm-start worker, design-token UI, client-side insights) and **V3**
 (imperative rendering, persisted usability affordances, legend
 visualization, PNG/SVG export), and **V4** (Sigma WebGL, Graphology
-ForceAtlas2 worker, incremental index refresh, reviewed relationship writes).
+ForceAtlas2 worker, incremental index refresh).
 **V5** reworked the workspace UI (adaptive tiers, per-source filter profiles,
 display controls, a single derivation pipeline) and hardened the renderer
 lifecycle (state machine, mount gating, camera-fit rules, real-Sigma e2e).
@@ -259,6 +257,15 @@ Vault write safety is opt-in per workspace via `write_policy: "managed"`
 
 This is the only invariant change Phase 8 introduces to the capability model
 (see README "Critical invariants" #6).
+
+## Vault relationship changes
+
+The embedded Graph surface displays existing relations and provides local
+navigation, favorites and insight suggestions. To add a vault relation before
+the shared Graph client is mounted, use vmem CLI, MCP, or the vmem console.
+The vmem worker commands use a registered vault and delegate validation and
+logging to vmem. A link confirmation replays the dry run and compares its
+fingerprint before it passes the expected vault root to the write command.
 
 ## Graph-driven authoring (8c)
 
