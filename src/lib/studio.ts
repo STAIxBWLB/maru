@@ -96,6 +96,7 @@ export interface StudioPackageState {
 
 export interface StudioReleaseArtifacts {
   pastDraft: boolean;
+  copyError: string | null;
   copy: {
     receipt: ReleaseReceipt;
     stagedCopy: (NonNullable<ReleaseArtifactSnapshot["stagedCopy"]> & {

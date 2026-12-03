@@ -145,6 +145,7 @@ pub struct StudioReleaseArtifacts {
     pub export: Option<ReleaseExportEvidence>,
     pub past_draft: bool,
     copy: Option<ReleaseCopyEvidence>,
+    copy_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -234,7 +235,7 @@ fn studio_release_artifacts(
                 "review" | "in-review" | "ready" | "approved" | "final" | "published"
             )
         });
-    let copy = export
+    let copy_result = export
         .as_ref()
         .and_then(|export| {
             export
@@ -244,11 +245,15 @@ fn studio_release_artifacts(
                 .or_else(|| export.outputs.first())
         })
         .map(|output| inspect_release_copy(&root, &output.file))
-        .transpose()?
-        .flatten();
+        .transpose();
+    let (copy, copy_error) = match copy_result {
+        Ok(copy) => (copy.flatten(), None),
+        Err(error) => (None, Some(error)),
+    };
     Ok(StudioReleaseArtifacts {
         past_draft,
         copy,
+        copy_error,
         source,
         filled_template,
         export,

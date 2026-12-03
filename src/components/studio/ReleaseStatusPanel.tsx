@@ -57,15 +57,19 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
   const staged = artifacts?.copy?.stagedCopy;
   const stages = releaseStages(artifacts);
 
+  function refresh() {
+    setResult(null);
+    setUpdate((value) => value + 1);
+    onEvidenceChange();
+  }
+
   async function runCopyAction(redactSha256?: string) {
     if (!output) return;
     setAction({ busy: true });
     try {
       const [result] = await prepareShareOutboxFiles(workPath, [{ path: output.file.path }], { redactSha256 });
       if (!result?.ok) throw new Error(result?.error ?? t("studio.release.copyFailed"));
-      setResult(null);
-      setUpdate((value) => value + 1);
-      onEvidenceChange();
+      refresh();
       setAction({ busy: false });
     } catch (error) {
       setAction({ busy: false, error: error instanceof Error ? error.message : String(error) });
@@ -76,7 +80,7 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
     <section className="studio-release-status" aria-label={t("studio.release.title")}>
       <header>
         <h2>{t("studio.release.title")}</h2>
-        <button type="button" onClick={() => { setResult(null); setUpdate((value) => value + 1); onEvidenceChange(); }}>
+        <button type="button" disabled={action.busy} onClick={() => { setAction({ busy: false }); refresh(); }}>
           {t("studio.release.refresh")}
         </button>
       </header>
@@ -93,6 +97,7 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
                   <strong>{t(`studio.release.stage.${stage.id}`)}</strong>
                   <p>{t(`studio.release.state.${stage.state}`)}</p>
                   {stage.artifactPath && <small>{stage.artifactPath}</small>}
+                  {stage.id === "copy" && artifacts?.copyError && <p role="alert">{artifacts.copyError}</p>}
                   {stage.id === "copy" && staged && (
                     <>
                       {staged.author && <p>{t("studio.release.author", { author: staged.author })}</p>}
@@ -105,7 +110,7 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
                     </>
                   )}
                 </div>
-                {stage.id === "copy" && stages[2].state === "done" && !staged && (
+                {stage.id === "copy" && stages[2].state === "done" && !staged && !artifacts?.copyError && (
                   <button type="button" disabled={action.busy} onClick={() => void runCopyAction()}>{t("studio.release.stageCopy")}</button>
                 )}
                 {stage.id === "copy" && stage.state === "blocked" && staged?.metadata === "personalFields"

@@ -109,6 +109,7 @@ function UnfinishedReleases({ workspaceRoot, summaries, revision, onSelect }: {
     let active = true;
     async function read() {
       const unfinished = [];
+      let unavailable = false;
       for (const summary of summaries.slice(0, limit)) {
         if (!active) return;
         if (!summary.documentPath) continue;
@@ -118,10 +119,13 @@ function UnfinishedReleases({ workspaceRoot, summaries, revision, onSelect }: {
           const stage = releaseStages(state.releaseArtifacts).find((item) => item.state !== "done");
           if (stage) unfinished.push({ summary, stage: stage.id });
         } catch {
-          if (active) setError(true);
+          unavailable = true;
         }
       }
-      if (active) setItems(unfinished);
+      if (active) {
+        setItems(unfinished);
+        setError(unavailable);
+      }
     }
     void read();
     return () => { active = false; };
