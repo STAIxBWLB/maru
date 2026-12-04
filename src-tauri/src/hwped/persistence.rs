@@ -281,6 +281,11 @@ fn save_with_engine(
     lease.revalidate_paths()?;
     lease.before_effect()?;
     authorize(&root, &path)?;
+    crate::maru_dir::layout_maintenance::check_cap_write(
+        crate::maru_dir::MaruRoot::Workspace,
+        "versions",
+        original.len() as u64,
+    )?;
     stage(&vault, "snapshot-directory")?;
     fs::create_dir_all(&versions)
         .map_err(|_| failure("cannot create the recovery snapshot directory"))?;
@@ -311,6 +316,12 @@ fn save_with_engine(
     snapshot_temp
         .persist_noclobber(&snapshot)
         .map_err(|_| failure("cannot publish the recovery snapshot"))?;
+    crate::maru_dir::layout_maintenance::maintain_layout_cap(
+        &vault.join(".maru"),
+        crate::maru_dir::MaruRoot::Workspace,
+        "versions",
+        &snapshot,
+    );
     stage(&vault, "snapshot-complete")?;
     // All fallible return metadata is prepared before commit.
     let snapshot_path = snapshot

@@ -79,7 +79,7 @@ fn take_output_flags(args: Vec<String>) -> Result<(OutputFlags, Vec<String>), i3
 const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "doctor",
-        "Check office automation skill readiness",
+        "Check office skill readiness and Maru storage",
         DOCTOR_USAGE,
     ),
     (
@@ -117,6 +117,12 @@ const FLAG_DESCRIPTIONS: &[(&str, &str, &str)] = &[
         "Print the report as JSON (stable schema)",
     ),
     ("doctor", "--quiet", "Print nothing when every check passes"),
+    ("doctor", "--prune", "Preview eligible Maru storage cleanup"),
+    (
+        "doctor",
+        "--apply",
+        "Apply the cleanup plan; requires --prune",
+    ),
     (
         "secrets",
         "--json",
@@ -542,24 +548,82 @@ fn run_secrets_migrate(args: &[String]) -> i32 {
 }
 
 fn run_doctor(args: &[String]) -> i32 {
+    use crate::maru_dir::layout_maintenance::{layout_report, prune_layout};
     let mut json = false;
     let mut quiet = false;
+    let mut prune = false;
+    let mut apply = false;
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
             "--quiet" => quiet = true,
+            "--prune" => prune = true,
+            "--apply" => apply = true,
             other => {
-                return usage_error(&format!("unknown option: {other}"), DOCTOR_USAGE, "doctor");
+                return usage_error(&format!("unknown option: {other}"), DOCTOR_USAGE, "doctor")
             }
         }
     }
+    if apply && !prune {
+        return usage_error("--apply requires --prune", DOCTOR_USAGE, "doctor");
+    }
+    let roots = (|| -> Result<_, String> {
+        let workspace = env::current_dir().map_err(|error| {
+            format!("Cannot resolve the workspace: {error}. Change to the workspace and retry")
+        })?;
+        let home = crate::maru_dir::maru_home_dir().map_err(|error| {
+            format!("Cannot resolve Maru home: {error}. Check the configured home and retry")
+        })?;
+        Ok((workspace, home))
+    })();
+    if prune {
+        let result =
+            match roots.and_then(|(workspace, home)| prune_layout(&workspace, &home, apply)) {
+                Ok(result) => result,
+                Err(error) => return fail(&error),
+            };
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&result).unwrap_or_default()
+            );
+        } else if !quiet || !result.paths.is_empty() {
+            let action = if apply { "Removed" } else { "Would remove" };
+            println!("{action} {} Maru storage entries", result.paths.len());
+            for path in &result.paths {
+                println!("  {}", path.display());
+            }
+        }
+        return 0;
+    }
+    let layout = roots
+        .and_then(|(workspace, home)| layout_report(&workspace, &home))
+        .unwrap_or_else(|error| crate::maru_dir::layout_maintenance::LayoutReport {
+            error: Some(error),
+            ..Default::default()
+        });
     let report = office_skill_readiness();
+    let layout_has_findings = !layout.undeclared.is_empty()
+        || !layout.over_cap.is_empty()
+        || !layout.migrated_legacy.is_empty()
+        || layout.ignore_problem.is_some()
+        || layout.error.is_some();
     if json {
+        #[derive(serde::Serialize)]
+        struct DoctorReport<'a> {
+            #[serde(flatten)]
+            skills: &'a OfficeSkillReadiness,
+            layout: &'a crate::maru_dir::layout_maintenance::LayoutReport,
+        }
         println!(
             "{}",
-            serde_json::to_string_pretty(&report).unwrap_or_default()
+            serde_json::to_string_pretty(&DoctorReport {
+                skills: &report,
+                layout: &layout
+            })
+            .unwrap_or_default()
         );
-    } else if !quiet || !report.ok {
+    } else if !quiet || !report.ok || layout_has_findings {
         let findings: Vec<Finding> = report
             .skills
             .iter()
@@ -594,6 +658,27 @@ fn run_doctor(args: &[String]) -> i32 {
                 (0, "maru doctor --json"),
             )
         );
+        println!("Maru storage");
+        if let Some(error) = &layout.error {
+            println!("  {error}");
+        } else {
+            println!("  runs: {} bytes", layout.runs_bytes);
+            for (class, bytes) in &layout.bytes_by_class {
+                println!("  {class}: {bytes} bytes");
+            }
+            for (label, paths) in [
+                ("undeclared", &layout.undeclared),
+                ("over cap", &layout.over_cap),
+                ("migrated legacy", &layout.migrated_legacy),
+            ] {
+                for path in paths {
+                    println!("  {label}: {}", path.display());
+                }
+            }
+            if let Some(problem) = &layout.ignore_problem {
+                println!("  {problem}");
+            }
+        }
     }
     if report.ok {
         0
@@ -1049,7 +1134,7 @@ fn yes_no(value: bool) -> &'static str {
 
 const AGENT_USAGE: &str = "maru agent run <agent-id> --work <path>";
 
-const DOCTOR_USAGE: &str = "maru doctor [--json] [--quiet]";
+const DOCTOR_USAGE: &str = "maru doctor [--json] [--quiet] [--prune [--apply]]";
 
 const SECRETS_USAGE: &str = "maru secrets scan [--json]
 maru secrets doctor [--json] [--quiet]
