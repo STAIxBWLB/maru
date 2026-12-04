@@ -2348,7 +2348,7 @@
     },
     {
       "path": "src-tauri/src/maru_dir.rs",
-      "sha256": "5c60ac833ae11d9ad00b2536c142eae743bc45369be75dc10dd91b50e8aca150"
+      "sha256": "c71f292a8637e84786423b4fdd69d9c78c2f8a66240cc585e453ae956f93ea57"
     },
     {
       "path": "src-tauri/src/meeting_sources.rs",
@@ -2519,5 +2519,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "8bd9f98402965798093a82903b5840ac84b88699"
+  "sourceCommit": "b395840df953f68172d69b8ef077e64c268f90b6"
 }
