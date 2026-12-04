@@ -230,7 +230,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
         }
     ),
     layout!("env", Home, Legacy, "skill_host", false),
-    layout!("skills", Home, Legacy, "hwp_cli_template", true),
+    layout!("skills", Home, Legacy, "maru_dir", true),
     layout!(
         "duplicate-admission",
         Workspace,
