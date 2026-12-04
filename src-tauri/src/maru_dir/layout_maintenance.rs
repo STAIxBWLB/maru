@@ -153,15 +153,6 @@ pub(crate) fn lock_terminal_runtime(maru: &Path) -> Result<fs::File, String> {
     Ok(lock)
 }
 
-fn walk(path: &Path) -> impl Iterator<Item = Result<walkdir::DirEntry, String>> + '_ {
-    WalkDir::new(path)
-        .follow_root_links(false)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .map(|item| item.map_err(|error| inspect_error(path, error)))
-}
-
 fn file_item(path: &Path) -> Result<Option<Item>, String> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => Ok(Some(Item {
@@ -212,8 +203,14 @@ fn cap_items(dir: &Path, sessions: bool) -> Result<Vec<Item>, String> {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
-    for entry in walk(dir) {
-        let entry = entry?;
+    let depth = if sessions { 1 } else { usize::MAX };
+    for entry in WalkDir::new(dir)
+        .follow_root_links(false)
+        .follow_links(false)
+        .min_depth(1)
+        .max_depth(depth)
+    {
+        let entry = entry.map_err(|error| inspect_error(dir, error))?;
         let candidate = if sessions && entry.depth() == 1 && entry.file_type().is_dir() {
             terminal_item(entry.path())?
         } else if !sessions && entry.file_type().is_file() {
@@ -392,8 +389,13 @@ fn inspect(workspace: &Path, home: &Path) -> Result<(LayoutReport, Vec<Item>), S
     }
     let mut candidates = Vec::new();
     for (root, maru) in layout_roots(workspace, home)? {
-        for entry in walk(&maru) {
-            let entry = entry?;
+        let mut entries = WalkDir::new(&maru)
+            .follow_root_links(false)
+            .follow_links(false)
+            .min_depth(1)
+            .into_iter();
+        while let Some(entry) = entries.next() {
+            let entry = entry.map_err(|error| inspect_error(&maru, error))?;
             let relative = entry
                 .path()
                 .strip_prefix(&maru)
@@ -402,6 +404,9 @@ fn inspect(workspace: &Path, home: &Path) -> Result<(LayoutReport, Vec<Item>), S
             let Some(classification) = classify(root, &label) else {
                 if entry.depth() == 1 {
                     report.undeclared.push(entry.path().to_path_buf());
+                    if entry.file_type().is_dir() {
+                        entries.skip_current_dir();
+                    }
                 }
                 continue;
             };
