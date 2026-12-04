@@ -244,9 +244,18 @@ fn hwp_candidates() -> impl Iterator<Item = PathBuf> {
             .and_then(|skill| skill.skill_md.parent().map(Path::to_path_buf))
     })
     .flatten();
-    hwp_engine_candidates()
-        .into_iter()
-        .chain(resolved_helper.flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))))
+    candidates_with_skill(hwp_engine_candidates(), resolved_helper)
+}
+
+fn candidates_with_skill(
+    family: impl IntoIterator<Item = PathBuf>,
+    skill_dirs: impl IntoIterator<Item = PathBuf>,
+) -> impl Iterator<Item = PathBuf> {
+    family.into_iter().chain(
+        skill_dirs
+            .into_iter()
+            .flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))),
+    )
 }
 
 fn select_compatible_hwp(candidates: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {
@@ -1122,17 +1131,19 @@ esac
     }
 
     #[test]
-    fn engine_candidates_try_ahwp_before_hwp_in_every_skill_dir() {
-        let candidates: Vec<_> = hwp_candidates().collect();
-        let skill_tail: Vec<_> = candidates
-            .iter()
-            .filter(|path| path.parent().is_some_and(|dir| dir.ends_with("hwp")))
-            .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
-            .collect();
-        assert!(candidates.len() >= HWP_ENGINE_NAMES.len());
-        for pair in skill_tail.chunks(2) {
-            assert_eq!(pair, ["ahwp", "hwp"], "{candidates:?}");
-        }
+    fn engine_candidates_keep_family_priority_and_catalog_name_order() {
+        let family = [PathBuf::from("family/ahwp")];
+        let catalog = [PathBuf::from("active-catalog/hwp")];
+        let candidates: Vec<_> = candidates_with_skill(family, catalog).collect();
+        assert_eq!(
+            candidates,
+            [
+                PathBuf::from("family/ahwp"),
+                PathBuf::from("active-catalog/hwp/ahwp"),
+                PathBuf::from("active-catalog/hwp/hwp"),
+            ]
+        );
+        assert_eq!(candidates_with_skill(Vec::new(), Vec::new()).count(), 0);
     }
 
     #[cfg(unix)]
