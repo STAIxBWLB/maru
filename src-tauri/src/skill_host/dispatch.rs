@@ -1638,6 +1638,7 @@ impl StatusCommandResult {
 fn run_status_command(binary: &Path, args: &[&str]) -> StatusCommandResult {
     let mut cmd = Command::new(binary);
     cmd.args(args).no_window();
+    cmd.env("PATH", crate::cli_path::augmented_path());
     // ETXTBSY retry: status probes may exec a just-written binary (tests,
     // freshly installed CLIs) while another thread's fork holds its fd.
     match crate::agent_host::provider::retry_etxtbsy(|| cmd.output()) {
@@ -2502,6 +2503,49 @@ exit 2
         assert_eq!(status.version.as_deref(), Some("fake claude 1.2.3"));
         assert_eq!(status.auth_status, "authenticated");
         assert_eq!(status.binary_path.as_deref(), Some(cli.to_str().unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_status_wrapper_uses_augmented_path() {
+        let fixture = tempfile::tempdir().unwrap();
+        let wrapper_dir = fixture.path().join("wrapper");
+        let real_dir = fixture.path().join("real");
+        std::fs::create_dir_all(&wrapper_dir).unwrap();
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let name = format!("maru-probe-705-{}", uuid::Uuid::new_v4().simple());
+        let wrapper = write_fake_cli(
+            wrapper_dir.join(&name),
+            r#"#!/bin/sh
+set -f
+name=${0##*/}
+own_dir=${0%/*}
+IFS=:
+for dir in $PATH; do
+    [ -n "$dir" ] && [ "$dir" != "$own_dir" ] || continue
+    [ -x "$dir/$name" ] || continue
+    exec "$dir/$name" "$@"
+done
+echo "claude not found in PATH" >&2
+exit 127
+"#,
+        );
+        write_fake_cli(
+            real_dir.join(&name),
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "fixture claude 1.2.3"; exit 0; fi
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then echo '{"loggedIn":true}'; exit 0; fi
+exit 2
+"#,
+        );
+        let inherited = std::env::var_os("PATH").unwrap_or_default();
+        assert!(!std::env::split_paths(&inherited).any(|dir| dir == real_dir));
+        let status = crate::cli_path::with_fixture_path_dir(real_dir, || {
+            runtime_status("claude".into(), Some(wrapper.to_str().unwrap())).unwrap()
+        });
+        assert!(status.available, "{}", status.message);
+        assert_eq!(status.version.as_deref(), Some("fixture claude 1.2.3"));
+        assert_eq!(status.auth_status, "authenticated");
     }
 
     /// `claude auth status` exits 0 when logged out too, so the exit code alone

@@ -42,9 +42,31 @@ pub fn extra_path_dirs() -> Vec<PathBuf> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    static FIXTURE_PATH_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn with_fixture_path_dir<T>(dir: PathBuf, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<PathBuf>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = FIXTURE_PATH_DIR.replace(self.0.take());
+        }
+    }
+
+    let _restore = Restore(FIXTURE_PATH_DIR.replace(Some(dir)));
+    run()
+}
+
 pub fn augmented_path() -> OsString {
     let existing = std::env::var_os("PATH").unwrap_or_default();
     let extras = extra_path_dirs();
+    #[cfg(test)]
+    let extras = extras
+        .into_iter()
+        .chain(FIXTURE_PATH_DIR.with_borrow(Clone::clone));
     let mut paths: Vec<PathBuf> = std::env::split_paths(&existing).collect();
     for dir in extras {
         if !paths.iter().any(|p| p == &dir) {
