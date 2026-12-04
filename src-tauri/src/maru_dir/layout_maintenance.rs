@@ -635,6 +635,28 @@ mod tests {
     }
 
     #[test]
+    fn maru_layout_byte_budget_expires_the_oldest_item() {
+        let item = |name: &str, bytes: u64, seconds: u64| Item {
+            path: PathBuf::from(name),
+            bytes,
+            modified: UNIX_EPOCH + std::time::Duration::from_secs(seconds),
+            kind: ItemKind::File,
+        };
+        let items = vec![
+            item("oldest", 4, 1),
+            item("recent", 4, 2),
+            item("newest", 4, 3),
+        ];
+        let limit = MaruCap {
+            files: 10,
+            bytes_per_file: 8,
+            total_bytes: Some(8),
+        };
+        let removed = excess_items(items, limit, Some(Path::new("newest")));
+        assert_eq!(removed, [item("oldest", 4, 1)]);
+    }
+
+    #[test]
     fn maru_layout_does_not_prune_unmigrated_or_unrelated_legacy_content() {
         let fixture = tempfile::tempdir().unwrap();
         let workspace = fixture.path();
