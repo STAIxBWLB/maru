@@ -173,7 +173,7 @@ fn terminal_item(path: &Path) -> Result<Option<Item>, String> {
     if !path
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| crate::terminal_hooks::is_runtime_session_name(name))
+        .is_some_and(crate::terminal_hooks::is_runtime_session_name)
     {
         return Ok(None);
     }
