@@ -9,6 +9,23 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.34 - Six Workspaces (2026-12-04)
+
+- The rail groups modes into six workspaces and pins App Hub at the bottom. Each workspace remembers its last-used mode (#674, #686).
+- Workspace surface opens are counted by month under `<workspace>/.maru/usage/`. These counts stay local, including when Graph opens in the tool panel (#673, #681, #685).
+- Today has a read-only review queue for pending Inbox items, drafts, unconfirmed meeting sources, failed jobs and runs, and pending vmem proposals. Each row opens the owning view. Proposal decisions happen in the vmem console (#676, #687, #691, #698).
+- The Work workspace's Projects tab shows a searchable project hierarchy with related tasks, meetings, documents, and recent activity (#677, #688).
+- Studio tracks five document release stages and shows when an edit makes an export stale. It can inspect and remove personal metadata from a staged HWP or HWPX copy through ahwp before it is shared. The original document and export are preserved (#678, #695).
+- `maru agent run <agent-id> --work <path>` runs a saved agent headlessly. On macOS, agent jobs use launchd with weekday schedules. Existing schedules migrate once and the original file is archived. The in-app scheduler ticker has been removed, and scheduled runs retain their provider attribution (#675, #679, #682, #683, #689).
+- Sites migrates bookmarks to registry v2. Family tools open through a healthy resident server first, with a local launcher as fallback. Reimporting by provider key updates the existing entry and preserves its placement (#667, #670).
+- Install and update skills with askill. Maru removes its bundled bootstrap, skill sync, and host skill-link management. `maru skills sync` exits with a nonzero status and points to askill, and Office AI dispatch resolves skills through askill (#668, #670).
+- Vault relationship writes use vmem with a repeated dry run before confirmation. Graph keeps existing links visible and removes the controls that wrote relations directly to note frontmatter (#669, #697).
+- The built-in vault-hygiene, vault-proposal, daily-digest, and git-sync agents are retired. Overrides already stored in `~/.maru/agents.json` are preserved, and `git-sync` remains available on demand (#691, #696).
+- Maru classifies workspace and home state in one `.maru` layout table. Its managed workspace `.gitignore` allows configuration and the two Markdown logs to be tracked and preserves text outside the managed block (#699, #701).
+- `maru doctor` reports the storage layout. `maru doctor --prune` previews eligible cleanup, and adding `--apply` removes dead indexes, migrated legacy entries, and items over their caps. Retention removes the oldest items first, including old snapshots and trashed tasks. Versions keep up to 1,000 files and 1 GiB, trash up to 500 files and 512 MiB, and terminal runtime up to 500 session streams and 64 MiB (#699, #702).
+- Rule, template, Studio state, and Inbox settings saves now replace their files atomically. New workspaces no longer create `skills.json` (#699, #703).
+- Telegram settings explain the default Agent Skills Python environment and the installed `io-telegram` skill (#684).
+
 ## v1.1.33 - Export Folders (2026-11-25)
 
 - Diagram export no longer starts the save panel at the workspace root by default. It opens at the last folder an export of that workspace was written to, otherwise at `diagrams/` when the workspace has saved diagrams, otherwise at Downloads. The folder is remembered only after the export file is written, so a canceled or failed save keeps the previous one (#659, #662, #663, #665).
