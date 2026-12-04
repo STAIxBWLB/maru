@@ -230,7 +230,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
         }
     ),
     layout!("env", Home, Legacy, "skill_host", false),
-    layout!("skills", Home, Legacy, "hwp_cli_template", true),
+    layout!("skills", Home, Legacy, "maru_dir", true),
     layout!(
         "duplicate-admission",
         Workspace,
@@ -356,10 +356,6 @@ fn projects_json_path(work: &Path) -> PathBuf {
     maru_path(work).join("projects.json")
 }
 
-fn skills_json_path(work: &Path) -> PathBuf {
-    maru_path(work).join("skills.json")
-}
-
 fn legacy_settings_json_path(work: &Path) -> PathBuf {
     maru_path(work).join("settings.json")
 }
@@ -483,13 +479,6 @@ pub fn ensure_maru_dir(work: &Path) -> Result<PathBuf, String> {
             &json!({ "version": SCHEMA_VERSION, "categories": [] }),
         )?;
     }
-    if !skills_json_path(work).exists() {
-        write_json_pretty(
-            &skills_json_path(work),
-            &json!({ "version": SCHEMA_VERSION, "skills": [] }),
-        )?;
-    }
-
     ensure_maruignore(work)?;
     if let Err(error) = ensure_gitignore(work, &dir) {
         eprintln!("[maru-dir] {}", error.replace(['\r', '\n'], " "));
@@ -1437,7 +1426,9 @@ pub fn save_maru_rule(
         ensure_maru_dir(&work)?;
         let path = rule_path(&work, &name)?;
         lease.ensure_covered([path.clone()])?;
-        fs::write(&path, content).map_err(|err| format!("Cannot save rule {name}: {err}"))?;
+        write_atomic(&path, content.as_bytes()).map_err(|err| {
+            format!("Cannot save rule {name}: {err}; check file permissions and retry")
+        })?;
         Ok(rule_entry_from_path(&path, name))
     })
 }
@@ -1547,7 +1538,9 @@ pub fn save_maru_template(
         ensure_maru_dir(&work)?;
         let path = template_path(&work, &name)?;
         lease.ensure_covered([path.clone()])?;
-        fs::write(&path, content).map_err(|err| format!("Cannot save template {name}: {err}"))?;
+        write_atomic(&path, content.as_bytes()).map_err(|err| {
+            format!("Cannot save template {name}: {err}; check file permissions and retry")
+        })?;
         Ok(template_entry_from_path(&path, name))
     })
 }
@@ -1774,12 +1767,6 @@ fn collect_project_picker_entries_yaml(
 fn yaml_key_string<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a str> {
     map.get(serde_yaml::Value::String(key.to_string()))
         .and_then(serde_yaml::Value::as_str)
-}
-
-pub fn read_maru_skills(work_path: String) -> Result<JsonValue, String> {
-    let work = normalize_work_path(&work_path)?;
-    ensure_maru_dir(&work)?;
-    read_json(&skills_json_path(&work))
 }
 
 pub fn read_maru_settings(work_path: String) -> Result<JsonValue, String> {
@@ -2239,20 +2226,6 @@ pub mod ipc {
     }
 
     #[tauri::command]
-    pub async fn read_maru_skills(work_path: String) -> Result<JsonValue, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            PathTransactionLease::test_stage(
-                &[PathBuf::from(&work_path)],
-                "worker:read_maru_skills",
-            );
-            super::read_maru_skills(work_path)
-        })
-        .await
-        .map_err(|err| format!("read_maru_skills_task_failed: {err}"))?
-    }
-
-    #[tauri::command]
     pub async fn read_maru_settings(work_path: String) -> Result<JsonValue, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -2448,6 +2421,36 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_rule_save_preserves_previous_bytes() {
+        let tmp = fresh_work();
+        let work = tmp.path().to_string_lossy().into_owned();
+        save_maru_rule(work.clone(), "fixture".into(), "previous rule".into()).unwrap();
+        let path = rule_path(tmp.path(), "fixture")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        assert!(save_maru_rule(work, "fixture".into(), "replacement".into()).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn interrupted_template_save_preserves_previous_bytes() {
+        let tmp = fresh_work();
+        let work = tmp.path().to_string_lossy().into_owned();
+        save_maru_template(work.clone(), "fixture".into(), "previous template".into()).unwrap();
+        let path = template_path(tmp.path(), "fixture")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        assert!(save_maru_template(work, "fixture".into(), "replacement".into()).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
     fn ensure_maru_dir_creates_skeleton() {
         let tmp = fresh_work();
         ensure_maru_dir(tmp.path()).unwrap();
@@ -2457,7 +2460,7 @@ mod tests {
         assert!(tmp.path().join(".maru/versions").is_dir());
         assert!(tmp.path().join(".maru/mcp.json").exists());
         assert!(tmp.path().join(".maru/projects.json").exists());
-        assert!(tmp.path().join(".maru/skills.json").exists());
+        assert!(!tmp.path().join(".maru/skills.json").exists());
         assert!(!tmp.path().join(".maru/settings.json").exists());
         assert!(tmp.path().join(".maruignore").exists());
     }
@@ -3307,11 +3310,6 @@ mod phase08_22 {
         );
         boundary(
             work_path.clone().into(),
-            "read_maru_skills",
-            ipc::read_maru_skills(work.clone()),
-        );
-        boundary(
-            work_path.clone().into(),
             "read_maru_settings",
             ipc::read_maru_settings(work.clone()),
         );
@@ -3419,9 +3417,6 @@ mod phase08_22 {
         let picker = run(ipc::list_workspace_projects(work.clone(), None)).unwrap();
         assert_eq!(picker.len(), 1);
         assert_eq!(picker[0].name, "Fixture Project");
-
-        let skills = run(ipc::read_maru_skills(work.clone())).unwrap();
-        assert_eq!(skills.pointer("/skills"), Some(&json!([])));
 
         let settings = run(ipc::read_maru_settings(work.clone())).unwrap();
         assert_eq!(

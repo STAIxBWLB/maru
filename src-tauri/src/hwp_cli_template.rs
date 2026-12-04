@@ -236,25 +236,24 @@ fn canonical_template(source: &str, key: &str) -> Result<(&'static str, &'static
         .ok_or_else(|| format!("template_alias_invalid: unsupported hwp_cli_skill alias: {alias}"))
 }
 
-/// Every place a released engine may live, each in `ahwp`-then-`hwp` order:
-/// the (augmented) PATH, an existing user-installed helper directory, and an
-/// askill-resolved hwp skill directory when that skill is available.
+/// Use the family engine candidates, then the active askill tool catalog.
 fn hwp_candidates() -> impl Iterator<Item = PathBuf> {
-    let installed_helpers = dirs::home_dir().into_iter().flat_map(|home| {
-        [
-            home.join(".maru/skills/hwp"),
-            home.join(".maru/skills/_builtin/skills/hwp"),
-        ]
-    });
     let resolved_helper = std::iter::once_with(|| {
         crate::skill_resolver::resolve_skill("hwp")
             .ok()
             .and_then(|skill| skill.skill_md.parent().map(Path::to_path_buf))
     })
     .flatten();
-    hwp_engine_candidates().into_iter().chain(
-        installed_helpers
-            .chain(resolved_helper)
+    candidates_with_skill(hwp_engine_candidates(), resolved_helper)
+}
+
+fn candidates_with_skill(
+    family: impl IntoIterator<Item = PathBuf>,
+    skill_dirs: impl IntoIterator<Item = PathBuf>,
+) -> impl Iterator<Item = PathBuf> {
+    family.into_iter().chain(
+        skill_dirs
+            .into_iter()
             .flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))),
     )
 }
@@ -1132,17 +1131,19 @@ esac
     }
 
     #[test]
-    fn engine_candidates_try_ahwp_before_hwp_in_every_skill_dir() {
-        let candidates: Vec<_> = hwp_candidates().collect();
-        let skill_tail: Vec<_> = candidates
-            .iter()
-            .filter(|path| path.parent().is_some_and(|dir| dir.ends_with("hwp")))
-            .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
-            .collect();
-        assert!(candidates.len() >= HWP_ENGINE_NAMES.len());
-        for pair in skill_tail.chunks(2) {
-            assert_eq!(pair, ["ahwp", "hwp"], "{candidates:?}");
-        }
+    fn engine_candidates_keep_family_priority_and_catalog_name_order() {
+        let family = [PathBuf::from("family/ahwp")];
+        let catalog = [PathBuf::from("active-catalog/hwp")];
+        let candidates: Vec<_> = candidates_with_skill(family, catalog).collect();
+        assert_eq!(
+            candidates,
+            [
+                PathBuf::from("family/ahwp"),
+                PathBuf::from("active-catalog/hwp/ahwp"),
+                PathBuf::from("active-catalog/hwp/hwp"),
+            ]
+        );
+        assert_eq!(candidates_with_skill(Vec::new(), Vec::new()).count(), 0);
     }
 
     #[cfg(unix)]

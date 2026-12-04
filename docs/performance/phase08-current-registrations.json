@@ -995,12 +995,6 @@
     },
     {
       "surface": "app",
-      "name": "read_maru_skills",
-      "registrationPath": "src-tauri/src/lib.rs::maru_dir::ipc::read_maru_skills",
-      "sourcePath": "src-tauri/src/maru_dir.rs"
-    },
-    {
-      "surface": "app",
       "name": "read_maru_template",
       "registrationPath": "src-tauri/src/lib.rs::maru_dir::ipc::read_maru_template",
       "sourcePath": "src-tauri/src/maru_dir.rs"
@@ -2153,9 +2147,9 @@
     }
   ],
   "counts": {
-    "app": 350,
+    "app": 349,
     "plugin": 8,
-    "total": 358
+    "total": 357
   },
   "sourceFiles": [
     {
@@ -2296,7 +2290,7 @@
     },
     {
       "path": "src-tauri/src/hwp_cli_template.rs",
-      "sha256": "7e62d8cb655d3269f7ec3f8caeab4ffb828e7846488a9c5475df09c5c8370edb"
+      "sha256": "0fe4ce5e22717e388c6dd470dec7b6c975e5d132bf8cd4c15c85c89e39ae476a"
     },
     {
       "path": "src-tauri/src/hwped.rs",
@@ -2312,7 +2306,7 @@
     },
     {
       "path": "src-tauri/src/inbox_settings.rs",
-      "sha256": "0733039ca3c0e290f662a3e3cb58703ad87cabd9bc9c5fb46a57107721335075"
+      "sha256": "fd71ee09d817746f8eea1ca9c47a521a13caa848c8487cdd4fdd0a5dc7ee9d84"
     },
     {
       "path": "src-tauri/src/inbox_watcher.rs",
@@ -2340,7 +2334,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "eb9251884cb2a5db15dadcb41e6d66e5e823aa8ed16fa07cb7a786813bb334ae"
+      "sha256": "96902335e61f69b5c0a532e5360f31df6a0d2b75b2bc89d2f8f6953b07b010d8"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2348,7 +2342,7 @@
     },
     {
       "path": "src-tauri/src/maru_dir.rs",
-      "sha256": "19a6e5515e4f2677e66da590139c4165d652fc7a7c129a6829e51c5dcd0ddf22"
+      "sha256": "db3cc766e3fe8ed779e986e8f33717990d37a888c0b20d800b43958ef0d48a68"
     },
     {
       "path": "src-tauri/src/meeting_sources.rs",
@@ -2416,7 +2410,7 @@
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
-      "sha256": "340906860c1f9120d5e0a107379b17210c03b317d850e9db10e0fc9e3c4b0a33"
+      "sha256": "3cfa1c191646d730960df2a5887984df4b716b4868972ad82b262c3799fa0ae9"
     },
     {
       "path": "src-tauri/src/system_jobs.rs",
@@ -2519,5 +2513,5 @@
       "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
     }
   ],
-  "sourceCommit": "ae2382f5d675d7c00337fa17dc3b3fe90e412a5a"
+  "sourceCommit": "7c325284b3f368b4112b5c7c043709d0e8f15560"
 }

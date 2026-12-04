@@ -173,7 +173,7 @@ brew upgrade maru-cli
 - Files presents folders, direct children, search, binary previews, shared
   document drafts, multi-selection, keyboard control, and collision-safe file
   operations.
-- Rename and move use `.maru-rename-txn/` staging with recovery on the next
+- Rename and move use `.maru/rename-txn/` staging with recovery on the next
   scan. Operations never overwrite an existing target.
 
 ### Korean Document Operations
@@ -476,37 +476,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
 
 ## Storage and Configuration
 
-Global user state:
+[`MARU_LAYOUT`](src-tauri/src/maru_dir.rs) lists the entries and ownership
+for `~/.maru/` and `<workspace>/.maru/`. The workspace registry lives in the
+application configuration directory. The generated workspace ignore block
+tracks configuration and the two Markdown logs.
 
-```text
-~/.maru/
-  settings.json
-  workspaces.json
-  skills/registry.json
-  skills/_cache/
-```
-
-Workspace-local state:
-
-```text
-<workspace>/
-  .maruignore
-  .maru/
-    cache/                  # disposable workspace index and Hub cache
-    workspace-state.json   # collapsed folders and workspace UI state
-    usage/                  # local surface-open counts
-      YYYY-MM.json
-      .gitignore            # ignores the entire usage directory's contents
-    versions/               # explicit document snapshots
-    studio/                 # per-document Studio state
-    binder/                 # per-document Evidence Binder state
-    diagrams/               # diagram history and backups
-    meetings/source-reviews/ # immutable Plaud originals, state, versions, and review records
-    drafts/                 # draft index and frozen promotion baselines
-    queue/                   # recoverable provider/Hub work queues
-```
-
-`<workspace>/.maru/settings.json` is a legacy migration input only. New
+`<workspace>/.maru/settings.json` is a legacy migration input. Current
 workspaces use global settings plus `workspace-state.json`.
 
 Scratchpad structure:
@@ -1016,6 +991,8 @@ Maru v1.1.0 intentionally does not include:
 Human-facing explanation. Agent instructions: [AGENTS.md](AGENTS.md).
 
 ### Change history
+
+- 2026-12-04: The Maru layout guard checks that new storage paths have a table entry.
 
 - 2026-12-01: Office workspace consolidation retired the legacy Skills and Hub registrations. The current isolation inventory verifies 360 production commands while retaining the original Phase 08 records for retired commands.
 

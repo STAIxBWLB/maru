@@ -1,5 +1,7 @@
 use crate::artifact_checks::ArtifactCheck;
-use crate::atomic_file::{with_path_transactions, PathTransactionLease, PathTransactionRequest};
+use crate::atomic_file::{
+    with_path_transactions, write_atomic, PathTransactionLease, PathTransactionRequest,
+};
 use crate::document::{read_document, DocumentPayload};
 use crate::export::release::{
     read_release_export, read_release_file, ReleaseExportEvidence, ReleaseFile,
@@ -299,8 +301,9 @@ fn studio_state_save_in_transaction(
     }
     let body = serde_json::to_string_pretty(&state)
         .map_err(|err| format!("Cannot serialize Studio state: {err}"))?;
-    fs::write(&path, format!("{body}\n"))
-        .map_err(|err| format!("Cannot write Studio state: {err}"))?;
+    write_atomic(&path, format!("{body}\n").as_bytes()).map_err(|err| {
+        format!("Cannot write Studio state: {err}; check file permissions and retry")
+    })?;
     Ok(state)
 }
 
@@ -605,6 +608,25 @@ fn line_without_newline(line: &str) -> &str {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn interrupted_studio_save_preserves_previous_bytes() {
+        let tmp = tempdir().unwrap();
+        let work = tmp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let mut state = sample_state("fixture");
+        studio_state_save(work.clone(), state.clone()).unwrap();
+        let path = state_path(&work, "fixture").unwrap();
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        state.body_draft = "replacement".into();
+        assert!(studio_state_save(work, state).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
 
     fn sample_state(doc_id: &str) -> StudioState {
         StudioState {
