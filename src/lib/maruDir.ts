@@ -632,10 +632,6 @@ export async function saveMaruProjects(workPath: string, value: unknown): Promis
   await invoke("save_maru_projects", { workPath, value });
 }
 
-export async function readMaruSkills(workPath: string): Promise<unknown> {
-  if (!isTauri()) return null;
-  return invoke<unknown>("read_maru_skills", { workPath });
-}
 
 // === Sites (raw JSON; normalized at the edge by parseSitesDocument) ===
 

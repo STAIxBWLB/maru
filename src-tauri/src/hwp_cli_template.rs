@@ -236,27 +236,17 @@ fn canonical_template(source: &str, key: &str) -> Result<(&'static str, &'static
         .ok_or_else(|| format!("template_alias_invalid: unsupported hwp_cli_skill alias: {alias}"))
 }
 
-/// Every place a released engine may live, each in `ahwp`-then-`hwp` order:
-/// the (augmented) PATH, an existing user-installed helper directory, and an
-/// askill-resolved hwp skill directory when that skill is available.
+/// Use the family engine candidates, then the active askill tool catalog.
 fn hwp_candidates() -> impl Iterator<Item = PathBuf> {
-    let installed_helpers = dirs::home_dir().into_iter().flat_map(|home| {
-        [
-            home.join(".maru/skills/hwp"),
-            home.join(".maru/skills/_builtin/skills/hwp"),
-        ]
-    });
     let resolved_helper = std::iter::once_with(|| {
         crate::skill_resolver::resolve_skill("hwp")
             .ok()
             .and_then(|skill| skill.skill_md.parent().map(Path::to_path_buf))
     })
     .flatten();
-    hwp_engine_candidates().into_iter().chain(
-        installed_helpers
-            .chain(resolved_helper)
-            .flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))),
-    )
+    hwp_engine_candidates()
+        .into_iter()
+        .chain(resolved_helper.flat_map(|dir| HWP_ENGINE_NAMES.map(|name| dir.join(name))))
 }
 
 fn select_compatible_hwp(candidates: impl IntoIterator<Item = PathBuf>) -> Result<PathBuf, String> {

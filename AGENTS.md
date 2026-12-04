@@ -79,6 +79,7 @@ make test-e2e      # Playwright (chromium, own web server on 5307)
   touches `src-tauri/build.rs` first. A webview stuck on `about:blank` is this.
 - **`VITE_NATIVE_E2E=1` output is not shippable**: re-run `pnpm build:frontend` before inspecting a
   production artifact. The `native-e2e` cargo feature must never reach a release; three guards check.
+- **Maru storage**: add a row to `MARU_LAYOUT` in `src-tauri/src/maru_dir.rs` when introducing a new `.maru` entry.
 - **Command isolation count**: `check-command-isolation` expects exactly **357** registered commands
   with recorded evidence. Adding or removing a `#[tauri::command]` means updating the evidence JSON
   under `docs/performance/`, which is input to the gate and must not be hand-forged.

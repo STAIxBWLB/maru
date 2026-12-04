@@ -11,6 +11,9 @@ boundary document.
 - `~/.maru/**`, including office workspace app state, settings, and
   `sites.json`. Dotfiles' explicit AI backup and restore may write the two
   portable files `settings.json` and `sites.json`.
+- `<workspace>/.maru/` for Maru and its jobs. The layout table in
+  `src-tauri/src/maru_dir.rs` classifies workspace state and defines the
+  tracked entries in the generated ignore block.
 - Legacy data under `~/.maru/skills/**`. Existing legacy data and links keep
   their ownership through the transition to askill.
 - Vault note reads are direct. Writes go only through `vmem` or `vault_guard`

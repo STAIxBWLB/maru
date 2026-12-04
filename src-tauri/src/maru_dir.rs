@@ -356,10 +356,6 @@ fn projects_json_path(work: &Path) -> PathBuf {
     maru_path(work).join("projects.json")
 }
 
-fn skills_json_path(work: &Path) -> PathBuf {
-    maru_path(work).join("skills.json")
-}
-
 fn legacy_settings_json_path(work: &Path) -> PathBuf {
     maru_path(work).join("settings.json")
 }
@@ -483,13 +479,6 @@ pub fn ensure_maru_dir(work: &Path) -> Result<PathBuf, String> {
             &json!({ "version": SCHEMA_VERSION, "categories": [] }),
         )?;
     }
-    if !skills_json_path(work).exists() {
-        write_json_pretty(
-            &skills_json_path(work),
-            &json!({ "version": SCHEMA_VERSION, "skills": [] }),
-        )?;
-    }
-
     ensure_maruignore(work)?;
     if let Err(error) = ensure_gitignore(work, &dir) {
         eprintln!("[maru-dir] {}", error.replace(['\r', '\n'], " "));
@@ -1780,12 +1769,6 @@ fn yaml_key_string<'a>(map: &'a serde_yaml::Mapping, key: &str) -> Option<&'a st
         .and_then(serde_yaml::Value::as_str)
 }
 
-pub fn read_maru_skills(work_path: String) -> Result<JsonValue, String> {
-    let work = normalize_work_path(&work_path)?;
-    ensure_maru_dir(&work)?;
-    read_json(&skills_json_path(&work))
-}
-
 pub fn read_maru_settings(work_path: String) -> Result<JsonValue, String> {
     let work = normalize_work_path(&work_path)?;
     let global_path = global_settings_json_path()?;
@@ -2243,20 +2226,6 @@ pub mod ipc {
     }
 
     #[tauri::command]
-    pub async fn read_maru_skills(work_path: String) -> Result<JsonValue, String> {
-        tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(test)]
-            PathTransactionLease::test_stage(
-                &[PathBuf::from(&work_path)],
-                "worker:read_maru_skills",
-            );
-            super::read_maru_skills(work_path)
-        })
-        .await
-        .map_err(|err| format!("read_maru_skills_task_failed: {err}"))?
-    }
-
-    #[tauri::command]
     pub async fn read_maru_settings(work_path: String) -> Result<JsonValue, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -2491,7 +2460,7 @@ mod tests {
         assert!(tmp.path().join(".maru/versions").is_dir());
         assert!(tmp.path().join(".maru/mcp.json").exists());
         assert!(tmp.path().join(".maru/projects.json").exists());
-        assert!(tmp.path().join(".maru/skills.json").exists());
+        assert!(!tmp.path().join(".maru/skills.json").exists());
         assert!(!tmp.path().join(".maru/settings.json").exists());
         assert!(tmp.path().join(".maruignore").exists());
     }
@@ -3341,11 +3310,6 @@ mod phase08_22 {
         );
         boundary(
             work_path.clone().into(),
-            "read_maru_skills",
-            ipc::read_maru_skills(work.clone()),
-        );
-        boundary(
-            work_path.clone().into(),
             "read_maru_settings",
             ipc::read_maru_settings(work.clone()),
         );
@@ -3453,9 +3417,6 @@ mod phase08_22 {
         let picker = run(ipc::list_workspace_projects(work.clone(), None)).unwrap();
         assert_eq!(picker.len(), 1);
         assert_eq!(picker[0].name, "Fixture Project");
-
-        let skills = run(ipc::read_maru_skills(work.clone())).unwrap();
-        assert_eq!(skills.pointer("/skills"), Some(&json!([])));
 
         let settings = run(ipc::read_maru_settings(work.clone())).unwrap();
         assert_eq!(
