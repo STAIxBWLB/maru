@@ -23,6 +23,8 @@ pub(crate) struct LayoutReport {
     pub over_cap: Vec<PathBuf>,
     pub migrated_legacy: Vec<PathBuf>,
     pub ignore_problem: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -198,12 +200,17 @@ fn terminal_item(path: &Path) -> Result<Option<Item>, String> {
     }))
 }
 
-fn cap_items(dir: &Path, sessions: bool) -> Result<Vec<Item>, String> {
+fn cap_items(dir: &Path, name: &str) -> Result<Vec<Item>, String> {
+    let sessions = name == "runtime/terminal";
     if !plain_dir(dir)? {
         return Ok(Vec::new());
     }
     let mut items = Vec::new();
-    let depth = if sessions { 1 } else { usize::MAX };
+    let depth = if sessions || name == "recovery" {
+        1
+    } else {
+        usize::MAX
+    };
     for entry in WalkDir::new(dir)
         .follow_root_links(false)
         .follow_links(false)
@@ -213,18 +220,33 @@ fn cap_items(dir: &Path, sessions: bool) -> Result<Vec<Item>, String> {
         let entry = entry.map_err(|error| inspect_error(dir, error))?;
         let candidate = if sessions && entry.depth() == 1 && entry.file_type().is_dir() {
             terminal_item(entry.path())?
-        } else if !sessions && entry.file_type().is_file() {
+        } else if !sessions
+            && entry.file_type().is_file()
+            && (name != "recovery"
+                || entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(super::is_recovery_file_name))
+        {
             file_item(entry.path())?
         } else {
             None
         };
         items.extend(candidate);
     }
-    items.sort_by(|a, b| {
-        a.modified
-            .cmp(&b.modified)
-            .then_with(|| a.path.cmp(&b.path))
-    });
+    let task_trash = dir.join("tasks");
+    let timestamp = |item: &Item| {
+        if name == "trash" && item.path.parent() == Some(task_trash.as_path()) {
+            crate::today_lifecycle::task_trash_time(&item.path).unwrap_or(item.modified)
+        } else {
+            item.modified
+        }
+    };
+    if name == "recovery" {
+        items.sort_by(|a, b| a.path.cmp(&b.path));
+    } else {
+        items.sort_by_cached_key(|item| (timestamp(item), item.path.clone()));
+    }
     Ok(items)
 }
 
@@ -333,11 +355,7 @@ pub(crate) fn maintain_layout_cap(maru: &Path, root: MaruRoot, name: &str, prote
         let cap =
             cap_for(root, name).ok_or("maru_layout_cap_missing: update Maru before retrying")?;
         let dir = contained_directory(maru, name)?;
-        for item in excess_items(
-            cap_items(&dir, root == MaruRoot::Home)?,
-            cap,
-            Some(protected),
-        ) {
+        for item in excess_items(cap_items(&dir, name)?, cap, Some(protected)) {
             remove_item(&item)?;
         }
         Ok(())
@@ -428,7 +446,7 @@ fn inspect(workspace: &Path, home: &Path) -> Result<(LayoutReport, Vec<Item>), S
         for entry in MARU_LAYOUT.iter().filter(|entry| entry.root == root) {
             if let Some(cap) = entry.cap {
                 let dir = contained_directory(&maru, entry.name)?;
-                let extra = excess_items(cap_items(&dir, root == MaruRoot::Home)?, cap, None);
+                let extra = excess_items(cap_items(&dir, entry.name)?, cap, None);
                 if !extra.is_empty() {
                     report.over_cap.push(dir);
                     if matches!(entry.class, MaruClass::Safety | MaruClass::Runtime) {
@@ -628,10 +646,21 @@ mod tests {
             }
             let newest = fixture_file(&dir, &filename(cap.files), b"new");
             maintain_layout_cap(maru, root, name, &newest);
-            assert_eq!(cap_items(&dir, sessions).unwrap().len(), cap.files);
+            assert_eq!(cap_items(&dir, name).unwrap().len(), cap.files);
             assert_eq!(fs::read(&newest).unwrap(), b"new");
             assert!(check_cap_write(root, name, cap.total_bytes.unwrap() + 1).is_err());
         }
+    }
+
+    #[test]
+    fn maru_layout_recovery_uses_the_writer_filename_allowlist() {
+        let fixture = tempfile::tempdir().unwrap();
+        let recovery = fixture.path();
+        fixture_file(recovery, "notes.txt", b"person content");
+        let generated = fixture_file(recovery, "20261204-123000-draft-a.txt", b"recovery");
+        let items = cap_items(recovery, "recovery").unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].path, generated);
     }
 
     #[test]

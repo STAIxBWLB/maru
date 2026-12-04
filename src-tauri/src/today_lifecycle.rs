@@ -637,6 +637,26 @@ fn unique_task_trash_path(work: &Path, source: &Path) -> Result<PathBuf, String>
     Err("Cannot allocate trash path".to_string())
 }
 
+/// Existing trash names carry the move time, even when rename preserves
+/// the source file's older edit time.
+pub(crate) fn task_trash_time(path: &Path) -> Option<std::time::SystemTime> {
+    let stem = path.file_stem()?.to_str()?;
+    let parse = |stem: &str| {
+        let suffix = stem.len().checked_sub(15)?;
+        if !stem.get(..suffix)?.ends_with('-') {
+            return None;
+        }
+        let timestamp =
+            chrono::NaiveDateTime::parse_from_str(stem.get(suffix..)?, "%Y%m%d-%H%M%S").ok()?;
+        Some(std::time::SystemTime::from(timestamp.and_utc()))
+    };
+    parse(stem).or_else(|| {
+        let (prefix, counter) = stem.rsplit_once('-')?;
+        let _ = counter.parse::<u32>().ok()?;
+        parse(prefix)
+    })
+}
+
 /// Rename with a copy+remove fallback (cross-device moves, some network
 /// mounts). Shared with `web_actions.rs` for the pending -> applied move.
 pub(crate) fn move_file(source: &Path, target: &Path) -> Result<(), String> {
@@ -1129,6 +1149,54 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.to_string(), "task_defer_date_required");
+    }
+
+    #[test]
+    fn trash_retention_uses_move_time_for_an_old_source() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, hash, rel) = setup_task("---\nstatus: active\n---\n# Old edit\n");
+        let source = tmp.path().join(&rel);
+        let old_edit = std::time::UNIX_EPOCH + std::time::Duration::from_secs(300);
+        fs::File::options()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_modified(old_edit)
+            .unwrap();
+
+        let cap = crate::maru_dir::MARU_LAYOUT
+            .iter()
+            .find(|entry| {
+                entry.root == crate::maru_dir::MaruRoot::Workspace && entry.name == "trash"
+            })
+            .unwrap()
+            .cap
+            .unwrap();
+        let dir = tmp.path().join(".maru/trash/tasks");
+        fs::create_dir_all(&dir).unwrap();
+        for index in 0..cap.files {
+            fs::write(
+                dir.join(format!("prior-{index:04}-20000101-000000.md")),
+                "previous",
+            )
+            .unwrap();
+        }
+
+        let first = task_trash(work(&tmp), rel.clone(), hash, None).unwrap();
+        let freshly_trashed = tmp.path().join(first.trashed_path);
+        assert_eq!(
+            fs::metadata(&freshly_trashed).unwrap().modified().unwrap(),
+            old_edit
+        );
+
+        let content = "---\nstatus: active\n---\n# Another task\n";
+        fs::write(&source, content).unwrap();
+        let second = task_trash(work(&tmp), rel, revision_for(content), None).unwrap();
+        assert!(freshly_trashed.is_file());
+        assert!(tmp.path().join(second.trashed_path).is_file());
+        assert!(!dir.join("prior-0000-20000101-000000.md").exists());
+        assert!(!dir.join("prior-0001-20000101-000000.md").exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), cap.files);
     }
 
     #[test]

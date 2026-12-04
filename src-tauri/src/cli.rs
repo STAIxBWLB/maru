@@ -567,27 +567,21 @@ fn run_doctor(args: &[String]) -> i32 {
     if apply && !prune {
         return usage_error("--apply requires --prune", DOCTOR_USAGE, "doctor");
     }
-    let workspace = match env::current_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            return fail(&format!(
-                "Cannot resolve the workspace: {error}. Change to the workspace and retry"
-            ))
-        }
-    };
-    let home = match crate::maru_dir::maru_home_dir() {
-        Ok(path) => path,
-        Err(error) => {
-            return fail(&format!(
-                "Cannot resolve Maru home: {error}. Check the configured home and retry"
-            ))
-        }
-    };
+    let roots = (|| -> Result<_, String> {
+        let workspace = env::current_dir().map_err(|error| {
+            format!("Cannot resolve the workspace: {error}. Change to the workspace and retry")
+        })?;
+        let home = crate::maru_dir::maru_home_dir().map_err(|error| {
+            format!("Cannot resolve Maru home: {error}. Check the configured home and retry")
+        })?;
+        Ok((workspace, home))
+    })();
     if prune {
-        let result = match prune_layout(&workspace, &home, apply) {
-            Ok(result) => result,
-            Err(error) => return fail(&error),
-        };
+        let result =
+            match roots.and_then(|(workspace, home)| prune_layout(&workspace, &home, apply)) {
+                Ok(result) => result,
+                Err(error) => return fail(&error),
+            };
         if json {
             println!(
                 "{}",
@@ -602,15 +596,18 @@ fn run_doctor(args: &[String]) -> i32 {
         }
         return 0;
     }
-    let layout = match layout_report(&workspace, &home) {
-        Ok(report) => report,
-        Err(error) => return fail(&error),
-    };
+    let layout = roots
+        .and_then(|(workspace, home)| layout_report(&workspace, &home))
+        .unwrap_or_else(|error| crate::maru_dir::layout_maintenance::LayoutReport {
+            error: Some(error),
+            ..Default::default()
+        });
     let report = office_skill_readiness();
     let layout_has_findings = !layout.undeclared.is_empty()
         || !layout.over_cap.is_empty()
         || !layout.migrated_legacy.is_empty()
-        || layout.ignore_problem.is_some();
+        || layout.ignore_problem.is_some()
+        || layout.error.is_some();
     if json {
         #[derive(serde::Serialize)]
         struct DoctorReport<'a> {
@@ -662,21 +659,25 @@ fn run_doctor(args: &[String]) -> i32 {
             )
         );
         println!("Maru storage");
-        println!("  runs: {} bytes", layout.runs_bytes);
-        for (class, bytes) in &layout.bytes_by_class {
-            println!("  {class}: {bytes} bytes");
-        }
-        for (label, paths) in [
-            ("undeclared", &layout.undeclared),
-            ("over cap", &layout.over_cap),
-            ("migrated legacy", &layout.migrated_legacy),
-        ] {
-            for path in paths {
-                println!("  {label}: {}", path.display());
+        if let Some(error) = &layout.error {
+            println!("  {error}");
+        } else {
+            println!("  runs: {} bytes", layout.runs_bytes);
+            for (class, bytes) in &layout.bytes_by_class {
+                println!("  {class}: {bytes} bytes");
             }
-        }
-        if let Some(problem) = &layout.ignore_problem {
-            println!("  {problem}");
+            for (label, paths) in [
+                ("undeclared", &layout.undeclared),
+                ("over cap", &layout.over_cap),
+                ("migrated legacy", &layout.migrated_legacy),
+            ] {
+                for path in paths {
+                    println!("  {label}: {}", path.display());
+                }
+            }
+            if let Some(problem) = &layout.ignore_problem {
+                println!("  {problem}");
+            }
         }
     }
     if report.ok {
