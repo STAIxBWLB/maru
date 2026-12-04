@@ -316,6 +316,12 @@ fn save_with_engine(
     snapshot_temp
         .persist_noclobber(&snapshot)
         .map_err(|_| failure("cannot publish the recovery snapshot"))?;
+    crate::maru_dir::layout_maintenance::maintain_layout_cap(
+        &vault.join(".maru"),
+        crate::maru_dir::MaruRoot::Workspace,
+        "versions",
+        &snapshot,
+    );
     stage(&vault, "snapshot-complete")?;
     // All fallible return metadata is prepared before commit.
     let snapshot_path = snapshot
@@ -357,12 +363,6 @@ fn save_with_engine(
             failure(error.message).into()
         }
     })?;
-    crate::maru_dir::layout_maintenance::maintain_layout_cap(
-        &vault.join(".maru"),
-        crate::maru_dir::MaruRoot::Workspace,
-        "versions",
-        &snapshot,
-    );
     Ok(HwpedSaveResponse {
         revision,
         size_bytes: candidate.len() as u64,
