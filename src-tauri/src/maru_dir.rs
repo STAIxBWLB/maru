@@ -1437,7 +1437,9 @@ pub fn save_maru_rule(
         ensure_maru_dir(&work)?;
         let path = rule_path(&work, &name)?;
         lease.ensure_covered([path.clone()])?;
-        fs::write(&path, content).map_err(|err| format!("Cannot save rule {name}: {err}"))?;
+        write_atomic(&path, content.as_bytes()).map_err(|err| {
+            format!("Cannot save rule {name}: {err}; check file permissions and retry")
+        })?;
         Ok(rule_entry_from_path(&path, name))
     })
 }
@@ -1547,7 +1549,9 @@ pub fn save_maru_template(
         ensure_maru_dir(&work)?;
         let path = template_path(&work, &name)?;
         lease.ensure_covered([path.clone()])?;
-        fs::write(&path, content).map_err(|err| format!("Cannot save template {name}: {err}"))?;
+        write_atomic(&path, content.as_bytes()).map_err(|err| {
+            format!("Cannot save template {name}: {err}; check file permissions and retry")
+        })?;
         Ok(template_entry_from_path(&path, name))
     })
 }
@@ -2445,6 +2449,36 @@ mod tests {
         assert!(policy.is_dir());
         assert_eq!(fs::read_dir(&policy).unwrap().count(), 1);
         assert_eq!(fs::read(child).unwrap(), original);
+    }
+
+    #[test]
+    fn interrupted_rule_save_preserves_previous_bytes() {
+        let tmp = fresh_work();
+        let work = tmp.path().to_string_lossy().into_owned();
+        save_maru_rule(work.clone(), "fixture".into(), "previous rule".into()).unwrap();
+        let path = rule_path(tmp.path(), "fixture")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        assert!(save_maru_rule(work, "fixture".into(), "replacement".into()).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn interrupted_template_save_preserves_previous_bytes() {
+        let tmp = fresh_work();
+        let work = tmp.path().to_string_lossy().into_owned();
+        save_maru_template(work.clone(), "fixture".into(), "previous template".into()).unwrap();
+        let path = template_path(tmp.path(), "fixture")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        assert!(save_maru_template(work, "fixture".into(), "replacement".into()).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
     }
 
     #[test]

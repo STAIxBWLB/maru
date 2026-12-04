@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_yaml::Value as YamlValue;
 use tauri::{AppHandle, Emitter};
 
-use crate::atomic_file::{with_path_transactions, PathTransactionRequest};
+use crate::atomic_file::{with_path_transactions, write_atomic, PathTransactionRequest};
 use crate::vault::resolve_inside_vault;
 
 pub const DEFAULT_INBOX_ROOT: &str = "inbox/downloads";
@@ -690,8 +690,9 @@ pub fn save_inbox_settings(
         ensure_maru_dir(&vault)?;
         let serialized = serde_json::to_string_pretty(&settings)
             .map_err(|err| format!("Cannot serialize inbox settings: {err}"))?;
-        fs::write(settings_path(&vault), format!("{serialized}\n"))
-            .map_err(|err| format!("Cannot write inbox settings: {err}"))?;
+        write_atomic(&settings_path(&vault), format!("{serialized}\n").as_bytes()).map_err(
+            |err| format!("Cannot write inbox settings: {err}; check file permissions and retry"),
+        )?;
         Ok(settings)
     })
 }
@@ -788,6 +789,23 @@ pub mod ipc {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn interrupted_inbox_save_preserves_previous_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let work = root.to_string_lossy().into_owned();
+        save_inbox_settings(work.clone(), InboxSettings::default()).unwrap();
+        let path = settings_path(&root);
+        let before = fs::read(&path).unwrap();
+        let _interruption = crate::atomic_file::AtomicWriteTestFailure::new(path.clone(), "rename");
+        let changed = InboxSettings {
+            inbox_root: "replacement".into(),
+            ..InboxSettings::default()
+        };
+        assert!(save_inbox_settings(work, changed).is_err());
+        assert_eq!(fs::read(path).unwrap(), before);
+    }
 
     #[test]
     fn load_returns_defaults_when_missing() {
