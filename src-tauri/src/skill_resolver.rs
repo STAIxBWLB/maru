@@ -16,7 +16,7 @@ use std::{
 };
 
 pub(crate) const SKILL_SETUP: &str =
-    "run `npm i -g @staix/agent-skills`, then `askill env sync --apply`";
+    "run `asuite update askill`, or `npm i -g @staix/agent-skills` without agent-suite, then run `askill env sync --apply`";
 const SKILL_CAP: u64 = 256 * 1024;
 
 #[derive(Debug)]
@@ -217,7 +217,8 @@ fn askill_skill(root: &Path, name: &str) -> Result<(PathBuf, String), String> {
 
 fn run_askill(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
     let home = host_fs::install_root_base().map_err(skill_error)?;
-    let (bun, entry) = crate::site_launcher::resolve_askill(&home).map_err(skill_error)?;
+    let (bun, entry) = crate::site_launcher::resolve_askill(&home)
+        .map_err(|error| format!("{SKILL_RESOLUTION_FAILED}: {error}"))?;
     let hub_home = root
         .parent()
         .ok_or_else(|| skill_error("skills root has no parent"))?;

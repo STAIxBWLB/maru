@@ -442,13 +442,49 @@ fn trusted_bun(home: &Path, windows: bool) -> Result<PathBuf, String> {
 }
 
 pub(crate) fn resolve_askill(home: &Path) -> Result<(PathBuf, PathBuf), String> {
-    const PACKAGE: &str = "@staix/agent-skills";
-    if let Ok(tool) = resolve_tool(home, "askill", PACKAGE) {
-        return Ok((tool.bun, tool.entry));
-    }
+    resolve_askill_package(home)
+        .map_err(|error| format!("{error}; {}", crate::skill_resolver::SKILL_SETUP))
+}
+
+const ASKILL_PACKAGE: &str = "@staix/agent-skills";
+
+fn resolve_askill_package(home: &Path) -> Result<(PathBuf, PathBuf), String> {
     let home = home
         .canonicalize()
         .map_err(|error| install_failure("resolve askill home", error))?;
+    let suite = home.join(".agenthub/suite/pkgs/askill");
+    match suite.join("current").canonicalize() {
+        Ok(current) => {
+            let root = suite
+                .canonicalize()
+                .map_err(|error| install_failure("resolve suite askill root", error))?;
+            if !current.starts_with(&root) {
+                return Err(install_failure(
+                    "validate suite askill current link",
+                    "target is outside the suite askill tree",
+                ));
+            }
+            let package_path = current.join("node_modules").join(ASKILL_PACKAGE);
+            match package_path.canonicalize() {
+                Ok(package) if package.starts_with(&root) => {
+                    return resolve_askill_entry(&home, &package);
+                }
+                Ok(_) => {
+                    return Err(install_failure(
+                        "validate suite askill package path",
+                        "package is outside the suite askill tree",
+                    ));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(install_failure("resolve suite askill package", error)),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(install_failure("resolve suite askill current link", error)),
+    }
+    if let Ok(tool) = resolve_tool(&home, "askill", ASKILL_PACKAGE) {
+        return Ok((tool.bun, tool.entry));
+    }
     let fnm = home.join(".local/share/fnm");
     let fnm_versions = fnm.join("node-versions");
     let mut roots = vec![
@@ -480,46 +516,52 @@ pub(crate) fn resolve_askill(home: &Path) -> Result<(PathBuf, PathBuf), String> 
         roots.push(root.join("npm/node_modules"));
     }
     for root in roots {
-        let (Ok(root), Ok(package)) = (root.canonicalize(), root.join(PACKAGE).canonicalize())
-        else {
+        let (Ok(root), Ok(package)) = (
+            root.canonicalize(),
+            root.join(ASKILL_PACKAGE).canonicalize(),
+        ) else {
             continue;
         };
-        if package != root.join(PACKAGE) {
+        if package != root.join(ASKILL_PACKAGE) {
             continue;
         }
-        let manifest = package.join("package.json");
-        verify_permissions(&manifest, &home)?;
-        let metadata: serde_json::Value = serde_json::from_slice(&read_small(&manifest)?)
-            .map_err(|error| install_failure("parse askill package metadata", error))?;
-        if metadata["name"].as_str() != Some(PACKAGE) {
-            return Err(install_failure(
-                "validate askill identity",
-                "npm package name does not match",
-            ));
-        }
-        let entry = metadata["bin"]["askill"].as_str().ok_or_else(|| {
-            install_failure(
-                "validate askill entry",
-                "npm package does not define bin.askill",
-            )
-        })?;
-        let entry = package
-            .join(entry)
-            .canonicalize()
-            .map_err(|error| install_failure("resolve askill entry", error))?;
-        if !entry.is_file() || !entry.starts_with(package) {
-            return Err(install_failure(
-                "validate askill entry",
-                "entry must be a regular file inside the npm package",
-            ));
-        }
-        verify_permissions(&entry, &home)?;
-        return Ok((trusted_bun(&home, cfg!(windows))?, entry));
+        return resolve_askill_entry(&home, &package);
     }
     Err(install_failure(
         "locate trusted askill",
-        "npm package is missing from the supported install roots",
+        "package is missing from the supported agent-suite and npm install roots",
     ))
+}
+
+fn resolve_askill_entry(home: &Path, package: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let manifest = package.join("package.json");
+    verify_permissions(&manifest, home)?;
+    let metadata: serde_json::Value = serde_json::from_slice(&read_small(&manifest)?)
+        .map_err(|error| install_failure("parse askill package metadata", error))?;
+    if metadata["name"].as_str() != Some(ASKILL_PACKAGE) {
+        return Err(install_failure(
+            "validate askill identity",
+            "package name does not match @staix/agent-skills",
+        ));
+    }
+    let entry = metadata["bin"]["askill"].as_str().ok_or_else(|| {
+        install_failure(
+            "validate askill entry",
+            "package does not define bin.askill",
+        )
+    })?;
+    let entry = package
+        .join(entry)
+        .canonicalize()
+        .map_err(|error| install_failure("resolve askill entry", error))?;
+    if !entry.is_file() || !entry.starts_with(package) {
+        return Err(install_failure(
+            "validate askill entry",
+            "entry must be a regular file inside the package",
+        ));
+    }
+    verify_permissions(&entry, home)?;
+    Ok((trusted_bun(home, cfg!(windows))?, entry))
 }
 
 fn resolve_bun_from(home: &Path, candidates: &[PathBuf]) -> Result<PathBuf, String> {
@@ -1745,20 +1787,67 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
         let fnm = home.join(".local/share/fnm");
         let prefix = fnm.join("node-versions/v24.18.1/installation");
         let package = prefix.join("lib/node_modules/@staix/agent-skills");
-        fs::create_dir_all(package.join("bin")).unwrap();
         fs::create_dir_all(fnm.join("aliases")).unwrap();
         std::os::unix::fs::symlink(&prefix, fnm.join("aliases/default")).unwrap();
+        let entry = write_askill_package(&package);
+        let bun = home.join(".bun/bin/bun");
+        fs::create_dir_all(bun.parent().unwrap()).unwrap();
+        crate::test_support::write_executable_fixture(&bun, "#!/bin/sh\nexit 0\n", 0o700).unwrap();
+        assert_eq!(resolve_askill(&home).unwrap(), (bun, entry));
+    }
+
+    #[cfg(unix)]
+    fn write_askill_package(package: &Path) -> PathBuf {
+        fs::create_dir_all(package.join("bin")).unwrap();
         fs::write(
             package.join("package.json"),
             br#"{"name":"@staix/agent-skills","bin":{"askill":"bin/askill.ts"}}"#,
         )
         .unwrap();
         let entry = package.join("bin/askill.ts");
-        fs::write(&entry, "#!/usr/bin/env bun\n").unwrap();
-        let bun = home.join(".bun/bin/bun");
-        fs::create_dir_all(bun.parent().unwrap()).unwrap();
-        crate::test_support::write_executable_fixture(&bun, "#!/bin/sh\nexit 0\n", 0o700).unwrap();
-        assert_eq!(resolve_askill(&home).unwrap(), (bun, entry));
+        fs::write(&entry, "// askill entry fixture\n").unwrap();
+        entry
+    }
+
+    #[cfg(unix)]
+    fn link_suite_askill(home: &Path, version: &Path) -> PathBuf {
+        let suite = home.join(".agenthub/suite/pkgs/askill");
+        fs::create_dir_all(&suite).unwrap();
+        let entry = write_askill_package(&version.join("node_modules/@staix/agent-skills"));
+        std::os::unix::fs::symlink(version, suite.join("current")).unwrap();
+        entry
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_suite_askill_from_current_version() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let entry = link_suite_askill(&home, &home.join(".agenthub/suite/pkgs/askill/1.0.0"));
+        assert_eq!(
+            resolve_askill(&home).unwrap(),
+            (home.join(".bun/bin/bun"), entry)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_suite_askill_when_current_escapes_its_tree() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        link_suite_askill(&home, &home.join("unrelated-package"));
+        let error = resolve_askill(&home).unwrap_err();
+        assert!(error.contains("outside the suite askill tree"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn prefers_suite_askill_over_npm_package() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        write_askill_package(&home.join(".npm-global/lib/node_modules/@staix/agent-skills"));
+        let entry = link_suite_askill(&home, &home.join(".agenthub/suite/pkgs/askill/1.0.0"));
+        assert_eq!(resolve_askill(&home).unwrap().1, entry);
     }
 
     #[test]
