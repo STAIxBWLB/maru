@@ -662,6 +662,7 @@ fn run_doctor(args: &[String]) -> i32 {
             )
         );
         println!("Maru storage");
+        println!("  runs: {} bytes", layout.runs_bytes);
         for (class, bytes) in &layout.bytes_by_class {
             println!("  {class}: {bytes} bytes");
         }

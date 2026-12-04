@@ -19,6 +19,7 @@ const DEAD_INDEXES: &[&str] = &[
 pub(crate) struct LayoutReport {
     pub undeclared: Vec<PathBuf>,
     pub bytes_by_class: BTreeMap<&'static str, u64>,
+    pub runs_bytes: u64,
     pub over_cap: Vec<PathBuf>,
     pub migrated_legacy: Vec<PathBuf>,
     pub ignore_problem: Option<String>,
@@ -414,6 +415,9 @@ fn inspect(workspace: &Path, home: &Path) -> Result<(LayoutReport, Vec<Item>), S
                     .entry(class_name(classification.class))
                     .or_default();
                 *sum = sum.saturating_add(bytes);
+                if root == MaruRoot::Workspace && classification.name == "runs" {
+                    report.runs_bytes = report.runs_bytes.saturating_add(bytes);
+                }
             }
         }
         for entry in MARU_LAYOUT.iter().filter(|entry| entry.root == root) {
@@ -575,6 +579,7 @@ mod tests {
             [dead.clone(), old_memos.clone(), legacy.clone()]
         );
         assert!(report.bytes_by_class["record"] >= 22);
+        assert_eq!(report.runs_bytes, b"run history".len() as u64);
         assert!(report.bytes_by_class["config"] > 0);
 
         let preview = prune_layout(&workspace, &home, false).unwrap();
