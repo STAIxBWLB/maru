@@ -17,6 +17,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod layout_maintenance;
+
 const MARU_DIR: &str = ".maru";
 const SCHEMA_VERSION: u32 = 1;
 
@@ -37,10 +39,10 @@ pub enum MaruClass {
 }
 
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)] // Layout diagnostics consume these bounds in #699 T3.
 pub struct MaruCap {
     pub files: usize,
     pub bytes_per_file: usize,
+    pub total_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -48,11 +50,10 @@ pub struct MaruLayoutEntry {
     pub name: &'static str,
     pub root: MaruRoot,
     pub class: MaruClass,
-    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
+    #[allow(dead_code)] // Layout ownership metadata.
     pub owner: &'static str,
-    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
     pub cap: Option<MaruCap>,
-    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
+    #[allow(dead_code)] // Layout ownership metadata.
     pub person_edited: bool,
 }
 
@@ -131,13 +132,36 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
         false,
         MaruCap {
             files: RECOVERY_MAX_FILES,
-            bytes_per_file: RECOVERY_MAX_BYTES
+            bytes_per_file: RECOVERY_MAX_BYTES,
+            total_bytes: None
         }
     ),
     layout!("rename-txn", Workspace, Safety, "workspace_files", false),
     layout!("stash", Workspace, Safety, "shelf", false),
-    layout!("trash", Workspace, Safety, "today_lifecycle", false),
-    layout!("versions", Workspace, Safety, "document", false),
+    layout!(
+        "trash",
+        Workspace,
+        Safety,
+        "today_lifecycle",
+        false,
+        MaruCap {
+            files: 500,
+            bytes_per_file: 512 * 1024 * 1024,
+            total_bytes: Some(512 * 1024 * 1024)
+        }
+    ),
+    layout!(
+        "versions",
+        Workspace,
+        Safety,
+        "document",
+        false,
+        MaruCap {
+            files: 1_000,
+            bytes_per_file: 1024 * 1024 * 1024,
+            total_bytes: Some(1024 * 1024 * 1024)
+        }
+    ),
     layout!(
         "scratchpad-migration-staging-*",
         Workspace,
@@ -193,7 +217,18 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
     layout!("telegram", Home, Record, "telegram_io", false),
     layout!("sample-workspace", Home, Cache, "vault", false),
     layout!("runtime", Home, Runtime, "terminal_hooks", false),
-    layout!("runtime/terminal", Home, Runtime, "terminal_hooks", false),
+    layout!(
+        "runtime/terminal",
+        Home,
+        Runtime,
+        "terminal_hooks",
+        false,
+        MaruCap {
+            files: 500,
+            bytes_per_file: 64 * 1024 * 1024,
+            total_bytes: Some(64 * 1024 * 1024)
+        }
+    ),
     layout!("env", Home, Legacy, "skill_host", false),
     layout!("skills", Home, Legacy, "hwp_cli_template", true),
     layout!(

@@ -781,6 +781,14 @@ pub(crate) fn task_trash_in_transaction(
         fs::create_dir_all(parent)
             .map_err(|err| format!("Cannot create trash directory: {err}"))?;
     }
+    let bytes = fs::metadata(&ctx.path)
+        .map_err(|error| format!("Cannot inspect task size: {error}; reopen the task and retry"))?
+        .len();
+    crate::maru_dir::layout_maintenance::check_cap_write(
+        crate::maru_dir::MaruRoot::Workspace,
+        "trash",
+        bytes,
+    )?;
     move_file(&ctx.path, &trash_path)?;
     if remote_delete.unwrap_or(false) {
         if let Some(google_task_id) = &ctx.google_task_id {
@@ -815,6 +823,12 @@ pub(crate) fn task_trash_in_transaction(
         }),
         ctx.now_iso.clone(),
     )?;
+    crate::maru_dir::layout_maintenance::maintain_layout_cap(
+        &ctx.work.join(".maru"),
+        crate::maru_dir::MaruRoot::Workspace,
+        "trash",
+        &trash_path,
+    );
     Ok(TaskTrashOutcome {
         trashed_path: rel_path_for(&ctx.work, &trash_path),
     })

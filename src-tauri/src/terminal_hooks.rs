@@ -66,7 +66,7 @@ fn runtime_terminal_dir() -> Result<PathBuf, String> {
 /// Accept only a safe leaf id (`term-<uuid>` shape). Rejects traversal.
 fn sanitize_session_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 128 {
+    if trimmed.is_empty() || trimmed == "." || trimmed.len() > 128 {
         return None;
     }
     if trimmed
@@ -83,6 +83,10 @@ fn sanitize_session_id(raw: &str) -> Option<String> {
 // ---------------------------------------------------------------------------
 // CLI: `maru-cli terminal-hook --event <token> [--agent x] [--session-id id]`
 // ---------------------------------------------------------------------------
+
+pub(crate) fn is_runtime_session_name(name: &str) -> bool {
+    sanitize_session_id(name).as_deref() == Some(name)
+}
 
 /// Best-effort hook sink. Always returns 0 so a failure never blocks the agent.
 pub fn run_terminal_hook(args: &[String]) -> i32 {
@@ -111,17 +115,62 @@ pub fn run_terminal_hook(args: &[String]) -> i32 {
     // Native agent session id: explicit arg wins, else parse the hook stdin JSON.
     let agent_session_id = session_id_arg.or_else(read_agent_session_id_from_stdin);
 
-    let dir = match runtime_terminal_dir() {
-        Ok(base) => base.join(&session_id),
-        Err(_) => return 0,
-    };
-    let _ = append_event_line(
-        &dir,
-        &session_id,
-        &event,
-        agent.as_deref(),
-        agent_session_id.as_deref(),
-    );
+    let result = (|| -> Result<(), String> {
+        let maru = maru_home()?;
+        let base = runtime_terminal_dir()?;
+        let _lock = crate::maru_dir::layout_maintenance::lock_terminal_runtime(&maru)?;
+        let dir = base.join(&session_id);
+        if std::fs::symlink_metadata(&dir).is_ok_and(|metadata| !metadata.is_dir()) {
+            return Err(
+                "terminal_session_not_directory: inspect the session runtime directory".into(),
+            );
+        }
+        let log = dir.join("events.jsonl");
+        let estimated = session_id.len()
+            + event.len()
+            + agent.as_deref().map_or(0, str::len)
+            + agent_session_id.as_deref().map_or(0, str::len);
+        // JSON escaping can expand a character by up to six bytes.
+        let incoming = estimated.saturating_mul(6).saturating_add(512) as u64;
+        crate::maru_dir::layout_maintenance::check_cap_write(
+            crate::maru_dir::MaruRoot::Home,
+            "runtime/terminal",
+            incoming,
+        )?;
+        if let Ok(metadata) = std::fs::symlink_metadata(&log) {
+            if !metadata.is_file() {
+                return Err(
+                    "terminal_log_not_regular: inspect the session runtime directory".into(),
+                );
+            }
+            if crate::maru_dir::layout_maintenance::check_cap_write(
+                crate::maru_dir::MaruRoot::Home,
+                "runtime/terminal",
+                metadata.len().saturating_add(incoming),
+            )
+            .is_err()
+            {
+                std::fs::remove_file(&log).map_err(|error| format!("Cannot rotate terminal event stream: {error}. Check runtime directory permissions"))?;
+            }
+        }
+        append_event_line(
+            &dir,
+            &session_id,
+            &event,
+            agent.as_deref(),
+            agent_session_id.as_deref(),
+        )?;
+        crate::maru_dir::layout_maintenance::maintain_layout_cap(
+            &maru,
+            crate::maru_dir::MaruRoot::Home,
+            "runtime/terminal",
+            &dir,
+        );
+        Ok(())
+    })();
+    if let Err(error) = result {
+        eprintln!("[terminal-runtime] {}", error.replace(['\r', '\n'], " "));
+    }
     0
 }
 

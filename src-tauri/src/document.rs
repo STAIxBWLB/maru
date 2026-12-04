@@ -1523,7 +1523,18 @@ pub(crate) fn write_version_snapshot_in_transaction(
     let body_with_heading = format!("# {snapshot_title}\n\n{body}");
     let snapshot = build_frontmatter(&fields, &body_with_heading);
 
+    crate::maru_dir::layout_maintenance::check_cap_write(
+        crate::maru_dir::MaruRoot::Workspace,
+        "versions",
+        snapshot.len() as u64,
+    )?;
     write_atomic(&version_path, snapshot.as_bytes())?;
+    crate::maru_dir::layout_maintenance::maintain_layout_cap(
+        &vault.join(".maru"),
+        crate::maru_dir::MaruRoot::Workspace,
+        "versions",
+        &version_path,
+    );
 
     Ok(VersionSnapshot {
         path: version_path.to_string_lossy().to_string(),
