@@ -2158,7 +2158,7 @@
     },
     {
       "path": "src-tauri/Cargo.toml",
-      "sha256": "43672b6de4f53a244b02ba2f83aa6cdf9923bcfb30a774bce92332617490426b"
+      "sha256": "efcecdfce585ac023c8fa58b05cba459d236e12781f1355e194f0fcf59f90e48"
     },
     {
       "path": "src-tauri/capabilities/default.json",
@@ -2510,8 +2510,8 @@
     },
     {
       "path": "src-tauri/tauri.conf.json",
-      "sha256": "ade363b5d13044a47a3eec270f4a92d28763bd4e5c4ad53ef154d8576b829556"
+      "sha256": "c45004474a11bccdc7b775328f6173073cf4d47ac3e4b06f2a08305a23adef52"
     }
   ],
-  "sourceCommit": "7c325284b3f368b4112b5c7c043709d0e8f15560"
+  "sourceCommit": "d57ef90c4485de372dffeb42b7d81dbd02839e18"
 }
