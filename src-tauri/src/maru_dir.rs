@@ -3,26 +3,9 @@
 // this module owns workspace-local state and catalogs. User/global
 // preferences live outside workspaces at `~/.maru/settings.json`.
 //
-// Layout:
-//   <work>/.maru/
-//     workspace.json       — schema-versioned maru metadata
-//     rules/*.md           — operational rules (markdown + frontmatter)
-//     templates/*.md       — note templates (markdown)
-//     mcp.json             — MCP server config edited from System mode
-//     projects.json        — project-registry equivalent (categories)
-//     skills.json          — skills catalog (read-only v1, written by import)
-//     workspace-state.json — workspace-scoped UI state and overrides
-//     settings.json        — legacy read-once migration source
-//     secrets/             — workspace-local secret store (gitignored)
-//     versions/            — (legacy) snapshots
-//
-// The directory is owned by maru: contents survive `_sys/` import,
-// scan_vault skips `.` directories, and a stale schema version triggers
-// migration via `ensure_maru_dir`.
-
 use crate::atomic_file::{
-    with_path_transactions, write_atomic, write_atomic_create, PathTransactionLease,
-    PathTransactionRequest,
+    with_path_transactions, write_atomic, write_atomic_checked, write_atomic_create,
+    PathTransactionLease, PathTransactionRequest,
 };
 use crate::paths::{ensure_within, native_e2e_dir_override, require_absolute, NATIVE_E2E_HOME_VAR};
 use crate::vault::{parse_frontmatter, title_from_content};
@@ -36,6 +19,192 @@ use std::path::{Path, PathBuf};
 
 const MARU_DIR: &str = ".maru";
 const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaruRoot {
+    Workspace,
+    Home,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaruClass {
+    Config,
+    Record,
+    Cache,
+    Safety,
+    Runtime,
+    Legacy,
+}
+
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)] // Layout diagnostics consume these bounds in #699 T3.
+pub struct MaruCap {
+    pub files: usize,
+    pub bytes_per_file: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MaruLayoutEntry {
+    pub name: &'static str,
+    pub root: MaruRoot,
+    pub class: MaruClass,
+    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
+    pub owner: &'static str,
+    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
+    pub cap: Option<MaruCap>,
+    #[allow(dead_code)] // Layout diagnostics consume this in #699 T3.
+    pub person_edited: bool,
+}
+
+macro_rules! layout {
+    ($name:literal, $root:ident, $class:ident, $owner:literal, $person:literal $(, $cap:expr)?) => {
+        MaruLayoutEntry {
+            name: $name,
+            root: MaruRoot::$root,
+            class: MaruClass::$class,
+            owner: $owner,
+            cap: layout!(@cap $($cap)?),
+            person_edited: $person,
+        }
+    };
+    (@cap) => { None };
+    (@cap $cap:expr) => { Some($cap) };
+}
+
+/// Storage ownership and classification. Nested rows refine their parent's class.
+/// A trailing wildcard denotes a generated entry-name prefix.
+pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
+    layout!("bu-config.yaml", Workspace, Config, "ops_catalog", true),
+    layout!("diagram-patterns", Workspace, Config, "diagram", true),
+    layout!("inbox.json", Workspace, Config, "inbox_settings", true),
+    layout!("jobs.json", Workspace, Config, "jobs", true),
+    layout!("mcp.json", Workspace, Config, "maru_dir", true),
+    layout!("projects.json", Workspace, Config, "maru_dir", true),
+    layout!("rules", Workspace, Config, "maru_dir", true),
+    layout!("templates", Workspace, Config, "maru_dir", true),
+    layout!(".gitignore", Workspace, Record, "maru_dir", true),
+    layout!("binder", Workspace, Record, "evidence_binder", false),
+    layout!("drafts", Workspace, Record, "drafts", false),
+    layout!("gap-log.jsonl", Workspace, Record, "gap", false),
+    layout!("jobs-state", Workspace, Record, "jobs", false),
+    layout!("meetings", Workspace, Record, "meeting_sources", false),
+    layout!("meetings-log.md", Workspace, Record, "meetings", false),
+    layout!("runs", Workspace, Record, "agent_host", false),
+    layout!("studio", Workspace, Record, "studio", false),
+    layout!(
+        "task-completion",
+        Workspace,
+        Record,
+        "task_completion",
+        false
+    ),
+    layout!(
+        "task-execution",
+        Workspace,
+        Record,
+        "task_execution_claims",
+        false
+    ),
+    layout!("tasks-log.md", Workspace, Record, "tasks", false),
+    layout!("today", Workspace, Record, "today_store", false),
+    layout!("usage", Workspace, Record, "usage_log", false),
+    layout!("workspace-state.json", Workspace, Record, "maru_dir", false),
+    layout!("workspace.json", Workspace, Record, "maru_dir", false),
+    layout!("cache", Workspace, Cache, "vault", false),
+    layout!("e2e-runs", Workspace, Cache, "e2e_flow", false),
+    layout!("kg-cache", Workspace, Cache, "kg_refs", false),
+    layout!("studio/filled", Workspace, Cache, "studio", false),
+    layout!("backups", Workspace, Safety, "maru_dir", false),
+    layout!("diagrams", Workspace, Safety, "diagram", false),
+    layout!(
+        "recovery",
+        Workspace,
+        Safety,
+        "maru_dir",
+        false,
+        MaruCap {
+            files: RECOVERY_MAX_FILES,
+            bytes_per_file: RECOVERY_MAX_BYTES
+        }
+    ),
+    layout!("rename-txn", Workspace, Safety, "workspace_files", false),
+    layout!("stash", Workspace, Safety, "shelf", false),
+    layout!("trash", Workspace, Safety, "today_lifecycle", false),
+    layout!("versions", Workspace, Safety, "document", false),
+    layout!(
+        "scratchpad-migration-staging-*",
+        Workspace,
+        Safety,
+        "scratchpad",
+        false
+    ),
+    layout!(
+        "task-execution/locks",
+        Workspace,
+        Runtime,
+        "task_execution_claims",
+        false
+    ),
+    layout!(
+        "cache/workspace-index-v2.json",
+        Workspace,
+        Legacy,
+        "vault",
+        false
+    ),
+    layout!(
+        "cache/workspace-index-v3.json",
+        Workspace,
+        Legacy,
+        "vault",
+        false
+    ),
+    layout!("memos", Workspace, Legacy, "scratchpad", true),
+    layout!("schedules.json", Workspace, Legacy, "scheduler", true),
+    layout!(
+        "schedules.json.migrated",
+        Workspace,
+        Legacy,
+        "scheduler",
+        false
+    ),
+    layout!(
+        "scratchpad-migration-v1.json",
+        Workspace,
+        Legacy,
+        "scratchpad",
+        false
+    ),
+    layout!("secrets", Workspace, Record, "secrets", true),
+    layout!("settings.json", Workspace, Legacy, "maru_dir", true),
+    layout!("skills.json", Workspace, Legacy, "maru_dir", false),
+    layout!("agents.json", Home, Config, "agents", true),
+    layout!("settings.json", Home, Config, "maru_dir", true),
+    layout!("sites.json", Home, Config, "sites", true),
+    layout!("approvals", Home, Record, "approval", false),
+    layout!("state", Home, Record, "mission_state", false),
+    layout!("telegram", Home, Record, "telegram_io", false),
+    layout!("sample-workspace", Home, Cache, "vault", false),
+    layout!("runtime", Home, Runtime, "terminal_hooks", false),
+    layout!("runtime/terminal", Home, Runtime, "terminal_hooks", false),
+    layout!("env", Home, Legacy, "skill_host", false),
+    layout!("skills", Home, Legacy, "hwp_cli_template", true),
+    layout!(
+        "duplicate-admission",
+        Workspace,
+        Runtime,
+        "workspace_files",
+        false
+    ),
+    layout!(
+        "trash-admission",
+        Workspace,
+        Runtime,
+        "workspace_files",
+        false
+    ),
+    layout!("queue", Workspace, Legacy, "ops_catalog", false),
+];
 
 const GLOBAL_SETTINGS_PATHS: &[&[&str]] = &[
     &["ui", "activeAppMode"],
@@ -176,10 +345,8 @@ fn maru_mutation_admission(
         .with_workspace_registry()
 }
 
-fn maru_home_dir() -> Result<PathBuf, String> {
-    // Single exit through require_absolute (mirrors skill_host/fs.rs's
-    // maru_home()), so a later early return cannot bypass the native-e2e
-    // fail-closed guard without restructuring this exit (T-06-03).
+pub fn maru_home_dir() -> Result<PathBuf, String> {
+    // Validate the final path even when a test provides a relative base.
     #[cfg(test)]
     let test_base = std::env::var_os("MARU_TEST_HOME").map(PathBuf::from);
     #[cfg(not(test))]
@@ -282,7 +449,92 @@ pub fn ensure_maru_dir(work: &Path) -> Result<PathBuf, String> {
     }
 
     ensure_maruignore(work)?;
+    ensure_gitignore(work, &dir)?;
     Ok(dir)
+}
+
+const GITIGNORE_START: &str = "# BEGIN MARU MANAGED IGNORE";
+const GITIGNORE_END: &str = "# END MARU MANAGED IGNORE";
+
+fn gitignore_content(existing: &str) -> Result<String, String> {
+    let mut block = format!("{GITIGNORE_START}\n/*\n");
+    for entry in MARU_LAYOUT {
+        if entry.root == MaruRoot::Workspace
+            && (entry.class == MaruClass::Config
+                || matches!(entry.name, "tasks-log.md" | "meetings-log.md"))
+        {
+            block.push_str(&format!("!/{}\n", entry.name));
+        }
+    }
+    block.push_str(GITIGNORE_END);
+    block.push('\n');
+
+    let mut offset = 0;
+    let mut start = None;
+    let mut end = None;
+    for line in existing.split_inclusive('\n') {
+        let marker = line.trim_end_matches(['\r', '\n']);
+        match marker {
+            GITIGNORE_START if start.is_none() && end.is_none() => start = Some(offset),
+            GITIGNORE_END if start.is_some() && end.is_none() => end = Some(offset + line.len()),
+            GITIGNORE_START | GITIGNORE_END => return Err(
+                "maru_gitignore_markers_invalid: repair the managed markers in .maru/.gitignore and reopen the workspace".into()
+            ),
+            _ => {}
+        }
+        offset += line.len();
+    }
+    match (start, end) {
+        (Some(start), Some(end)) => Ok(format!("{}{block}{}", &existing[..start], &existing[end..])),
+        (None, None) => {
+            let separator = if existing.is_empty() || existing.ends_with('\n') { "" } else { "\n" };
+            Ok(format!("{existing}{separator}{block}"))
+        }
+        _ => Err("maru_gitignore_markers_invalid: restore the closing managed marker in .maru/.gitignore and reopen the workspace".into()),
+    }
+}
+
+fn read_gitignore(path: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => fs::read_to_string(path).map(Some)
+            .map_err(|error| format!("maru_gitignore_read_failed: {error}; check .maru/.gitignore and reopen the workspace")),
+        Ok(_) => Err("maru_gitignore_not_regular: replace .maru/.gitignore with a regular file and reopen the workspace".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("maru_gitignore_inspect_failed: {error}; check .maru/.gitignore permissions")),
+    }
+}
+
+fn ensure_gitignore(work: &Path, dir: &Path) -> Result<(), String> {
+    let physical_work = work
+        .canonicalize()
+        .map_err(|error| format!("maru_gitignore_root_failed: {error}; reopen the workspace"))?;
+    let physical_dir = dir
+        .canonicalize()
+        .map_err(|error| format!("maru_gitignore_root_failed: {error}; reopen the workspace"))?;
+    if physical_dir == physical_work || !physical_dir.starts_with(&physical_work) {
+        return Err("maru_gitignore_root_outside_workspace: move the .maru directory inside the workspace before reopening it".into());
+    }
+    let parent = crate::atomic_file::PathTransactionParent::capture(&physical_dir)?;
+    let path = physical_dir.join(".gitignore");
+    let existing = read_gitignore(&path)?;
+    let content = gitignore_content(existing.as_deref().unwrap_or_default())?;
+    if existing.as_deref() == Some(content.as_str()) {
+        return Ok(());
+    }
+    write_atomic_checked(&path, content.as_bytes(), 0o666, || {
+        parent.revalidate()?;
+        if dir.canonicalize().ok().as_ref() != Some(&physical_dir) {
+            return Err("maru_gitignore_root_changed: reopen the workspace and retry".to_string());
+        }
+        if read_gitignore(&path)? == existing {
+            Ok(())
+        } else {
+            Err(
+                "maru_gitignore_changed: .maru/.gitignore was edited during setup; reopen to retry"
+                    .to_string(),
+            )
+        }
+    })
 }
 
 /// Append the recommended ignore patterns to `<work>/.maruignore`,
@@ -2020,6 +2272,119 @@ mod tests {
 
     fn fresh_work() -> TempDir {
         TempDir::new().unwrap()
+    }
+
+    #[test]
+    fn managed_gitignore_tracks_config_and_preserves_surrounding_text() {
+        let tmp = TempDir::new().unwrap();
+        let work = tmp.path();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(work)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8(output.stdout).unwrap()
+        };
+        git(&["init", "-q", "--template="]);
+        let dir = ensure_maru_dir(work).unwrap();
+        let policy = dir.join(".gitignore");
+        let before = "# first user line\r\n";
+        let after = "# last user line without newline";
+        fs::write(
+            &policy,
+            format!("{before}{GITIGNORE_START}\n/stale-rule\n{GITIGNORE_END}\n{after}"),
+        )
+        .unwrap();
+
+        for file in [
+            "rules/fixture.md",
+            "templates/fixture.md",
+            "diagram-patterns/fixture.json",
+            "jobs.json",
+            "inbox.json",
+            "bu-config.yaml",
+            "tasks-log.md",
+            "meetings-log.md",
+            "cache/fixture",
+            "recovery/fixture",
+            "task-execution/locks/fixture",
+            "workspace-state.json",
+            "secrets/fixture",
+            "settings.json",
+            "external-tool/fixture",
+        ] {
+            let path = dir.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        // Nested ignore rules are owned by Usage, and survive the workspace refresh.
+        fs::create_dir_all(dir.join("usage")).unwrap();
+        fs::write(dir.join("usage/.gitignore"), "fixture usage policy\n").unwrap();
+        ensure_maru_dir(work).unwrap();
+        let first = fs::read_to_string(&policy).unwrap();
+        assert!(first.starts_with(before));
+        assert!(first.ends_with(after));
+        assert!(!first.contains("/stale-rule"));
+        ensure_maru_dir(work).unwrap();
+        assert_eq!(fs::read_to_string(&policy).unwrap(), first);
+        assert_eq!(
+            fs::read_to_string(dir.join("usage/.gitignore")).unwrap(),
+            "fixture usage policy\n"
+        );
+
+        let ignores = work.join("empty-global-ignore");
+        fs::write(&ignores, "").unwrap();
+        let no_global_ignores = format!("core.excludesFile={}", ignores.display());
+        let status = git(&[
+            "-c",
+            &no_global_ignores,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "--",
+            ".maru",
+        ]);
+        let files: BTreeSet<_> = status
+            .lines()
+            .map(|line| line.strip_prefix("?? ").unwrap())
+            .collect();
+        assert_eq!(
+            files,
+            BTreeSet::from([
+                ".maru/bu-config.yaml",
+                ".maru/diagram-patterns/fixture.json",
+                ".maru/inbox.json",
+                ".maru/jobs.json",
+                ".maru/mcp.json",
+                ".maru/projects.json",
+                ".maru/rules/fixture.md",
+                ".maru/templates/fixture.md",
+                ".maru/tasks-log.md",
+                ".maru/meetings-log.md",
+            ])
+        );
+    }
+
+    #[test]
+    fn managed_gitignore_leaves_incomplete_block_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let dir = ensure_maru_dir(tmp.path()).unwrap();
+        let policy = dir.join(".gitignore");
+        let original = format!("# user content\n{GITIGNORE_START}\n");
+        fs::write(&policy, &original).unwrap();
+        assert!(ensure_maru_dir(tmp.path())
+            .unwrap_err()
+            .contains("maru_gitignore_markers_invalid"));
+        assert_eq!(fs::read_to_string(policy).unwrap(), original);
     }
 
     #[test]

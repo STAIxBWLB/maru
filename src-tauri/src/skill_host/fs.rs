@@ -12,17 +12,7 @@ pub fn home_dir() -> Result<PathBuf, String> {
     dirs::home_dir().ok_or_else(|| "Cannot resolve home directory".to_string())
 }
 
-pub fn maru_home() -> Result<PathBuf, String> {
-    // The final value is validated on every return path, including the
-    // test-override branch (D-08/D-09): a relative base would silently
-    // materialize directory trees in the process cwd.
-    let base = if let Some(path) = test_maru_home_override() {
-        path.join(".maru")
-    } else {
-        home_dir()?.join(".maru")
-    };
-    require_absolute(base)
-}
+pub use crate::maru_dir::maru_home_dir as maru_home;
 
 #[cfg(test)]
 pub fn skills_root() -> Result<PathBuf, String> {

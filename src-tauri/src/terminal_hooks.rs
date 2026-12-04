@@ -13,6 +13,7 @@
 // Only status metadata is written to disk — never note bodies. The installer is
 // opt-in, marker-based, and reversible, and never clobbers the user's own hooks.
 
+use crate::maru_dir::maru_home_dir as maru_home;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -57,10 +58,6 @@ const KIMI_HOOK_END: &str = "# maru:kimi-terminal-hooks v1 end";
 // ---------------------------------------------------------------------------
 // Paths
 // ---------------------------------------------------------------------------
-
-fn maru_home() -> Result<PathBuf, String> {
-    crate::skill_host::fs::maru_home()
-}
 
 fn runtime_terminal_dir() -> Result<PathBuf, String> {
     Ok(maru_home()?.join("runtime").join("terminal"))

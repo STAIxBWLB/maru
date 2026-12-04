@@ -199,6 +199,10 @@ check-csp-blob: ## Static guard: the shipped CSP script-src carries no blob: (SE
 check-command-isolation: ## Phase 08 closure gate: 358 production commands carry final justified evidence
 	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 358
 
+.PHONY: check-maru-layout
+check-maru-layout: ## Verify declared .maru storage paths
+	$(NODE) scripts/check-maru-layout.mjs
+
 .PHONY: check-shell-size
 check-shell-size: ## Enforce App.tsx and styles.css line ceilings
 	$(NODE) scripts/check-shell-size.mjs
@@ -399,7 +403,7 @@ homebrew-fetch: homebrew-trust ## Fetch the published Maru cask and CLI formula
 # ---------------------------------------------------------------------------
 
 .PHONY: verify
-verify: typecheck lint release-version-check icons-check lint-i18n check-select-chrome check-dom-sanitizer check-main-iframes check-type-tokens check-shell-size test-ts test-rust test-diagram-plugin fmt-check clippy build-frontend check-command-isolation ## Full verification: typecheck + ESLint gate + release versions + generated assets + guards + tests + Rust format check + Rust lint gate + frontend build + Phase 08 evidence closure
+verify: typecheck lint release-version-check icons-check lint-i18n check-select-chrome check-dom-sanitizer check-main-iframes check-type-tokens check-shell-size check-maru-layout test-ts test-rust test-diagram-plugin fmt-check clippy build-frontend check-command-isolation ## Full verification: typecheck + ESLint gate + release versions + generated assets + guards + tests + Rust format check + Rust lint gate + frontend build + Phase 08 evidence closure
 
 # ---------------------------------------------------------------------------
 # Clean
