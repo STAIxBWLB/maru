@@ -82,7 +82,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
     layout!("projects.json", Workspace, Config, "maru_dir", true),
     layout!("rules", Workspace, Config, "maru_dir", true),
     layout!("templates", Workspace, Config, "maru_dir", true),
-    layout!(".gitignore", Workspace, Record, "maru_dir", true),
+    layout!(".gitignore", Workspace, Config, "maru_dir", true),
     layout!("binder", Workspace, Record, "evidence_binder", false),
     layout!("drafts", Workspace, Record, "drafts", false),
     layout!("gap-log.jsonl", Workspace, Record, "gap", false),
@@ -111,6 +111,13 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
     layout!("workspace-state.json", Workspace, Record, "maru_dir", false),
     layout!("workspace.json", Workspace, Record, "maru_dir", false),
     layout!("cache", Workspace, Cache, "vault", false),
+    layout!(
+        "cache/kakao-relay-cursor.json",
+        Workspace,
+        Record,
+        "kakao_relay",
+        false
+    ),
     layout!("e2e-runs", Workspace, Cache, "e2e_flow", false),
     layout!("kg-cache", Workspace, Cache, "kg_refs", false),
     layout!("studio/filled", Workspace, Cache, "studio", false),
@@ -449,7 +456,9 @@ pub fn ensure_maru_dir(work: &Path) -> Result<PathBuf, String> {
     }
 
     ensure_maruignore(work)?;
-    ensure_gitignore(work, &dir)?;
+    if let Err(error) = ensure_gitignore(work, &dir) {
+        eprintln!("[maru-dir] {}", error.replace(['\r', '\n'], " "));
+    }
     Ok(dir)
 }
 
@@ -2360,6 +2369,7 @@ mod tests {
         assert_eq!(
             files,
             BTreeSet::from([
+                ".maru/.gitignore",
                 ".maru/bu-config.yaml",
                 ".maru/diagram-patterns/fixture.json",
                 ".maru/inbox.json",
@@ -2381,10 +2391,25 @@ mod tests {
         let policy = dir.join(".gitignore");
         let original = format!("# user content\n{GITIGNORE_START}\n");
         fs::write(&policy, &original).unwrap();
-        assert!(ensure_maru_dir(tmp.path())
-            .unwrap_err()
-            .contains("maru_gitignore_markers_invalid"));
+        assert_eq!(ensure_maru_dir(tmp.path()).unwrap(), dir);
         assert_eq!(fs::read_to_string(policy).unwrap(), original);
+    }
+
+    #[test]
+    fn managed_gitignore_leaves_nonregular_path_untouched() {
+        let tmp = TempDir::new().unwrap();
+        let policy = tmp.path().join(".maru").join(".gitignore");
+        fs::create_dir_all(&policy).unwrap();
+        let child = policy.join("user-content");
+        let original = b"existing user content\r\n";
+        fs::write(&child, original).unwrap();
+
+        let dir = ensure_maru_dir(tmp.path()).unwrap();
+
+        assert!(dir.join("workspace.json").is_file());
+        assert!(policy.is_dir());
+        assert_eq!(fs::read_dir(&policy).unwrap().count(), 1);
+        assert_eq!(fs::read(child).unwrap(), original);
     }
 
     #[test]
