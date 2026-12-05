@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import type {} from "../src/lib/e2eInvoke";
-import { openMode } from "./helpers/workspace";
+import { openMode, openModeRight, workspaceButton, workspaceTab } from "./helpers/workspace";
 
 test("joins project rows, preserves exact task counts, and opens owning views", async ({ page }) => {
   await page.addInitScript(() => {
@@ -73,4 +73,16 @@ test("explains an empty project registry", async ({ page }) => {
   await openMode(page, "프로젝트");
   await expect(page.locator(".projects-pane")).toContainText("project-registry.yaml");
   await expect(page.locator(".projects-pane [role=alert]")).toHaveCount(0);
+});
+
+test("fits the detail cards in the narrow right workbench", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.goto("/");
+  await workspaceButton(page, "documents").click();
+  await workspaceTab(page, "pkm").click();
+  await openModeRight(page, "프로젝트");
+  const detail = page.locator(".workbench-secondary-surface .projects-detail");
+  await expect(detail.getByRole("region", { name: "열린 작업" })).toBeVisible();
+  const { clientWidth, scrollWidth } = await detail.evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }));
+  expect(scrollWidth).toBeLessThanOrEqual(clientWidth);
 });
