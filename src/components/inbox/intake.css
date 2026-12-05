@@ -1,0 +1,53 @@
+/* Intake workspace polish (#715 T4). Kept out of styles.css, which sits at
+   its shell-size ceiling. */
+
+/* Inbox: source select, count and folder read as one left-aligned group. */
+.inbox-source-toolbar {
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+.inbox-source-toolbar .inbox-source-select-control {
+  flex: 0 1 22rem;
+}
+
+.inbox-source-toolbar .inbox-source-count-badge {
+  height: 30px;
+  min-width: 30px;
+  border-radius: var(--radius-md);
+}
+
+.inbox-source-toolbar .inbox-filter-folder-button {
+  height: 30px;
+  border-radius: var(--radius-md);
+}
+
+/* One heading per block: title, then a spaced muted count. */
+.inbox-section-title {
+  gap: var(--space-3);
+}
+
+.inbox-section-title .inbox-section-meta {
+  flex: none;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep a block's actions beside its heading; the far edge can sit under the
+   right workbench overlay. */
+.inbox-section-header:has(.inbox-section-actions) .inbox-section-title {
+  flex: 0 1 auto;
+}
+
+.inbox-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* Comms: the card grid starts at the header's left edge. */
+.comms-pane .comms-body > * {
+  margin-inline: 0;
+}

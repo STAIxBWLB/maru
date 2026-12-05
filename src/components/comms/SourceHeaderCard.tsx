@@ -105,7 +105,7 @@ export function SourceHeaderCard({
       <div className="source-card-actions">
         <button
           type="button"
-          className="button button-primary button-sm"
+          className="button button-secondary button-sm"
           disabled={actionBusy || running || processDisabled}
           onClick={() => onProcessNow(channel)}
         >

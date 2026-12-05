@@ -27,6 +27,7 @@ import { KakaoRelayPanel } from "./comms/KakaoRelayPanel";
 import { MigrationBanner } from "./comms/MigrationBanner";
 import { SourceHeaderCard } from "./comms/SourceHeaderCard";
 import { SourceSelector } from "./comms/SourceSelector";
+import "./inbox/intake.css";
 import { SourceControls } from "./comms/SourceControls";
 
 interface CommsPaneProps {
