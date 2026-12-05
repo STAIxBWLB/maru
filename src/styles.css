@@ -874,14 +874,6 @@ a {
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft);
 }
-.studio-guideline-list span {
-  display: grid;
-  gap: 3px;
-}
-.studio-guideline-list small {
-  color: var(--muted);
-  font-size: var(--type-label-size);
-}
 .studio-sections-panel {
   padding-bottom: 0;
 }
@@ -17678,10 +17670,19 @@ select:focus-visible,
   .sites-search input,
   .sites-sidebar > .field,
   .sites-group-label,
-  .sites-item-label,
   .sites-item-actions,
   .sites-item-grip {
     display: none;
+  }
+
+  /* Keep site names as the entries' accessible names; the tooltip shows them. */
+  .sites-item-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .sites-search,

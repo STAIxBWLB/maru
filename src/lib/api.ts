@@ -907,7 +907,14 @@ export async function stageInboxDropFiles(
 }
 
 export async function readInboxRuntimeConfig(workPath: string): Promise<InboxRuntimeConfig> {
-  if (!isTauri()) return DEFAULT_INBOX_RUNTIME_CONFIG;
+  if (!isTauri()) {
+    // The e2e handler receives the defaults so a test can override one field.
+    const override = await invokeE2EOverride<InboxRuntimeConfig>("read_inbox_runtime_config", {
+      workPath,
+      defaults: DEFAULT_INBOX_RUNTIME_CONFIG,
+    });
+    return override ?? DEFAULT_INBOX_RUNTIME_CONFIG;
+  }
   return invoke<InboxRuntimeConfig>("read_inbox_runtime_config", { workPath });
 }
 
