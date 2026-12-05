@@ -17,11 +17,14 @@ test("each narrow Sites entry has a distinct mark and accessible name", async ({
     localStorage.setItem("maru:locale:v1", "ko");
     localStorage.setItem("maru:sites:fallback:v1", JSON.stringify({ version: 1, sites: entries }));
   }, sites);
+  // Fail favicon loads at once so every entry settles on its fallback mark.
+  await page.route("http://127.0.0.1:9/**", (route) => route.abort());
   await page.goto("/");
   await openMode(page, "사이트");
   const sidebar = page.locator(".sites-sidebar");
   const items = sidebar.locator(".sites-item");
   await expect(items).toHaveCount(sites.length);
+  await expect(sidebar.locator(".sites-item-initial")).toHaveCount(sites.length);
   // The rail is collapsed at this width: actions and visible labels are gone.
   await expect(sidebar.locator(".sites-item-actions").first()).toBeHidden();
 
@@ -95,7 +98,7 @@ test("a saved overflowing path shows its tail on the first unfocused render", as
     window.__MARU_E2E_INVOKE__ = {
       read_inbox_runtime_config: ({ defaults }) => {
         const base = defaults as { gmail: Record<string, unknown> };
-        return { ...base, gmail: { ...base.gmail, gws_path: path } };
+        return { ...base, root: `${path}/${"archive/".repeat(10)}inbox`, gmail: { ...base.gmail, gws_path: path } };
       },
     };
   }, gwsPath);
@@ -118,6 +121,24 @@ test("a saved overflowing path shows its tail on the first unfocused render", as
   expect(geometry.overflow).toBeGreaterThan(0);
   expect(geometry.scrollLeft).toBeGreaterThan(0);
   expect(geometry.tailGap).toBeLessThanOrEqual(1);
+
+  // The Inbox root path field uses the same full-row tail display.
+  const root = settings.locator("#inbox-runtime-root");
+  for (const tab of await settings.locator(".settings-sidebar").getByRole("tab").all()) {
+    await tab.click();
+    if (await root.count()) break;
+  }
+  await expect(root).toHaveValue(`${gwsPath}/${"archive/".repeat(10)}inbox`);
+  const rootGeometry = await root.evaluate((input: HTMLInputElement) => ({
+    rowFill: input.getBoundingClientRect().width / input.closest(".settings-row")!.getBoundingClientRect().width,
+    overflow: input.scrollWidth - input.clientWidth,
+    scrollLeft: input.scrollLeft,
+    tailGap: input.scrollWidth - (input.scrollLeft + input.clientWidth),
+  }));
+  expect(rootGeometry.rowFill).toBeGreaterThan(0.85);
+  expect(rootGeometry.overflow).toBeGreaterThan(0);
+  expect(rootGeometry.scrollLeft).toBeGreaterThan(0);
+  expect(rootGeometry.tailGap).toBeLessThanOrEqual(1);
 });
 
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
