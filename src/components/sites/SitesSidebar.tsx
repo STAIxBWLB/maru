@@ -403,7 +403,9 @@ function SiteRow({
             onError={() => setFaviconFailed(true)}
           />
         ) : (
-          <Globe size={14} strokeWidth={1.8} />
+          <span className="sites-item-initial" aria-hidden="true">
+            {siteInitial(site.label)}
+          </span>
         )}
         <span className="sites-item-label">{site.label}</span>
         {site.pinned && <Star size={12} aria-label={t("sites.pinned")} />}
@@ -437,4 +439,12 @@ function SiteRow({
       </span>
     </div>
   );
+}
+
+/** First visible character of a site label, for the narrow-rail fallback mark. */
+function siteInitial(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "?";
+  const [first] = Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(trimmed));
+  return (first?.segment ?? trimmed[0]).toLocaleUpperCase();
 }

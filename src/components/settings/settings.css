@@ -347,6 +347,22 @@
   resize: vertical;
 }
 
+/* One width for every numeric field, so values line up from row to row. */
+.settings-row-control input[type="number"] {
+  inline-size: calc(var(--space-7) * 4);
+}
+
+/* Stacked rows hand their control the full row; text and path fields fill it. */
+.settings-row.wide .settings-row-control {
+  flex-shrink: 1;
+  min-inline-size: 0;
+}
+
+.settings-row.wide .settings-row-control > :is(input:not([type]), input[type="text"], textarea) {
+  flex: 1 1 auto;
+  inline-size: 100%;
+}
+
 .settings-row-control :is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="email"], [type="url"], [type="tel"], [type="time"], [type="date"], [type="color"]), textarea):focus {
   outline: none;
   border-color: var(--accent);
