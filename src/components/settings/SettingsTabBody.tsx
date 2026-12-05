@@ -12,7 +12,6 @@ import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import { JobsTab } from "../jobs/JobsTab";
 import { OfficeAiTab } from "./tabs/OfficeAiTab";
 import { AppearanceTab } from "./tabs/AppearanceTab";
-import { CommsSettingsSystemTab } from "./tabs/CommsSettingsSystemTab";
 import { ConnectorsTab } from "./tabs/ConnectorsTab";
 import { GeneralTab } from "./tabs/GeneralTab";
 import { IgnoreTab } from "./tabs/IgnoreTab";
@@ -22,7 +21,7 @@ import { McpTab } from "./tabs/McpTab";
 import { ProjectsTab } from "./tabs/ProjectsTab";
 import { RulesTab } from "./tabs/RulesTab";
 import { SecretsTab } from "./tabs/SecretsTab";
-import { closeSettings } from "../../lib/appOverlayStore";
+import { closeSettings, type IntakeSettingsSection } from "../../lib/appOverlayStore";
 import { visualModeController } from "../../lib/visualModeStore";
 import { TasksSettingsSystemTab } from "./tabs/TasksSettingsSystemTab";
 import { TemplatesTab } from "./tabs/TemplatesTab";
@@ -39,6 +38,7 @@ interface SettingsTabBodyProps {
   onInboxRuntimeConfigChange?: (config: InboxRuntimeConfig) => void;
   onConfirmApproval: (input: ApprovalInput) => Promise<string | null>;
   tab: SettingsTabId;
+  intakeSection?: IntakeSettingsSection;
   onTabChange: (tab: SettingsTabId) => void;
 }
 
@@ -49,6 +49,7 @@ export function SettingsTabBody({
   onInboxRuntimeConfigChange,
   onConfirmApproval,
   tab,
+  intakeSection,
 }: SettingsTabBodyProps) {
   const { t } = useTranslation();
 
@@ -88,18 +89,6 @@ export function SettingsTabBody({
         {tab === "terminal" ? (
           <TerminalTab settings={settings} onSettingsChange={onSettingsChange} />
         ) : null}
-        {tab === "comms" ? (
-          <CommsSettingsSystemTab
-            workPath={workPath}
-            settings={settings}
-            onSettingsChange={onSettingsChange}
-            onSaved={onInboxRuntimeConfigChange}
-            onOpenSkills={() => {
-              visualModeController.enqueueFamilyConsole("askill");
-              closeSettings();
-            }}
-          />
-        ) : null}
         {tab === "meetings" ? (
           <MeetingsSettingsSystemTab
             workPath={workPath}
@@ -116,10 +105,16 @@ export function SettingsTabBody({
         ) : null}
         {tab === "inbox-channels" ? (
           <InboxRuntimeConfigTab
+            key={workPath}
+            section={intakeSection}
             workPath={workPath}
             settings={settings}
             onSettingsChange={onSettingsChange}
             onSaved={onInboxRuntimeConfigChange}
+            onOpenSkills={() => {
+              visualModeController.enqueueFamilyConsole("askill");
+              closeSettings();
+            }}
           />
         ) : null}
         {tab === "secrets" ? <SecretsTab workPath={workPath} /> : null}
