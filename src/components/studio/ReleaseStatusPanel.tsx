@@ -88,7 +88,7 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
       {!result && <EmptyState role="status" title={t("studio.release.loading")} />}
       {result && "error" in result && <StatusBanner tone="danger">{t("studio.release.error", { error: result.error })}</StatusBanner>}
       {result && "artifacts" in result && (
-        <ol className="studio-release-steps">
+        <ol className="studio-release-steps" role="list">
           {stages.map((stage, index) => {
             const step = studioSteps[stage.id];
             const details = stage.id === "copy" && staged ? [
@@ -99,8 +99,20 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
               staged.metadata === "sealed" ? t("studio.release.protection") : null,
               ...(staged.protection ? [...staged.protection.reasons, ...staged.protection.unclassified] : []),
             ].filter((line): line is string => Boolean(line)) : [];
+            const actions = [
+              stage.id === "copy" && stages[2].state === "done" && !staged && !artifacts?.copyError
+                ? <Button key="stage" size="sm" disabled={action.busy} onClick={() => void runCopyAction()}>{t("studio.release.stageCopy")}</Button> : null,
+              stage.id === "copy" && stage.state === "blocked" && staged?.metadata === "personalFields"
+                && staged.protection?.writable && staged.sha256 === output?.file.sha256
+                ? <Button key="redact" size="sm" disabled={action.busy} onClick={() => void runCopyAction(staged.sha256)}>{t("studio.release.redact")}</Button> : null,
+              stage.id === "draft" && stage.artifactPath && onOpenDocument
+                ? <Button key="open" size="sm" variant="ghost" onClick={() => onOpenDocument(stage.artifactPath!)}>{t("studio.release.openDocument")}</Button> : null,
+              stage.id === "record" && onOpenOutbox
+                ? <Button key="outbox" size="sm" variant="ghost" onClick={onOpenOutbox}>{t("studio.release.openOutbox")}</Button> : null,
+              step ? <Button key="step" size="sm" variant="ghost" onClick={() => onOpenStep(step)}>{t(`studio.step.${step}`)}</Button> : null,
+            ].filter(Boolean);
             return (
-              <li key={stage.id} className={`studio-release-step is-${stage.state}`}>
+              <li key={stage.id} className={`studio-release-step is-${stage.state}`} role="listitem">
                 <span className="studio-step-index" aria-hidden="true">{index + 1}</span>
                 <div className="studio-release-step-body">
                   <div className="studio-release-step-head">
@@ -108,26 +120,11 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
                     <span className={`studio-release-chip is-${stage.state}`}>{t(`studio.release.state.${stage.state}`)}</span>
                   </div>
                   {stage.artifactPath && <small className="studio-release-path">{stage.artifactPath}</small>}
-                  {stage.id === "copy" && artifacts?.copyError && <p role="alert" className="studio-release-error">{artifacts.copyError}</p>}
+                  {stage.id === "copy" && artifacts?.copyError && <StatusBanner tone="danger">{artifacts.copyError}</StatusBanner>}
                   {details.map((line, i) => <p key={`${i}:${line}`} className="studio-release-note">{line}</p>)}
-                  {stage.id === "copy" && staged?.error && <p role="alert" className="studio-release-error">{staged.error}</p>}
+                  {stage.id === "copy" && staged?.error && <StatusBanner tone="danger">{staged.error}</StatusBanner>}
                 </div>
-                <div className="studio-release-actions">
-                  {stage.id === "copy" && stages[2].state === "done" && !staged && !artifacts?.copyError && (
-                    <Button size="sm" disabled={action.busy} onClick={() => void runCopyAction()}>{t("studio.release.stageCopy")}</Button>
-                  )}
-                  {stage.id === "copy" && stage.state === "blocked" && staged?.metadata === "personalFields"
-                    && staged.protection?.writable && staged.sha256 === output?.file.sha256 && (
-                    <Button size="sm" disabled={action.busy} onClick={() => void runCopyAction(staged.sha256)}>{t("studio.release.redact")}</Button>
-                  )}
-                  {stage.id === "draft" && stage.artifactPath && onOpenDocument && (
-                    <Button size="sm" variant="ghost" onClick={() => onOpenDocument(stage.artifactPath!)}>{t("studio.release.openDocument")}</Button>
-                  )}
-                  {stage.id === "record" && onOpenOutbox && (
-                    <Button size="sm" variant="ghost" onClick={onOpenOutbox}>{t("studio.release.openOutbox")}</Button>
-                  )}
-                  {step && <Button size="sm" variant="ghost" onClick={() => onOpenStep(step)}>{t(`studio.step.${step}`)}</Button>}
-                </div>
+                {actions.length > 0 && <div className="studio-release-actions">{actions}</div>}
               </li>
             );
           })}

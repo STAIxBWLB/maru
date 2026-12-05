@@ -93,10 +93,8 @@
   overflow-wrap: anywhere;
 }
 
-.studio-release-error {
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--type-label-size);
+.studio-release-step-body > .status-banner {
+  margin: var(--space-1) 0 0;
 }
 
 .studio-release-actions {
