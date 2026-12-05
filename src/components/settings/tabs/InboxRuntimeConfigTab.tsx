@@ -103,6 +103,7 @@ export function InboxRuntimeConfigTab({
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [runtimeState, setRuntimeState] = useState<"loading" | "ready" | "error">("loading");
   const runtimeReady = runtimeState === "ready";
   const [revision, setRevision] = useState(0);
@@ -132,6 +133,7 @@ export function InboxRuntimeConfigTab({
   );
   const gmail = config.gmail ?? DEFAULT_INBOX_RUNTIME_CONFIG.gmail;
   const dirty =
+    saveFailed ||
     JSON.stringify(config) !== JSON.stringify(pristine) ||
     JSON.stringify(draftComms) !== JSON.stringify(settings.comms) ||
     JSON.stringify(monitorConfig) !== JSON.stringify(savedMonitor);
@@ -232,6 +234,7 @@ export function InboxRuntimeConfigTab({
     setError(null);
     setStatus(null);
     setMonitorDraft(null);
+    setSaveFailed(false);
     setRevision((current) => current + 1);
     void reloadWorkspaceConfig();
   };
@@ -400,8 +403,10 @@ export function InboxRuntimeConfigTab({
       }
       onSettingsChange(normalizeMaruSettings({ ...settings, comms: draftComms }));
       setCommsDraft(null);
+      setSaveFailed(false);
       setStatus(t("system.rules.saved"));
     } catch (err) {
+      setSaveFailed(true);
       setError(t("system.inboxChannels.saveFailed", { reason: errorMessage(err) }));
     } finally {
       setSaving(false);

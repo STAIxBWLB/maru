@@ -48,9 +48,9 @@ afterEach(async () => {
 });
 
 async function fill(id: string, value: string) {
-  const input = container.querySelector<HTMLInputElement>(`#${id}`)!;
+  const input = container.querySelector<HTMLInputElement | HTMLTextAreaElement>(`#${id}`)!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, value);
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -77,7 +77,7 @@ it.each(["channel first", "Gmail first"])("saves both sections in one write (%s)
     );
   });
 
-  const editChannel = () => fill("inbox-path-drop", "inbox/my-drop");
+  const editChannel = () => fill("inbox-channel-drop-paths", "drop/team");
   const editGmail = () => fill("comms-gmail-query-override", "label:team");
   if (order === "channel first") {
     await editChannel();
@@ -94,10 +94,13 @@ it.each(["channel first", "Gmail first"])("saves both sections in one write (%s)
 
   expect(mocks.saveRuntime).toHaveBeenCalledExactlyOnceWith("/work", {
     ...DEFAULT_INBOX_RUNTIME_CONFIG,
-    paths: { ...DEFAULT_INBOX_RUNTIME_CONFIG.paths, drop: "inbox/my-drop" },
+    channels: {
+      ...DEFAULT_INBOX_RUNTIME_CONFIG.channels,
+      incoming: { ...DEFAULT_INBOX_RUNTIME_CONFIG.channels.incoming, drop_paths: ["drop/team"] },
+    },
     gmail: { ...DEFAULT_INBOX_RUNTIME_CONFIG.gmail, query: "label:team" },
   });
-  expect(persisted.paths.drop).toBe("inbox/my-drop");
+  expect(persisted.channels.incoming.drop_paths).toEqual(["drop/team"]);
   expect(persisted.gmail.query).toBe("label:team");
   expect(mocks.onSaved).toHaveBeenCalledExactlyOnceWith(persisted);
   expect(mocks.saveMonitor).toHaveBeenCalledTimes(1);
