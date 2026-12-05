@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 
 const overlay = ".settings-overlay";
-const rowFields = '.settings-row-control :is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="email"], [type="url"], [type="tel"], [type="time"], [type="date"]), textarea)';
+const rowFields = '.settings-row-control :is(input:not([type]), input:is([type="text"], [type="search"], [type="number"], [type="password"], [type="email"], [type="url"], [type="tel"], [type="time"], [type="date"], [type="color"]), textarea)';
 
 const screenshotTabs = [
   { id: "preferences", field: ".settings-row-control textarea" },
@@ -14,7 +14,7 @@ test("setting rows share field chrome across the settings tabs", async ({ page }
   await page.goto("/?window=settings");
   const settings = page.locator(overlay);
   await expect(settings.locator(".settings-content .settings-tab")).toBeVisible();
-  const tabs = settings.getByRole("tab");
+  const tabs = settings.locator(".settings-sidebar").getByRole("tab");
   let fieldCount = 0;
   for (const tab of await tabs.all()) {
     await tab.click();
