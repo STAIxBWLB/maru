@@ -49,3 +49,46 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("wraps a long active-document title before the Source action at 1024x700", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  const title = "연간업무계획".repeat(28);
+  await page.addInitScript((documentTitle) => {
+    localStorage.setItem("maru:locale:v1", "ko");
+    window.__MARU_E2E_INVOKE__ = {
+      read_document: ({ documentPath }) => {
+        const path = String(documentPath);
+        if (!path.endsWith("/maru-weekly-meeting.md")) return null;
+        const body = `# ${documentTitle}`;
+        return {
+          path,
+          relPath: "maru-weekly-meeting.md",
+          title: documentTitle,
+          content: body,
+          body,
+          meta: { type: "meeting" },
+          fileKind: "md",
+        };
+      },
+    };
+  }, title);
+  await page.goto("/");
+  await openMode(page, "스튜디오");
+  const studio = page.locator(".studio-pane");
+  await expect(studio.getByPlaceholder("예: report, approval, evidence")).toBeVisible();
+  const card = studio.locator(".studio-active-document");
+  await expect(card.locator("strong")).toHaveText(title);
+  const geometry = await card.evaluate((button) => {
+    const heading = button.querySelector("strong")!;
+    const action = button.querySelector(".studio-document-action")!;
+    const headingRight = heading.getBoundingClientRect().right;
+    const actionRect = action.getBoundingClientRect();
+    return {
+      titleOverflow: heading.scrollWidth - heading.clientWidth,
+      cardOverflow: button.scrollWidth - button.clientWidth,
+      overlap: headingRight - actionRect.left,
+      actionOverflow: actionRect.right - button.getBoundingClientRect().right,
+    };
+  });
+  for (const overflow of Object.values(geometry)) expect(overflow).toBeLessThanOrEqual(1);
+});

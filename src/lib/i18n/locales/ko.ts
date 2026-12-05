@@ -2395,7 +2395,7 @@ export const ko: Record<string, string> = {
   "studio.source.field.title": "문서 제목",
   "studio.source.field.title.placeholder": "예: 사업계획서 초안",
   "studio.source.field.type": "문서 유형",
-  "studio.source.field.type.placeholder": "문서 유형을 입력하세요",
+  "studio.source.field.type.placeholder": "예: report, approval, evidence",
   "studio.source.field.path": "파일 경로",
   "studio.source.field.path.helper": ".md는 생략할 수 있습니다. 비워두면 제목에서 자동 생성합니다.",
   "studio.source.field.path.placeholder": "예: projects/koica-tiu/plan",

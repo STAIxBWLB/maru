@@ -29,6 +29,10 @@
   min-inline-size: 0;
 }
 
+.studio-document-summary strong {
+  overflow-wrap: anywhere;
+}
+
 .studio-active-document .studio-document-action {
   flex: none;
 }
