@@ -249,7 +249,7 @@ export const ko: Record<string, string> = {
   "reviewQueue.noWorkspace": "작업공간을 열면 검토 대기 항목이 표시됩니다.",
   "reviewQueue.loading": "검토 항목을 불러오는 중…",
   "reviewQueue.empty": "검토 대기 중인 항목이 없습니다.",
-  "reviewQueue.emptyDescription": "수신 대기 항목, 초안, 회의 원본, 실패한 작업과 실행, 볼트 제안이 여기에 모입니다.",
+  "reviewQueue.emptyDescription": "수신 대기 항목, 초안, 회의 원본, 실패한 작업과 실행, vmem 제안이 여기에 모입니다.",
   "reviewQueue.sourceError": "{source}: {error}. 해당 화면에서 이 소스를 확인하세요.",
   "reviewQueue.source.inbox": "인박스",
   "reviewQueue.source.drafts": "초안",
