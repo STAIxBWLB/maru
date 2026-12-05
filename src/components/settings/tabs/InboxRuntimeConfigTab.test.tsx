@@ -3,6 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_INBOX_RUNTIME_CONFIG } from "../../../lib/api";
+import { LocaleContext } from "../../../lib/i18n";
 import { DEFAULT_MARU_SETTINGS } from "../../../lib/settings";
 import { unmountReactRoot } from "../../../lib/testing/unmountReactRoot";
 import type { InboxRuntimeConfig } from "../../../lib/types";
@@ -66,13 +67,15 @@ it.each(["channel first", "Gmail first"])("saves both sections in one write (%s)
   await act(async () => {
     root.render(
       <StrictMode>
-        <InboxRuntimeConfigTab
-          workPath="/work"
-          settings={DEFAULT_MARU_SETTINGS}
-          onSettingsChange={mocks.saveSettings}
-          onSaved={mocks.onSaved}
-          onOpenSkills={() => {}}
-        />
+        <LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key) => key }}>
+          <InboxRuntimeConfigTab
+            workPath="/work"
+            settings={DEFAULT_MARU_SETTINGS}
+            onSettingsChange={mocks.saveSettings}
+            onSaved={mocks.onSaved}
+            onOpenSkills={() => {}}
+          />
+        </LocaleContext.Provider>
       </StrictMode>,
     );
   });
