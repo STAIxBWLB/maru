@@ -13,6 +13,9 @@ import {
   type ProjectTreeNode,
 } from "../../lib/projectsView";
 import type { VaultEntry } from "../../lib/types";
+import { Button } from "../ui/Button";
+import { TextInput } from "../ui/Field";
+import { CompactSelect, EmptyState, ModeHeader, ModeToolbar, StatusBanner } from "../ui/ModeChrome";
 import "./projects.css";
 
 export interface ProjectsPaneProps {
@@ -85,11 +88,15 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, onOpen }: Project
       <li key={project.id}>
         <button type="button" aria-current={project.id === selected?.id || undefined}
           disabled={!matches(node)} onClick={() => setSelectedId(project.id)}>
-          <strong>{project.name}</strong>
-          <small>{project.status}</small>
-          {tasks?.value && <span>{t("projects.openCount", { count: openTasks.length })}</span>}
-          {deadline && <time dateTime={deadline}>{deadline}</time>}
-          {current?.lastActivityAt && <time dateTime={current.lastActivityAt}>{current.lastActivityAt.slice(0, 10)}</time>}
+          <span className="projects-row-main">
+            <strong>{project.name}</strong>
+            <span className={`projects-status-chip ${statusTone(project.status)}`}>{project.status}</span>
+          </span>
+          <span className="projects-row-meta">
+            {tasks?.value && <span className="projects-row-count">{t("projects.openCount", { count: openTasks.length })}</span>}
+            {deadline && <time dateTime={deadline}>{deadline}</time>}
+            {current?.lastActivityAt && <time dateTime={current.lastActivityAt}>{current.lastActivityAt.slice(0, 10)}</time>}
+          </span>
         </button>
         {children.some(visible) && <ul>{children.map(renderNode)}</ul>}
       </li>
@@ -103,33 +110,45 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, onOpen }: Project
   const selectedSignals = selected ? projectSignals(selected.id) : null;
   const selectedTasks = selected ? projectTaskRows(selected.id) : [];
   const selectedActivity = selected ? projectActivity(selected.id) : null;
+  const loadErrors = [tasks?.error, activity?.error, signals?.error].filter((error): error is string => Boolean(error));
   return (
     <section className="catalog-pane projects-pane">
-      <header>
-        <h2>{t("mode.catalog")}</h2>
-        {workspaceRoot && <button type="button" onClick={() => setRefresh((value) => value + 1)}>{t("projects.refresh")}</button>}
-      </header>
-      {!workspaceRoot ? <p>{t("catalog.noWorkspace")}</p>
-        : !projects ? <p role="status">{t("projects.loading")}</p>
-        : projects.error ? <p role="alert">{t("projects.error", { error: projects.error })}</p>
-        : !registry?.length ? <p>{t("projects.noRegistry")}</p>
+      <ModeHeader className="projects-header" title={t("mode.catalog")}
+        actions={workspaceRoot ? <Button size="sm" onClick={() => setRefresh((value) => value + 1)}>{t("projects.refresh")}</Button> : null} />
+      {!workspaceRoot ? <EmptyState className="projects-empty" title={t("catalog.noWorkspace")} />
+        : !projects ? <EmptyState className="projects-empty" role="status" title={t("projects.loading")} />
+        : projects.error ? <div className="projects-empty"><StatusBanner tone="danger">{t("projects.error", { error: projects.error })}</StatusBanner></div>
+        : !registry?.length ? <EmptyState className="projects-empty" title={t("projects.noRegistry")} />
         : <div className="projects-body">
-          <aside>
-            <input type="search" aria-label={t("projects.search")} value={query} onChange={(event) => setQuery(event.target.value)} />
-            <select aria-label={t("projects.status")} value={status} onChange={(event) => setStatus(event.target.value)}>
-              <option value="">{t("projects.allStatuses")}</option>
-              {[...new Set(registry.map((project) => project.status))].sort().map((value) => <option key={value}>{value}</option>)}
-            </select>
-            <ul>{tree.map(renderNode)}</ul>
-            {!selected && <p>{t("projects.noMatches")}</p>}
+          <aside className="projects-list">
+            <ModeToolbar className="projects-toolbar">
+              <TextInput type="search" aria-label={t("projects.search")} placeholder={t("projects.search")}
+                value={query} onChange={(event) => setQuery(event.target.value)} />
+              <CompactSelect aria-label={t("projects.status")} value={status} onChange={(event) => setStatus(event.target.value)}>
+                <option value="">{t("projects.allStatuses")}</option>
+                {[...new Set(registry.map((project) => project.status))].sort().map((value) => <option key={value}>{value}</option>)}
+              </CompactSelect>
+            </ModeToolbar>
+            <ul className="projects-tree">{tree.map(renderNode)}</ul>
+            {!selected && <EmptyState title={t("projects.noMatches")} />}
           </aside>
           {selected && selectedSignals && (
             <article className="projects-detail" aria-label={selected.name}>
-              <h3>{selected.name}</h3>
-              <p>{selected.path}</p>
-              {selectedActivity?.lastActivityAt && <p>{t("projects.lastActivity", { date: selectedActivity.lastActivityAt.slice(0, 10) })}</p>}
-              {selectedActivity?.lastMeetingDay && <p>{t("projects.lastMeeting", { date: selectedActivity.lastMeetingDay })}</p>}
-              {activity?.error && <p role="alert">{t("projects.error", { error: activity.error })}</p>}
+              <header className="projects-detail-header">
+                <h3>{selected.name}</h3>
+                <span className={`projects-status-chip ${statusTone(selected.status)}`}>{selected.status}</span>
+                <p className="projects-detail-path">{selected.path}</p>
+                {(selectedActivity?.lastActivityAt || selectedActivity?.lastMeetingDay) && (
+                  <p className="projects-detail-meta">
+                    {selectedActivity?.lastActivityAt && <span>{t("projects.lastActivity", { date: selectedActivity.lastActivityAt.slice(0, 10) })}</span>}
+                    {selectedActivity?.lastMeetingDay && <span>{t("projects.lastMeeting", { date: selectedActivity.lastMeetingDay })}</span>}
+                  </p>
+                )}
+              </header>
+              {loadErrors.length > 0 && (
+                <StatusBanner tone="danger">{t("projects.error", { error: [...new Set(loadErrors)].join("; ") })}</StatusBanner>
+              )}
+              <div className="projects-sections">
               <ProjectSection title={t("projects.tasks")} resource={tasks}
                 rows={selectedTasks.map((row) => ({
                   id: row.relPath, title: row.title, detail: row.due,
@@ -152,11 +171,19 @@ function ProjectsWorkspace({ workspaceRoot, entries, taskRoot, onOpen }: Project
                 rows={recentProjectDocuments(entries, selected.path).map((entry) => ({
                   id: entry.relPath, title: entry.title, detail: entry.updatedAt?.slice(0, 10), target: { mode: "pkm", entry },
                 }))} onOpen={onOpen} />
+              </div>
             </article>
           )}
         </div>}
     </section>
   );
+}
+
+/** Maps a registry status to an existing semantic chip tone. */
+function statusTone(status: string): string {
+  if (status === "active") return "is-active";
+  if (status === "paused" || status === "on-hold" || status === "hold") return "is-paused";
+  return "is-neutral";
 }
 
 interface DetailRow {
@@ -171,12 +198,15 @@ function ProjectSection({ title, rows, resource, onOpen }: {
   const { t } = useTranslation();
   return (
     <section className="projects-section" aria-label={title}>
-      <h4>{title}</h4>
-      {!resource ? <p role="status">{t("projects.loading")}</p>
-        : resource.error ? <p role="alert">{t("projects.error", { error: resource.error })}</p>
-        : !rows.length ? <p>{t("projects.noItems")}</p> : null}
+      <h4>
+        <span>{title}</span>
+        {resource?.value !== undefined && <span className="projects-section-count">{rows.length}</span>}
+      </h4>
+      {!resource ? <EmptyState className="projects-section-empty" role="status" title={t("projects.loading")} />
+        : resource.error ? null
+        : !rows.length ? <EmptyState className="projects-section-empty" title={t("projects.noItems")} /> : null}
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row.id}>
-          <button type="button" onClick={() => onOpen?.(row.target)}>
+          <button type="button" className="projects-item" onClick={() => onOpen?.(row.target)}>
             <span>{row.title}</span>{row.detail && <small>{row.detail}</small>}
           </button>
         </li>)}</ul>}
