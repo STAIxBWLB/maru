@@ -60,3 +60,29 @@ for (const colorScheme of ["light", "dark"] as const) {
     }
   });
 }
+
+test("stacks two source failures inside one review banner", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.addInitScript(() => {
+    window.__MARU_E2E_INVOKE__ = {
+      scan_inbox_entries: () => { throw new Error("Inbox source is unavailable. Check its intake folder and try again."); },
+      jobs_list: () => { throw new Error("Jobs source is unavailable. Check its workspace configuration and try again."); },
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+
+  const banner = page.locator(".review-queue").getByRole("alert");
+  await expect(banner).toHaveCount(1);
+  const messages = banner.locator("p");
+  await expect(messages).toHaveCount(2);
+  const [first, second] = await messages.evaluateAll((paragraphs) =>
+    paragraphs.map((paragraph) => {
+      const { x, top, bottom } = paragraph.getBoundingClientRect();
+      return { x, top, bottom };
+    }),
+  );
+  expect(second.x).toBe(first.x);
+  expect(second.top).toBeGreaterThanOrEqual(first.bottom);
+});

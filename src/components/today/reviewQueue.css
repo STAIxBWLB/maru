@@ -23,8 +23,9 @@
   overflow-wrap: anywhere;
 }
 
-.review-queue-content .status-banner p + p {
-  margin-block-start: var(--space-2);
+.review-queue-content .status-banner {
+  flex-direction: column;
+  align-items: stretch;
 }
 
 .review-queue-group {
