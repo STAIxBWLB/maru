@@ -9,6 +9,10 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.36 - Suite Resolver (2026-12-05)
+
+- Office skills and sites find `askill` in the package agent-suite installs, before falling back to npm global installs. The install must stay inside the agent-suite askill folder. When none is found, the error now suggests `asuite update askill` first (#708, #709).
+
 ## v1.1.35 - Probe Path (2026-12-04)
 
 - Office AI dispatch checks the provider CLI with the same PATH it uses to run it. When Maru starts from Finder or the Dock and finds a forwarding wrapper such as cmux's Claude wrapper first, the probe can find the installed Claude CLI and dispatch continues past the former `claude not found in PATH` error (#705, #706).
