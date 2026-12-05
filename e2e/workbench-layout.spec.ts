@@ -602,3 +602,21 @@ test("opens a pinned site from the command palette in the right workbench", asyn
   })).toEqual(["pinned-docs"]);
 
 });
+
+test("keeps the bottom tool header controls separate at 1024px", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.goto("/");
+  const header = page.locator(".terminal-panel.dock-bottom .terminal-header");
+  await expect(header.locator(".terminal-launchers")).toBeVisible();
+  const widths = await header.evaluate((node) => {
+    const headerEnd = node.getBoundingClientRect().right;
+    const controls = [...node.querySelectorAll<HTMLElement>(".tool-panel-tab, .terminal-launchers button, .terminal-context-chip, .tool-panel-theme, .terminal-icon-button")]
+      .map((control) => control.getBoundingClientRect());
+    return controls.map((rect, index) => ({
+      end: rect.right,
+      limit: controls[index + 1]?.left ?? headerEnd,
+    }));
+  });
+  expect(widths.length).toBeGreaterThan(5);
+  for (const { end, limit } of widths) expect(end).toBeLessThanOrEqual(limit + 1);
+});

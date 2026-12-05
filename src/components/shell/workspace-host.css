@@ -22,15 +22,31 @@
   display: flex;
   flex: none;
   gap: var(--space-1);
+  align-items: stretch;
   overflow-x: auto;
   padding-inline: var(--space-2);
   border-bottom: 1px solid var(--line-soft);
   background: var(--panel);
 }
 
+.workspace-host-label {
+  display: flex;
+  align-items: center;
+  flex: none;
+  align-self: stretch;
+  margin-block: var(--space-2);
+  padding-inline: var(--space-3);
+  border-inline-end: 1px solid var(--line-soft);
+  color: var(--ink);
+  font-size: var(--type-label-size);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .workspace-host-tabs button {
   flex: none;
-  padding: var(--space-2) var(--space-3);
+  min-block-size: calc(var(--space-7) + var(--space-4));
+  padding: var(--space-2) var(--space-4);
   border-bottom: 2px solid transparent;
   color: var(--muted);
   font-size: var(--type-label-size);
@@ -44,10 +60,25 @@
 
 .workspace-host-tabs button[aria-selected="true"] {
   border-bottom-color: var(--rail-indicator);
+  background: var(--panel-2);
+  font-weight: 650;
 }
 
 .workspace-host-tabs button:focus-visible {
   outline-offset: -2px;
+}
+
+/* Active layout controls keep their button state without a workspace marker. */
+.activity-rail > .activity-button.active::before {
+  content: none;
+}
+
+.activity-rail .activity-item.secondary-active > .activity-button:not(.active) {
+  box-shadow: none;
+}
+
+.activity-rail .activity-item.secondary-active .activity-open-right {
+  border-color: var(--rail-fg);
 }
 
 .workspace-right-picker {
