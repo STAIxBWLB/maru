@@ -93,6 +93,7 @@ pub(crate) fn validate_launch(value: &str) -> Result<(), String> {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct TrustedTool {
     pub bun: PathBuf,
     pub entry: PathBuf,
@@ -196,6 +197,9 @@ pub(crate) fn active_program_with_path(
     let aliases = [
         home.join(".local/bin").join(&filename),
         home.join(".bun/bin").join(&filename),
+        // agent-suite links each family tool to its shared launcher here. A
+        // Finder-launched app has no shell PATH, so check it explicitly.
+        home.join(".agenthub/suite/bin").join(&filename),
     ];
     let program = path_env
         .and_then(|path| crate::cli_path::which_in_path(tool, Some(path)).ok())
@@ -269,9 +273,16 @@ pub(crate) fn resolve_tool_at_for_platform(
         .join(".bun/install/global/node_modules")
         .canonicalize()
         .ok();
-    let (package, ownership, expected_version) = if let (Some(root), Some(current)) =
-        (&dot_root, &current)
-    {
+    let suite = suite_launcher_program(&home, tool, alias, &program, windows)?;
+    let (package, ownership, expected_version) = if suite {
+        let (package, _) = suite_package(&home, tool, package_name)?.ok_or_else(|| {
+            install_failure(
+                "locate suite tool package",
+                format!("{tool} is linked to the agent-suite launcher, but ~/.agenthub/suite/pkgs/{tool}/current has no {package_name}; repair it with the agent-suite installer"),
+            )
+        })?;
+        (package, "agent-suite", None)
+    } else if let (Some(root), Some(current)) = (&dot_root, &current) {
         if program.starts_with(root) {
             if current.parent() != Some(root.as_path()) || !program.starts_with(current) {
                 return Err(install_failure("validate dot family activation", "active binary is outside the current version; inspect `dot ai family status` and repair its links"));
@@ -317,6 +328,12 @@ pub(crate) fn resolve_tool_at_for_platform(
     let allowed = match ownership {
         "dot-family" => current
             .as_ref()
+            .is_some_and(|root| package.starts_with(root)),
+        "agent-suite" => home
+            .join(".agenthub/suite/pkgs")
+            .join(tool)
+            .canonicalize()
+            .ok()
             .is_some_and(|root| package.starts_with(root)),
         "ahub-upgrade" => {
             releases
@@ -377,7 +394,9 @@ pub(crate) fn resolve_tool_at_for_platform(
         .join(entry_name)
         .canonicalize()
         .map_err(|error| install_failure("resolve package bin entry", error))?;
-    if !entry.starts_with(&package) || (!shim && program != entry) || !entry.is_file() {
+    // The suite launcher dispatches to the package entry by tool name, so the
+    // program is the launcher rather than the entry itself.
+    if !entry.starts_with(&package) || (!shim && !suite && program != entry) || !entry.is_file() {
         return Err(install_failure(
             "validate trusted package executable",
             format!("{tool} does not match the installed package's contained bin entry"),
@@ -393,6 +412,94 @@ pub(crate) fn resolve_tool_at_for_platform(
         version,
         ownership,
     })
+}
+
+/// True when `program` (the canonical alias target) is the agent-suite's shared
+/// launcher and the suite's own `bin/<tool>` link resolves to that launcher.
+/// Ownership is decided from the canonical program, so an alias such as
+/// `~/.local/bin/<tool>` linking into `suite/bin/<tool>` is accepted, while
+/// any other program inside the suite tree is refused.
+fn suite_launcher_program(
+    home: &Path,
+    tool: &str,
+    alias: &Path,
+    program: &Path,
+    windows: bool,
+) -> Result<bool, String> {
+    let Ok(suite) = home.join(".agenthub/suite").canonicalize() else {
+        return Ok(false);
+    };
+    if !program.starts_with(&suite) {
+        return Ok(false);
+    }
+    let bin = suite.join("bin");
+    let names = if windows {
+        vec![format!("{tool}.exe"), tool.to_string()]
+    } else {
+        vec![tool.to_string()]
+    };
+    let alias_named = alias
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| names.iter().any(|n| n == name));
+    let suite_link_ok = names.iter().any(|name| {
+        bin.join(name)
+            .canonicalize()
+            .is_ok_and(|target| target == program)
+    });
+    if program != bin.join(".asuite-launcher") || !alias_named || !suite_link_ok {
+        return Err(install_failure(
+            "validate suite launcher",
+            format!("{} is inside the agent-suite tree but is not a suite bin link to its launcher; repair it with the agent-suite installer", program.display()),
+        ));
+    }
+    Ok(true)
+}
+
+/// Resolves `~/.agenthub/suite/pkgs/<tool>/current/node_modules/<package>`.
+/// Returns `None` when the suite has no `current` link or package for the
+/// tool, and refuses a `current` link or package that leaves the tool's tree.
+fn suite_package(
+    home: &Path,
+    tool: &str,
+    package_name: &str,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let suite = home.join(".agenthub/suite/pkgs").join(tool);
+    let current = match suite.join("current").canonicalize() {
+        Ok(current) => current,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(install_failure(
+                &format!("resolve suite {tool} current link"),
+                error,
+            ))
+        }
+    };
+    let root = suite
+        .canonicalize()
+        .map_err(|error| install_failure(&format!("resolve suite {tool} root"), error))?;
+    if !current.starts_with(&root) {
+        return Err(install_failure(
+            &format!("validate suite {tool} current link"),
+            format!("target is outside the suite {tool} tree"),
+        ));
+    }
+    match current
+        .join("node_modules")
+        .join(package_name)
+        .canonicalize()
+    {
+        Ok(package) if package.starts_with(&root) => Ok(Some((package, root))),
+        Ok(_) => Err(install_failure(
+            &format!("validate suite {tool} package path"),
+            format!("package is outside the suite {tool} tree"),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(install_failure(
+            &format!("resolve suite {tool} package"),
+            error,
+        )),
+    }
 }
 
 fn locate_other_package(
@@ -452,35 +559,8 @@ fn resolve_askill_package(home: &Path) -> Result<(PathBuf, PathBuf), String> {
     let home = home
         .canonicalize()
         .map_err(|error| install_failure("resolve askill home", error))?;
-    let suite = home.join(".agenthub/suite/pkgs/askill");
-    match suite.join("current").canonicalize() {
-        Ok(current) => {
-            let root = suite
-                .canonicalize()
-                .map_err(|error| install_failure("resolve suite askill root", error))?;
-            if !current.starts_with(&root) {
-                return Err(install_failure(
-                    "validate suite askill current link",
-                    "target is outside the suite askill tree",
-                ));
-            }
-            let package_path = current.join("node_modules").join(ASKILL_PACKAGE);
-            match package_path.canonicalize() {
-                Ok(package) if package.starts_with(&root) => {
-                    return resolve_askill_entry(&home, &package);
-                }
-                Ok(_) => {
-                    return Err(install_failure(
-                        "validate suite askill package path",
-                        "package is outside the suite askill tree",
-                    ));
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(install_failure("resolve suite askill package", error)),
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        Err(error) => return Err(install_failure("resolve suite askill current link", error)),
+    if let Some((package, _)) = suite_package(&home, "askill", ASKILL_PACKAGE)? {
+        return resolve_askill_entry(&home, &package);
     }
     if let Ok(tool) = resolve_tool(&home, "askill", ASKILL_PACKAGE) {
         return Ok((tool.bun, tool.entry));
@@ -1485,6 +1565,9 @@ server.serve_forever()
                     Err(error) => panic!("wait for health probe: {error}"),
                 }
             };
+            // macOS sockets accepted from a non-blocking listener inherit it,
+            // which bypasses the read timeout below and flakes under load.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -1816,6 +1899,146 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
         let entry = write_askill_package(&version.join("node_modules/@staix/agent-skills"));
         std::os::unix::fs::symlink(version, suite.join("current")).unwrap();
         entry
+    }
+
+    /// agent-suite layout: `suite/bin/<tool>` -> `suite/bin/.asuite-launcher`,
+    /// packages under `suite/pkgs/<tool>/<version>/node_modules/<package>`.
+    #[cfg(unix)]
+    fn link_suite_vmem(home: &Path, version: &Path) -> (PathBuf, PathBuf) {
+        let suite = home.join(".agenthub/suite");
+        let bin = suite.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        crate::test_support::write_executable_fixture(
+            &bin.join(".asuite-launcher"),
+            "#!/bin/sh\nexit 0\n",
+            0o755,
+        )
+        .unwrap();
+        let alias = bin.join("vmem");
+        std::os::unix::fs::symlink(".asuite-launcher", &alias).unwrap();
+        let package = version.join("node_modules/@staix/vault-mem");
+        fs::create_dir_all(package.join("bin")).unwrap();
+        fs::write(
+            package.join("package.json"),
+            br#"{"name":"@staix/vault-mem","version":"1.0.0","bin":{"vmem":"bin/vmem.ts"}}"#,
+        )
+        .unwrap();
+        fs::write(package.join("bin/vmem.ts"), "// vmem entry fixture\n").unwrap();
+        let tool_root = suite.join("pkgs/vmem");
+        fs::create_dir_all(&tool_root).unwrap();
+        std::os::unix::fs::symlink(version, tool_root.join("current")).unwrap();
+        (alias, package.join("bin/vmem.ts"))
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_a_family_tool_installed_only_through_agent_suite() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (alias, entry) = link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        // A Finder-launched app has no shell PATH; the suite bin is an alias.
+        assert_eq!(
+            active_program_with_path(&home, "vmem", false, Some(OsStr::new(""))),
+            Some(alias.clone())
+        );
+        let trusted = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &alias).unwrap();
+        assert_eq!(trusted.ownership, "agent-suite");
+        assert_eq!(trusted.entry, entry);
+        assert_eq!(
+            trusted.program,
+            home.join(".agenthub/suite/bin/.asuite-launcher")
+        );
+        assert_eq!(trusted.version, "1.0.0");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_a_suite_current_link_outside_the_tool_tree() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (alias, _) = link_suite_vmem(&home, &home.join("unrelated-package"));
+        let error = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &alias).unwrap_err();
+        assert!(
+            error.contains("validate suite vmem current link"),
+            "{error}"
+        );
+        assert!(error.contains("outside the suite vmem tree"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_a_suite_package_symlink_outside_the_tool_tree() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let outside = home.join("outside-vault-mem");
+        let (alias, _) = link_suite_vmem(&home, &outside);
+        let version = home.join(".agenthub/suite/pkgs/vmem/1.0.0/node_modules/@staix");
+        fs::create_dir_all(&version).unwrap();
+        std::os::unix::fs::symlink(
+            outside.join("node_modules/@staix/vault-mem"),
+            version.join("vault-mem"),
+        )
+        .unwrap();
+        let current = home.join(".agenthub/suite/pkgs/vmem/current");
+        fs::remove_file(&current).unwrap();
+        std::os::unix::fs::symlink(home.join(".agenthub/suite/pkgs/vmem/1.0.0"), &current).unwrap();
+        let error = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &alias).unwrap_err();
+        assert!(
+            error.contains("validate suite vmem package path"),
+            "{error}"
+        );
+        assert!(
+            error.contains("package is outside the suite vmem tree"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_a_suite_tool_through_a_local_bin_link_to_the_suite_bin() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (suite_alias, entry) =
+            link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        let local = home.join(".local/bin");
+        fs::create_dir_all(&local).unwrap();
+        let _ = fs::remove_file(local.join("vmem"));
+        std::os::unix::fs::symlink(&suite_alias, local.join("vmem")).unwrap();
+        // The owner's real layout: ~/.local/bin/vmem is found first.
+        let alias = active_program_with_path(&home, "vmem", false, Some(OsStr::new(""))).unwrap();
+        assert_eq!(alias, local.join("vmem"));
+        let trusted = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &alias).unwrap();
+        assert_eq!(trusted.ownership, "agent-suite");
+        assert_eq!(trusted.entry, entry);
+        assert_eq!(
+            trusted.program,
+            home.join(".agenthub/suite/bin/.asuite-launcher")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_a_launcher_link_whose_alias_names_another_tool() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (suite_alias, _) =
+            link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        let local = home.join(".local/bin");
+        fs::create_dir_all(&local).unwrap();
+        let wrong = local.join("not-vmem");
+        std::os::unix::fs::symlink(&suite_alias, &wrong).unwrap();
+        let error = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &wrong).unwrap_err();
+        assert!(error.contains("validate suite launcher"), "{error}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_a_suite_tree_program_that_is_not_the_launcher() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (_, entry) = link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        let error = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &entry).unwrap_err();
+        assert!(error.contains("validate suite launcher"), "{error}");
     }
 
     #[test]
