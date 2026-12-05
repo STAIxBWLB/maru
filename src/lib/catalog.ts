@@ -4,6 +4,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { invokeE2EOverride } from "./e2eInvoke";
 
+const isTauri = () => typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
+
 export type DocCategory =
   | "formal-report"
   | "admin-approval"
@@ -85,6 +87,8 @@ export async function catalogQuery(params: CatalogQueryParams): Promise<CatalogE
   };
   const override = await invokeE2EOverride<CatalogEntry[]>("catalog_query", { req });
   if (override !== null) return override;
+  // Browser build (pnpm dev / Playwright): no backend, so report an empty catalog.
+  if (!isTauri()) return [];
   return invoke<CatalogEntry[]>("catalog_query", { req });
 }
 
