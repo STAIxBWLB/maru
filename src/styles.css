@@ -613,25 +613,6 @@ a {
   padding: 14px 20px 12px;
   border-bottom: 1px solid var(--line);
 }
-.studio-kicker {
-  margin: 0 0 3px;
-  color: var(--accent);
-  font-size: var(--type-micro-size);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-.studio-header h1 {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: var(--type-title-size);
-  line-height: 1.2;
-}
-.studio-header p {
-  margin: 3px 0 0;
-  color: var(--muted);
-  font-size: var(--type-label-size);
-}
 .studio-header-actions,
 .studio-action-row,
 .studio-nav,

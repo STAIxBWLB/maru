@@ -927,7 +927,6 @@ export function StudioMode({
       <ModeHeader
         className="studio-header"
         titleAs="h1"
-        eyebrow={<span className="studio-kicker">{t("studio.kicker")}</span>}
         title={t("studio.title")}
         subtitle={t("studio.subtitle")}
         actions={(

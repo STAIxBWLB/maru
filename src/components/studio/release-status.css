@@ -1,21 +1,118 @@
 .studio-release-status {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
   min-height: 0;
   overflow: auto;
-  padding: 1rem;
+  padding: var(--space-5) var(--space-6);
+  container-type: inline-size;
 }
 
-.studio-release-status header,
-.studio-release-status li {
+.studio-release-status > .status-banner {
+  margin: 0;
+}
+
+.studio-release-steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.studio-release-step {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+}
+
+.studio-release-step > .studio-step-index {
+  margin-top: 1px;
+}
+
+.studio-release-step.is-done > .studio-step-index {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.studio-release-step-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.studio-release-step-head {
   display: flex;
-  justify-content: space-between;
-  gap: .75rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 24px;
 }
 
-.studio-release-status li {
-  border-block-end: 1px solid var(--line);
-  padding-block: .5rem;
+.studio-release-step-head strong {
+  color: var(--ink);
+  font-size: var(--type-body-size);
+  font-weight: 650;
 }
 
-.studio-release-status small {
+.studio-release-chip {
+  padding: 1px var(--space-2);
+  border-radius: 999px;
+  background: var(--panel-3);
+  color: var(--muted);
+  font-size: var(--type-micro-size);
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.studio-release-chip.is-done {
+  background: var(--info-soft);
+  color: var(--info);
+}
+
+.studio-release-chip.is-stale {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.studio-release-chip.is-blocked {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.studio-release-path,
+.studio-release-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
   overflow-wrap: anywhere;
+}
+
+.studio-release-step-body > .status-banner {
+  margin: var(--space-1) 0 0;
+}
+
+.studio-release-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-height: 24px;
+  align-items: center;
+}
+
+@container (max-width: 480px) {
+  .studio-release-step {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .studio-release-actions {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
 }

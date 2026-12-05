@@ -3,6 +3,8 @@ import { prepareShareOutboxFiles } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import { deriveReleaseStages, type ReleaseStageId } from "../../lib/releaseFlow";
 import { studioStateRead, type StudioReleaseArtifacts, type StudioStep } from "../../lib/studio";
+import { Button } from "../ui/Button";
+import { EmptyState, ModeHeader, StatusBanner } from "../ui/ModeChrome";
 
 const studioSteps: Partial<Record<ReleaseStageId, StudioStep>> = {
   template: "hwp",
@@ -78,52 +80,51 @@ export function ReleaseStatusPanel({ workPath, docId, onEvidenceChange, onOpenDo
 
   return (
     <section className="studio-release-status" aria-label={t("studio.release.title")}>
-      <header>
-        <h2>{t("studio.release.title")}</h2>
-        <button type="button" disabled={action.busy} onClick={() => { setAction({ busy: false }); refresh(); }}>
+      <ModeHeader className="studio-release-header" title={t("studio.release.title")}
+        actions={<Button size="sm" variant="ghost" disabled={action.busy} onClick={() => { setAction({ busy: false }); refresh(); }}>
           {t("studio.release.refresh")}
-        </button>
-      </header>
-      {action.error && <p role="alert">{action.error}</p>}
-      {!result && <p role="status">{t("studio.release.loading")}</p>}
-      {result && "error" in result && <p role="alert">{t("studio.release.error", { error: result.error })}</p>}
+        </Button>} />
+      {action.error && <StatusBanner tone="danger">{action.error}</StatusBanner>}
+      {!result && <EmptyState role="status" title={t("studio.release.loading")} />}
+      {result && "error" in result && <StatusBanner tone="danger">{t("studio.release.error", { error: result.error })}</StatusBanner>}
       {result && "artifacts" in result && (
-        <ol>
-          {stages.map((stage) => {
+        <ol className="studio-release-steps" role="list">
+          {stages.map((stage, index) => {
             const step = studioSteps[stage.id];
+            const details = stage.id === "copy" && staged ? [
+              staged.author ? t("studio.release.author", { author: staged.author }) : null,
+              staged.clearedFields.includes("last_saved_by") ? t("studio.release.lastSaver") : null,
+              staged.maskedFields.length > 0 ? t("studio.release.maskedFields", { fields: staged.maskedFields.join(", ") }) : null,
+              staged.metadata === "unchecked" ? t("studio.release.unchecked") : null,
+              staged.metadata === "sealed" ? t("studio.release.protection") : null,
+              ...(staged.protection ? [...staged.protection.reasons, ...staged.protection.unclassified] : []),
+            ].filter((line): line is string => Boolean(line)) : [];
+            const actions = [
+              stage.id === "copy" && stages[2].state === "done" && !staged && !artifacts?.copyError
+                ? <Button key="stage" size="sm" disabled={action.busy} onClick={() => void runCopyAction()}>{t("studio.release.stageCopy")}</Button> : null,
+              stage.id === "copy" && stage.state === "blocked" && staged?.metadata === "personalFields"
+                && staged.protection?.writable && staged.sha256 === output?.file.sha256
+                ? <Button key="redact" size="sm" disabled={action.busy} onClick={() => void runCopyAction(staged.sha256)}>{t("studio.release.redact")}</Button> : null,
+              stage.id === "draft" && stage.artifactPath && onOpenDocument
+                ? <Button key="open" size="sm" variant="ghost" onClick={() => onOpenDocument(stage.artifactPath!)}>{t("studio.release.openDocument")}</Button> : null,
+              stage.id === "record" && onOpenOutbox
+                ? <Button key="outbox" size="sm" variant="ghost" onClick={onOpenOutbox}>{t("studio.release.openOutbox")}</Button> : null,
+              step ? <Button key="step" size="sm" variant="ghost" onClick={() => onOpenStep(step)}>{t(`studio.step.${step}`)}</Button> : null,
+            ].filter(Boolean);
             return (
-              <li key={stage.id}>
-                <div>
-                  <strong>{t(`studio.release.stage.${stage.id}`)}</strong>
-                  <p>{t(`studio.release.state.${stage.state}`)}</p>
-                  {stage.artifactPath && <small>{stage.artifactPath}</small>}
-                  {stage.id === "copy" && artifacts?.copyError && <p role="alert">{artifacts.copyError}</p>}
-                  {stage.id === "copy" && staged && (
-                    <>
-                      {staged.author && <p>{t("studio.release.author", { author: staged.author })}</p>}
-                      {staged.clearedFields.includes("last_saved_by") && <p>{t("studio.release.lastSaver")}</p>}
-                      {staged.maskedFields.length > 0 && <p>{t("studio.release.maskedFields", { fields: staged.maskedFields.join(", ") })}</p>}
-                      {staged.metadata === "unchecked" && <p>{t("studio.release.unchecked")}</p>}
-                      {staged.metadata === "sealed" && <p>{t("studio.release.protection")}</p>}
-                      {staged.protection && [...staged.protection.reasons, ...staged.protection.unclassified].map((reason) => <p key={reason}>{reason}</p>)}
-                      {staged.error && <p role="alert">{staged.error}</p>}
-                    </>
-                  )}
+              <li key={stage.id} className={`studio-release-step is-${stage.state}`} role="listitem">
+                <span className="studio-step-index" aria-hidden="true">{index + 1}</span>
+                <div className="studio-release-step-body">
+                  <div className="studio-release-step-head">
+                    <strong>{t(`studio.release.stage.${stage.id}`)}</strong>
+                    <span className={`studio-release-chip is-${stage.state}`}>{t(`studio.release.state.${stage.state}`)}</span>
+                  </div>
+                  {stage.artifactPath && <small className="studio-release-path">{stage.artifactPath}</small>}
+                  {stage.id === "copy" && artifacts?.copyError && <StatusBanner tone="danger">{artifacts.copyError}</StatusBanner>}
+                  {details.map((line, i) => <p key={`${i}:${line}`} className="studio-release-note">{line}</p>)}
+                  {stage.id === "copy" && staged?.error && <StatusBanner tone="danger">{staged.error}</StatusBanner>}
                 </div>
-                {stage.id === "copy" && stages[2].state === "done" && !staged && !artifacts?.copyError && (
-                  <button type="button" disabled={action.busy} onClick={() => void runCopyAction()}>{t("studio.release.stageCopy")}</button>
-                )}
-                {stage.id === "copy" && stage.state === "blocked" && staged?.metadata === "personalFields"
-                  && staged.protection?.writable && staged.sha256 === output?.file.sha256 && (
-                  <button type="button" disabled={action.busy} onClick={() => void runCopyAction(staged.sha256)}>{t("studio.release.redact")}</button>
-                )}
-                {stage.id === "draft" && stage.artifactPath && onOpenDocument && (
-                  <button type="button" onClick={() => onOpenDocument(stage.artifactPath!)}>{t("studio.release.openDocument")}</button>
-                )}
-                {stage.id === "record" && onOpenOutbox && (
-                  <button type="button" onClick={onOpenOutbox}>{t("studio.release.openOutbox")}</button>
-                )}
-                {step && <button type="button" onClick={() => onOpenStep(step)}>{t(`studio.step.${step}`)}</button>}
+                {actions.length > 0 && <div className="studio-release-actions">{actions}</div>}
               </li>
             );
           })}
