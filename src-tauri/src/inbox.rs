@@ -3777,6 +3777,8 @@ inbox:
                 "\n",
                 r#"{"schema":"sync-cursor/v1","channel":"mso","provider":"mso","account":"c@d","last_run_at":"2026-05-15T00:00:00+09:00","items_fetched":4,"items_new":1}"#,
                 "\n",
+                r#"{"schema":"sync-cursor/v1","channel":"mail-digest","provider":"multi","last_run_at":"2026-12-05T12:00:00Z","last_run_kind":"digest","items_fetched":42,"items_new":9}"#,
+                "\n",
                 "not-json-should-be-skipped\n",
             ),
         )
@@ -3805,6 +3807,12 @@ inbox:
         )
         .unwrap();
 
+        fs::write(
+            root.join("inbox/_state/digests/261205-mail-digest.md"),
+            "---\nchannel: mail-digest\nprovider: multi\ngenerated_at: 2026-12-05T12:01:00Z\nitems_total: 9\n---\n\n# Mail digest\n",
+        )
+        .unwrap();
+
         let runs = read_inbox_source_runs(root.to_string_lossy().to_string()).unwrap();
 
         let gws = runs
@@ -3824,8 +3832,16 @@ inbox:
             Some("2026-05-19T00:00:00+09:00")
         );
         assert!(runs.iter().any(|run| run.channel == "mso"));
-        // gws has the most recent last_run_at → sorted first.
-        assert_eq!(runs[0].channel, "gws");
+        let mail_digest = &runs[0];
+        assert_eq!(mail_digest.channel, "mail-digest");
+        assert_eq!(mail_digest.provider.as_deref(), Some("multi"));
+        assert_eq!(
+            mail_digest.last_run_at.as_deref(),
+            Some("2026-12-05T12:00:00Z")
+        );
+        assert_eq!(mail_digest.items_fetched, Some(42));
+        assert_eq!(mail_digest.items_new, Some(9));
+        assert_eq!(mail_digest.digest.as_ref().unwrap().items_total, Some(9));
     }
 
     #[test]
