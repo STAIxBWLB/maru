@@ -370,7 +370,7 @@ test("today sidebar width resizes by keyboard and persists across reload", async
   await gotoTodayPrepare(page);
 
   const todaySidebar = page.locator(".today-sidebar");
-  const resizeToday = page.getByRole("separator", { name: "Today 탐색 영역 크기 조절" });
+  const resizeToday = page.getByRole("separator", { name: "오늘 탐색 영역 크기 조절" });
   await expect(resizeToday).toHaveAttribute("aria-valuenow", "240");
   await resizeToday.focus();
   await page.keyboard.press("ArrowRight");

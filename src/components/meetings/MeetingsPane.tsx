@@ -69,6 +69,7 @@ import {
 } from "../../lib/agents";
 import { setError } from "../../lib/errorStore";
 import { useTranslation } from "../../lib/i18n";
+import { formatClock } from "../../lib/i18n/formatClock";
 import {
   createMeetingReviewChecks,
   deriveMeetingRunSteps,
@@ -980,7 +981,7 @@ function MeetingsActivityPane({
 }: {
   workPath: string | null;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [entries, setEntries] = useState<MeetingsLogLineRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState("");
@@ -1125,7 +1126,7 @@ function MeetingsActivityPane({
                           {entry.target ?? entry.runId ?? entry.raw.slice(0, 80)}
                         </span>
                         <span className="meetings-activity-time">
-                          {entry.ts ? formatMissionTime(entry.ts) : "—"}
+                          {entry.ts ? formatClock(entry.ts, locale) : "—"}
                         </span>
                       </button>
                       {expandedRow ? (
@@ -1990,7 +1991,7 @@ function MeetingReviewPanel({
   onToggleFollowup: (id: string) => void;
   onToggleContinuation: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const pendingRequired = bundle?.checks.filter((check) => check.required && check.status === "pending").length ?? 0;
   const selectedFiles = bundle ? selectedProposalFileCount(bundle.files) : 0;
   const selectedFollowups = bundle ? selectedMeetingFollowupCount(bundle.followups) : 0;
@@ -2047,7 +2048,7 @@ function MeetingReviewPanel({
                 <span>{t("meetings.review.applyDoneDescription", {
                   files: applyResult.files,
                   followups: applyResult.followups,
-                  time: formatMissionTime(applyResult.appliedAt),
+                  time: formatClock(applyResult.appliedAt, locale),
                 })}</span>
               </div>
               <button
@@ -2381,7 +2382,7 @@ function MeetingsRunPanel({
   onReviewResult: (mission: MissionRecord) => void;
   onRetryMission: (mission: MissionRecord) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [expandedLogs, setExpandedLogs] = useState<Set<string>>(() => new Set());
   return (
     <section className="meetings-workbench-card meetings-run-panel">
@@ -2466,7 +2467,7 @@ function MeetingsRunPanel({
               <div className="meetings-run-card-head">
                 <div>
                   <strong>{meetingMissionTitle(mission)}</strong>
-                  <span>{mission.status} · {formatMissionTime(mission.startedAt)}</span>
+                  <span>{mission.status} · {formatClock(mission.startedAt, locale)}</span>
                 </div>
                 <div className="meetings-run-card-head-actions">
                   {isFailed ? (
@@ -3081,11 +3082,6 @@ function normalizeSkillDispatchRuntime(value: string | null): SkillDispatchRunti
     : null;
 }
 
-function formatMissionTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-}
 
 
 function todayIso(): string {

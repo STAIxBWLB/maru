@@ -23,7 +23,7 @@ test("opens the matching Tasks list filter for Today attention counts", async ({
   const seeds = [
     { label: "오늘 마감", filterLabel: "오늘", row: task("today", "오늘 마감 보고서", FIXTURE_DAY) },
     { label: "기한 초과", filterLabel: "기한 초과", row: task("late", "기한 지난 회신", "2026-07-18") },
-    { label: "대기(백로그)", filterLabel: "Backlog", row: task("waiting", "대기 중 초안", null, "backlog") },
+    { label: "보류", filterLabel: "보류", row: task("waiting", "대기 중 초안", null, "backlog") },
   ];
   await installTodayMocks(page, buildTodaySeed({ ...boot, taskRows: seeds.map(({ row }) => row) }));
   await page.goto("/");

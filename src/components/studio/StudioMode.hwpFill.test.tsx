@@ -16,6 +16,7 @@ import {
   type StudioState,
   type TemplateFillResponse,
 } from "../../lib/studio";
+import * as officeLibrary from "../../lib/officeLibrary";
 import type { DocumentPayload } from "../../lib/types";
 import { StudioMode } from "./StudioMode";
 
@@ -134,7 +135,7 @@ function fillButton(host: HTMLDivElement): HTMLButtonElement {
   return button;
 }
 
-describe("StudioMode HWP fill values (issue #380)", () => {
+describe("StudioMode", () => {
   let host: HTMLDivElement;
   let root: Root;
 
@@ -156,6 +157,36 @@ describe("StudioMode HWP fill values (issue #380)", () => {
     }
     host.remove();
     vi.useRealTimers();
+  });
+
+  it("shows sample text for the template title placeholder on the card", async () => {
+    vi.mocked(studioStateRead).mockResolvedValue({
+      ...createInitialStudioState(doc()),
+      currentStep: "template",
+    });
+    const template = {
+      id: "plan", slug: "plan", title: "{{ title }} 계획", version: 1,
+      document_type_code: "plan", document_type_category: "formal_report",
+      source: "manual", summary: "예시: {{title}}", updated_at: "",
+    } as const;
+    const fetchTemplates = vi.spyOn(officeLibrary, "fetchTemplates").mockResolvedValue([
+      template,
+      { ...template, id: "brief", slug: "brief", title: " {{title}} " },
+    ]);
+    try {
+      await mount(host, root);
+      const card = host.querySelector(".studio-template-card");
+      expect(card?.querySelector("strong")?.textContent).toBe("문서 제목 예시 계획");
+      expect(card?.querySelector("small")?.textContent).toBe("예시: 문서 제목 예시 계획");
+      expect(card?.textContent).toContain("정형보고");
+      expect(card?.textContent).not.toContain("{{");
+      expect(template.title).toBe("{{ title }} 계획");
+      const fallback = host.querySelectorAll(".studio-template-card")[1];
+      expect(fallback?.querySelector("strong")?.textContent).toBe("brief");
+      expect(fallback?.querySelector("small")?.textContent).toBe("예시: brief");
+    } finally {
+      fetchTemplates.mockRestore();
+    }
   });
 
   it("omits blank fields from the fill request and sends \"\" only for explicitly cleared fields", async () => {

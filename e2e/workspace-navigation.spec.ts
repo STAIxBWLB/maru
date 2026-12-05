@@ -30,7 +30,13 @@ test("groups every office mode under six workspace entries and a bottom App Hub"
       .toEqual(modes);
     if (modes.length) {
       await expect(workspaceTab(page, modes[0])).toHaveAttribute("aria-selected", "true");
-      await expect(page.locator(".workspace-host-label")).toHaveText(label);
+      const strip = page.getByRole("tablist", { name: label, exact: true });
+      if (id === "today") {
+        await expect(strip.getByText(label, { exact: true })).toHaveCount(1);
+        await expect(strip.getByRole("tab", { name: label, exact: true })).toBeVisible();
+      } else {
+        await expect(page.locator(".workspace-host-label")).toHaveText(label);
+      }
     }
     if (id === "documents") {
       await expect(page.getByRole("tablist", { name: label, exact: true })).toHaveCSS("display", "flex");

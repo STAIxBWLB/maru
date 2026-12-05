@@ -73,8 +73,11 @@ export function TodayCapture({ captures }: TodayCaptureProps) {
   const visibleSuggestions = suggestions.filter(matchesFilter);
   const total = capture.length + suggestions.length;
 
-  const channelLabel = (channel: string) =>
-    isInboxSourceChannel(channel) ? t(SOURCE_LABEL_KEY[channel]) : channel;
+  const channelLabel = (channel: string) => {
+    if (isInboxSourceChannel(channel)) return t(SOURCE_LABEL_KEY[channel]);
+    if (channel === "meeting") return t("today.capture.channel.meeting");
+    return channel;
+  };
 
   const renderRow = (candidate: CaptureCandidate) => {
     const entry = session.get(candidate.captureId);

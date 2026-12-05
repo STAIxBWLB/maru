@@ -10,6 +10,7 @@ import {
   type AgentUsageStatus,
 } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
+import { formatClock } from "../../lib/i18n/formatClock";
 import {
   normalizeMaruSettings,
   type MaruSettings,
@@ -309,7 +310,7 @@ function LaunchCommandFields({
 }
 
 function AgentUsageSection({ usage }: { usage: AgentUsageStatus | null }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   if (!usage) return <p className="settings-hint">…</p>;
   if (usage.state !== "ok") {
     const messageKey =
@@ -349,7 +350,7 @@ function AgentUsageSection({ usage }: { usage: AgentUsageStatus | null }) {
       </table>
       <p className="settings-hint">
         {t("system.agents.updatedAt", {
-          time: new Date(usage.updatedAt).toLocaleTimeString(),
+          time: formatClock(usage.updatedAt, locale, { seconds: true }),
         })}
       </p>
     </>
