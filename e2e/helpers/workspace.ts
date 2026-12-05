@@ -4,7 +4,6 @@ import { rightWorkbenchLabel } from "./platform";
 /** Route existing mode-specific tests through the workspace navigation. */
 const modes = {
   "오늘": ["today", "today"],
-  "대시보드": ["today", "dashboard"],
   "인박스": ["intake", "inbox"],
   "회의록": ["intake", "meetings"],
   "메시지": ["intake", "comms"],

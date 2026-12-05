@@ -6,9 +6,10 @@
 
 Maru brings Korean knowledge work, document operations, evidence, tasks,
 communications, and AI-assisted workflows into one local-first desktop
-workspace. The filesystem remains the authoring source of truth. Hub and cloud
-systems provide bounded external capabilities; they do not replace local
-ownership or bypass approval gates.
+workspace. The filesystem remains the authoring source of truth. External and
+cloud systems provide bounded capabilities; they do not replace local ownership
+or bypass approval gates. The Hub integration was cancelled (see the
+superseded rows below); the current delivery order lives in #690.
 
 ## How to Read This Roadmap
 
@@ -47,13 +48,13 @@ see the rule in README's Release Process.
 | Module | Status | Shipped now | Remaining candidate work |
 |--------|--------|-------------|--------------------------|
 | M0 Application Shell and Workbench | Partial | 18 typed lazy modes, store-backed pane facades, editor/outline/terminal state extraction, mode adapters, render-isolation tests, the Explorer right-pane tab, the flexible split workbench, and the macOS passkey path (all v0.4.41) | Workbench render isolation for the surfaces added since the extraction |
-| M1 Operations Catalog | Shipped | Workspace/BU scan, deadlines and approval signals, watcher refresh, Hub read/cache, drilldown, Reveal, queue status | Expand only when a new operational consumer requires it |
-| M2 Document Studio | Shipped locally | Seven-step source, template, guideline, sections, HWP fields, export, and package flow; persistent state and frontmatter-safe body apply | Submission workflow, approval drawer, and finalize-to-Hub user flow |
-| M3 Template and Form Filling | Partial | Workspace/Hub templates, HWPX slots, label detection, validated native fill, released `hwp` 1.3.0+ enforcement | Decide whether binary `.hwp` conversion and embedded HWP editor UI belong in a future milestone |
+| M1 Operations Catalog | Shipped | Workspace/BU scan, deadlines and approval signals, watcher refresh, drilldown, Reveal (the Hub read/cache was removed in #671; its catalog-mirror successor is the Projects view, #677) | Expand only when a new operational consumer requires it |
+| M2 Document Studio | Shipped locally | Seven-step source, template, guideline, sections, HWP fields, export, and package flow; persistent state and frontmatter-safe body apply | Local release flow shipped in #695; no Hub submission or finalize step |
+| M3 Template and Form Filling | Partial | Workspace templates, HWPX slots, label detection, validated native fill, released `hwp` 1.3.0+ enforcement | Decide whether binary `.hwp` conversion and embedded HWP editor UI belong in a future milestone |
 | M4 Export Pipeline | Shipped | Manifest planning, SHA-256 source binding, DOCX/HWPX/PDF dispatch, status transitions, lightweight format validation | Richer submission/certification validation and optional progress surfaces |
-| M5 Evidence Binder | Partial | Local schema v2, full binary SHA-256 identity, explicit section/KPI/checklist targets, local verification, selection, undo, orphan handling | Hub evidence-index lookup, reuse hints, and certification integration |
+| M5 Evidence Binder | Partial | Local schema v2, full binary SHA-256 identity, explicit section/KPI/checklist targets, local verification, selection, undo, orphan handling | Local reuse hints only; Hub evidence-index lookup and certification integration were dropped |
 | M6 Deck Studio | Candidate | Deck-related skills are discoverable, but no Deck Studio mode or job workflow exists | Plan, generate, regenerate, reorder, manifest, PPTX, and PDF workflow |
-| M7 Hub Connector | Partial | Status, catalog read with ETag/offline cache, submit-gate POST, safety preflight, durable offline queue/drain, gate polling backend, Catalog queue controls | Studio integration, approval-route UI, frontmatter lifecycle updates, finalized document upload, and finalized-document browser |
+| M7 Hub Connector | Superseded (2026-12-01) | History: status, catalog read with ETag/offline cache, submit-gate POST, safety preflight, durable offline queue/drain, gate polling backend, Catalog queue controls; the code was removed in #671 | None. The Hub cancellation decision replaced the catalog mirror with the Projects view (#677) and dropped evidence-index, approval FSM/finalize and KPI/certification |
 
 ## Shipped Foundation
 
@@ -117,61 +118,29 @@ than a best-effort developer habit:
 
 | Reference | Current interpretation |
 |-----------|------------------------|
-| W1-W6 | M1 Catalog and the Hub read/cache foundation are shipped |
+| W1-W6 | M1 Catalog is shipped; the Hub read/cache foundation is superseded (2026-12-01) and removed in #671 |
 | W7-W12 | M2 Studio, M3 HWPX field/fill support, and M4 export are shipped |
 | W13-W14 | M5 local Evidence Binder schema v2 is shipped |
-| W15 | Hub evidence-index integration is a candidate, not active work |
+| W15 | Hub evidence-index integration: superseded (2026-12-01), dropped |
 | W16-W18 | Deck Studio is a candidate track |
-| W19-W22 | Approval/finalize integration is partially backed by shipped Hub commands but lacks the user workflow |
-| W23-W26 | Certification and KPI bundle work is a candidate track |
-| W27-W34+ | Graph phases 8a/8b/8c and subsequent visual hardening are shipped; Hub graph metadata sync remains deferred |
+| W19-W22 | Approval/finalize to Hub: superseded (2026-12-01), dropped; local release flow shipped in #695 |
+| W23-W26 | Certification and KPI bundle: superseded (2026-12-01), dropped |
+| W27-W34+ | Graph phases 8a/8b/8c and subsequent visual hardening are shipped; Hub graph metadata sync is a non-goal |
 
-## Candidate Delivery Tracks
+## Current Delivery Order
 
-These tracks are intentionally unranked. The next milestone must choose one
-coherent outcome rather than activating the entire backlog.
+The current delivery order is tracked in #690 (execution order for the
+2026-12-01 app design). Each step there has its own spec issue.
 
-### Evidence Reuse and Hub Integration
+## Remaining Candidates
 
-Target outcome: a local evidence binding can query Hub by SHA-256, show verified
-reuse hints, and keep binary ownership local.
-
-Candidate work:
-
-- connect Binder candidates to the existing `evidence_index` read resource
-- send only SHA-256 and metadata for lookup/reuse
-- keep local verification, sidecar status, and submission selection distinct
-- add offline/cache behavior and stale-result protection
-
-### Approval and Finalize to Hub
-
-Target outcome: a Studio package can enter a visible approval route and only an
-approved version can become a finalized Hub document.
-
-Shipped primitives already available:
-
-- `hub_submit_gate`
-- `hub_queue_drain`
-- `hub_poll_gate`
-- public/private deployment safety preflight
-- durable offline queue
-
-Candidate work:
-
-- Studio submission action and durable gate identity in frontmatter
-- approval route status UI and explicit user actions
-- exact-state transition rules with revision-checked frontmatter updates
-- finalized markdown, rendered artifacts, and linked evidence upload only after
-  approval
-- finalized version browser and audit chain in Catalog
-
-This track requires a separate production-data approval gate before any live Hub
-write verification.
+These tracks are unranked and are not active commitments.
 
 ### Deck Studio
 
 Target outcome: a first-class Deck mode turns a reviewed slide plan into a
-reorderable, regeneratable, hash-manifested deck package.
+reorderable, regeneratable, hash-manifested deck package. The 2026-12-01 app
+design leaves it out until usage justifies it.
 
 Candidate work:
 
@@ -180,14 +149,6 @@ Candidate work:
 - page-level regenerate and drag reorder
 - image folder, HTML deck, PPTX, and PDF outputs
 - manifest hashes and resumable job state
-
-### Certification and KPI Bundle
-
-Target outcome: certification requirements and KPI narratives resolve against
-finalized documents and evidence, then produce an auditable PDF bundle.
-
-This depends on the approval/finalize track. It should not start from local
-draft bodies or upload evidence a second time.
 
 ### Reliability, Security, and Evidence Debt
 
@@ -212,13 +173,69 @@ candidates, and read-only graph analytics.
 
 Embedding/vector search remains out of scope.
 
+## Superseded History
+
+The Hub was cancelled and maru-hub was archived on 2026-12-01. The tracks below
+are kept as history only; none of them is active or a candidate.
+
+### Evidence Reuse and Hub Integration
+
+**Superseded (2026-12-01).** The Hub cancellation decision dropped the
+evidence-index lookup; no successor.
+
+Target outcome: a local evidence binding can query Hub by SHA-256, show verified
+reuse hints, and keep binary ownership local.
+
+Work planned at the time:
+
+- connect Binder candidates to the Hub `evidence_index` read resource
+- send only SHA-256 and metadata for lookup/reuse
+- keep local verification, sidecar status, and submission selection distinct
+- add offline/cache behavior and stale-result protection
+
+### Approval and Finalize to Hub
+
+**Superseded (2026-12-01).** The Hub cancellation decision dropped the approval
+FSM and finalize-to-Hub; the commands below were removed in #671. The local
+document release flow (#695) covers sending a document out.
+
+Target outcome: a Studio package can enter a visible approval route and only an
+approved version can become a finalized Hub document.
+
+Primitives that existed before removal:
+
+- `hub_submit_gate`
+- `hub_queue_drain`
+- `hub_poll_gate`
+- public/private deployment safety preflight
+- durable offline queue
+
+Work planned at the time:
+
+- Studio submission action and durable gate identity in frontmatter
+- approval route status UI and explicit user actions
+- exact-state transition rules with revision-checked frontmatter updates
+- finalized markdown, rendered artifacts, and linked evidence upload only after
+  approval
+- finalized version browser and audit chain in Catalog
+
+### Certification and KPI Bundle
+
+**Superseded (2026-12-01).** The Hub cancellation decision dropped KPI and
+certification bundles; no successor.
+
+Target outcome: certification requirements and KPI narratives resolve against
+finalized documents and evidence, then produce an auditable PDF bundle.
+
+This depends on the approval/finalize track. It should not start from local
+draft bodies or upload evidence a second time.
+
 ## Persistent Invariants
 
 - The filesystem is authoritative; caches and indexes are disposable.
 - `src-tauri/src/frontmatter/ops.rs` is the only frontmatter write path.
 - A single-field write preserves unrelated bytes, comments, order, and quoting.
 - Managed writes are schema-gated, snapshotted, revision-checked, and atomic.
-- Hub body/binary upload is allowed only for an approved finalized document.
 - AI and skill automation is suggestion-first; protected writes require
   approval.
 - Provider and converter subprocesses use fixed argv, bounded output, timeout,
@@ -238,8 +255,6 @@ Embedding/vector search remains out of scope.
 | User workflow or layout | Targeted unit tests plus `pnpm test:e2e` |
 | Native macOS behavior | Real-app observation or signed artifact verification; Chromium mocks are insufficient |
 | AI runtime/provider integration | Hermetic tests plus `make verify-integration` when real binaries are affected |
-| Hub read path | Enabled and disabled/cache behavior, malformed response handling, and stale-request protection |
-| Hub write path | Explicit production approval, safety preflight, denied/queued behavior, idempotency, and audit evidence |
 | Release | PR CI, exact-tree main CI, Release Preflight, Release Bundles, updater manifest, notarization, CLI, and Homebrew hashes |
 
 ## Deliberate Scope Boundaries
@@ -256,10 +271,10 @@ Maru v0.5.0 does not commit to:
 - a public skill marketplace server
 - agent-autonomous writes as the default behavior
 - unsigned updater feeds
+- Hub graph metadata sync (the Hub was cancelled on 2026-12-01)
 
 Additional deferred decisions:
 
-- Hub graph metadata sync waits for a real Hub graph consumer.
 - Voice intake waits for a selected transcription capability.
 - Embedded hwp-editor UI and a resident `hwp mcp` process require separate
   lifecycle and packaging decisions.
@@ -279,11 +294,12 @@ Additional deferred decisions:
 | `.planning/reports/MILESTONE_SUMMARY-v1.0.md` | v1.0 outcome, decisions, evidence, and deferred work |
 | `.planning/milestones/v1.0-*` | Archived requirements, roadmap, audit, and phase artifacts |
 | `docs/*.md` | Feature-specific implementation and operating contracts |
-| `~/workspace/work/_meta/rules/*.md` | Workspace-wide document, lifecycle, Hub, and evidence rules |
+| `~/workspace/work/_meta/rules/*.md` | Workspace-wide document, lifecycle, and evidence rules |
 
 ## Starting New Work
 
-1. Select one user outcome from the candidate tracks.
+1. Take the next step from #690, or select one user outcome from the remaining
+   candidates.
 2. Recheck the current code, connected service capability, and production data
    constraints.
 3. Open a spec issue with acceptance criteria and decisions, then split it into

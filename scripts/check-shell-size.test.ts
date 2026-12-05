@@ -20,8 +20,8 @@ function check(appLines: number, cssLines: number) {
 }
 
 it.each([
-  [9114, 18784, "src/App.tsx: 9114 lines (ceiling 9113)"],
-  [9113, 18785, "src/styles.css: 18785 lines (ceiling 18784)"],
+  [9114, 18262, "src/App.tsx: 9114 lines (ceiling 9113)"],
+  [9113, 18263, "src/styles.css: 18263 lines (ceiling 18262)"],
 ] as const)("rejects a shell over either ceiling (%s, %s)", (app, css, reason) => {
   const result = check(app, css);
   expect(result.status).toBe(1);
@@ -29,8 +29,8 @@ it.each([
 });
 
 it("passes the ceiling and prints a smaller value without requiring a final newline", () => {
-  const result = check(9113, 18783);
+  const result = check(9113, 18261);
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("src/App.tsx: 9113 lines (ceiling 9113)");
-  expect(result.stdout).toContain("lower the ceiling to 18783");
+  expect(result.stdout).toContain("lower the ceiling to 18261");
 });

@@ -1,3 +1,4 @@
+import type { CatalogAttentionKind } from "./lib/catalog";
 import { requestProjectLocation } from "./lib/projectNavigation";
 import { ReviewQueueLifecycle } from "./lib/useReviewQueue";
 import { completeInboxReviewScan, pendingInboxReviewTarget, requestReviewTarget } from "./lib/reviewNavigation";
@@ -473,7 +474,7 @@ import {
 } from "./lib/workbenchLayout";
 import { useWorkspaceConfigLoad } from "./lib/useWorkspaceConfigLoad";
 import { activeMeetingsMissions } from "./lib/meetings";
-import { activeTasksMissions } from "./lib/tasks";
+import { activeTasksMissions, type TaskAttentionFilter } from "./lib/tasks";
 import {
   todayOpen,
   type TodayRoute,
@@ -4757,13 +4758,8 @@ export function MainApp() {
     setPersistedAppMode("tasks");
   }, [setPersistedAppMode]);
 
-  const openDashboard = useCallback(() => {
-    setPersistedAppMode("dashboard");
-  }, [setPersistedAppMode]);
-
-  // Dashboard deep link: opening a recent document hands off to the Docs
-  // mode, which owns the editor surface.
-  const openDashboardDocument = useCallback(
+  // Recent documents and other document entry points open the Docs editor.
+  const openDocumentInEditor = useCallback(
     (entry: VaultEntry) => guardHwpxEditorNavigation(() => {
       setPersistedAppMode("pkm");
       void selectEntry(entry);
@@ -4811,11 +4807,11 @@ export function MainApp() {
   }, []);
 
   const openInboxSettings = useCallback(() => {
-    openSettings("inbox-channels");
+    openSettings("inbox-channels", "channels");
   }, []);
 
   const openCommsSettings = useCallback(() => {
-    openSettings("comms");
+    openSettings("inbox-channels", "gmail");
   }, []);
 
   const openMeetingsSettings = useCallback(() => {
@@ -5984,9 +5980,10 @@ export function MainApp() {
   ]);
 
   const openPrimaryWorkbenchMode = useCallback(
-    (mode: Exclude<AppMode, "pkm">) => guardHwpxEditorNavigation(() => {
+    (mode: Exclude<AppMode, "pkm">, beforeOpen?: () => void) => guardHwpxEditorNavigation(() => {
       updateLayoutSettings({ editorSplitOpen: false });
       setFocusedWorkbenchSide("left");
+      beforeOpen?.();
       switch (mode) {
         case "inbox":
           openInboxAndFocus();
@@ -6614,9 +6611,6 @@ export function MainApp() {
         case "open-today":
           openTodayForCurrentDay();
           break;
-        case "open-dashboard":
-          openDashboard();
-          break;
         case "open-sites":
           openSites();
           break;
@@ -6651,7 +6645,6 @@ export function MainApp() {
       openMeetings,
       openTasks,
       openTodayForCurrentDay,
-      openDashboard,
       openSites,
       checkForUpdates,
       splitEditorRight,
@@ -7578,9 +7571,21 @@ export function MainApp() {
     }),
     [inboxWorkspacePath, maruSettings, effectiveMeetingsSettings, skills, aiRuntimeCommands, agents, meetingsProcessingMissions, processingLogLines, refreshProcessingMissions, openMeetingsSettings, handleMeetingsOpenSkillCompose, handleMeetingsMissionStarted, handleStopProcessingMission, approvalGate.confirmApproval, handleRevealPath],
   );
+  const openTaskAttention = useCallback((view: TaskAttentionFilter) => {
+    if (!inboxWorkspacePath) return;
+    openPrimaryWorkbenchMode("tasks", () => planningModeController.requestTaskAttention(inboxWorkspacePath, view));
+  }, [inboxWorkspacePath, openPrimaryWorkbenchMode]);
+  const openCatalogAttention = useCallback((kind: CatalogAttentionKind) => {
+    if (!inboxWorkspacePath) return;
+    openPrimaryWorkbenchMode("catalog", () => documentOpsModeController.requestCatalogAttention(inboxWorkspacePath, kind));
+  }, [inboxWorkspacePath, openPrimaryWorkbenchMode]);
+  const todaySummary = useMemo(
+    () => ({ listRows: maruSettings.ui.todaySummaryRows, recentEntries, onOpenTaskFilter: openTaskAttention, onOpenCatalogKind: openCatalogAttention, onOpenDocument: openDocumentInEditor }),
+    [maruSettings.ui.todaySummaryRows, recentEntries, openTaskAttention, openCatalogAttention, openDocumentInEditor],
+  );
   const todayModeHost = useMemo(
-    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, layout: layoutSettings, onLayoutChange: updateLayoutSettings, onOpenTasksMode: openTasks }),
-    [inboxWorkspacePath, effectiveTasksSettings, layoutSettings, updateLayoutSettings, openTasks],
+    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, layout: layoutSettings, onLayoutChange: updateLayoutSettings, onOpenTasksMode: openTasks, summary: todaySummary }),
+    [inboxWorkspacePath, effectiveTasksSettings, layoutSettings, updateLayoutSettings, openTasks, todaySummary],
   );
   const tasksModeHost = useMemo(
     () => ({ ...tasksProps, layout: layoutSettings, onLayoutChange: updateLayoutSettings }),
@@ -7618,17 +7623,13 @@ export function MainApp() {
       if (target.mode === "inbox") void refreshInbox();
     }
   });
-  const dashboardModeHost = useMemo(
-    () => ({ workPath: inboxWorkspacePath, effectiveSettings: effectiveTasksSettings, listRows: maruSettings.ui.dashboardListRows, recentEntries, onOpenMode: openPrimaryWorkbenchMode, onOpenDocument: openDashboardDocument, onOpenSettings: openSettings, onOpenRunningAgents: openRunningAgents }),
-    [inboxWorkspacePath, effectiveTasksSettings, maruSettings.ui.dashboardListRows, recentEntries, openPrimaryWorkbenchMode, openDashboardDocument, openRunningAgents],
-  );
   const communicationsModeHost = useMemo(
     () => ({ inbox: inboxModeProps, comms: commsModeProps }),
     [commsModeProps, inboxModeProps],
   );
   const planningModeHost = useMemo(
-    () => ({ meetings: meetingsModeHost, today: todayModeHost, tasks: tasksModeHost, dashboard: dashboardModeHost }),
-    [dashboardModeHost, meetingsModeHost, tasksModeHost, todayModeHost],
+    () => ({ meetings: meetingsModeHost, today: todayModeHost, tasks: tasksModeHost }),
+    [meetingsModeHost, tasksModeHost, todayModeHost],
   );
 
   // EditorPane callbacks. renderEditorPane is a plain function (hook calls
@@ -8169,7 +8170,7 @@ export function MainApp() {
       onCreateDocument: createDocumentAndOpen, onApplyBody: applyStudioBody, onFreezePackage: freezeStudioPackage,
       onOpenDocument: (path) => {
         const entry = activeDocumentEntries.find((entry) => entry.path === path);
-        if (entry) openDashboardDocument(entry);
+        if (entry) openDocumentInEditor(entry);
       },
       onOpenOutbox: () => {
         setPersistedAppMode("pkm");
@@ -8190,7 +8191,7 @@ export function MainApp() {
       onOpen: (target) => guardHwpxEditorNavigation(() => {
         const root = inboxWorkspacePath ?? settingsWorkPath;
         if (!root) return;
-        if (target.mode === "pkm") openDashboardDocument(target.entry);
+        if (target.mode === "pkm") openDocumentInEditor(target.entry);
         else if (target.mode === "files") {
           const visibility = workspaceRegistry.workspaces.find(({ path }) => path === root)?.visibility ?? explorerVisibility;
           revealPathInFiles(root, visibility, `${root}/${target.relPath}`);
@@ -8266,7 +8267,7 @@ export function MainApp() {
     applyStudioBody,
     freezeStudioPackage,
     activeDocumentEntries,
-    openDashboardDocument,
+    openDocumentInEditor,
     setPersistedAppMode,
     setPersistedRightPaneTab,
     openPrimaryWorkbenchMode,

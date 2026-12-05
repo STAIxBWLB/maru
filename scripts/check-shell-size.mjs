@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 
 // Baseline a38660f4. Lower a ceiling when its shell file shrinks.
-const ceilings = { "src/App.tsx": 9113, "src/styles.css": 18784 };
+const ceilings = { "src/App.tsx": 9113, "src/styles.css": 18262 };
 
 for (const [path, ceiling] of Object.entries(ceilings)) {
   const source = readFileSync(path, "utf8");

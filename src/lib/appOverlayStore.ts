@@ -19,8 +19,23 @@ export interface NewDocumentDialogSeed {
   openLibrary?: boolean;
 }
 
+export type IntakeSettingsSection = "channels" | "gmail";
+
+interface SettingsOverlayTarget {
+  tab: string | null;
+  intakeSection?: IntakeSettingsSection;
+}
+
+function settingsTarget(
+  tab: string | null,
+  intakeSection?: IntakeSettingsSection,
+): SettingsOverlayTarget {
+  if (tab === "comms") return { tab: "inbox-channels", intakeSection: "gmail" };
+  return tab === "inbox-channels" && intakeSection ? { tab, intakeSection } : { tab };
+}
+
 export interface AppOverlayStoreState {
-  settingsOverlay: { tab: string | null } | null;
+  settingsOverlay: SettingsOverlayTarget | null;
   commandPaletteOpen: boolean;
   composeSeed: ComposeDialogSeed | null;
   newDocument: { seed: NewDocumentDialogSeed | null } | null;
@@ -31,11 +46,11 @@ export interface AppOverlayStoreState {
 /** Settings opens as an in-app overlay, not a separate window. Seeded from
  *  the URL so the legacy `?window=settings&tab=…` deep link keeps working
  *  (pinned by agents-settings/today/smoke e2e specs). */
-function initialSettingsOverlay(): { tab: string | null } | null {
+function initialSettingsOverlay(): SettingsOverlayTarget | null {
   if (typeof window === "undefined") return null;
   const params = new URLSearchParams(window.location.search);
   if (params.get("window") !== "settings") return null;
-  return { tab: params.get("tab") };
+  return settingsTarget(params.get("tab"));
 }
 
 const INITIAL_APP_OVERLAY_STORE_STATE: AppOverlayStoreState = {
@@ -59,12 +74,13 @@ const INITIAL_APP_OVERLAY_STORE_STATE: AppOverlayStoreState = {
 export function openSettingsInState(
   state: AppOverlayStoreState,
   tab?: string | null,
+  intakeSection?: IntakeSettingsSection,
 ): AppOverlayStoreState {
-  if (tab === undefined) {
-    return state.settingsOverlay !== null ? state : { ...state, settingsOverlay: { tab: null } };
-  }
-  if (state.settingsOverlay?.tab === tab) return state;
-  return { ...state, settingsOverlay: { tab } };
+  const current = state.settingsOverlay;
+  if (tab === undefined && current && current.tab !== "comms") return state;
+  const target = settingsTarget(tab === undefined ? current?.tab ?? null : tab, intakeSection);
+  if (current?.tab === target.tab && current.intakeSection === target.intakeSection) return state;
+  return { ...state, settingsOverlay: target };
 }
 
 export function closeSettingsInState(state: AppOverlayStoreState): AppOverlayStoreState {
@@ -75,8 +91,7 @@ export function setSettingsTabInState(
   state: AppOverlayStoreState,
   tab: string | null,
 ): AppOverlayStoreState {
-  if (state.settingsOverlay?.tab === tab) return state;
-  return { ...state, settingsOverlay: { tab } };
+  return openSettingsInState(state, tab);
 }
 
 export function setCommandPaletteOpenInState(
@@ -176,8 +191,8 @@ export function getAppOverlayStoreState(): AppOverlayStoreState {
   return appOverlayStoreState;
 }
 
-export function openSettings(tab?: string | null): void {
-  publish(openSettingsInState(appOverlayStoreState, tab));
+export function openSettings(tab?: string | null, intakeSection?: IntakeSettingsSection): void {
+  publish(openSettingsInState(appOverlayStoreState, tab, intakeSection));
 }
 
 export function closeSettings(): void {
@@ -240,7 +255,7 @@ function subscribe(subscriber: () => void): () => void {
   };
 }
 
-export function useSettingsOverlay(): { tab: string | null } | null {
+export function useSettingsOverlay(): SettingsOverlayTarget | null {
   return useSyncExternalStore(
     subscribe,
     () => appOverlayStoreState.settingsOverlay,

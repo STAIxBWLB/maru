@@ -55,7 +55,7 @@ describe("shell decomposition architecture", () => {
   it("keeps mode selection behind the generic registry host", async () => {
     const { text } = await readMainApp();
     expect(text).not.toMatch(/surfaceMode\s*===/);
-    expect(text).not.toMatch(/\["meetings", "today", "tasks", "dashboard"\]\.includes\(surfaceMode\)/);
+    expect(text).not.toMatch(/\["meetings", "today", "tasks"\]\.includes\(surfaceMode\)/);
   });
 
   it("keeps target pane and adapter ownership outside MainApp", async () => {
@@ -86,7 +86,7 @@ describe("shell decomposition architecture", () => {
     const modeUnion = settingsSource.match(/export type MaruAppMode =([\s\S]*?);/)?.[1] ?? "";
     const sourceModeIds = [...modeUnion.matchAll(/"([\w-]+)"/g)].map((match) => match[1]);
     expect([...ids].sort()).toEqual([...sourceModeIds].sort());
-    expect(ids).toHaveLength(process.env.PHASE5_EXTENSIBILITY_DRILL === "1" ? 18 : 17);
+    expect(ids).toHaveLength(process.env.PHASE5_EXTENSIBILITY_DRILL === "1" ? 17 : 16);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) {
       const entry = registrySource.match(new RegExp(`\\n  "?${id}"?: \\{([\\s\\S]*?)\\n  \\},`))?.[1] ?? "";

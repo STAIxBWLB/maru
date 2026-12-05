@@ -4,7 +4,6 @@ import type { ComponentProps } from "react";
 import { MeetingsPane } from "../components/meetings/MeetingsPane";
 import { TodayPane } from "../components/today/TodayPane";
 import { TasksPane } from "../components/tasks/TasksPane";
-import { DashboardPane } from "../components/dashboard/DashboardPane";
 import { onAction as onNotificationAction } from "@tauri-apps/plugin-notification";
 import {
   todayLogicalDay,
@@ -12,19 +11,18 @@ import {
   todayRollover,
   type TodayRoute,
 } from "./today";
+import type { TaskAttentionFilter } from "./tasks";
 import { resolveNewDayNotice } from "./todayRouting";
 
-export type PlanningModeDomain = "meetings" | "today" | "tasks" | "dashboard";
+export type PlanningModeDomain = "meetings" | "today" | "tasks";
 export type MeetingsModeProps = Omit<ComponentProps<typeof MeetingsPane>, "requestedView" | "onViewConsumed">;
-export type TodayModeProps = Omit<ComponentProps<typeof TodayPane>, "route" | "onRouteChange" | "rolloverEpoch" | "refreshRequestEpoch">;
-export type TasksModeProps = ComponentProps<typeof TasksPane>;
-export type DashboardModeProps = ComponentProps<typeof DashboardPane>;
+export type TodayModeProps = Omit<ComponentProps<typeof TodayPane>, "route" | "onRouteChange" | "logicalDay" | "rolloverEpoch" | "refreshRequestEpoch">;
+export type TasksModeProps = Omit<ComponentProps<typeof TasksPane>, "attentionRequest" | "onAttentionConsumed">;
 
 export interface PlanningModeHost {
   meetings?: MeetingsModeProps;
   today?: TodayModeProps;
   tasks?: TasksModeProps;
-  dashboard?: DashboardModeProps;
 }
 
 export interface MeetingsModeSlice {
@@ -43,16 +41,24 @@ export interface TodayModeSlice {
   host: TodayModeProps | null;
 }
 
-export interface TasksModeSlice { host: TasksModeProps | null; }
-export interface DashboardModeSlice { host: DashboardModeProps | null; }
+interface TaskAttentionRequest {
+  workPath: string;
+  view: TaskAttentionFilter;
+}
+
+export interface TasksModeSlice {
+  host: TasksModeProps | null;
+  attentionRequest: TaskAttentionRequest | null;
+}
 
 export interface PlanningModeController {
   subscribe(domain: PlanningModeDomain, listener: () => void): () => void;
   getMeetingsSlice(): MeetingsModeSlice;
   getTodaySlice(): TodayModeSlice;
   getTasksSlice(): TasksModeSlice;
-  getDashboardSlice(): DashboardModeSlice;
   bind(host: PlanningModeHost): void;
+  requestTaskAttention(workPath: string, view: TaskAttentionFilter): void;
+  consumeTaskAttention(request: TaskAttentionRequest): void;
   requestMeetingsView(view: "transcript" | "external"): void;
   consumeMeetingsView(requestEpoch: number): void;
   setTodayRoute(route: TodayRoute): void;
@@ -69,8 +75,7 @@ const EMPTY_TODAY: TodayModeSlice = Object.freeze({
   route: "all", logicalDay: null, bannerPending: false, bannerVisible: false,
   rolloverEpoch: 0, refreshRequestEpoch: 0, host: null,
 });
-const EMPTY_TASKS: TasksModeSlice = Object.freeze({ host: null });
-const EMPTY_DASHBOARD: DashboardModeSlice = Object.freeze({ host: null });
+const EMPTY_TASKS: TasksModeSlice = Object.freeze({ host: null, attentionRequest: null });
 
 /**
  * Planning presentation state is split by surface. Canonical settings, agent
@@ -79,12 +84,11 @@ const EMPTY_DASHBOARD: DashboardModeSlice = Object.freeze({ host: null });
  */
 export function createPlanningModeController(): PlanningModeController {
   const listeners: Record<PlanningModeDomain, Set<() => void>> = {
-    meetings: new Set(), today: new Set(), tasks: new Set(), dashboard: new Set(),
+    meetings: new Set(), today: new Set(), tasks: new Set(),
   };
   let meetings = EMPTY_MEETINGS;
   let today = EMPTY_TODAY;
   let tasks = EMPTY_TASKS;
-  let dashboard = EMPTY_DASHBOARD;
   const notify = (domain: PlanningModeDomain) => listeners[domain].forEach((listener) => listener());
   const publishMeetings = (next: MeetingsModeSlice) => {
     if (meetings.requestedView === next.requestedView && meetings.requestEpoch === next.requestEpoch && meetings.host === next.host) return;
@@ -94,20 +98,26 @@ export function createPlanningModeController(): PlanningModeController {
     if (today.route === next.route && today.logicalDay === next.logicalDay && today.bannerPending === next.bannerPending && today.bannerVisible === next.bannerVisible && today.rolloverEpoch === next.rolloverEpoch && today.refreshRequestEpoch === next.refreshRequestEpoch && today.host === next.host) return;
     today = Object.freeze(next); notify("today");
   };
-  const publishTasks = (next: TasksModeSlice) => { if (tasks.host !== next.host) { tasks = Object.freeze(next); notify("tasks"); } };
-  const publishDashboard = (next: DashboardModeSlice) => { if (dashboard.host !== next.host) { dashboard = Object.freeze(next); notify("dashboard"); } };
+  const publishTasks = (next: TasksModeSlice) => {
+    if (tasks.host === next.host && tasks.attentionRequest === next.attentionRequest) return;
+    tasks = Object.freeze(next); notify("tasks");
+  };
 
   return {
     subscribe(domain, listener) { listeners[domain].add(listener); return () => listeners[domain].delete(listener); },
     getMeetingsSlice: () => meetings,
     getTodaySlice: () => today,
     getTasksSlice: () => tasks,
-    getDashboardSlice: () => dashboard,
     bind(host) {
       publishMeetings({ ...meetings, host: host.meetings ?? null });
       publishToday({ ...today, host: host.today ?? null });
-      publishTasks({ host: host.tasks ?? null });
-      publishDashboard({ host: host.dashboard ?? null });
+      const attentionRequest = tasks.attentionRequest?.workPath === host.tasks?.workPath
+        ? tasks.attentionRequest : null;
+      publishTasks({ host: host.tasks ?? null, attentionRequest });
+    },
+    requestTaskAttention(workPath, view) { publishTasks({ ...tasks, attentionRequest: { workPath, view } }); },
+    consumeTaskAttention(request) {
+      if (tasks.attentionRequest === request) publishTasks({ ...tasks, attentionRequest: null });
     },
     requestMeetingsView(view) { publishMeetings({ ...meetings, requestedView: view, requestEpoch: meetings.requestEpoch + 1 }); },
     consumeMeetingsView(requestEpoch) { if (meetings.requestEpoch === requestEpoch && meetings.requestedView) publishMeetings({ ...meetings, requestedView: null }); },
@@ -129,7 +139,6 @@ function usePlanningSlice<T>(domain: PlanningModeDomain, getSnapshot: () => T): 
 export function useMeetingsModeSlice(): MeetingsModeSlice { return usePlanningSlice("meetings", planningModeController.getMeetingsSlice); }
 export function useTodayModeSlice(): TodayModeSlice { return usePlanningSlice("today", planningModeController.getTodaySlice); }
 export function useTasksModeSlice(): TasksModeSlice { return usePlanningSlice("tasks", planningModeController.getTasksSlice); }
-export function useDashboardModeSlice(): DashboardModeSlice { return usePlanningSlice("dashboard", planningModeController.getDashboardSlice); }
 
 /** In-app fallback for notification delivery, subscribed directly to Today only. */
 export function TodayNewDayBanner({ translate, onOpenToday }: { translate(key: string): string; onOpenToday(): void }) {

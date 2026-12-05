@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type {
+  CatalogAttentionKind,
   CatalogEntry,
   CatalogItemKind,
   CatalogScanReport,
@@ -28,6 +29,8 @@ import { DrilldownDialog } from "./DrilldownDialog";
 interface CatalogPaneProps {
   workspaceRoot: string | null;
   onReveal?: (path: string) => void;
+  signal?: CatalogAttentionKind;
+  onOpenProjects?: () => void;
 }
 
 const ALL_CATEGORIES: { value: DocCategory | "all"; labelKey: string }[] = [
@@ -38,7 +41,7 @@ const ALL_CATEGORIES: { value: DocCategory | "all"; labelKey: string }[] = [
   { value: "operations", labelKey: "catalog.category.operations" },
 ];
 
-export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
+export function CatalogPane({ workspaceRoot, onReveal, signal, onOpenProjects }: CatalogPaneProps) {
   const { t } = useTranslation();
   const [report, setReport] = useState<CatalogScanReport | null>(null);
   const [entries, setEntries] = useState<CatalogEntry[]>([]);
@@ -57,7 +60,7 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
       try {
         const report = await catalogScan(workspaceRoot, force);
         setReport(report);
-        const list = await catalogQuery({ workspaceRoot });
+        const list = await catalogQuery({ workspaceRoot, kinds: signal ? [signal] : undefined });
         setEntries(list);
       } catch (e) {
         setError(String(e));
@@ -65,7 +68,7 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
         setLoading(false);
       }
     },
-    [workspaceRoot],
+    [signal, workspaceRoot],
   );
 
   useEffect(() => {
@@ -93,29 +96,30 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
           /* swallowed; reporter already set */
         });
       }, 300);
-    });
+    }).catch(() => undefined);
 
     return () => {
       cancelled = true;
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       void invoke("catalog_watcher_stop").catch(() => undefined);
-      void unlistenPromise.then((un) => un()).catch(() => undefined);
+      void unlistenPromise.then((un) => un?.()).catch(() => undefined);
     };
   }, [workspaceRoot, refresh]);
 
   const filtered = useMemo(() => {
     return entries.filter((e) => {
+      if (signal && e.kind !== signal) return false;
       if (selectedBu !== "all" && e.business_unit !== selectedBu) return false;
       if (selectedCategory !== "all" && e.category !== selectedCategory) return false;
       return true;
     });
-  }, [entries, selectedBu, selectedCategory]);
+  }, [entries, selectedBu, selectedCategory, signal]);
 
-  const deadlines = filtered.filter((e) => e.kind === "deadline-due" || e.kind === "task-due");
-  const approvals = filtered.filter((e) => e.kind === "approval-in-flight");
-  const evidence = filtered.filter(
-    (e) => e.kind === "evidence-unlinked" || e.kind === "inbox-pending",
-  );
+  const columns = [
+    { kind: "deadline-due", title: "catalog.column.deadlines", entries: filtered.filter((e) => e.kind === "deadline-due" || e.kind === "task-due") },
+    { kind: "approval-in-flight", title: "catalog.column.approvals", entries: filtered.filter((e) => e.kind === "approval-in-flight") },
+    { kind: "evidence-unlinked", title: "catalog.column.evidence", entries: filtered.filter((e) => e.kind === "evidence-unlinked" || e.kind === "inbox-pending") },
+  ] as const;
 
   if (!workspaceRoot) {
     return (
@@ -132,6 +136,11 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
         title={t("catalog.title")}
         actions={(
           <div className="catalog-pane__filters">
+            {onOpenProjects ? (
+              <button type="button" className="secondary-button" onClick={onOpenProjects}>
+                {t("mode.catalog")}
+              </button>
+            ) : null}
             <CompactSelect
             value={selectedBu}
             onChange={(e) => setSelectedBu(e.target.value)}
@@ -169,25 +178,16 @@ export function CatalogPane({ workspaceRoot, onReveal }: CatalogPaneProps) {
         </StatusBanner>
       )}
 
-      <div className="catalog-pane__columns">
-        <CatalogColumn
-          title={t("catalog.column.deadlines")}
-          entries={deadlines}
-          kind="deadline-due"
-          onSelect={setDrilldownEntry}
-        />
-        <CatalogColumn
-          title={t("catalog.column.approvals")}
-          entries={approvals}
-          kind="approval-in-flight"
-          onSelect={setDrilldownEntry}
-        />
-        <CatalogColumn
-          title={t("catalog.column.evidence")}
-          entries={evidence}
-          kind="evidence-unlinked"
-          onSelect={setDrilldownEntry}
-        />
+      <div className={signal ? "catalog-pane__columns catalog-pane__columns--signal" : "catalog-pane__columns"}>
+        {columns.filter((column) => !signal || signal === column.kind).map((column) => (
+          <CatalogColumn
+            key={column.kind}
+            title={t(column.title)}
+            entries={column.entries}
+            kind={column.kind}
+            onSelect={setDrilldownEntry}
+          />
+        ))}
       </div>
 
       {report && (

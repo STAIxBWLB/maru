@@ -43,10 +43,9 @@
       "processingCaller": {
         "path": [
           "src/components/today/TodayPane.tsx",
-          "src/components/dashboard/useDashboardData.ts",
           "src/App.tsx"
         ],
-        "payload": "TodayPane reload owns loading/error and identity-checked snapshot; dashboard hook and App quick-create own their existing read result completion.",
+        "payload": "TodayPane reload owns loading/error and identity-checked snapshot; App quick-create owns its read result completion.",
         "terminalNoticeOwner": "Existing initiating owner and notices remain unchanged. Shared navigation-safe lifetime, fulfilled-payload classification and exactly-one terminal notice closure are Plan25/26 responsibilities; this shard only records current ownership."
       ,
         "classifier": "pane-local outcome rendering (RetryOutcome/DrainOutcome counts; TodaySnapshot for mutations)",

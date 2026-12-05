@@ -1,11 +1,24 @@
+import { ArrowUpRight } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "../../lib/i18n";
-import { compareReviewItems, loadReviewFailureLog, reviewSources, type ReviewItem, type ReviewKind, type ReviewTarget } from "../../lib/reviewQueue";
+import { compareReviewItems, loadReviewFailureLog, reviewSources, type ReviewItem, type ReviewKind, type ReviewSource, type ReviewTarget } from "../../lib/reviewQueue";
 import { useReviewQueueResults } from "../../lib/useReviewQueue";
-import "./review-queue.css";
+import { Button } from "../ui/Button";
+import { EmptyState, ModeHeader, StatusBanner } from "../ui/ModeChrome";
+import "./reviewQueue.css";
 
 const kinds: ReviewKind[] = ["inbox", "draft", "meeting", "task", "jobFailure", "runFailure", "vaultProposal"];
 const coreSources = reviewSources.filter((source) => source !== "vaultProposal");
+const sourceForKind: Record<ReviewKind, ReviewSource> = {
+  inbox: "inbox",
+  draft: "drafts",
+  meeting: "meetings",
+  task: "drafts",
+  jobFailure: "jobs",
+  runFailure: "runs",
+  vaultProposal: "vaultProposal",
+};
+
 let lastSelection: { workPath: string; id: string } | null = null;
 
 export function ReviewQueue({ workPath, onOpen }: {
@@ -19,12 +32,12 @@ export function ReviewQueue({ workPath, onOpen }: {
   const ordered = kinds.flatMap((kind) => rows.filter((row) => row.kind === kind).sort(compareReviewItems));
   const [selectedId, setSelectedId] = useState(() => lastSelection?.workPath === workPath ? lastSelection?.id : undefined);
   const selected = ordered.find((row) => row.id === selectedId) ?? ordered[0];
-  const focused = useRef<HTMLButtonElement | null>(null);
+  const queue = useRef<HTMLElement | null>(null);
   const restoration = useRef(lastSelection?.workPath === workPath && !!lastSelection);
   useEffect(() => {
     if (!restoration.current || !selected || selected.id !== selectedId) return;
     restoration.current = false;
-    focused.current?.focus();
+    queue.current?.querySelector<HTMLButtonElement>('[data-review-item][tabindex="0"]')?.focus();
   }, [selected, selectedId]);
   const pick = (item: ReviewItem) => {
     if (!workPath) return;
@@ -42,50 +55,81 @@ export function ReviewQueue({ workPath, onOpen }: {
     const buttons = event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-review-item]");
     buttons[ordered.indexOf(target)]?.focus();
   };
+  const errors = reviewSources.flatMap((source) => {
+    const result = results[source];
+    return result?.status === "error" ? [{ source, message: result.message }] : [];
+  });
+  const hasCoreError = errors.some(({ source }) => source !== "vaultProposal");
+
   return (
-    <section className="review-queue" onKeyDown={move}>
-      <h2>{t("mode.review")}</h2>
-      {!workPath && <p>{t("reviewQueue.noWorkspace")}</p>}
-      {workPath && !coreLoaded && <p role="status">{t("reviewQueue.loading")}</p>}
-      {workPath && coreLoaded && !ordered.length && !coreSources.some((source) => results[source]?.status === "error")
-        && <p>{t("reviewQueue.empty")}</p>}
-      {reviewSources.map((source) => {
-        const result = results[source];
-        return result?.status === "error" && <p key={source} role={source === "vaultProposal" ? "status" : "alert"}>
-          {t("reviewQueue.sourceError", { source: t(`reviewQueue.source.${source}`), error: result.message })}
-        </p>;
-      })}
-      {kinds.map((kind) => {
-        const items = ordered.filter((row) => row.kind === kind);
-        return items.length > 0 && (
-          <section key={kind} className="review-queue-group">
-            <h3>{t(`reviewQueue.kind.${kind}`)} <span>{items.length}</span></h3>
-            {items.map((item) => (
-              <div key={item.id} className="review-queue-row">
-                <button type="button" data-review-item ref={selected?.id === item.id ? focused : undefined}
-                  tabIndex={selected?.id === item.id ? 0 : -1}
-                  onFocus={() => pick(item)}
-                  onClick={() => { pick(item); onOpen?.(item.open); }}>
-                  {item.title}
-                  {item.waitingSince && Number.isFinite(Date.parse(item.waitingSince)) &&
-                    <time dateTime={item.waitingSince} title={new Date(item.waitingSince).toLocaleString(locale)}>
-                      {item.kind === "vaultProposal" ? proposalAge(item.waitingSince, locale) : new Date(item.waitingSince).toLocaleString(locale)}
-                    </time>}
-                </button>
-                {item.kind === "vaultProposal" && item.sourcePath && <p>{item.sourcePath}</p>}
-                {item.detail && workPath && <>
-                  <p>{t("reviewQueue.failure", { code: item.detail.errorCode, exit: item.detail.exitCode ?? t("reviewQueue.noExit") })}</p>
-                  <p>{t(item.kind === "jobFailure" ? "reviewQueue.jobNext" : "reviewQueue.runNext")}</p>
-                  {selected?.id === item.id && item.open.mode === "jobs" &&
-                    <FailureTail key={item.id} workPath={workPath} mode="jobs" targetId={item.open.jobId} />}
-                  {selected?.id === item.id && item.open.mode === "runs" &&
-                    <FailureTail key={item.id} workPath={workPath} mode="runs" targetId={item.open.invocationId} />}
-                </>}
-              </div>
+    <section ref={queue} className="review-queue" onKeyDown={move}>
+      <ModeHeader
+        title={t("mode.review")}
+        subtitle={workPath && (coreLoaded || ordered.length > 0)
+          ? t("reviewQueue.waiting", { count: ordered.length })
+          : undefined}
+      />
+      <div className="review-queue-content">
+        {errors.length > 0 ? (
+          <StatusBanner tone={hasCoreError ? "danger" : "neutral"}>
+            {errors.map(({ source, message }) => (
+              <p key={source}>{t("reviewQueue.sourceError", { source: t(`reviewQueue.source.${source}`), error: message })}</p>
             ))}
-          </section>
-        );
-      })}
+          </StatusBanner>
+        ) : null}
+        {!workPath ? <EmptyState title={t("reviewQueue.noWorkspace")} /> : null}
+        {workPath && !coreLoaded ? <EmptyState title={t("reviewQueue.loading")} role="status" /> : null}
+        {workPath && coreLoaded && !ordered.length && !hasCoreError ? (
+          <EmptyState title={t("reviewQueue.empty")} description={t("reviewQueue.emptyDescription")} />
+        ) : null}
+        {kinds.map((kind) => {
+          const items = ordered.filter((row) => row.kind === kind);
+          return items.length > 0 && (
+            <section key={kind} className="review-queue-group">
+              <h3>{t(`reviewQueue.kind.${kind}`)} <span>{items.length}</span></h3>
+              {items.map((item) => (
+                <div key={item.id} className="review-queue-row">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="review-queue-open"
+                    data-review-item
+                    tabIndex={selected?.id === item.id ? 0 : -1}
+                    onFocus={() => pick(item)}
+                    onClick={() => { pick(item); onOpen?.(item.open); }}
+                  >
+                    <span className="review-queue-fields">
+                      <span className="review-queue-source">{t(`reviewQueue.source.${sourceForKind[item.kind]}`)}</span>
+                      <span className="review-queue-title">
+                        <strong>{item.title}</strong>
+                        {item.kind === "vaultProposal" && item.sourcePath ? <small>{item.sourcePath}</small> : null}
+                      </span>
+                      <span className="review-queue-age">
+                        {item.waitingSince && Number.isFinite(Date.parse(item.waitingSince)) ? (
+                          <time dateTime={item.waitingSince} title={new Date(item.waitingSince).toLocaleString(locale)}>
+                            {item.kind === "vaultProposal" ? proposalAge(item.waitingSince, locale) : new Date(item.waitingSince).toLocaleString(locale)}
+                          </time>
+                        ) : null}
+                      </span>
+                      <ArrowUpRight size={16} className="review-queue-action" aria-hidden="true" />
+                    </span>
+                  </Button>
+                  {item.detail && workPath ? (
+                    <div className="review-queue-detail">
+                      <p>{t("reviewQueue.failure", { code: item.detail.errorCode, exit: item.detail.exitCode ?? t("reviewQueue.noExit") })}</p>
+                      <p>{t(item.kind === "jobFailure" ? "reviewQueue.jobNext" : "reviewQueue.runNext")}</p>
+                      {selected?.id === item.id && item.open.mode === "jobs" &&
+                        <FailureTail key={item.id} workPath={workPath} mode="jobs" targetId={item.open.jobId} />}
+                      {selected?.id === item.id && item.open.mode === "runs" &&
+                        <FailureTail key={item.id} workPath={workPath} mode="runs" targetId={item.open.invocationId} />}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </section>
+          );
+        })}
+      </div>
     </section>
   );
 }

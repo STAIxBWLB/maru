@@ -43,14 +43,18 @@ describe("openSettingsInState", () => {
     expect(openSettingsInState(state)).toBe(state);
   });
 
-  it("replaces the tab when an explicit tab is given", () => {
-    const next = openSettingsInState(stateOf({ settingsOverlay: { tab: null } }), "comms");
-    expect(next.settingsOverlay).toEqual({ tab: "comms" });
+  it("opens legacy comms targets at Gmail", () => {
+    const target = { tab: "inbox-channels", intakeSection: "gmail" };
+    expect(openSettingsInState(stateOf(), "comms").settingsOverlay).toEqual(target);
+    expect(openSettingsInState(stateOf({ settingsOverlay: { tab: "comms" } })).settingsOverlay).toEqual(target);
   });
 
-  it("is a no-op when the same tab is already set", () => {
-    const state = stateOf({ settingsOverlay: { tab: "comms" } });
-    expect(openSettingsInState(state, "comms")).toBe(state);
+  it("keeps section changes distinct inside the same tab", () => {
+    const channels = openSettingsInState(stateOf(), "inbox-channels", "channels");
+    expect(channels.settingsOverlay).toEqual({ tab: "inbox-channels", intakeSection: "channels" });
+    const gmail = openSettingsInState(channels, "comms");
+    expect(gmail.settingsOverlay).toEqual({ tab: "inbox-channels", intakeSection: "gmail" });
+    expect(openSettingsInState(gmail, "comms")).toBe(gmail);
   });
 });
 

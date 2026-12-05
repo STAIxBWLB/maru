@@ -106,7 +106,7 @@ describe("App settings listener disposal", () => {
   });
 
   it.each([
-    ["agents", "dashboard", "ideas"],
+    ["agents", "today", "ideas"],
     ["gap", "drafts", "gap"],
   ])("applies retired %s as %s and selects the expected Drafts tab", async (legacy, activeAppMode, draftsTab) => {
     const state = fixture();

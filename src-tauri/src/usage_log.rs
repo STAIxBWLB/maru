@@ -44,6 +44,7 @@ const MODE_SURFACES: &[&str] = &[
     "review",
     "today",
     "tasks",
+    // Retired in #692. Keep existing monthly usage records readable.
     "dashboard",
     "catalog",
     "studio",
@@ -307,13 +308,17 @@ mod tests {
     }
 
     #[test]
-    fn usage_log_modes_match_maru_app_mode() {
+    fn usage_log_modes_match_maru_app_mode_and_retained_history() {
         let (_, source) = include_str!("../../src/lib/settings.ts")
             .split_once("export type MaruAppMode =")
             .expect("MaruAppMode declaration");
         let (declaration, _) = source.split_once(';').expect("MaruAppMode terminator");
-        let modes: std::collections::BTreeSet<_> =
+        let mut modes: std::collections::BTreeSet<_> =
             declaration.split('"').skip(1).step_by(2).collect();
+        assert!(
+            modes.insert("dashboard"),
+            "Dashboard is accepted only for retained history"
+        );
         assert_eq!(modes, MODE_SURFACES.iter().copied().collect());
         assert!(modes
             .iter()

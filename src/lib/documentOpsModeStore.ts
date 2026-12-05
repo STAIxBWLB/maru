@@ -5,6 +5,7 @@ import type { ProjectsPaneProps } from "../components/catalog/ProjectsPane";
 import type { FilesWorkbench } from "../components/FilesWorkbench";
 import type { InlineDocumentEditor } from "../components/InlineDocumentEditor";
 import type { StudioMode } from "../components/studio/StudioMode";
+import type { CatalogAttentionKind } from "./catalog";
 import type { ExplorerPaneMode } from "./settings";
 import {
   EMPTY_WORKSPACE_FILES_PANE_FILTERS,
@@ -37,7 +38,13 @@ export interface StudioModeSlice {
   host: DocumentOpsModeHost["studio"] | null;
 }
 
+interface CatalogAttentionRequest {
+  workPath: string;
+  kind: CatalogAttentionKind;
+}
+
 export interface CatalogModeSlice {
+  attentionRequest: CatalogAttentionRequest | null;
   workspacePath: string | null;
   host: DocumentOpsModeHost["catalog"] | null;
 }
@@ -61,13 +68,15 @@ export interface DocumentOpsModeController {
   publishFiles(patch: Partial<FilesModeSlice>): void;
   publishStudio(patch: Partial<StudioModeSlice>): void;
   publishCatalog(patch: Partial<CatalogModeSlice>): void;
+  requestCatalogAttention(workPath: string, kind: CatalogAttentionKind): void;
+  consumeCatalogAttention(request: CatalogAttentionRequest): void;
   bind(host: DocumentOpsModeHost): void;
   updatePresentation(update: (current: FilesPresentationSlice) => FilesPresentationSlice): void;
 }
 
 const EMPTY_FILES: FilesModeSlice = Object.freeze({ selectedPath: null, filter: "", preview: null, host: null });
 const EMPTY_STUDIO: StudioModeSlice = Object.freeze({ workspacePath: null, host: null });
-const EMPTY_CATALOG: CatalogModeSlice = Object.freeze({ workspacePath: null, host: null });
+const EMPTY_CATALOG: CatalogModeSlice = Object.freeze({ workspacePath: null, host: null, attentionRequest: null });
 const EMPTY_PRESENTATION: FilesPresentationSlice = Object.freeze({
   filters: EMPTY_WORKSPACE_FILES_PANE_FILTERS,
   pendingReveal: null,
@@ -105,7 +114,7 @@ export function createDocumentOpsModeController(): DocumentOpsModeController {
     notify("studio");
   };
   const publishCatalog = (next: CatalogModeSlice) => {
-    if (catalog.workspacePath === next.workspacePath && catalog.host === next.host) return;
+    if (catalog.workspacePath === next.workspacePath && catalog.host === next.host && catalog.attentionRequest === next.attentionRequest) return;
     catalog = Object.freeze(next);
     notify("catalog");
   };
@@ -137,10 +146,17 @@ export function createDocumentOpsModeController(): DocumentOpsModeController {
     publishFiles(patch) { publishFiles({ ...files, ...patch }); },
     publishStudio(patch) { publishStudio({ ...studio, ...patch }); },
     publishCatalog(patch) { publishCatalog({ ...catalog, ...patch }); },
+    requestCatalogAttention(workPath, kind) { publishCatalog({ ...catalog, attentionRequest: { workPath, kind } }); },
+    consumeCatalogAttention(request) {
+      if (catalog.attentionRequest === request) publishCatalog({ ...catalog, attentionRequest: null });
+    },
     bind(host) {
       publishFiles({ ...files, host: host.files ?? null });
       publishStudio({ workspacePath: host.studio?.workspaceRoot ?? null, host: host.studio ?? null });
-      publishCatalog({ workspacePath: host.catalog?.workspaceRoot ?? null, host: host.catalog ?? null });
+      const workspacePath = host.catalog?.workspaceRoot ?? null;
+      const attentionRequest = catalog.attentionRequest?.workPath === workspacePath
+        ? catalog.attentionRequest : null;
+      publishCatalog({ workspacePath, host: host.catalog ?? null, attentionRequest });
     },
     updatePresentation(update) { publishPresentation(update(presentation)); },
   };

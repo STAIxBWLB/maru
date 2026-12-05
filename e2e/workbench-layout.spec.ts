@@ -25,7 +25,6 @@ const PRIMARY_MODES = [
   ["회의록", ".meetings-pane"],
   ["오늘", ".today-pane"],
   ["태스크", ".tasks-pane"],
-  ["대시보드", ".dashboard-pane"],
   ["아이디어", ".drafts-pane"],
   ["프로젝트", ".catalog-pane"],
   ["스튜디오", ".studio-pane"],

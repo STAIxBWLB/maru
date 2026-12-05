@@ -106,7 +106,6 @@ export const CommandPalette = memo(function CommandPalette({
         shortcut: "⌘ ⇧ T",
         group: "navigate",
       },
-      { id: "open-dashboard", label: t("cmdk.action.openDashboard"), group: "navigate" },
       {
         id: "open-sites",
         label: t("cmdk.action.openSites"),

@@ -93,6 +93,7 @@ export function CommsSettingsTab({
   return (
     <div className="settings-form comms-settings-form">
       <SettingsSection
+        id="intake-settings-gmail"
         title={t("comms.gmail.title")}
         description={t("comms.gmail.settings.description")}
         actions={
