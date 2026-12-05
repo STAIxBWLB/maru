@@ -848,6 +848,84 @@ mod tests {
         );
     }
 
+    /// agent-suite layout as installed on a real machine:
+    /// `~/.local/bin/acon` -> `suite/bin/acon` -> `suite/bin/.asuite-launcher`.
+    #[cfg(unix)]
+    fn suite_acon_home(with_package: bool) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        std::fs::create_dir_all(root.join(".bun/bin")).unwrap();
+        crate::test_support::write_executable_fixture(
+            &root.join(".bun/bin/bun"),
+            "#!/bin/sh\nexit 99\n",
+            0o755,
+        )
+        .unwrap();
+        let suite = root.join(".agenthub/suite");
+        let bin = suite.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        crate::test_support::write_executable_fixture(
+            &bin.join(".asuite-launcher"),
+            "#!/bin/sh\nexit 99\n",
+            0o755,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(".asuite-launcher", bin.join("acon")).unwrap();
+        std::fs::create_dir_all(root.join(".local/bin")).unwrap();
+        std::os::unix::fs::symlink(bin.join("acon"), root.join(".local/bin/acon")).unwrap();
+        if with_package {
+            let version = suite.join("pkgs/acon/0.2.0");
+            let package = version.join("node_modules/@staix/agent-console");
+            std::fs::create_dir_all(package.join("bin")).unwrap();
+            std::fs::write(package.join("package.json"), serde_json::json!({"name":"@staix/agent-console","version":"0.2.0","bin":{"acon":"bin/acon.js"}}).to_string()).unwrap();
+            std::fs::write(
+                package.join("bin/acon.js"),
+                "throw new Error('status must not launch')",
+            )
+            .unwrap();
+            std::os::unix::fs::symlink("0.2.0", suite.join("pkgs/acon/current")).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn family_registry_reports_a_suite_installed_tool_as_agent_suite() {
+        let home = suite_acon_home(true);
+        let status = inspect(
+            home.path(),
+            "acon",
+            "@staix/agent-console",
+            Ok("0.2.0".into()),
+        );
+        assert_eq!(status.ownership, "agent-suite", "{:?}", status.detail);
+        assert_eq!(status.installed_version.as_deref(), Some("0.2.0"));
+        assert_eq!(status.state, "installed");
+        assert!(status.previous_version.is_none());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn family_registry_keeps_agent_suite_owner_when_the_suite_package_is_missing() {
+        let home = suite_acon_home(false);
+        let status = inspect(
+            home.path(),
+            "acon",
+            "@staix/agent-console",
+            Ok("0.2.0".into()),
+        );
+        assert_eq!(status.ownership, "agent-suite");
+        assert_eq!(status.state, "unavailable");
+        assert!(
+            status
+                .detail
+                .iter()
+                .any(|detail| detail.contains("locate suite tool package")),
+            "{:?}",
+            status.detail
+        );
+    }
+
     #[test]
     #[cfg(unix)]
     fn family_registry_recognizes_ahub_upgrade_release_identity_without_executing_it() {
