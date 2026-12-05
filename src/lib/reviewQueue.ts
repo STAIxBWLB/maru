@@ -1,5 +1,5 @@
 import { clearedSkillRunsKey, readClearedRunIds } from "./clearedSkillRuns";
-import { jobsList, jobsReadLog, listAiMissions, listDrafts, readAiMissionLog, scanInboxEntries, vmemProposalList } from "./api";
+import { jobsList, jobsReadLog, listAiMissionsWithIssues, listDrafts, readAiMissionLog, scanInboxEntries, vmemProposalList, type MissionLoadIssue } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
 import { trackedMissionSnapshot } from "./useActiveMissions";
 import { isTrackedAgentMission, skillRunView } from "./skillRuns";
@@ -26,8 +26,10 @@ export interface ReviewItem {
 
 export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs", "vaultProposal"] as const;
 export type ReviewSource = typeof reviewSources[number];
+type ReadyReviewSource = { status: "ready"; items: ReviewItem[]; missionIssues?: MissionLoadIssue[] };
+
 export type ReviewSourceResult =
-  | { status: "ready"; items: ReviewItem[] }
+  | ReadyReviewSource
   | { status: "error"; message: string };
 
 export async function loadReviewSources(
@@ -36,7 +38,7 @@ export async function loadReviewSources(
   sources: readonly ReviewSource[] = reviewSources,
   draftsWorkPath: string | null = workPath,
 ): Promise<void> {
-  const loaders: Record<ReviewSource, () => Promise<ReviewItem[]>> = {
+  const loaders: Record<Exclude<ReviewSource, "runs">, () => Promise<ReviewItem[]>> = {
     inbox: async () => (await scanInboxEntries(workPath, undefined, "all"))
       .filter((entry) => entry.kind === "pendingItem")
       .map((entry) => ({
@@ -85,33 +87,38 @@ export async function loadReviewSources(
       waitingSince: proposal.createdAt,
       open: { mode: "vaultProposal", vaultId: proposal.vault, proposalId: proposal.id },
     })),
-    runs: async () => {
-      const missions = trackedMissionSnapshot(await listAiMissions());
-      const cleared = readClearedRunIds(clearedSkillRunsKey(workPath));
-      return missions.filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed"
-        && mission.metadata?.workspacePath === workPath && !cleared.has(mission.id)).map((mission) => {
-        const metadata = mission.metadata;
-        const errorCode = metadata && "errorCode" in metadata && typeof metadata.errorCode === "string"
-          ? metadata.errorCode : "run_failed";
-        return {
-          id: `run:${mission.id}`, kind: "runFailure", title: skillRunView(mission).skillName,
-          sourcePath: mission.outputLogPath, waitingSince: mission.lastOutputAt,
-          detail: { exitCode: mission.exitCode, errorCode },
-          open: { mode: "runs", invocationId: mission.id },
-        };
-      });
-    },
   };
 
   await Promise.all(sources.map(async (source) => {
     let result: ReviewSourceResult;
     try {
-      result = { status: "ready", items: await loaders[source]() };
+      result = source === "runs"
+        ? await loadRunReviews(workPath)
+        : { status: "ready", items: await loaders[source]() };
     } catch (error) {
       result = { status: "error", message: error instanceof Error ? error.message : String(error) };
     }
     onSourceResult(source, result);
   }));
+}
+
+async function loadRunReviews(workPath: string): Promise<ReadyReviewSource> {
+  const { records, issues } = await listAiMissionsWithIssues();
+  const missions = trackedMissionSnapshot(records);
+  const cleared = readClearedRunIds(clearedSkillRunsKey(workPath));
+  const items: ReviewItem[] = missions.filter((mission) => isTrackedAgentMission(mission) && mission.status === "failed"
+    && mission.metadata?.workspacePath === workPath && !cleared.has(mission.id)).map((mission) => {
+    const metadata = mission.metadata;
+    const errorCode = metadata && "errorCode" in metadata && typeof metadata.errorCode === "string"
+      ? metadata.errorCode : "run_failed";
+    return {
+      id: `run:${mission.id}`, kind: "runFailure", title: skillRunView(mission).skillName,
+      sourcePath: mission.outputLogPath, waitingSince: mission.lastOutputAt,
+      detail: { exitCode: mission.exitCode, errorCode },
+      open: { mode: "runs", invocationId: mission.id },
+    };
+  });
+  return { status: "ready", items, ...(issues.length > 0 ? { missionIssues: issues } : {}) };
 }
 
 export function compareReviewItems(left: ReviewItem, right: ReviewItem): number {

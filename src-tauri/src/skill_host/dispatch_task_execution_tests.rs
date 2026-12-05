@@ -65,6 +65,7 @@ fn background_task_replay_returns_before_skill_preparation_or_run_effects() {
     assert!(!work.join(".maru/runs").exists());
     assert!(mission_state::list_ai_missions(app.handle().clone())
         .unwrap()
+        .records
         .is_empty());
 }
 
@@ -145,6 +146,7 @@ fn completes_claimed_background(approved: bool, exit_code: i32) {
     assert_eq!(receipt["processSuccess"], exit_code == 0);
     let mission = mission_state::list_ai_missions(app.handle().clone())
         .unwrap()
+        .records
         .into_iter()
         .find(|mission| mission.id == id)
         .unwrap();

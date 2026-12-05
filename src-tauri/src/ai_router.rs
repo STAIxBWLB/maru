@@ -1041,7 +1041,9 @@ mod phase08_16 {
     ) -> Vec<crate::mission_state::MissionRecord> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let records = run(crate::mission_state::ipc::list_ai_missions(handle.clone())).unwrap();
+            let records = run(crate::mission_state::ipc::list_ai_missions(handle.clone()))
+                .unwrap()
+                .records;
             if records.len() == 2 && records.iter().all(|r| r.exit_code == Some(0)) {
                 return records;
             }
@@ -1089,7 +1091,9 @@ mod phase08_16 {
         assert_eq!(first, second);
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let records = crate::mission_state::list_ai_missions(handle.clone()).unwrap();
+            let records = crate::mission_state::list_ai_missions(handle.clone())
+                .unwrap()
+                .records;
             if records
                 .iter()
                 .any(|record| record.id == first && record.exit_code == Some(0))
@@ -1145,7 +1149,9 @@ mod phase08_16 {
             "{error}"
         );
         assert!(error.contains("wait proof recorded"), "{error}");
-        let records = crate::mission_state::list_ai_missions(handle.clone()).unwrap();
+        let records = crate::mission_state::list_ai_missions(handle.clone())
+            .unwrap()
+            .records;
         assert_eq!(
             records.len(),
             1,
@@ -1176,7 +1182,9 @@ mod phase08_16 {
         let next = invoke("fresh-after-review", &source).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            let records = crate::mission_state::list_ai_missions(handle.clone()).unwrap();
+            let records = crate::mission_state::list_ai_missions(handle.clone())
+                .unwrap()
+                .records;
             if records
                 .iter()
                 .any(|record| record.id == next && record.exit_code == Some(0))

@@ -4,7 +4,7 @@ import { compareReviewItems, loadReviewFailureLog, loadReviewSources, type Revie
 
 const data = vi.hoisted(() => ({
   scanInboxEntries: vi.fn(), listDrafts: vi.fn(), listMeetingSourceSessions: vi.fn(),
-  vmemProposalList: vi.fn(), jobsList: vi.fn(), listAiMissions: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
+  vmemProposalList: vi.fn(), jobsList: vi.fn(), listAiMissionsWithIssues: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
 }));
 vi.mock("./api", () => data);
 vi.mock("./meetingSources", () => data);
@@ -16,7 +16,7 @@ beforeEach(() => {
   data.listMeetingSourceSessions.mockResolvedValue([]);
   data.jobsList.mockResolvedValue([]);
   data.vmemProposalList.mockResolvedValue([]);
-  data.listAiMissions.mockResolvedValue([]);
+  data.listAiMissionsWithIssues.mockResolvedValue({ records: [], issues: [] });
 });
 
 describe("review queue sources", () => {
@@ -54,11 +54,11 @@ describe("review queue sources", () => {
       { id: "meeting", draft: { title: "Notes", sources: [] } },
       { id: "confirmed", confirmedVersionId: "v1" },
     ]);
-    data.listAiMissions.mockResolvedValue([
+    data.listAiMissionsWithIssues.mockResolvedValue({ records: [
       { id: "run", kind: "skill", status: "failed", exitCode: 2, startedAt: "2026-12-02T00:00Z",
         lastOutputAt: "2026-12-02T03:00Z", metadata: { workspacePath: "/work", skillName: "writer" } },
       { id: "other", status: "failed", metadata: { workspacePath: "/other" } },
-    ]);
+    ], issues: [{ file: "broken.json", error: "trailing characters" }] });
     const results = new Map<string, ReviewSourceResult>();
     const loaded = loadReviewSources("/work", (source, result) => results.set(source, result));
     await vi.waitFor(() => expect(results.size).toBe(5));
@@ -72,7 +72,11 @@ describe("review queue sources", () => {
     if (drafts?.status !== "ready") throw new Error("Expected draft items");
     expect([...drafts.items].sort(compareReviewItems).map(({ id }) => id)).toEqual(["draft:idea", "draft:task"]);
     expect(results.get("meetings")).toMatchObject({ items: [{ open: { sourceSessionId: "meeting" } }] });
-    expect(results.get("runs")).toMatchObject({ items: [{ title: "writer", detail: { exitCode: 2 } }] });
+    expect(results.get("runs")).toMatchObject({
+      status: "ready",
+      items: [{ title: "writer", detail: { exitCode: 2 } }],
+      missionIssues: [{ file: "broken.json", error: "trailing characters" }],
+    });
     finishJobs([
       { id: "failed", title: "Weekly", lastExitCode: 1, receipts: [{ exitCode: 1, processOutcome: "failed", finishedAt: 100 }] },
       { id: "success", lastExitCode: 0 },
@@ -124,11 +128,11 @@ describe("review queue sources", () => {
   });
 
   it("limits failed runs to the same mission history as Skill Runs", async () => {
-    data.listAiMissions.mockResolvedValue(Array.from({ length: 81 }, (_, index) => ({
+    data.listAiMissionsWithIssues.mockResolvedValue({ records: Array.from({ length: 81 }, (_, index) => ({
       id: `run-${index}`, kind: "skill", status: "failed", exitCode: 1,
       startedAt: new Date(index * 1_000).toISOString(), lastOutputAt: new Date(index * 1_000).toISOString(),
       metadata: { workspacePath: "/work" },
-    })));
+    })), issues: [] });
     const receive = vi.fn();
     await loadReviewSources("/work", receive, ["runs"]);
     const items = receive.mock.calls[0][1].items;
@@ -141,11 +145,11 @@ describe("review queue sources", () => {
     const setItem = vi.fn();
     vi.stubGlobal("window", { localStorage: { getItem, setItem } });
     try {
-      data.listAiMissions.mockResolvedValue(["hidden", "visible"].map((id) => ({
+      data.listAiMissionsWithIssues.mockResolvedValue({ records: ["hidden", "visible"].map((id) => ({
         id, kind: "skill", status: "failed", exitCode: 1,
         startedAt: "2026-12-02T00:00Z", lastOutputAt: "2026-12-02T01:00Z",
         metadata: { workspacePath: "/work" },
-      })));
+      })), issues: [] });
       const receive = vi.fn();
       await loadReviewSources("/work", receive, ["runs"]);
       expect(receive).toHaveBeenCalledExactlyOnceWith("runs", {

@@ -78,6 +78,25 @@ pub struct MissionRecord {
     pub metadata: Option<JsonValue>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MissionListResult {
+    pub records: Vec<MissionRecord>,
+    issues: Vec<MissionLoadIssue>,
+}
+
+#[derive(Debug, Serialize)]
+struct MissionLoadIssue {
+    file: String,
+    error: String,
+}
+
+#[derive(Default)]
+struct MissionHydration {
+    recovery: Vec<(String, Option<JsonValue>)>,
+    issues: Vec<MissionLoadIssue>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MissionLogTail {
@@ -132,9 +151,7 @@ impl Drop for MissionState {
     }
 }
 
-pub fn list_ai_missions<R: tauri::Runtime>(
-    app: AppHandle<R>,
-) -> Result<Vec<MissionRecord>, String> {
+pub fn list_ai_missions<R: tauri::Runtime>(app: AppHandle<R>) -> Result<MissionListResult, String> {
     let state = app.state::<MissionState>();
     state.list()
 }
@@ -223,7 +240,7 @@ pub mod ipc {
     #[tauri::command]
     pub async fn list_ai_missions<R: tauri::Runtime>(
         app: AppHandle<R>,
-    ) -> Result<Vec<MissionRecord>, String> {
+    ) -> Result<MissionListResult, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             if let Ok(dir) = super::mission_dir() {
@@ -625,8 +642,8 @@ impl MissionState {
         Ok(record)
     }
 
-    fn list(&self) -> Result<Vec<MissionRecord>, String> {
-        self.hydrate_from_disk()?;
+    fn list(&self) -> Result<MissionListResult, String> {
+        let issues = self.hydrate_from_disk()?;
         let mut records: Vec<_> = self
             .missions
             .lock()
@@ -635,11 +652,11 @@ impl MissionState {
             .cloned()
             .collect();
         records.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-        Ok(records)
+        Ok(MissionListResult { records, issues })
     }
 
-    fn hydrate_from_disk(&self) -> Result<(), String> {
-        let recovery = with_path_transactions(
+    fn hydrate_from_disk(&self) -> Result<Vec<MissionLoadIssue>, String> {
+        let MissionHydration { recovery, issues } = with_path_transactions(
             PathTransactionRequest::new(vec![mission_dir()?])?,
             |lease| self.hydrate_from_disk_in_transaction(lease),
         )?;
@@ -713,19 +730,23 @@ impl MissionState {
                 }
             }
         }
-        Ok(())
+        Ok(issues)
     }
 
     fn hydrate_from_disk_in_transaction(
         &self,
         lease: &PathTransactionLease,
-    ) -> Result<Vec<(String, Option<JsonValue>)>, String> {
-        lease.ensure_covered(vec![mission_dir()?])?;
-        lease.before_effect()?;
+    ) -> Result<MissionHydration, String> {
         let dir = mission_dir()?;
-        if !dir.is_dir() {
-            return Ok(Vec::new());
-        }
+        lease.ensure_covered(vec![dir.clone()])?;
+        lease.before_effect()?;
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(MissionHydration::default());
+            }
+            Err(err) => return Err(mission_directory_error(err)),
+        };
         let pids = self
             .pids
             .lock()
@@ -735,19 +756,23 @@ impl MissionState {
             .missions
             .lock()
             .map_err(|_| "mission_state_poisoned".to_string())?;
-        let mut recovery = Vec::new();
-        for entry in fs::read_dir(&dir)
-            .map_err(|err| format!("Cannot read mission state directory: {err}"))?
-        {
-            let entry = entry.map_err(|err| format!("Cannot read mission state: {err}"))?;
+        let mut hydrated = MissionHydration::default();
+        for entry in entries {
+            let entry = entry.map_err(mission_directory_error)?;
             let path = entry.path();
             if path.extension().and_then(|value| value.to_str()) != Some("json") {
                 continue;
             }
-            let raw = fs::read_to_string(&path)
-                .map_err(|err| format!("Cannot read mission state: {err}"))?;
-            let mut record: MissionRecord = serde_json::from_str(&raw)
-                .map_err(|err| format!("Cannot parse mission state: {err}"))?;
+            let mut record = match read_mission_record(&entry) {
+                Ok(record) => record,
+                Err(error) => {
+                    hydrated.issues.push(MissionLoadIssue {
+                        file: entry.file_name().to_string_lossy().into_owned(),
+                        error,
+                    });
+                    continue;
+                }
+            };
             if missions.contains_key(&record.id) {
                 continue;
             }
@@ -763,11 +788,14 @@ impl MissionState {
                 let _ = persist_record_in_transaction(&record, lease);
             }
             if matches!(record.status, MissionStatus::Running | MissionStatus::Idle) {
-                recovery.push((record.id.clone(), record.metadata.clone()));
+                hydrated
+                    .recovery
+                    .push((record.id.clone(), record.metadata.clone()));
             }
             missions.insert(record.id.clone(), record);
         }
-        Ok(recovery)
+        hydrated.issues.sort_by(|a, b| a.file.cmp(&b.file));
+        Ok(hydrated)
     }
 
     #[cfg(test)]
@@ -956,21 +984,37 @@ fn read_mission_log_tail(id: &str, max_lines: usize) -> Result<MissionLogTail, S
     })
 }
 
+fn mission_directory_error(error: std::io::Error) -> String {
+    format!("Cannot read mission state directory: {error}; check that the mission state directory is accessible and retry")
+}
+
+fn read_mission_record(entry: &fs::DirEntry) -> Result<MissionRecord, String> {
+    let file_type = entry.file_type().map_err(|err| err.to_string())?;
+    if !file_type.is_file() {
+        return Err("Expected a regular mission state file".into());
+    }
+    let path = entry.path();
+    let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+    let record: MissionRecord = serde_json::from_str(&raw).map_err(|err| err.to_string())?;
+    validate_mission_id(&record.id)?;
+    if path.file_stem().and_then(|stem| stem.to_str()) != Some(record.id.as_str()) {
+        return Err("Mission ID does not match the filename".into());
+    }
+    Ok(record)
+}
+
 fn persist_record_in_transaction(
     record: &MissionRecord,
     lease: &PathTransactionLease,
 ) -> Result<(), String> {
     check_mission_lease(&record.id, lease)?;
     let path = mission_json_path(&record.id)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Cannot create mission state directory: {err}"))?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let json = serde_json::to_string_pretty(record)
-        .map_err(|err| format!("Cannot serialize mission state: {err}"))?;
-    fs::write(&tmp, json).map_err(|err| format!("Cannot write mission state: {err}"))?;
-    fs::rename(&tmp, &path).map_err(|err| format!("Cannot finalize mission state: {err}"))
+    let bytes = serde_json::to_vec_pretty(record).map_err(|err| {
+        format!("Cannot serialize mission state: {err}; inspect the mission record and retry")
+    })?;
+    crate::atomic_file::write_atomic_private(&path, &bytes).map_err(|err| {
+        format!("Cannot save mission state: {err}; check the mission state directory and retry")
+    })
 }
 
 #[cfg(test)]
@@ -1061,6 +1105,72 @@ mod tests {
     }
 
     #[test]
+    fn list_reports_unreadable_and_corrupt_files_without_touching_them() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let state = MissionState::default();
+        let valid = state.start_logical("ai-valid", "test", None).unwrap();
+        let invalid = mission_json_path("ai-invalid").unwrap();
+        let mut corrupt_record = valid.clone();
+        corrupt_record.id = "ai-invalid".into();
+        let mut corrupt_bytes = serde_json::to_vec_pretty(&corrupt_record).unwrap();
+        corrupt_bytes.extend_from_slice(b"\n}");
+        fs::write(&invalid, &corrupt_bytes).unwrap();
+        let unreadable = mission_json_path("ai-unreadable").unwrap();
+        fs::create_dir(&unreadable).unwrap();
+
+        let result = MissionState::default().list().unwrap();
+        assert_eq!(result.records.len(), 1);
+        assert_eq!(result.records[0].id, valid.id);
+        assert_eq!(result.issues.len(), 2);
+        assert_eq!(result.issues[0].file, "ai-invalid.json");
+        assert!(result.issues[0].error.contains("trailing characters"));
+        assert_eq!(result.issues[1].file, "ai-unreadable.json");
+        assert!(result.issues[1]
+            .error
+            .contains("regular mission state file"));
+        assert_eq!(fs::read(invalid).unwrap(), corrupt_bytes);
+        assert!(unreadable.is_dir());
+    }
+
+    #[test]
+    fn list_fails_if_the_mission_directory_is_a_file() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let dir = mission_dir().unwrap();
+        fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        fs::write(&dir, b"not a directory").unwrap();
+
+        assert!(MissionState::default().list().is_err());
+        assert_eq!(fs::read(dir).unwrap(), b"not a directory");
+    }
+
+    #[test]
+    fn mission_record_replacement_preserves_previous_bytes_when_rename_fails() {
+        use crate::atomic_file::AtomicWriteTestFailure;
+
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let state = MissionState::default();
+        let id = "ai-atomic-record";
+        let record = state.start_logical(id, "test", None).unwrap();
+        let path = mission_json_path(id).unwrap();
+        let original = fs::read(&path).unwrap();
+        let updated = MissionRecord {
+            status: MissionStatus::Done,
+            ..record
+        };
+        {
+            let _failure = AtomicWriteTestFailure::new(path.clone(), "rename");
+            let result =
+                mission_transaction(id, |lease| persist_record_in_transaction(&updated, lease));
+            assert!(result.is_err());
+            assert_eq!(fs::read(&path).unwrap(), original);
+            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        }
+        mission_transaction(id, |lease| persist_record_in_transaction(&updated, lease)).unwrap();
+        let saved: MissionRecord = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved, updated);
+    }
+
+    #[test]
     fn task_claim_hydration_holds_unverified_ownership_and_recovers_finished_receipts() {
         let home = crate::atomic_file::phase08_06::Home::new();
         let work = home.root.path().join("task-work");
@@ -1086,7 +1196,7 @@ mod tests {
             .unwrap();
         drop(original);
         let restarted = MissionState::default();
-        let rows = restarted.list().unwrap();
+        let rows = restarted.list().unwrap().records;
         let row = rows.iter().find(|row| row.id == "ai-hydrate-task").unwrap();
         assert_eq!(row.status, MissionStatus::Running);
         assert_eq!(
@@ -1110,7 +1220,7 @@ mod tests {
         session.child_reaped(pid).unwrap();
         session.finish(true, Some(0)).unwrap();
         let recovered = MissionState::default();
-        let rows = recovered.list().unwrap();
+        let rows = recovered.list().unwrap().records;
         let row = rows.iter().find(|row| row.id == "ai-hydrate-task").unwrap();
         assert_eq!(row.status, MissionStatus::Done);
         assert_eq!(row.exit_code, Some(0));
@@ -1162,7 +1272,7 @@ mod tests {
         let state = MissionState::default();
         state.start("ai-old", "test", 999_998, None).unwrap();
         state.start("ai-new", "test", 999_999, None).unwrap();
-        let records = state.list().unwrap();
+        let records = state.list().unwrap().records;
         assert_eq!(records[0].id, "ai-new");
         state.pids.lock().unwrap().clear();
         std::env::remove_var("MARU_MISSION_STATE_DIR");
@@ -1186,7 +1296,7 @@ mod tests {
                 })),
             )
             .unwrap();
-        let records = state.list().unwrap();
+        let records = state.list().unwrap().records;
         assert_eq!(
             records[0].metadata.as_ref().unwrap()["origin"],
             "inboxProcess"
@@ -1296,7 +1406,7 @@ mod phase08_16 {
         let state = app.state::<MissionState>();
         let handle = app.handle().clone();
 
-        let listed = run(ipc::list_ai_missions(handle.clone())).unwrap();
+        let listed = run(ipc::list_ai_missions(handle.clone())).unwrap().records;
         assert!(listed.is_empty());
 
         let mut child = spawn_sleep();
@@ -1304,7 +1414,7 @@ mod phase08_16 {
         register_mission_with_metadata(&handle, "ai-fixture-run", "claude", pid, None).unwrap();
         append_output("ai-fixture-run", "stdout", "fixture output line").unwrap();
 
-        let listed = run(ipc::list_ai_missions(handle.clone())).unwrap();
+        let listed = run(ipc::list_ai_missions(handle.clone())).unwrap().records;
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, "ai-fixture-run");
         assert_eq!(listed[0].status, MissionStatus::Running);
