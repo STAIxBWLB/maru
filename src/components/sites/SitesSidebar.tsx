@@ -158,6 +158,8 @@ export function SitesSidebar({
     announceMove(site, index + direction + 1);
   };
 
+  const statusHint = t(loaded ? "sites.empty" : "sites.loading");
+
   return (
     <aside className="sites-sidebar">
       <div className="sites-sidebar-header">
@@ -214,10 +216,8 @@ export function SitesSidebar({
         <div className="today-sr-only" aria-live="polite">
           {announcement}
         </div>
-        {!loaded ? (
-          <div className="sites-empty-hint">{t("sites.loading")}</div>
-        ) : sites.length === 0 ? (
-          <div className="sites-empty-hint">{t("sites.empty")}</div>
+        {!loaded || sites.length === 0 ? (
+          <div className="sites-empty-hint" role="status" title={statusHint}>{statusHint}</div>
         ) : (
           groups.map((group) => (
             <div className="sites-group" key={group.category ?? "__uncategorized__"}>

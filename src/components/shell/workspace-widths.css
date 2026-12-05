@@ -1,0 +1,50 @@
+/* Keep the status available at compact widths without per-character wrapping. */
+@media (min-width: 760px) and (max-width: 1099px) {
+  .sites-pane .sites-sidebar .sites-empty-hint {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+@container secondaryworkbench (max-width: 720px) {
+  .workbench-secondary-surface .sites-sidebar .sites-empty-hint {
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* The tab labels and launcher buttons keep their width. The document context
+   and path relinquish space first, with their existing tooltips and names. */
+@media (min-width: 760px) {
+  .terminal-panel.dock-bottom .tool-panel-tabs,
+  .terminal-panel.dock-bottom .terminal-launchers {
+    flex: none;
+  }
+
+  .terminal-panel.dock-bottom .terminal-header-right {
+    flex: 0 1 auto;
+  }
+
+  .terminal-panel.dock-bottom .terminal-context-chip {
+    flex: 0 1 auto;
+    min-inline-size: 0;
+  }
+
+  .terminal-panel.dock-bottom .terminal-context-chip svg {
+    flex: none;
+  }
+}
+
+@media (min-width: 760px) and (max-width: 1099px) {
+  .terminal-panel.dock-bottom .terminal-cwd {
+    display: none;
+  }
+
+  .terminal-panel.dock-bottom .terminal-header {
+    gap: var(--space-1);
+  }
+}

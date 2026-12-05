@@ -28,7 +28,10 @@ test("groups every office mode under six workspace entries and a bottom App Hub"
     await expect(tabs).toHaveCount(modes.length);
     expect(await tabs.evaluateAll((items) => items.map((tab) => tab.getAttribute("data-mode-id"))))
       .toEqual(modes);
-    if (modes.length) await expect(workspaceTab(page, modes[0])).toHaveAttribute("aria-selected", "true");
+    if (modes.length) {
+      await expect(workspaceTab(page, modes[0])).toHaveAttribute("aria-selected", "true");
+      await expect(page.locator(".workspace-host-label")).toHaveText(label);
+    }
     if (id === "documents") {
       await expect(page.getByRole("tablist", { name: label, exact: true })).toHaveCSS("display", "flex");
       expect(new Set(await tabs.evaluateAll((items) => items.map((tab) => (tab as HTMLElement).offsetTop))).size)
@@ -83,6 +86,11 @@ test("switches tabs by keyboard and keeps mode shortcuts and right workbench rou
   await openModeRight(page, "회의록");
   await expect(workspaceTab(page, "pkm")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".workbench-secondary-surface .meetings-pane")).toBeVisible();
+  await expect(workspaceButton(page, "intake").locator("..")).toHaveClass(/secondary-active/);
+  const marked = await page.locator(".activity-rail .activity-button").evaluateAll((buttons) => buttons
+    .filter((button) => getComputedStyle(button, "::before").content === '""')
+    .map((button) => button.getAttribute("data-workspace-id")));
+  expect(marked).toEqual(["documents"]);
 
   await page.keyboard.press("ControlOrMeta+Shift+m");
   await expect(workspaceTab(page, "comms")).toHaveAttribute("aria-selected", "true");
