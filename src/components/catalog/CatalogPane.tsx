@@ -96,13 +96,13 @@ export function CatalogPane({ workspaceRoot, onReveal, signal, onOpenProjects }:
           /* swallowed; reporter already set */
         });
       }, 300);
-    });
+    }).catch(() => undefined);
 
     return () => {
       cancelled = true;
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
       void invoke("catalog_watcher_stop").catch(() => undefined);
-      void unlistenPromise.then((un) => un()).catch(() => undefined);
+      void unlistenPromise.then((un) => un?.()).catch(() => undefined);
     };
   }, [workspaceRoot, refresh]);
 

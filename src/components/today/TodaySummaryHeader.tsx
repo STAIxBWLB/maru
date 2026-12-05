@@ -1,5 +1,5 @@
 import { format } from "date-fns";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { scanTaskNotes } from "../../lib/api";
 import {
   CATALOG_ATTENTION_SIGNALS,
@@ -86,6 +86,10 @@ export function TodaySummaryHeader({
 
   const recents = recentEntries.slice(0, listRows);
   const taskEntries = tasks?.value;
+  const taskChips = useMemo(() => taskEntries ? TASK_ATTENTION.map((item) => ({
+    ...item,
+    count: filterTasksByQuery(taskEntries, "", { ...taskScheduleFilters(item.view), today }).length,
+  })) : [], [taskEntries, today]);
   const catalogReport = catalog?.value;
   const failed = (tasksEnabled && tasks?.error !== undefined) || catalog?.error !== undefined;
 
@@ -95,9 +99,9 @@ export function TodaySummaryHeader({
         <section aria-labelledby={attentionId}>
           <h2 id={attentionId}>{t("today.summary.attention")}</h2>
           <div className="today-summary-chips">
-            {tasksEnabled && taskEntries ? TASK_ATTENTION.map(({ view, labelKey }) => (
+            {tasksEnabled ? taskChips.map(({ view, labelKey, count }) => (
               <button key={view} type="button" onClick={() => onOpenTaskFilter(view)}>
-                {t(labelKey)} <strong>{filterTasksByQuery(taskEntries, "", { ...taskScheduleFilters(view), today }).length}</strong>
+                {t(labelKey)} <strong>{count}</strong>
               </button>
             )) : null}
             {catalogReport ? CATALOG_ATTENTION_SIGNALS.map(({ kind, labelKey }) => (

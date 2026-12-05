@@ -72,7 +72,7 @@ const MARKER_SCAN = /\/\*!\s*maru:mode:([a-z0-9-]+)\s*\*\//g;
 
 /**
  * Keep in sync with src/lib/modeRegistry.tsx getRegisteredModeIds().
- * The 15 registered production modes; the subset with a marker-bearing
+ * The 16 registered production modes; the subset with a marker-bearing
  * per-mode CSS file must pass FULL INVENTORY via that file's ownership
  * fingerprint.
  */
@@ -85,6 +85,7 @@ const REGISTERED_MODE_IDS = [
   "inbox",
   "comms",
   "meetings",
+  "review",
   "today",
   "tasks",
   "scratchpad",
@@ -99,7 +100,7 @@ const REGISTERED_MODE_IDS = [
  * modes without a marker-bearing per-mode CSS file.
  *   - pkm/e2e/sites/inbox/comms/scratchpad/files/studio/catalog
  *     keep their rules entry-side in styles.css per the D-02 boundary review.
- *   - diagram/graph colocate markerless CSS (src/components/{diagram,graph})
+ *   - diagram/graph/review colocate markerless CSS
  *     that is not gated yet (see the Makefile check-type-tokens comment).
  */
 const NO_PER_MODE_CSS = [
@@ -110,6 +111,7 @@ const NO_PER_MODE_CSS = [
   "sites",
   "inbox",
   "comms",
+  "review",
   "scratchpad",
   "files",
   "studio",
