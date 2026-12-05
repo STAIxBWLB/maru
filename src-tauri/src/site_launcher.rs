@@ -1565,6 +1565,9 @@ server.serve_forever()
                     Err(error) => panic!("wait for health probe: {error}"),
                 }
             };
+            // macOS sockets accepted from a non-blocking listener inherit it,
+            // which bypasses the read timeout below and flakes under load.
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
