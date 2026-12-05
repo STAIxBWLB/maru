@@ -154,6 +154,10 @@ export function WorkspaceHost({
   const { t } = useTranslation();
   const workspace = getWorkspaceForMode(visibleAppMode);
   const modes = workspace?.modes.filter((mode) => diagramEnabled || mode !== "diagram") ?? [];
+  const workspaceLabel = workspace ? t(workspace.labelKey) : "";
+  // Today already has a tab named after its workspace.
+  const showWorkspaceLabel = workspace?.id !== "today"
+    || !modes.some((mode) => t(`mode.${mode}`) === workspaceLabel);
   const select = (mode: MaruAppMode) => mode === "pkm" ? onOpenPkm() : onOpenPrimary(mode);
   const moveFocus = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = modes.length - 1;
@@ -169,8 +173,8 @@ export function WorkspaceHost({
   return (
     <section className="workspace-host">
       {workspace && modes.length > 1 && (
-        <div className="workspace-host-tabs" role="tablist" aria-label={t(workspace.labelKey)}>
-          <span className="workspace-host-label" aria-hidden="true">{t(workspace.labelKey)}</span>
+        <div className="workspace-host-tabs" role="tablist" aria-label={workspaceLabel}>
+          {showWorkspaceLabel ? <span className="workspace-host-label" aria-hidden="true">{workspaceLabel}</span> : null}
           {modes.map((mode, index) => (
             <button key={mode} type="button" role="tab" data-mode-id={mode} aria-controls="workspace-content"
               aria-selected={mode === visibleAppMode} tabIndex={mode === visibleAppMode ? 0 : -1} data-right-active={mode === rightWorkbenchMode || undefined}

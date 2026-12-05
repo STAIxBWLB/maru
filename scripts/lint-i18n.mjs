@@ -139,6 +139,10 @@ for (const file of walk(SRC_DIR)) {
       continue;
     }
 
+    if (/\.toLocaleTimeString\s*\(/.test(line)) {
+      violations.push(`${rel}:${i + 1} use formatClock with the app locale for UI times`);
+    }
+
     // Hangul anywhere outside the dictionary is almost always a violation.
     if (
       HANGUL.test(line) &&

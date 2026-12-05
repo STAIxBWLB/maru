@@ -222,7 +222,7 @@ export function TaskDetailDrawer({
       <dl className="task-detail-meta">
         <div>
           <dt>{t("tasks.field.bucket")}</dt>
-          <dd>{entry.bucket}</dd>
+          <dd>{t(`tasks.bucket.${entry.bucket}`)}</dd>
         </div>
         <div>
           <dt>{t("tasks.detail.stats")}</dt>

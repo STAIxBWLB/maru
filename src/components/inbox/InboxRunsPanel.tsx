@@ -2,6 +2,7 @@ import { ClipboardCheck, Loader2, Pencil, RefreshCcw, Square } from "lucide-reac
 import { Fragment, useEffect, useRef, useState } from "react";
 import { setError } from "../../lib/errorStore";
 import { useTranslation } from "../../lib/i18n";
+import { formatClock } from "../../lib/i18n/formatClock";
 import { applyInboxDecisions } from "../../lib/api";
 import { agentReadRunEvents } from "../../lib/skills";
 import { extractProviderOutput } from "../../lib/skillProposal";
@@ -49,7 +50,7 @@ export function InboxRunsPanel({
   onConfirmApproval,
   onApplied,
 }: InboxRunsPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [bundle, setBundle] = useState<InboxReviewBundle | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
@@ -219,7 +220,7 @@ export function InboxRunsPanel({
           <div className="inbox-empty">
             <ClipboardCheck size={16} />
             <strong>{t("inbox.progress.empty")}</strong>
-            <span>{t("inbox.progress.emptyCta")}</span>
+            <span>{t("inbox.progress.emptyCta", { button: t("inbox.process") })}</span>
           </div>
         ) : null}
         {missions.map((mission) => {
@@ -255,7 +256,7 @@ export function InboxRunsPanel({
                   <div>
                     <strong>{inboxMissionTitle(mission)}</strong>
                     <span>
-                      {mission.status} · {formatTime(mission.startedAt)}
+                      {mission.status} · {formatClock(mission.startedAt, locale)}
                     </span>
                     {contextNote ? (
                       <span className="inbox-run-context" title={contextNote}>
@@ -388,10 +389,4 @@ function inboxMissionContext(mission: MissionRecord): string | null {
     if (typeof value === "string" && value.trim().length > 0) return value.trim();
   }
   return null;
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

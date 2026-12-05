@@ -893,14 +893,14 @@ test("manages secrets settings with full-width scroll and explicit reveal", asyn
   await page.setViewportSize({ width: 1200, height: 720 });
   await page.goto("/?window=settings&workPath=mock%3A%2F%2Fmaru-sample-workspace&tab=secrets");
 
-  await expect(page.getByRole("tab", { name: "Secrets" })).toHaveAttribute(
+  await expect(page.getByRole("tab", { name: "비밀 정보" })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   const body = page.locator(".settings-overlay .system-body");
   const form = body.locator(".secrets-settings-form");
   await expect(form).toBeVisible();
-  await expect(form).toContainText("Workspace 시크릿");
+  await expect(form).toContainText("작업공간 비밀 정보");
   await expect(form).toContainText("관리 인벤토리");
   const inventoryTable = form.locator(".secrets-inventory-table");
   await expect(inventoryTable).toBeVisible();
