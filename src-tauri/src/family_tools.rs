@@ -228,6 +228,9 @@ fn installed_owner(home: &Path, id: &str, alias: &Path, windows: bool) -> &'stat
         if id == "ahub" && contains(&home.join(".agenthub/releases")) {
             return "ahub-upgrade";
         }
+        if contains(&home.join(".agenthub/suite")) {
+            return "agent-suite";
+        }
         if contains(&home.join(".bun/install/global/node_modules"))
             || site_launcher::is_bun_shim(&home, id, &target, windows)
         {

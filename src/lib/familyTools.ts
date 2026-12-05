@@ -13,7 +13,7 @@ export const FAMILY_PACKAGES = {
   askill: "@staix/agent-skills",
 } as const;
 export type FamilyToolId = keyof typeof FAMILY_PACKAGES;
-export type FamilyToolOwnership = "dot-family" | "ahub-upgrade" | "bun-global" | "external";
+export type FamilyToolOwnership = "dot-family" | "ahub-upgrade" | "bun-global" | "agent-suite" | "external";
 export interface FamilyUiCandidate {
   providerKey: string;
   label: string;
