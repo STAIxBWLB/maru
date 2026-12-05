@@ -790,10 +790,11 @@ test("opens document studio with the seven-step shell", async ({ page }) => {
 
   await openMode(page, "스튜디오");
   await expect(page.locator(".studio-pane")).toBeVisible();
-  await expect(page.locator(".studio-header")).toContainText("Document Studio");
+  await expect(page.locator(".studio-header")).toContainText("문서 스튜디오");
+  await expect(page.locator(".studio-header")).not.toContainText("Phase 4");
   await expect(page.locator(".studio-step-button")).toHaveCount(7);
-  await expect(page.locator(".studio-step-rail")).toContainText("Source");
-  await expect(page.locator(".studio-step-rail")).toContainText("Package");
+  await expect(page.locator(".studio-step-rail")).toContainText("원본");
+  await expect(page.locator(".studio-step-rail")).toContainText("패키지");
   await expect(page.locator(".studio-active-document")).toContainText(
     "Maru 사업 주간 점검 회의",
   );
@@ -804,7 +805,7 @@ test("opens document studio with the seven-step shell", async ({ page }) => {
   await expect(release.getByRole("listitem").filter({ hasText: "공유 사본" })).toContainText("대기");
   await release.getByRole("listitem").filter({ hasText: "렌더링 및 검증" }).getByRole("button").click();
   await expect(release).toHaveCount(0);
-  await expect(page.locator(".studio-step-button.active")).toContainText("Export");
+  await expect(page.locator(".studio-step-button.active")).toContainText("내보내기");
 });
 
 test("shows the meetings settings tab in the settings window shell", async ({ page }) => {
