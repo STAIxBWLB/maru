@@ -34,9 +34,9 @@
         }
       ],
       "processingCaller": {
-        "path": "src/lib/api.ts::gitStatus; src/components/GitStatusBadge.tsx; src/components/dashboard/useDashboardData.ts",
+        "path": "src/lib/api.ts::gitStatus; src/components/GitStatusBadge.tsx",
         "payload": "Existing nonempty/empty read result is a view refresh, not a user-started processing completion.",
-        "terminalNoticeOwner": "Existing badge/dashboard/CommitDialog/workspaceStore view refresh owner; scan participates in CommitDialog runGitSync without an independent completion notice.",
+        "terminalNoticeOwner": "Existing badge/CommitDialog/workspaceStore view refresh owner; scan participates in CommitDialog runGitSync without an independent completion notice.",
         "lifetime": "Awaited worker continues after view unmount; it does not provide app-quit durability. Manual retry only. The initiating workspace remains the caller's existing scope; final shared notice/retained partial successes classification belongs25/26."
       ,
         "classifier": "n/a: read; data returned to the caller",

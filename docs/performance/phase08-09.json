@@ -31,9 +31,9 @@
           "src/components/tasks/TasksPane.tsx",
           "src/components/today/useTodayTasks.ts",
           "src/components/today/useTodayPlanner.ts",
-          "src/components/dashboard/useDashboardData.ts"
+          "src/components/today/TodaySummaryHeader.tsx"
         ],
-        "payload": "TasksPane load sets rows/loading/errors; Today hooks and dashboard widget loaders consume task rows.",
+        "payload": "TasksPane load sets rows/loading/errors; Today hooks and the Today summary consume task rows.",
         "terminalNoticeOwner": "Existing initiating component/hook and existing error surface retain completion ownership. Metadata cancellation remains local; durable workspace-scoped lifetime/terminal notices and stale refresh closure remain Plans25/26. Workers complete independently of UI polling; no new service or final D04 claim.",
         "classifier": "n/a: read; data returned to the caller",
         "successRetention": "result stored in caller component state",
@@ -929,9 +929,9 @@
       "processingCaller": {
         "path": [
           "src/lib/api.ts",
-          "src/components/dashboard/useDashboardData.ts"
+          "src/components/catalog/ProjectsPane.tsx"
         ],
-        "payload": "Dashboard useWidgetData Promise.all owns project activity completion and current widget generation.",
+        "payload": "ProjectsPane loads project activity when its workspace is active.",
         "terminalNoticeOwner": "Existing initiating component/hook and existing error surface retain completion ownership. Metadata cancellation remains local; durable workspace-scoped lifetime/terminal notices and stale refresh closure remain Plans25/26. Workers complete independently of UI polling; no new service or final D04 claim.",
         "classifier": "n/a: read; data returned to the caller",
         "successRetention": "result stored in caller component state",
