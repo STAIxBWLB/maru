@@ -872,7 +872,8 @@ fn file_raw_originals(
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        if is_inbox_noise(&path, None) {
+        // Noise names apply to files only: a raw directory named `~$...` is content.
+        if metadata.is_file() && is_inbox_noise(&path, None) {
             continue;
         }
         let kind = if metadata.is_dir() {
@@ -4733,6 +4734,33 @@ inbox:
         assert!(!root
             .join("rejected/kakao/260604-kakao-unsupported")
             .exists());
+    }
+
+    #[test]
+    fn apply_inbox_decision_files_raw_directories_with_lock_like_names() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let item = apply_fixture(&root, "260604-kakao-lockdir");
+        fs::create_dir_all(item.join("raw/~$drafts")).unwrap();
+        fs::write(item.join("raw/~$drafts/note.txt"), b"draft").unwrap();
+        fs::write(item.join("raw/~$chat.docx"), b"lock").unwrap();
+
+        let config = inbox_settings::load_runtime_config_or_legacy(&root).unwrap();
+        let inbox_root = inbox_settings::resolve_runtime_root(&root, &config).unwrap();
+        let decision = InboxApplyDecision {
+            item_dir: "inbox/items/pending/260604-kakao-lockdir".to_string(),
+            decision: "accept".to_string(),
+            destination: Some("projects/rise/inbox".to_string()),
+            classification: Some("action".to_string()),
+            project: Some("rise".to_string()),
+        };
+
+        apply_inbox_decision_at(&root, &config, &inbox_root, &decision).unwrap();
+        // A directory is content even when its name looks like an Office lock file.
+        assert!(root.join("projects/rise/inbox/~$drafts/note.txt").is_file());
+        assert!(root.join("projects/rise/inbox/chat.txt").is_file());
+        assert!(!root.join("projects/rise/inbox/~$chat.docx").exists());
     }
 
     #[test]
