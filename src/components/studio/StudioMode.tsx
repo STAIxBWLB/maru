@@ -1263,7 +1263,9 @@ function TemplateStep({
       <div className="studio-template-grid">
         {templates.map((template) => {
           const titlePlaceholder = /\{\{\s*title\s*\}\}/g;
-          const title = template.title.replace(titlePlaceholder, t("studio.template.sampleTitle"));
+          const title = /^\{\{\s*title\s*\}\}$/.test(template.title.trim())
+            ? template.slug
+            : template.title.replace(titlePlaceholder, t("studio.template.sampleTitle"));
           const summary = template.summary?.replace(titlePlaceholder, () => title);
           const categoryKey = CATEGORY_OPTIONS.find(({ value }) => value === template.document_type_category)?.key;
           return (

@@ -169,7 +169,10 @@ describe("StudioMode", () => {
       document_type_code: "plan", document_type_category: "formal_report",
       source: "manual", summary: "예시: {{title}}", updated_at: "",
     } as const;
-    const fetchTemplates = vi.spyOn(officeLibrary, "fetchTemplates").mockResolvedValue([template]);
+    const fetchTemplates = vi.spyOn(officeLibrary, "fetchTemplates").mockResolvedValue([
+      template,
+      { ...template, id: "brief", slug: "brief", title: " {{title}} " },
+    ]);
     try {
       await mount(host, root);
       const card = host.querySelector(".studio-template-card");
@@ -178,6 +181,9 @@ describe("StudioMode", () => {
       expect(card?.textContent).toContain("정형보고");
       expect(card?.textContent).not.toContain("{{");
       expect(template.title).toBe("{{ title }} 계획");
+      const fallback = host.querySelectorAll(".studio-template-card")[1];
+      expect(fallback?.querySelector("strong")?.textContent).toBe("brief");
+      expect(fallback?.querySelector("small")?.textContent).toBe("예시: brief");
     } finally {
       fetchTemplates.mockRestore();
     }

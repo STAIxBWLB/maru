@@ -5,6 +5,8 @@ import { meetingSourceKo } from "./meetingSourceKo";
 // Add/change a key in BOTH locales in the same commit.
 
 export const ko: Record<string, string> = {
+  "clock.period.am": "오전",
+  "clock.period.pm": "오후",
   ...meetingSourceKo,
   "family.title": "패밀리 도구",
   "family.boundary": "상태 새로고침은 버전을 확인하고 제한된 읽기 전용 manifest 조회만 실행합니다. 패키지 설치·업데이트는 외부 설치 도구가 담당합니다. 아래 명령은 터미널에서 직접 실행하는 안내입니다.",
@@ -1878,7 +1880,7 @@ export const ko: Record<string, string> = {
   "tasks.project.all": "전체 프로젝트",
   "tasks.project.none": "프로젝트 없음",
   "tasks.filter.all": "전체",
-  "tasks.filter.active": "진행 대기",
+  "tasks.filter.active": "할 일",
   "tasks.filter.scheduled": "일정 지정",
   "tasks.filter.unscheduled": "일정 미지정",
   "tasks.filter.backlog": "보류",
@@ -1908,7 +1910,7 @@ export const ko: Record<string, string> = {
   "tasks.priority.medium": "Medium",
   "tasks.priority.low": "Low",
   "tasks.priority.none": "None",
-  "tasks.status.active": "진행 대기",
+  "tasks.status.active": "할 일",
   "tasks.status.inProgress": "진행 중",
   "tasks.status.done": "완료",
   "tasks.status.cancelled": "취소",
@@ -1925,7 +1927,7 @@ export const ko: Record<string, string> = {
   "tasks.bucket.calendar": "캘린더",
   "tasks.bucket.archive": "보관",
   "tasks.bucket.backlog": "보류",
-  "tasks.bucket.active": "진행 대상",
+  "tasks.bucket.active": "할 일",
   "tasks.detail.empty": "태스크를 선택하세요.",
   "tasks.detail.edit": "세부내용",
   "tasks.detail.schedule": "일정",
@@ -2054,7 +2056,7 @@ export const ko: Record<string, string> = {
 
   "today.summary.attention": "확인할 항목",
   "today.summary.dueToday": "오늘 마감",
-  "today.summary.waiting": "대기(백로그)",
+  "today.summary.waiting": "보류",
   "today.summary.recents": "최근 문서",
   "today.summary.noRecents": "최근에 연 문서가 없습니다",
   "today.summary.tasksFailed": "태스크를 읽지 못했습니다: {reason} 태스크 폴더를 확인하고 다시 시도하세요.",

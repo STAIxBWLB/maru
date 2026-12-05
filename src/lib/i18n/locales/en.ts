@@ -5,6 +5,8 @@ import { meetingSourceEn } from "./meetingSourceEn";
 // Add/change a key in BOTH locales in the same commit.
 
 export const en: Record<string, string> = {
+  "clock.period.am": "AM",
+  "clock.period.pm": "PM",
   ...meetingSourceEn,
   "family.title": "Family tools",
   "family.boundary": "Status refresh checks versions and runs only bounded, read-only manifest probes. Package installation and updates remain owned by your external installer. Commands below are terminal handoffs only.",
