@@ -38,9 +38,14 @@ for (const colorScheme of ["light", "dark"] as const) {
         await workspaceButton(page, "hub").click();
         const sidebar = page.locator(".sites-sidebar");
         await expect(sidebar).toBeVisible();
-        await expect(sidebar.locator(".sites-empty-hint")).toHaveText(/.+/);
-        if (width === 1024) await expect(sidebar.locator(".sites-empty-hint")).toBeHidden();
-        else await expect(sidebar.locator(".sites-empty-hint")).toBeVisible();
+        const status = sidebar.getByRole("status");
+        await expect(status).toBeVisible();
+        await expect(status).toContainText("등록된 사이트가 없습니다.");
+        if (width === 1024) {
+          await expect(status).toHaveCSS("white-space", "nowrap");
+          await expect(status).toHaveCSS("text-overflow", "ellipsis");
+          await expect(status).toHaveAttribute("title", (await status.textContent()) ?? "");
+        }
         await capture("sites");
       });
     }

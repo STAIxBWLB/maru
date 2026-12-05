@@ -1,14 +1,19 @@
-/* Keep compact Sites rails from wrapping the empty-state sentence one
-   character at a time. The full Sites surface retains its own empty state. */
+/* Keep the status available at compact widths without per-character wrapping. */
 @media (min-width: 760px) and (max-width: 1099px) {
   .sites-pane .sites-sidebar .sites-empty-hint {
-    display: none;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 
 @container secondaryworkbench (max-width: 720px) {
   .workbench-secondary-surface .sites-sidebar .sites-empty-hint {
-    display: none;
+    min-inline-size: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 
