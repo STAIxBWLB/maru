@@ -871,9 +871,11 @@ mod tests {
     #[test]
     fn chatty_process_stays_bounded_and_observes_timeout() {
         let mut command = Command::new("sh");
+        // Emit more than the retained budget at once, so truncation does not
+        // depend on how much a looping shell manages to print in 100 ms under load.
         command.args([
             "-c",
-            "while :; do printf '0123456789abcdef0123456789abcdef'; printf 'stderr-line\\n' >&2; done",
+            "head -c 131072 /dev/zero; while :; do printf '0123456789abcdef0123456789abcdef'; printf 'stderr-line\\n' >&2; done",
         ]);
         let started = Instant::now();
 
