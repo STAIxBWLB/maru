@@ -131,6 +131,74 @@
    established the "todaytasks" container. The standalone tasks mode gets it
    from .app-workbench / .workbench-secondary-surface instead. */
 
+.today-summary {
+  flex: none;
+  display: grid;
+  gap: var(--space-3);
+  max-block-size: 40%;
+  overflow: auto;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+
+.today-summary h2 {
+  margin: 0 0 var(--space-2);
+  font-size: var(--type-label-size);
+}
+
+.today-summary p {
+  margin: 0;
+  font-size: var(--type-meta-size);
+}
+
+.today-summary-chips,
+.today-summary-recents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.today-summary-recents {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-block-size: 4.5rem;
+  overflow: auto;
+}
+
+.today-summary button {
+  max-inline-size: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  color: var(--ink);
+  font-size: var(--type-meta-size);
+  cursor: pointer;
+}
+
+.today-summary button:hover {
+  border-color: var(--accent);
+}
+
+.today-summary-recents li {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.today-summary-recents button {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.today-summary-status {
+  margin-block-start: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
 .today-stage {
   display: flex;
   flex: 1;

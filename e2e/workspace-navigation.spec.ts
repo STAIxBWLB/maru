@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { openModeRight, workspaceButton, workspaceTab } from "./helpers/workspace";
 
 const workspaces = [
-  ["today", "오늘", ["review", "today", "dashboard"]],
+  ["today", "오늘", ["review", "today"]],
   ["intake", "수신", ["inbox", "meetings", "comms"]],
   ["work", "업무", ["tasks", "catalog"]],
   ["documents", "문서", ["pkm", "files", "scratchpad", "drafts"]],

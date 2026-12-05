@@ -62,8 +62,7 @@ or Alt-click a mode tab to open it in the right workbench.
 | Workspace | Mode | Korean label | Purpose |
 |-----------|------|--------------|---------|
 | Today · 오늘 | `review` | 검토 대기 | Open pending Inbox items, drafts, meeting sources, and failed jobs or runs |
-| Today · 오늘 | `today` | 오늘 | Prepare, execute, review, capacity, calendar selection, and explicit sync |
-| Today · 오늘 | `dashboard` | 대시보드 | Today, tasks, schedule, inbox, agents, drafts, git, recent documents, and sync status |
+| Today · 오늘 | `today` | 오늘 | Prepare, execute, review, capacity, calendar selection, and explicit sync with attention counts and recent documents |
 | Intake · 수신 | `inbox` | 인박스 | Drop, pending, processed, provider, classification, approval, and processing flows |
 | Intake · 수신 | `meetings` | 회의록 | Plaud and external meeting-note review, transcript references, meeting review, and follow-through |
 | Intake · 수신 | `comms` | 메시지 | Telegram, Outlook/Microsoft 365, and provider readiness configuration |

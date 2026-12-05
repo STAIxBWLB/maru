@@ -50,6 +50,8 @@ import {
   buildTaskManagementSchedulePrompt,
   buildTaskManagementSyncPrompt,
   filterTasksByQuery,
+  taskScheduleFilters,
+  type TaskAttentionFilter,
   OPEN_TASK_STATUSES,
   groupTasksByStatus,
   rowsToTaskEntries,
@@ -116,6 +118,8 @@ export interface TasksPaneProps {
     >,
   ) => void;
   logicalDay?: string | null;
+  attentionRequest?: { view: TaskAttentionFilter } | null;
+  onAttentionConsumed?: () => void;
 }
 
 type TasksDisplayView = "month" | "week" | "day" | "list";
@@ -143,6 +147,8 @@ export function TasksPane({
   layout,
   onLayoutChange,
   logicalDay,
+  attentionRequest,
+  onAttentionConsumed,
 }: TasksPaneProps) {
   const { t, locale } = useTranslation();
   const [rows, setRows] = useState<TaskNoteRow[]>([]);
@@ -329,6 +335,18 @@ export function TasksPane({
   useEffect(() => {
     setDisplayView(effectiveSettings.defaultView);
   }, [effectiveSettings.defaultView]);
+
+  useEffect(() => {
+    if (!attentionRequest) return;
+    setView(attentionRequest.view);
+    setDisplayView("list");
+    setSection("tasks");
+    setQuery("");
+    setBodyHits(new Set());
+    setProjectFilter("all");
+    setPriorityFilter("all");
+    onAttentionConsumed?.();
+  }, [attentionRequest, onAttentionConsumed]);
 
   useEffect(() => {
     const nextRelPath = selectVisibleTask(selectableEntries, selectedRelPath)?.relPath ?? null;
@@ -821,26 +839,13 @@ function TaskList({
   );
 }
 
-export function filtersForView(view: TasksFilterView) {
-  if (view === "scheduled") {
-    return { statuses: OPEN_TASK_STATUSES, due: "scheduled" as const };
-  }
-  if (view === "today" || view === "overdue" || view === "unscheduled") {
-    return { statuses: OPEN_TASK_STATUSES, due: view };
-  }
-  if (view === "backlog") {
-    return { statuses: ["backlog"] as const, buckets: ["backlog"] as const };
-  }
-  return { statuses: ["done", "cancelled"] as const, buckets: ["archive"] as const };
-}
-
 export function filterTaskEntriesForView(
   entries: TaskEntry[],
   query: string,
   view: TasksFilterView,
   filters: Pick<TaskFilters, "projects" | "priorities" | "today"> = {},
 ): TaskEntry[] {
-  const ordinary = filterTasksByQuery(entries, query, { ...filters, ...filtersForView(view) });
+  const ordinary = filterTasksByQuery(entries, query, { ...filters, ...taskScheduleFilters(view) });
   if (view !== "done") return ordinary;
   // An interrupted accepted publication can leave Done bytes outside Archive.
   // Only policy-bearing tasks need that visibility exception. This read-only

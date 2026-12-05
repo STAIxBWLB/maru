@@ -27,7 +27,8 @@ test("keeps the full terminal renderer out of the collapsed startup path", async
 });
 
 for (const [legacyMode, expectedMode] of [
-  ["agents", "dashboard"],
+  ["agents", "today"],
+  ["dashboard", "today"],
   ["gap", "drafts"],
 ] as const) {
   test(`restores legacy ${legacyMode} state on the supported surface`, async ({ page }) => {
@@ -39,7 +40,7 @@ for (const [legacyMode, expectedMode] of [
     }, legacyMode);
     await page.goto("/");
 
-    const surface = expectedMode === "dashboard" ? ".dashboard-pane" : ".drafts-pane";
+    const surface = expectedMode === "today" ? ".today-pane" : ".drafts-pane";
     await expect(page.locator(surface)).toBeVisible();
     if (legacyMode === "gap") {
       await expect(

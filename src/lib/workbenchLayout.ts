@@ -15,7 +15,6 @@ export const RIGHT_WORKBENCH_MODES: readonly RightWorkbenchMode[] = [
   "meetings",
   "today",
   "tasks",
-  "dashboard",
   "catalog",
   "studio",
   "e2e",

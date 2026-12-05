@@ -24,7 +24,6 @@ const MODES = [
   { label: "회의록", root: ".meetings-pane" },
   { label: "오늘", root: ".today-pane" },
   { label: "태스크", root: ".tasks-pane" },
-  { label: "대시보드", root: ".dashboard-pane" },
   { label: "아이디어", root: ".drafts-pane" },
   { label: "프로젝트", root: ".catalog-pane" },
   { label: "스튜디오", root: ".studio-pane" },
@@ -47,7 +46,7 @@ async function expectModeSurfaceStyled(page: Page, root: string) {
             fontFamily: computed.fontFamily,
           };
         });
-        // Gradient panes (today/meetings/tasks/dashboard/e2e) keep a
+        // Gradient panes (today/meetings/tasks/e2e) keep a
         // transparent computed background-color; their paint is background-image.
         const painted =
           style.backgroundColor !== "rgba(0, 0, 0, 0)" || style.backgroundImage !== "none";

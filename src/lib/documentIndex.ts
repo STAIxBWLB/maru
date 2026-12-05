@@ -174,8 +174,8 @@ export function documentFilterDefaultDocType(
 }
 
 /** How many recently-opened paths are kept and resolved. Matches the maximum
- *  `ui.dashboardListRows` allows, so the setting can always be satisfied; the
- *  dashboard card slices this down to the configured rows. */
+ *  `ui.todaySummaryRows` allows, so the setting can always be satisfied; the
+ *  Today summary slices this down to the configured rows. */
 export const RECENT_PATHS_LIMIT = 50;
 
 export function getRecentEntries(

@@ -36,6 +36,7 @@ import { TodayExecute } from "./TodayExecute";
 import { TodayPrepare } from "./TodayPrepare";
 import { TodayReview } from "./TodayReview";
 import { TodaySidebar } from "./TodaySidebar";
+import { TodaySummaryHeader, type TodaySummaryLinks } from "./TodaySummaryHeader";
 
 const PLANNER_ROUTES: readonly TodayRoute[] = ["prepare", "execute", "review", "calendar"];
 
@@ -64,6 +65,8 @@ interface TodayPaneProps {
       >
     >,
   ) => void;
+  logicalDay?: string | null;
+  summary?: TodaySummaryLinks;
   rolloverEpoch?: number;
   refreshRequestEpoch?: number;
   /** Opens the standalone Tasks mode (the former route "all"). */
@@ -81,6 +84,8 @@ export const TodayPane = memo(function TodayPane({
   effectiveSettings,
   layout,
   onLayoutChange,
+  logicalDay,
+  summary,
   rolloverEpoch = 0,
   refreshRequestEpoch = 0,
   onOpenTasksMode,
@@ -398,7 +403,20 @@ export const TodayPane = memo(function TodayPane({
           onChange={setTodaySidebarWidth}
           onCommit={(value) => onLayoutChange?.({ todaySidebarWidth: value })}
         />
-        <div className="today-main">{content}</div>
+        <div className="today-main">
+          {summary ? (
+            <TodaySummaryHeader
+              key={JSON.stringify([workPath, effectiveSettings.root, effectiveSettings.enabled])}
+              workPath={workPath}
+              taskRoot={effectiveSettings.root}
+              tasksEnabled={effectiveSettings.enabled}
+              logicalDay={logicalDay ?? snapshot?.logicalDay}
+              refreshRequestEpoch={refreshRequestEpoch}
+              {...summary}
+            />
+          ) : null}
+          {content}
+        </div>
       </div>
     </TodayContext.Provider>
   );

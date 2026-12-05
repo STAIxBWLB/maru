@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { rowsToTaskEntries } from "../../lib/tasks";
+import { rowsToTaskEntries, taskScheduleFilters } from "../../lib/tasks";
 import type { TaskNoteRow } from "../../lib/types";
-import { canSwitchTaskDetails, filtersForView, filterTaskEntriesForView } from "./TasksPane";
+import { canSwitchTaskDetails, filterTaskEntriesForView } from "./TasksPane";
 
 describe("TasksPane detail selection guard", () => {
   it("switches immediately when the detail drawer is clean", async () => {
@@ -83,7 +83,7 @@ describe("TasksPane interrupted completion visibility", () => {
   });
 
   it("retains the ordinary Archive-only terminal filter", () => {
-    expect(filtersForView("done")).toEqual({ statuses: ["done", "cancelled"], buckets: ["archive"] });
+    expect(taskScheduleFilters("done")).toEqual({ statuses: ["done", "cancelled"], buckets: ["archive"] });
   });
 
   it("applies text, project and priority filters to the interrupted exception too", () => {

@@ -23,13 +23,13 @@ describe("withActiveAppMode", () => {
   it("remembers the legacy start and each workspace pick when changing modes", () => {
     const previous = normalizeMaruSettings({ ui: { activeAppMode: "drafts" } });
     const intake = withActiveAppMode(previous, "meetings");
-    const today = withActiveAppMode(intake, "dashboard");
+    const today = withActiveAppMode(intake, "today");
     const comms = withActiveAppMode(today, "comms");
     const saved = serializeMaruSettings(withActiveAppMode(comms, "e2e"));
     expect(normalizeMaruSettings(saved).ui.workspaceLastUsedModes).toEqual({
       documents: "drafts",
       intake: "comms",
-      today: "dashboard",
+      today: "today",
     });
   });
 

@@ -55,7 +55,7 @@ describe("shell decomposition architecture", () => {
   it("keeps mode selection behind the generic registry host", async () => {
     const { text } = await readMainApp();
     expect(text).not.toMatch(/surfaceMode\s*===/);
-    expect(text).not.toMatch(/\["meetings", "today", "tasks", "dashboard"\]\.includes\(surfaceMode\)/);
+    expect(text).not.toMatch(/\["meetings", "today", "tasks"\]\.includes\(surfaceMode\)/);
   });
 
   it("keeps target pane and adapter ownership outside MainApp", async () => {

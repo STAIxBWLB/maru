@@ -4,7 +4,7 @@
 // command wrapper (src/lib/today.ts, plus the api.ts browser fallbacks for
 // scan_task_notes / scan_inbox_entries / read_document / save_document, and
 // the catalog.ts e2e seam for catalog_scan / catalog_query used by the
-// dashboard spec) resolves through per-command handlers registered here on
+// Today summary spec) resolves through per-command handlers registered here on
 // `window.__MARU_E2E_INVOKE__` (see src/lib/e2eInvoke.ts). This module owns
 // the deterministic fake: a serializable seed (logical day 2026-07-21, plan,
 // yesterday items, captures, task events, outbox records) plus an in-page
@@ -46,8 +46,8 @@ export interface TodaySeedOverrides {
   autoOpen?: boolean;
   /** settings.today.enabled (default true). */
   todayEnabled?: boolean;
-  /** settings.ui.dashboardListRows (default: the app default). */
-  dashboardListRows?: number;
+  /** settings.ui.todaySummaryRows (default: the app default). */
+  todaySummaryRows?: number;
   /** settings.tasks.today.topLaneSize (default: the app default). */
   topLaneSize?: number;
   notificationsEnabled?: boolean;
@@ -538,9 +538,9 @@ export function buildTodaySeed(overrides: TodaySeedOverrides = {}) {
       ui: {
         activeAppMode: overrides.persistedMode ?? "pkm",
         themeMode: overrides.themeMode ?? "light",
-        ...(overrides.dashboardListRows === undefined
+        ...(overrides.todaySummaryRows === undefined
           ? {}
-          : { dashboardListRows: overrides.dashboardListRows }),
+          : { todaySummaryRows: overrides.todaySummaryRows }),
         // The reference shell has no right pane. The app auto-closes it on
         // mode *change* into tasks, but a straight boot into tasks keeps it.
         // Seed it closed to match the reference layout.
@@ -581,7 +581,6 @@ export function buildTodaySeed(overrides: TodaySeedOverrides = {}) {
           channel: capture.channel,
           title: capture.subject,
           receivedAt: capture.receivedAt,
-          // Mixed intake so the dashboard's auto/manual split has both halves.
           intakeMode: index % 2 === 0 ? "auto" : "manual",
         }),
       ),
