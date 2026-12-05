@@ -57,6 +57,18 @@
   border-radius: var(--radius-md);
 }
 
+/* Every step's check rows (guidelines, export formats) share one label and
+   helper spacing, so no step reads tighter or looser than the others. */
+.studio-check-row .field :is(.field-label, .field-helper) {
+  display: block;
+  margin: 0;
+}
+
+/* An empty list must not add a second panel gap below the empty state. */
+:is(.studio-guideline-list, .studio-format-list):empty {
+  display: none;
+}
+
 .studio-check-row.active > .field {
   border-color: var(--accent);
   background: var(--accent-soft);

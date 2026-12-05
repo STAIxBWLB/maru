@@ -874,14 +874,6 @@ a {
   border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
   background: var(--accent-soft);
 }
-.studio-guideline-list span {
-  display: grid;
-  gap: 3px;
-}
-.studio-guideline-list small {
-  color: var(--muted);
-  font-size: var(--type-label-size);
-}
 .studio-sections-panel {
   padding-bottom: 0;
 }
@@ -15382,6 +15374,21 @@ button.git-badge:hover {
   object-fit: contain;
 }
 
+/* Fallback mark when a site has no favicon: its initial, so rail entries differ. */
+.sites-item-initial {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--type-micro-size);
+  font-weight: 700;
+  line-height: 1;
+}
+
 .sites-item-grip {
   width: 18px;
   height: 26px;
@@ -17678,10 +17685,19 @@ select:focus-visible,
   .sites-search input,
   .sites-sidebar > .field,
   .sites-group-label,
-  .sites-item-label,
   .sites-item-actions,
   .sites-item-grip {
     display: none;
+  }
+
+  /* Keep site names as the entries' accessible names; the tooltip shows them. */
+  .sites-item-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
 
   .sites-search,

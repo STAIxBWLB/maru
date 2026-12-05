@@ -15,6 +15,7 @@ import {
 import { isTelegramMonitorConfigOutsideMaru } from "../../lib/telegram";
 import type { TelegramPollingStatus } from "../../lib/types";
 import { useTranslation } from "../../lib/i18n";
+import { PathInput } from "../ui/PathInput";
 import { DEFAULT_KAKAO_RELAY_UI_URL } from "../../lib/kakaoRelay";
 import { SettingsSection } from "../settings/SettingsSection";
 import { SettingsRow } from "../settings/SettingsRow";
@@ -207,9 +208,8 @@ export function CommsSettingsTab({
           htmlFor="comms-gmail-gws-path"
           wide
           control={
-            <input
+            <PathInput
               id="comms-gmail-gws-path"
-              className="path-input"
               value={gwsValue}
               onChange={(event) => {
                 const value = event.target.value.trim();
@@ -278,9 +278,8 @@ export function CommsSettingsTab({
           htmlFor="comms-outlook-m365-path"
           wide
           control={
-            <input
+            <PathInput
               id="comms-outlook-m365-path"
-              className="path-input"
               value={settings.outlook.m365Path ?? ""}
               onChange={(event) => {
                 const value = event.target.value.trim();
@@ -327,9 +326,8 @@ export function CommsSettingsTab({
           htmlFor="comms-kakao-relay-ui-url"
           wide
           control={
-            <input
+            <PathInput
               id="comms-kakao-relay-ui-url"
-              className="path-input"
               value={settings.kakao.relayUiUrl}
               onChange={(event) => updateKakao({ relayUiUrl: event.target.value })}
               placeholder={DEFAULT_KAKAO_RELAY_UI_URL}
@@ -373,9 +371,8 @@ export function CommsSettingsTab({
           htmlFor="comms-telegram-session-file"
           wide
           control={
-            <input
+            <PathInput
               id="comms-telegram-session-file"
-              className="path-input"
               value={settings.telegram.sessionFile ?? ""}
               onChange={(event) => updateTelegram({ sessionFile: event.target.value || null })}
               placeholder="~/.maru/telegram/monitor.session"
@@ -394,9 +391,8 @@ export function CommsSettingsTab({
           htmlFor="comms-telegram-monitor-config-path"
           wide
           control={
-            <input
+            <PathInput
               id="comms-telegram-monitor-config-path"
-              className="path-input"
               value={settings.telegram.monitorConfigPath ?? ""}
               onChange={(event) => updateTelegram({ monitorConfigPath: event.target.value || null })}
               placeholder={
@@ -445,9 +441,8 @@ export function CommsSettingsTab({
           htmlFor="comms-telegram-python-path"
           wide
           control={
-            <input
+            <PathInput
               id="comms-telegram-python-path"
-              className="path-input"
               value={settings.telegram.pythonPath ?? ""}
               onChange={(event) => updateTelegram({ pythonPath: event.target.value || null })}
               placeholder={t("comms.telegram.pythonPathDefault")}
@@ -461,9 +456,8 @@ export function CommsSettingsTab({
           htmlFor="comms-telegram-script-path"
           wide
           control={
-            <input
+            <PathInput
               id="comms-telegram-script-path"
-              className="path-input"
               value={settings.telegram.scriptPath ?? ""}
               onChange={(event) => updateTelegram({ scriptPath: event.target.value || null })}
               placeholder={t("comms.telegram.scriptPathDefault")}
