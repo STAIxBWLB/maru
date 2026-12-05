@@ -251,6 +251,7 @@ export const en: Record<string, string> = {
   "reviewQueue.loading": "Loading review items…",
   "reviewQueue.empty": "Nothing is waiting for review.",
   "reviewQueue.emptyDescription": "Pending inbox items, drafts, meeting sources, failed jobs and runs, and vmem proposals appear here.",
+  "reviewQueue.missionFilesSkipped": "Some mission files were skipped. Check the files listed below in the mission state directory.",
   "reviewQueue.sourceError": "{source}: {error}. Check this source in its owning view.",
   "reviewQueue.source.inbox": "Inbox",
   "reviewQueue.source.drafts": "Drafts",

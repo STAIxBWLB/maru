@@ -59,6 +59,8 @@ export function ReviewQueue({ workPath, onOpen }: {
     const result = results[source];
     return result?.status === "error" ? [{ source, message: result.message }] : [];
   });
+  const runs = results.runs;
+  const missionIssues = runs?.status === "ready" ? runs.missionIssues : undefined;
   const hasCoreError = errors.some(({ source }) => source !== "vaultProposal");
 
   return (
@@ -75,6 +77,18 @@ export function ReviewQueue({ workPath, onOpen }: {
             {errors.map(({ source, message }) => (
               <p key={source}>{t("reviewQueue.sourceError", { source: t(`reviewQueue.source.${source}`), error: message })}</p>
             ))}
+          </StatusBanner>
+        ) : null}
+        {missionIssues?.length ? (
+          <StatusBanner tone="warning">
+            <div>
+              <p>{t("reviewQueue.missionFilesSkipped")}</p>
+              <ul>
+                {missionIssues.map(({ file, error }, index) => (
+                  <li key={index}>{file}: {error}</li>
+                ))}
+              </ul>
+            </div>
           </StatusBanner>
         ) : null}
         {!workPath ? <EmptyState title={t("reviewQueue.noWorkspace")} /> : null}

@@ -116,7 +116,7 @@ function seedBackend(page: import("@playwright/test").Page) {
         return { ...entry, content: "# 볼트 그래프 뷰\n\n## 개요\n\n내용" };
       },
       jobs_list: () => [],
-      list_ai_missions: () => [],
+      list_ai_missions: () => ({ records: [], issues: [] }),
     };
     (
       window as unknown as {
@@ -144,7 +144,7 @@ function seedCompletedMission(page: import("@playwright/test").Page) {
         confidence: 0.8,
         draftBody: "# 볼트 그래프 뷰\n\n## 개요\n\n내용",
       });
-      handlers.list_ai_missions = () => [
+      handlers.list_ai_missions = () => ({ issues: [], records: [
         {
           id: runId,
           kind: "skill",
@@ -162,7 +162,7 @@ function seedCompletedMission(page: import("@playwright/test").Page) {
             runtime: "claude",
           },
         },
-      ];
+      ] });
       handlers.agent_read_run_events = () => [
         {
           id: "e1",

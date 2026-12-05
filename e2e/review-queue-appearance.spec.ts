@@ -25,7 +25,7 @@ for (const colorScheme of ["light", "dark"] as const) {
               })) : [],
               drafts_list: () => [],
               list_meeting_source_sessions: () => [],
-              list_ai_missions: () => [],
+              list_ai_missions: () => ({ records: [], issues: [] }),
               jobs_list: () => hasItems ? [{
                 id: "daily-index", title: "일일 색인 갱신", description: "",
                 installed: false, loaded: false, enabled: false, plistPath: "", label: "",

@@ -68,18 +68,21 @@ test("opens the keyboard-selected Inbox row and restores focus on return", async
   await expect(later).toBeFocused();
 });
 
-test("clearing a failed skill run removes it from the queue and rail immediately", async ({ page }) => {
+test("lists and clears a valid failed run while warning about a skipped file", async ({ page }) => {
   await page.addInitScript(() => {
-    window.__MARU_E2E_INVOKE__ = { list_ai_missions: () => [{
+    window.__MARU_E2E_INVOKE__ = { list_ai_missions: () => ({ issues: [{ file: "broken.json", error: "trailing characters" }], records: [{
       id: "failed-queue-run", kind: "skill", status: "failed", exitCode: 1,
       startedAt: "2026-12-02T00:00:00Z", lastOutputAt: "2026-12-02T00:01:00Z",
       outputLogPath: null, metadata: { workspacePath: "mock://maru-sample-workspace", skillName: "Queue failure" },
-    }] };
+    }] }) };
   });
   await page.goto("/");
   await workspaceButton(page, "today").click();
   await workspaceTab(page, "review").click();
   await expect(workspaceButton(page, "today")).toHaveAccessibleDescription("검토 대기 1건");
+  const warning = page.locator(".review-queue .status-banner-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toContainText("broken.json: trailing characters");
   await page.locator(".review-queue").getByRole("button", { name: /Queue failure/ }).click();
   const card = page.locator(".skill-run-card", { hasText: "Queue failure" });
   await card.getByRole("button", { name: "숨기기" }).click();

@@ -2023,13 +2023,26 @@ export async function startAgentCliInvocation(
   });
 }
 
-export async function listAiMissions(): Promise<MissionRecord[]> {
+export interface MissionLoadIssue {
+  file: string;
+  error: string;
+}
+
+interface MissionListResult {
+  records: MissionRecord[];
+  issues: MissionLoadIssue[];
+}
+
+export async function listAiMissionsWithIssues(): Promise<MissionListResult> {
   if (!isTauri()) {
-    const override = await invokeE2EOverride<MissionRecord[]>("list_ai_missions", {});
-    if (override) return override;
-    return [];
+    const override = await invokeE2EOverride<MissionListResult>("list_ai_missions", {});
+    return override ?? { records: [], issues: [] };
   }
-  return invoke<MissionRecord[]>("list_ai_missions");
+  return invoke<MissionListResult>("list_ai_missions");
+}
+
+export async function listAiMissions(): Promise<MissionRecord[]> {
+  return (await listAiMissionsWithIssues()).records;
 }
 
 export async function readAiMissionLog(

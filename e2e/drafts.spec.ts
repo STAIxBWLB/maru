@@ -541,7 +541,7 @@ function seedIngestionRun(page: import("@playwright/test").Page) {
       ...(originalList(args) as Array<Record<string, unknown>>),
       ...created.map((entry) => ({ ...entry })),
     ];
-    handlers.list_ai_missions = () => [
+    handlers.list_ai_missions = () => ({ issues: [], records: [
       {
         id: runId,
         kind: "skill",
@@ -552,7 +552,7 @@ function seedIngestionRun(page: import("@playwright/test").Page) {
         outputLogPath: null,
         metadata: { scheduler: true, scheduleId: "s-inbox", scheduleName: "Inbox digest" },
       },
-    ];
+    ] });
     handlers.agent_read_run_events = () => [
       {
         id: "e1",

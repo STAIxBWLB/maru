@@ -421,7 +421,9 @@ mod tests {
             .unwrap();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             loop {
-                let rows = crate::mission_state::list_ai_missions(app.handle().clone()).unwrap();
+                let rows = crate::mission_state::list_ai_missions(app.handle().clone())
+                    .unwrap()
+                    .records;
                 if rows.iter().any(|row| {
                     row.id == run_id && row.status == crate::mission_state::MissionStatus::Failed
                 }) {
@@ -552,7 +554,9 @@ mod phase08_16 {
 
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            let records = run(crate::mission_state::ipc::list_ai_missions(handle.clone())).unwrap();
+            let records = run(crate::mission_state::ipc::list_ai_missions(handle.clone()))
+                .unwrap()
+                .records;
             // The record can still read Running just after run.completed is written.
             if let Some(record) = records.iter().find(|r| {
                 r.id == run_id && r.status != crate::mission_state::MissionStatus::Running
