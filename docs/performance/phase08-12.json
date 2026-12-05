@@ -40,7 +40,6 @@
         "path": [
           "src/components/today/useTodayCalendarSync.ts",
           "src/components/today/useCalendarCommitments.ts",
-          "src/components/dashboard/useDashboardData.ts",
           "src/lib/today.ts"
         ],
         "payload": "useTodayCalendarSync publishing/notice plus reload/finally owns publish settlement; manual retryItem first reselects then publishes. Selection UI uses the existing Today mutate context; taskCalendarSetSync remains an exported API. Commitment hooks retain cancelled/request identity checks.",
@@ -110,7 +109,6 @@
         "path": [
           "src/components/today/useTodayCalendarSync.ts",
           "src/components/today/useCalendarCommitments.ts",
-          "src/components/dashboard/useDashboardData.ts",
           "src/lib/today.ts"
         ],
         "payload": "useTodayCalendarSync publishing/notice plus reload/finally owns publish settlement; manual retryItem first reselects then publishes. Selection UI uses the existing Today mutate context; taskCalendarSetSync remains an exported API. Commitment hooks retain cancelled/request identity checks.",
@@ -181,7 +179,6 @@
         "path": [
           "src/components/today/useTodayCalendarSync.ts",
           "src/components/today/useCalendarCommitments.ts",
-          "src/components/dashboard/useDashboardData.ts",
           "src/lib/today.ts"
         ],
         "payload": "useTodayCalendarSync publishing/notice plus reload/finally owns publish settlement; manual retryItem first reselects then publishes. Selection UI uses the existing Today mutate context; taskCalendarSetSync remains an exported API. Commitment hooks retain cancelled/request identity checks.",

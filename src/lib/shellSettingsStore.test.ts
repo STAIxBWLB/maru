@@ -73,12 +73,12 @@ describe("shellSettingsStore", () => {
     const oldPick = updateShellSettings((current) => withActiveAppMode(current, "meetings"));
     const latest = updateShellSettings((current) => withActiveAppMode(current, "comms"));
     const incoming = copied(oldPick);
-    incoming.ui.workspaceLastUsedModes.today = "dashboard";
+    incoming.ui.workspaceLastUsedModes.today = "today";
     const effective = applyIncomingShellSettings(incoming, getShellSettingsSaveOrigin(oldPick));
     expect(effective.ui.workspaceLastUsedModes).toEqual({
       documents: "pkm",
       intake: "comms",
-      today: "dashboard",
+      today: "today",
     });
     expect(shellSettingsSaveBase(effective, latest).ui.workspaceLastUsedModes.intake).toBe("meetings");
   });

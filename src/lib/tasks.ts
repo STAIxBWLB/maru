@@ -62,6 +62,8 @@ export type TaskScheduleFilterView =
   | "backlog"
   | "done";
 
+export type TaskAttentionFilter = Extract<TaskScheduleFilterView, "today" | "overdue" | "backlog">;
+
 export interface TaskFilterCounts {
   scheduled: number;
   today: number;
@@ -195,6 +197,19 @@ function normalizeTaskSyncStatus(value: unknown): TaskSyncStatus | null {
 }
 
 export const OPEN_TASK_STATUSES = ["active", "in-progress"] as const;
+
+export function taskScheduleFilters(view: TaskScheduleFilterView): TaskFilters {
+  if (view === "scheduled") {
+    return { statuses: OPEN_TASK_STATUSES, due: "scheduled" as const };
+  }
+  if (view === "today" || view === "overdue" || view === "unscheduled") {
+    return { statuses: OPEN_TASK_STATUSES, due: view };
+  }
+  if (view === "backlog") {
+    return { statuses: ["backlog"] as const, buckets: ["backlog"] as const };
+  }
+  return { statuses: ["done", "cancelled"] as const, buckets: ["archive"] as const };
+}
 
 export function filterTasksByQuery(
   entries: TaskEntry[],

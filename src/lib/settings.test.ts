@@ -45,7 +45,7 @@ describe("normalizeMaruSettings", () => {
       },
     });
     expect(settings.ui.activeAppMode).toBe("today");
-    expect(settings.ui.workspaceLastUsedModes).toEqual({ documents: "drafts", today: "dashboard" });
+    expect(settings.ui.workspaceLastUsedModes).toEqual({ documents: "drafts", today: "today" });
   });
 
   it("normalizes the per-workspace document submodule scope", () => {
@@ -151,7 +151,7 @@ describe("normalizeMaruSettings", () => {
     expect(gap.ui).toMatchObject({ activeAppMode: "pkm", rightWorkbenchSurface: "drafts", draftsTab: "gap" });
     expect(normalizeMaruSettings(serializeMaruSettings(gap)).ui.draftsTab).toBe("gap");
     const agents = normalizeMaruSettings({ ui: { activeAppMode: "agents", rightWorkbenchSurface: "agents" } });
-    expect(agents.ui).toMatchObject({ activeAppMode: "dashboard", rightWorkbenchSurface: "dashboard", draftsTab: "ideas" });
+    expect(agents.ui).toMatchObject({ activeAppMode: "today", rightWorkbenchSurface: "today", draftsTab: "ideas" });
   });
 
   it("migrates retired Architecture app and right surfaces to Diagram", () => {
@@ -544,19 +544,38 @@ describe("normalizeMaruSettings", () => {
     });
   });
 
-  it("clamps the dashboard list rows and the top lane size into their ranges", () => {
+  it.each(["dashboard", "agents"])("reads a persisted %s start mode as Today", (mode) => {
+    expect(normalizeMaruSettings({ ui: { activeAppMode: mode } }).ui.activeAppMode).toBe("today");
+  });
+
+  it("migrates the last-used Dashboard mode without changing the active workspace", () => {
+    const settings = normalizeMaruSettings({ ui: {
+      activeAppMode: "inbox",
+      workspaceLastUsedModes: { today: "dashboard" },
+    } });
+    expect(settings.ui.activeAppMode).toBe("inbox");
+    expect(settings.ui.workspaceLastUsedModes.today).toBe("today");
+  });
+
+  it("prefers the renamed Today row count when both keys exist", () => {
+    const { ui } = normalizeMaruSettings({ ui: { todaySummaryRows: 7, dashboardListRows: 16 } });
+    expect(ui.todaySummaryRows).toBe(7);
+    expect(ui).not.toHaveProperty("dashboardListRows");
+  });
+
+  it("clamps the Today summary rows and the top lane size into their ranges", () => {
     const tooSmall = normalizeMaruSettings({
       ui: { dashboardListRows: 1 },
       tasks: { today: { topLaneSize: 0 } },
     });
-    expect(tooSmall.ui.dashboardListRows).toBe(3);
+    expect(tooSmall.ui.todaySummaryRows).toBe(3);
     expect(tooSmall.tasks.today.topLaneSize).toBe(1);
 
     const tooLarge = normalizeMaruSettings({
-      ui: { dashboardListRows: 500 },
+      ui: { todaySummaryRows: 500 },
       tasks: { today: { topLaneSize: 99 } },
     });
-    expect(tooLarge.ui.dashboardListRows).toBe(50);
+    expect(tooLarge.ui.todaySummaryRows).toBe(50);
     expect(tooLarge.tasks.today.topLaneSize).toBe(10);
 
     // Junk falls back to the default rather than to NaN.
@@ -564,11 +583,11 @@ describe("normalizeMaruSettings", () => {
       ui: { dashboardListRows: "many" },
       tasks: { today: { topLaneSize: null } },
     });
-    expect(junk.ui.dashboardListRows).toBe(10);
+    expect(junk.ui.todaySummaryRows).toBe(10);
     expect(junk.tasks.today.topLaneSize).toBe(3);
 
     // Fractions land on an integer; a half row is not a thing.
-    expect(normalizeMaruSettings({ ui: { dashboardListRows: 7.6 } }).ui.dashboardListRows).toBe(8);
+    expect(normalizeMaruSettings({ ui: { dashboardListRows: 7.6 } }).ui.todaySummaryRows).toBe(8);
   });
 
   it("normalizes the today block defensively and rejects invalid day times", () => {

@@ -15,7 +15,7 @@ export type ModePlacement = "primary" | "right" | "panel";
 export type RegisteredModeId = MaruAppMode;
 
 const registeredModeIds = [
-  "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "review", "today", "tasks", "dashboard",
+  "pkm", "scratchpad", "files", "inbox", "comms", "meetings", "review", "today", "tasks",
   "catalog", "studio", "e2e", "diagram", "sites", "graph", "drafts",
 ] as const satisfies readonly RegisteredModeId[];
 
@@ -142,13 +142,6 @@ const modeRegistry: Record<RegisteredModeId, ModeDescriptor> = {
     isAvailable: () => true,
     fallback: "mode-loading",
   },
-  dashboard: {
-    id: "dashboard",
-    load: () => import("./modeAdapters/DashboardModeAdapter").then((module) => ({ default: module.DashboardModeAdapter })),
-    placements: ["primary", "right"],
-    isAvailable: () => true,
-    fallback: "mode-loading",
-  },
   scratchpad: {
     id: "scratchpad",
     load: () => import("./modeAdapters/ScratchpadModeAdapter").then((module) => ({ default: module.ScratchpadModeAdapter })),
@@ -198,7 +191,6 @@ const lazyAdapters: Record<RegisteredModeId, ReturnType<typeof lazy<ComponentTyp
   review: lazy(modeRegistry.review.load),
   today: lazy(modeRegistry.today.load),
   tasks: lazy(modeRegistry.tasks.load),
-  dashboard: lazy(modeRegistry.dashboard.load),
   scratchpad: lazy(modeRegistry.scratchpad.load),
   drafts: lazy(modeRegistry.drafts.load),
   files: lazy(modeRegistry.files.load),

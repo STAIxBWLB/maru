@@ -37,7 +37,6 @@ export type MaruAppMode =
   | "review"
   | "today"
   | "tasks"
-  | "dashboard"
   | "catalog"
   | "studio"
   | "e2e"
@@ -211,8 +210,8 @@ export interface MaruSettings {
     explorerPaneMode: ExplorerPaneMode;
     documentBrowserMode: DocumentBrowserMode;
     documentLabelMode: DocumentLabelMode;
-    /** Rows each dashboard list renders before it stops. Display-only. */
-    dashboardListRows: number;
+    /** Maximum number of recent documents in the Today summary. */
+    todaySummaryRows: number;
     workspaceFileFilter: WorkspaceFileFilter;
     filesBrowserMode: FilesBrowserMode;
     filesSortKey: FilesSortKey;
@@ -532,7 +531,7 @@ export const DEFAULT_MARU_SETTINGS: MaruSettings = {
     explorerPaneMode: "documents",
     documentBrowserMode: "tree",
     documentLabelMode: "title",
-    dashboardListRows: 10,
+    todaySummaryRows: 10,
     workspaceFileFilter: "all",
     filesBrowserMode: "list",
     filesSortKey: "name",
@@ -765,7 +764,7 @@ export function normalizeMaruSettings(value: unknown): MaruSettings {
       explorerPaneMode: parseExplorerPaneMode(ui.explorerPaneMode) ?? "documents",
       documentBrowserMode: parseBrowserMode(ui.documentBrowserMode) ?? "tree",
       documentLabelMode: parseDocumentLabelMode(ui.documentLabelMode) ?? "title",
-      dashboardListRows: normalizeIntegerInRange(ui.dashboardListRows, 3, 50, 10),
+      todaySummaryRows: normalizeIntegerInRange(ui.todaySummaryRows ?? ui.dashboardListRows, 3, 50, 10),
       workspaceFileFilter: parseWorkspaceFileFilter(ui.workspaceFileFilter) ?? "all",
       filesBrowserMode: "list",
       filesSortKey: parseFilesSortKey(ui.filesSortKey) ?? "name",
@@ -1971,10 +1970,10 @@ function parseBrowserMode(value: unknown): DocumentBrowserMode | null {
 
 export function parseMaruAppMode(value: unknown): MaruAppMode | null {
   if (value === "architecture") return "diagram";
-  if (value === "agents") return "dashboard";
+  if (value === "agents" || value === "dashboard") return "today";
   if (value === "gap") return "drafts";
   return value === "pkm" || value === "scratchpad" || value === "files" || value === "inbox" || value === "comms" || value === "meetings"
-    || value === "review" || value === "today" || value === "tasks" || value === "dashboard" || value === "catalog" || value === "studio" || value === "e2e"
+    || value === "review" || value === "today" || value === "tasks" || value === "catalog" || value === "studio" || value === "e2e"
     || value === "diagram" || value === "sites" || value === "graph" || value === "drafts"
     ? value
     : null;
@@ -1990,7 +1989,8 @@ function normalizeWorkspaceLastUsedModes(value: unknown): MaruSettings["ui"]["wo
   const result: MaruSettings["ui"]["workspaceLastUsedModes"] = {};
   if (!isRecord(value)) return result;
   for (const { id, modes } of WORKSPACES) {
-    const mode = modes.find((candidate) => candidate === value[id]);
+    const stored = id === "today" && value[id] === "dashboard" ? "today" : value[id];
+    const mode = modes.find((candidate) => candidate === stored);
     if (mode) result[id] = mode;
   }
   return result;

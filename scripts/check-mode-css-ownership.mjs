@@ -85,9 +85,9 @@ const REGISTERED_MODE_IDS = [
   "inbox",
   "comms",
   "meetings",
+  "review",
   "today",
   "tasks",
-  "dashboard",
   "scratchpad",
   "drafts",
   "files",
@@ -98,9 +98,9 @@ const REGISTERED_MODE_IDS = [
 /**
  * Documented exception list for FULL INVENTORY (plan-allowed): registered
  * modes without a marker-bearing per-mode CSS file.
- *   - pkm/e2e/sites/inbox/comms/dashboard/scratchpad/files/studio/catalog
+ *   - pkm/e2e/sites/inbox/comms/scratchpad/files/studio/catalog
  *     keep their rules entry-side in styles.css per the D-02 boundary review.
- *   - diagram/graph colocate markerless CSS (src/components/{diagram,graph})
+ *   - diagram/graph/review colocate markerless CSS
  *     that is not gated yet (see the Makefile check-type-tokens comment).
  */
 const NO_PER_MODE_CSS = [
@@ -111,7 +111,7 @@ const NO_PER_MODE_CSS = [
   "sites",
   "inbox",
   "comms",
-  "dashboard",
+  "review",
   "scratchpad",
   "files",
   "studio",

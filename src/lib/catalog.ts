@@ -17,6 +17,14 @@ export type CatalogItemKind =
   | "inbox-pending"
   | "task-due";
 
+export const CATALOG_ATTENTION_SIGNALS = [
+  { kind: "deadline-due", labelKey: "catalog.column.deadlines" },
+  { kind: "approval-in-flight", labelKey: "catalog.column.approvals" },
+  { kind: "evidence-unlinked", labelKey: "catalog.column.evidence" },
+] as const;
+
+export type CatalogAttentionKind = (typeof CATALOG_ATTENTION_SIGNALS)[number]["kind"];
+
 export interface CatalogEntry {
   path: string;
   kind: CatalogItemKind;
