@@ -9,6 +9,16 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.38 - Polished Desk (2026-12-05)
+
+- The Dashboard mode is retired. Today opens with a summary header: due-today, overdue and waiting task counts, catalog attention signals and recent documents, each opening the matching Tasks filter, Catalog view or document. A saved `dashboard` or `agents` mode opens Today (#692, #717).
+- Settings has one Intake channels tab. Channel paths, the Gmail section and the Telegram monitor share one draft and one Save, and the former Comms links open the matching section (#694, #714).
+- The surfaces added by the six-workspace design are polished (#715):
+  - The review queue, Projects view, Studio release panel and Settings fields use the shared header, toolbar, field, empty-state and error-banner components (#716, #718, #719, #721).
+  - Studio shows Korean step names, labels and buttons in the Korean UI, drops internal milestone labels, and keeps one primary action per step (#721, #722).
+  - The workspace tab strip names the active workspace, the rail shows one active marker, and narrow windows no longer break the Sites hint or overlap terminal bar labels (#720).
+  - Inbox groups its source toolbar and shows one processing heading; Comms aligns its channel cards with the header (#723).
+
 ## v1.1.37 - Form Panel (2026-12-05)
 
 - The HWP editor moves to `@hwp-editor` 1.5.0. On a form document the editor shows its Form panel, which previews and applies field values through Maru's existing form commands. A refused edit shows the editor's code-based message (#626, #711).
