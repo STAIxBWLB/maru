@@ -69,7 +69,7 @@ export function TodayStageScaffold({
           <p className="today-greeting">
             <GreetingIcon size={18} strokeWidth={1.9} aria-hidden="true" />
             <span>
-              {t(greetingKey)} · {dateLabel} · {dayStart}
+              {t(greetingKey)} · {dateLabel} · {t("today.header.dayStart", { time: dayStart })}
             </span>
           </p>
           <div className="today-header-actions">

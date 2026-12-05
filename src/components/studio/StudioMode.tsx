@@ -1261,25 +1261,30 @@ function TemplateStep({
       ) : null}
 
       <div className="studio-template-grid">
-        {templates.map((template) => (
-          <Button
-            type="button"
-            variant="secondary"
-            key={template.id}
-            className={activeTemplateSlug === template.slug ? "active" : ""}
-            onClick={() => onApply(template)}
-            disabled={busyAction === `template:${template.id}`}
-          >
-            <span className="studio-template-card">
-              <strong>{template.title}</strong>
-              <span>
-                {template.document_type_code} · {template.business_unit_slug ?? t("studio.scope.global")} · v
-                {template.version}
+        {templates.map((template) => {
+          const titlePlaceholder = /\{\{\s*title\s*\}\}/g;
+          const title = template.title.replace(titlePlaceholder, t("studio.template.sampleTitle"));
+          const summary = template.summary?.replace(titlePlaceholder, () => title);
+          const categoryKey = CATEGORY_OPTIONS.find(({ value }) => value === template.document_type_category)?.key;
+          return (
+            <Button
+              type="button"
+              variant="secondary"
+              key={template.id}
+              className={activeTemplateSlug === template.slug ? "active" : ""}
+              onClick={() => onApply(template)}
+              disabled={busyAction === `template:${template.id}`}
+            >
+              <span className="studio-template-card">
+                <strong>{title}</strong>
+                <span>
+                  {t(categoryKey ?? "studio.template.unknownCategory")} · {template.business_unit_slug ?? t("studio.scope.global")} · {t("studio.template.version", { version: template.version })}
+                </span>
+                {summary ? <small>{summary}</small> : null}
               </span>
-              {template.summary ? <small>{template.summary}</small> : null}
-            </span>
-          </Button>
-        ))}
+            </Button>
+          );
+        })}
       </div>
     </div>
   );

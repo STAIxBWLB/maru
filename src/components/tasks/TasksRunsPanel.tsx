@@ -14,6 +14,7 @@ import { useState } from "react";
 import { findSkill } from "../../lib/agents";
 import { setError } from "../../lib/errorStore";
 import { useTranslation } from "../../lib/i18n";
+import { formatClock } from "../../lib/i18n/formatClock";
 import { appendTasksLog, readDocument } from "../../lib/api";
 import {
   agentApplySkillProposal,
@@ -103,7 +104,7 @@ export function TasksRunsPanel({
   onConfirmApproval,
   onApplied,
 }: TasksRunsPanelProps) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const [bundle, setBundle] = useState<TaskReviewBundle | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
@@ -326,7 +327,7 @@ export function TasksRunsPanel({
                 <div>
                   <strong>{taskMissionTitle(mission, t)}</strong>
                   <span>
-                    {mission.status} · {formatTime(mission.startedAt)}
+                    {mission.status} · {formatClock(mission.startedAt, locale)}
                   </span>
                 </div>
                 {canStop ? (
@@ -457,7 +458,7 @@ function TaskReviewPanel({
   onUpdateChecks: (ids: string[], patch: Partial<TaskReviewCheck>) => void;
   onToggleFollowup: (id: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const pendingRequired = bundle.checks.filter((check) => check.required && check.status === "pending").length;
   const selectedFiles = selectedProposalFileCount(bundle.files);
   const selectedFollowups = selectedTaskFollowupCount(bundle.followups);
@@ -497,7 +498,7 @@ function TaskReviewPanel({
               {t("tasks.review.applyDoneDescription", {
                 files: applyResult.files,
                 followups: applyResult.followups,
-                time: formatTime(applyResult.appliedAt),
+                time: formatClock(applyResult.appliedAt, locale),
               })}
             </span>
           </div>
@@ -843,10 +844,4 @@ function normalizeRuntime(value: string | null): SkillDispatchRuntime | null {
   return value === "claude" || value === "codex" || value === "kimi" || value === "kiro"
     ? value
     : null;
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }

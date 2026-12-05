@@ -31,7 +31,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await capture("documents");
 
         await workspaceButton(page, "today").click();
-        await expect(page.locator(".workspace-host-label")).toHaveText("오늘");
+        await expect(page.getByRole("tablist", { name: "오늘", exact: true }).getByText("오늘", { exact: true })).toHaveCount(1);
         await expect(page.locator(".review-queue")).toBeVisible();
         await capture("today");
 

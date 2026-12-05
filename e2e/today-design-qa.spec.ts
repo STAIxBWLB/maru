@@ -54,6 +54,7 @@ test("design QA screenshots, pixel anchors, and side-by-side", async ({ page }) 
   // Sanity: the fixed clock drives the greeting date.
   await expect(page.locator(".today-greeting")).toContainText("2026년 7월 21일");
   await expect(page.locator(".today-greeting")).toContainText("좋은 아침입니다");
+  await expect(page.locator(".today-greeting")).toContainText("하루 시작 03:30");
   // Let capture rows settle before shooting.
   await expect(page.locator(".today-capture-row")).toHaveCount(5);
   await page.screenshot({ path: path.join(OUT_DIR, "today-prepare-1487.png") });

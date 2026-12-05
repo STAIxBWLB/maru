@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, GitCompare, Loader2 } from "lucide-react";
 import { useTranslation } from "../../lib/i18n";
+import { formatClock } from "../../lib/i18n/formatClock";
 import {
   INBOX_CLASSIFICATIONS,
   statusAfterInboxMetadataEdit,
@@ -50,7 +51,7 @@ export function InboxReviewPanel({
   onUpdateDecision: (id: string, patch: Partial<InboxItemDecision>) => void;
   onUpdateDecisions: (ids: string[], patch: Partial<InboxItemDecision>) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
   const pendingRequired = bundle.decisions.filter(
     (decision) => decision.requiresConfirmation && decision.status === "pending",
   ).length;
@@ -64,14 +65,14 @@ export function InboxReviewPanel({
     applyResult && applyResult.accepted === 0 && applyResult.rejected === 0 && applyResult.deferred > 0
       ? t("inbox.review.applyDeferredOnlyDescription", {
           deferred: applyResult.deferred,
-          time: formatTime(applyResult.appliedAt),
+          time: formatClock(applyResult.appliedAt, locale),
         })
       : applyResult
         ? t("inbox.review.applyDoneDescription", {
             accepted: applyResult.accepted,
             rejected: applyResult.rejected,
             deferred: applyResult.deferred,
-            time: formatTime(applyResult.appliedAt),
+            time: formatClock(applyResult.appliedAt, locale),
           })
         : null;
 
@@ -261,10 +262,4 @@ export function InboxReviewPanel({
       </div>
     </section>
   );
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
