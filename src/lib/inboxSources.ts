@@ -94,9 +94,20 @@ function trimTrailingPathSlashes(path: string): string {
   return path.startsWith("/") ? "/" : "";
 }
 
-/** Index source runs by channel for O(1) lookup in the dashboard. */
+/** Match run history to the Comms cards without changing the run or action channel. */
 export function sourceRunByChannel(runs: InboxSourceRun[]): Map<string, InboxSourceRun> {
   const map = new Map<string, InboxSourceRun>();
   for (const run of runs) map.set(run.channel, run);
+
+  // The combined mail job covers Gmail. Prefer the legacy cursor on ties and
+  // require a valid cursor timestamp before showing a mail digest as a run.
+  const gmailTime = Date.parse(map.get("gws")?.lastRunAt ?? "");
+  const mailDigest = map.get("mail-digest");
+  if (mailDigest) {
+    const digestTime = Date.parse(mailDigest.lastRunAt ?? "");
+    if (Number.isFinite(digestTime) && (!Number.isFinite(gmailTime) || digestTime > gmailTime)) {
+      map.set("gws", mailDigest);
+    }
+  }
   return map;
 }
