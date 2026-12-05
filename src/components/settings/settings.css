@@ -172,6 +172,17 @@
   max-width: none;
 }
 
+.intake-settings-fields {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.intake-settings-fields .comms-settings-form {
+  width: 100%;
+}
+
 .settings-tab .mode-header {
   margin-bottom: 20px;
 }

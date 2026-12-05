@@ -4811,11 +4811,11 @@ export function MainApp() {
   }, []);
 
   const openInboxSettings = useCallback(() => {
-    openSettings("inbox-channels");
+    openSettings("inbox-channels", "channels");
   }, []);
 
   const openCommsSettings = useCallback(() => {
-    openSettings("comms");
+    openSettings("inbox-channels", "gmail");
   }, []);
 
   const openMeetingsSettings = useCallback(() => {

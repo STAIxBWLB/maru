@@ -12,7 +12,6 @@ import {
   KeyRound,
   LayoutTemplate,
   ListTodo,
-  MessagesSquare,
   Network,
   Palette,
   Plug,
@@ -65,18 +64,11 @@ export const SETTINGS_NAV = [
     keywords: ["terminal", "터미널", "shell", "dock", "shortcuts"],
   },
   {
-    id: "comms",
-    group: "workflows",
-    icon: MessagesSquare,
-    labelKey: "system.tab.comms",
-    keywords: ["comms", "messages", "메시지", "telegram", "kakao"],
-  },
-  {
     id: "inbox-channels",
     group: "workflows",
     icon: Inbox,
     labelKey: "system.tab.inboxChannels",
-    keywords: ["inbox", "channels", "gmail", "outlook"],
+    keywords: ["intake", "inbox", "channels", "comms", "messages", "gmail", "outlook", "telegram", "kakao", "수신", "인박스", "채널", "메시지", "지메일", "아웃룩", "텔레그램", "카카오"],
   },
   {
     id: "meetings",
@@ -168,6 +160,7 @@ export function isSettingsTabId(value: unknown): value is SettingsTabId {
 
 /** Keep persisted deep links into retired tabs landing on a live settings surface. */
 export function resolveSettingsTabId(value: unknown): SettingsTabId {
+  if (value === "comms") return "inbox-channels";
   if (value === "agents") return "ai";
   if (value === "skills") return "family-tools";
   return isSettingsTabId(value) ? value : "preferences";

@@ -43,7 +43,7 @@ export default function SettingsSurface({
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      searchInputRef.current?.focus();
+      searchInputRef.current?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, []);
@@ -80,6 +80,7 @@ export default function SettingsSurface({
           onInboxRuntimeConfigChange={onInboxRuntimeConfigChange}
           onConfirmApproval={onConfirmApproval}
           tab={activeTab}
+          intakeSection={settingsOverlay?.intakeSection}
           onTabChange={setSettingsTab}
         />
       </div>

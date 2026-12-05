@@ -115,6 +115,8 @@ export const ko: Record<string, string> = {
   "system.secrets.editor.value": "시크릿 값",
   "system.secrets.editor.valuePlaceholder": "값이 숨겨져 있습니다. 공개를 눌러 불러오세요.",
   "system.secrets.editor.reveal": "공개",
+  "system.inboxChannels.loadFailed": "수신 채널 설정을 읽지 못했습니다: {reason} 워크스페이스 설정을 확인하고 새로고침하세요.",
+  "system.inboxChannels.saveFailed": "수신 채널 설정 저장을 완료하지 못했습니다: {reason} 원인을 해결하고 다시 저장하세요.",
   "system.inboxChannels.overview.title": "개요",
   "system.inboxChannels.overview.subtitle": "런타임 인박스 루트와 설정된 로컬 파일 드롭 대상입니다.",
   "system.inboxChannels.inboxRoot": "인박스 루트",
@@ -1542,7 +1544,7 @@ export const ko: Record<string, string> = {
   "comms.kakao.console.title": "릴레이 콘솔",
   "comms.kakao.console.openExternal": "브라우저에서 열기",
   "comms.kakao.console.invalidUrl":
-    "콘솔을 열려면 메시지 설정에서 올바른 릴레이 콘솔 URL을 입력하세요.",
+    "콘솔을 열려면 시스템 → 수신 채널에서 올바른 릴레이 콘솔 URL을 입력하세요.",
   "comms.kakao.console.openFailed":
     "브라우저에서 콘솔을 열지 못했습니다: {error}. 기본 브라우저 설정과 릴레이 콘솔 URL을 확인한 뒤 다시 시도하세요.",
   "comms.kakao.viewer.title": "릴레이 메시지",
@@ -2815,10 +2817,9 @@ export const ko: Record<string, string> = {
   "system.officeAi.noSchedules": "이 워크스페이스에 등록된 스킬 일정이 없습니다.",
   "system.officeAi.scheduleEnabled": "{name} 일정 사용",
   "system.tab.terminal": "Terminal",
-  "system.tab.comms": "메시지",
   "system.tab.meetings": "회의록",
   "system.tab.tasks": "태스크",
-  "system.tab.inboxChannels": "Inbox Channels",
+  "system.tab.inboxChannels": "수신 채널",
   "system.tab.connectors": "Connectors",
   "system.tab.mcp": "MCP",
   "system.tab.projects": "Projects",
@@ -3152,7 +3153,6 @@ export const ko: Record<string, string> = {
   "agents.usage.skillsUnknown": "스킬 —",
   "agents.usage.skillsUnknownTitle": "스킬 번들 상태를 가져오지 못했습니다.",
   "system.terminal.title": "터미널 런처 설정",
-  "system.inboxChannels.title": "인박스 채널 설정",
   "system.connectors.title": "커넥터 설정",
 
   // === Sidebar Projects ===
