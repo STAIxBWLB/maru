@@ -61,6 +61,7 @@ test("opens the keyboard-selected Inbox row and restores focus on return", async
   await earlier.focus();
   await page.keyboard.press("ArrowDown");
   await expect(later).toBeFocused();
+  await expect(later).toHaveCSS("outline-style", "solid");
   await page.keyboard.press("Enter");
   await expect(page.locator('[data-inbox-row-key="entry:later"]')).toHaveClass(/selected/);
   await workspaceButton(page, "today").click();
