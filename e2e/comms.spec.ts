@@ -30,6 +30,54 @@ test("opens the Messages per-source processing dashboard", async ({ page }) => {
   await expect(pane.locator(".comms-results")).toBeVisible();
 });
 
+test.describe("Gmail run history", () => {
+  test.use({ locale: "en-US", timezoneId: "UTC" });
+
+  for (const { name, mailDigestAt, showsDigest } of [
+    { name: "newer mail digest", mailDigestAt: "2026-12-05T12:00:00Z", showsDigest: true },
+    { name: "legacy Gmail cursor alone", mailDigestAt: null, showsDigest: false },
+    { name: "Gmail cursor newer across offsets", mailDigestAt: "2026-07-18T13:00:00+02:00", showsDigest: false },
+  ]) {
+    test(`shows the ${name} in the Gmail overview and detail`, async ({ page }) => {
+      await page.addInitScript((mailDigestAt) => {
+        const gmail = {
+          channel: "gws", provider: "gmail", lastRunAt: "2026-07-18T12:00:00Z",
+          lastRunKind: "incremental", itemsFetched: 10, itemsNew: 2, digest: null,
+        };
+        const mailDigest = {
+          channel: "mail-digest", provider: "multi", lastRunAt: mailDigestAt,
+          lastRunKind: "digest", itemsFetched: 42, itemsNew: 9,
+          digest: { itemsTotal: 9, itemsHigh: 3, itemsMed: 4, itemsLow: 2 },
+        };
+        window.__MARU_E2E_INVOKE__ = {
+          read_inbox_source_runs: () => mailDigestAt ? [mailDigest, gmail] : [gmail],
+        };
+      }, mailDigestAt);
+
+      await page.goto("/");
+      await openMode(page, "메시지");
+
+      const pane = page.locator(".comms-pane");
+      const gmail = pane.locator(".comms-source-grid .source-card").filter({ hasText: "Gmail" });
+      const date = showsDigest ? "12/05" : "07/18";
+      const label = showsDigest ? "메일 다이제스트" : "Gmail 증분 동기화";
+      await expect(gmail.locator(".source-card-meta")).toContainText(date);
+      await expect(gmail.locator(".source-card-meta")).toContainText(label);
+      await expect(gmail).toContainText(showsDigest ? "수집 42건" : "수집 10건");
+      await expect(gmail).toContainText(showsDigest ? "신규 9건" : "신규 2건");
+      if (showsDigest) {
+        await expect(gmail).toContainText("전체 9 · 높음 3 · 보통 4 · 낮음 2");
+        await expect(gmail).not.toContainText("07/18");
+      }
+
+      await gmail.locator(".source-card-open").click();
+      const detail = pane.locator(".comms-source-detail .source-card");
+      await expect(detail.locator(".source-card-meta")).toContainText(date);
+      await expect(detail.locator(".source-card-meta")).toContainText(label);
+    });
+  }
+});
+
 test("shows the kakao relay panel and auth badge against browser mocks", async ({ page }) => {
   await page.goto("/");
 

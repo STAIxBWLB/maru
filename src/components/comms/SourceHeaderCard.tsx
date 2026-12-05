@@ -34,6 +34,16 @@ export function SourceHeaderCard({
   const labelKey = SOURCE_LABEL_KEY[channel as InboxSourceChannel];
   const label = labelKey ? t(labelKey) : channel;
   const digest = run?.digest ?? null;
+  let runLabel = run?.lastRunKind;
+  if (channel === "gws" && run) {
+    if (run.channel === "mail-digest") {
+      runLabel = t("comms.source.mailDigest");
+    } else if (run.lastRunKind === "incremental") {
+      runLabel = t("comms.source.gmailIncremental");
+    } else {
+      runLabel = t("comms.source.gmailSync");
+    }
+  }
   const elapsed = useElapsed(progress?.startedAt ?? null, running && progress != null);
 
   const info = (
@@ -56,7 +66,7 @@ export function SourceHeaderCard({
         {run?.lastRunAt ? (
           <span>
             {t("comms.source.lastProcessed", { time: formatShortDate(run.lastRunAt) })}
-            {run.lastRunKind ? ` · ${run.lastRunKind}` : ""}
+            {runLabel ? ` · ${runLabel}` : ""}
           </span>
         ) : (
           <span className="source-card-muted">{t("comms.source.neverProcessed")}</span>
