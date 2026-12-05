@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 
 interface SettingsSectionProps {
+  id?: string;
   title: ReactNode;
   description?: ReactNode;
   actions?: ReactNode;
@@ -13,6 +14,7 @@ interface SettingsSectionProps {
 }
 
 export function SettingsSection({
+  id,
   title,
   description,
   actions,
@@ -20,7 +22,7 @@ export function SettingsSection({
   children,
 }: SettingsSectionProps) {
   return (
-    <section className="settings-section">
+    <section id={id} className="settings-section">
       <header className="settings-section-header">
         <div className="settings-section-copy">
           <h3 className="settings-section-title">{title}</h3>

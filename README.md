@@ -66,7 +66,7 @@ or Alt-click a mode tab to open it in the right workbench.
 | Today · 오늘 | `dashboard` | 대시보드 | Today, tasks, schedule, inbox, agents, drafts, git, recent documents, and sync status |
 | Intake · 수신 | `inbox` | 인박스 | Drop, pending, processed, provider, classification, approval, and processing flows |
 | Intake · 수신 | `meetings` | 회의록 | Plaud and external meeting-note review, transcript references, meeting review, and follow-through |
-| Intake · 수신 | `comms` | 메시지 | Telegram, Outlook/Microsoft 365, and provider readiness configuration |
+| Intake · 수신 | `comms` | 메시지 | Per-channel ingestion console for Gmail, Outlook, Telegram, and KakaoTalk |
 | Work · 업무 | `tasks` | 태스크 | File-backed task list, calendar, detail editing, status changes, and AI runs |
 | Work · 업무 | `catalog` | 프로젝트 | Project tasks, deadlines, meetings, documents, and local approval and evidence signals |
 | Documents · 문서 | `pkm` | 문서 | Markdown and HTML document tree, multi-tab editor, outline, references, and utility rail |

@@ -317,3 +317,27 @@ test("shows browser handoff failures without embedding the relay", async ({ page
   await expect(console_.locator("iframe")).toHaveCount(0);
   await expect(console_.getByRole("button", { name: "브라우저에서 열기" })).toBeEnabled();
 });
+
+test("both Intake gears open one settings tab at their respective sections", async ({ page }) => {
+  await page.goto("/");
+  await openMode(page, "메시지");
+  await page.getByRole("button", { name: "메시지 설정", exact: true }).first().click();
+
+  const settings = page.getByRole("dialog", { name: "시스템" });
+  await expect(settings.getByRole("tab", { name: "수신 채널", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(settings.getByRole("tab", { name: "메시지", exact: true })).toHaveCount(0);
+  await expect(settings.getByRole("heading", { name: "Gmail / Google Workspace" })).toBeInViewport();
+
+  await page.keyboard.press("Escape");
+  await openMode(page, "인박스");
+  await page.getByRole("button", { name: "인박스 설정", exact: true }).click();
+  await expect(settings.getByRole("tab", { name: "수신 채널", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(settings.getByRole("heading", { name: "개요", exact: true })).toBeInViewport();
+});
+
+test("the legacy comms settings deep link lands at Gmail", async ({ page }) => {
+  await page.goto("/?window=settings&tab=comms");
+  const settings = page.getByRole("dialog", { name: "시스템" });
+  await expect(settings.getByRole("tab", { name: "수신 채널", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(settings.getByRole("heading", { name: "Gmail / Google Workspace" })).toBeInViewport();
+});

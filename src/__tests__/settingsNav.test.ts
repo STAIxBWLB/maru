@@ -35,6 +35,7 @@ describe("settingsNav", () => {
     expect(isSettingsTabId(undefined)).toBe(false);
     expect(isSettingsTabId("agents")).toBe(false);
     expect(isSettingsTabId("skills")).toBe(false);
+    expect(isSettingsTabId("comms")).toBe(false);
     expect(isSettingsTabId("ai")).toBe(true);
     // No duplicates: the accepted set is exactly the array's ids.
     expect(new Set(SETTINGS_NAV.map((item) => item.id)).size).toBe(SETTINGS_NAV.length);
@@ -43,6 +44,7 @@ describe("settingsNav", () => {
   it("routes retired tab deep links to their surviving surfaces", () => {
     expect(resolveSettingsTabId("agents")).toBe("ai");
     expect(resolveSettingsTabId("skills")).toBe("family-tools");
+    expect(resolveSettingsTabId("comms")).toBe("inbox-channels");
     expect(resolveSettingsTabId("not-a-tab")).toBe("preferences");
   });
 });

@@ -115,6 +115,8 @@ export const en: Record<string, string> = {
   "system.secrets.editor.value": "Secret value",
   "system.secrets.editor.valuePlaceholder": "Value hidden. Click Reveal to load it.",
   "system.secrets.editor.reveal": "Reveal",
+  "system.inboxChannels.loadFailed": "Could not load intake channel settings: {reason} Check the workspace configuration and select Refresh.",
+  "system.inboxChannels.saveFailed": "Could not finish saving intake channel settings: {reason} Resolve the reported cause and retry Save.",
   "system.inboxChannels.overview.title": "Overview",
   "system.inboxChannels.overview.subtitle": "Runtime inbox root and configured local file drop target.",
   "system.inboxChannels.inboxRoot": "Inbox root",
@@ -1543,7 +1545,7 @@ export const en: Record<string, string> = {
   "comms.kakao.console.title": "Relay console",
   "comms.kakao.console.openExternal": "Open in browser",
   "comms.kakao.console.invalidUrl":
-    "Set a valid relay console URL in the comms settings to open the console.",
+    "Set a valid relay console URL in Settings → Intake channels to open the console.",
   "comms.kakao.console.openFailed":
     "Could not open the console in the browser: {error}. Check the default browser and relay console URL, then try again.",
   "comms.kakao.viewer.title": "Relay messages",
@@ -2817,10 +2819,9 @@ export const en: Record<string, string> = {
   "system.officeAi.noSchedules": "No skill schedules in this workspace.",
   "system.officeAi.scheduleEnabled": "Enable schedule {name}",
   "system.tab.terminal": "Terminal",
-  "system.tab.comms": "Messages",
   "system.tab.meetings": "Meetings",
   "system.tab.tasks": "Tasks",
-  "system.tab.inboxChannels": "Inbox Channels",
+  "system.tab.inboxChannels": "Intake channels",
   "system.tab.connectors": "Connectors",
   "system.tab.mcp": "MCP",
   "system.tab.projects": "Projects",
@@ -3156,7 +3157,6 @@ export const en: Record<string, string> = {
   "agents.usage.skillsUnknown": "Skills —",
   "agents.usage.skillsUnknownTitle": "Could not load the skills bundle status.",
   "system.terminal.title": "Terminal launcher settings",
-  "system.inboxChannels.title": "Inbox channel settings",
   "system.connectors.title": "Connector settings",
 
   // === Sidebar Projects ===
