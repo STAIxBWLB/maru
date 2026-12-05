@@ -1,5 +1,6 @@
 import { ReleaseStatusPanel, releaseStages } from "./ReleaseStatusPanel";
 import "./release-status.css";
+import "./studio-steps.css";
 import {
   BookOpen,
   ChevronLeft,
@@ -20,7 +21,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { Field, TextArea, TextInput } from "../ui/Field";
-import { EmptyState, ModeHeader } from "../ui/ModeChrome";
+import { EmptyState, ModeHeader, SegmentedControl, StatusBanner } from "../ui/ModeChrome";
 import { RichMarkdownEditor } from "../RichMarkdownEditor";
 import { MarkdownSourceEditor } from "./MarkdownSourceEditor";
 import { setError } from "../../lib/errorStore";
@@ -1097,7 +1098,11 @@ export function StudioMode({
               {t("studio.nav.previous")}
             </Button>
             <Button
-              variant="primary"
+              variant={
+                state.currentStep === "template" || state.currentStep === "guidelines"
+                  ? "primary"
+                  : "secondary"
+              }
               icon={<ChevronRight size={14} />}
               onClick={() => goTo(nextStudioStep(state.currentStep))}
               disabled={state.currentStep === "package"}
@@ -1141,17 +1146,17 @@ function SourceStep({
       </div>
 
       {activeDocument ? (
-        <button type="button" className="studio-active-document" onClick={onUseActive}>
-          <span>
-            <strong>{activeDocument.title}</strong>
-            <small>
-              {activeDocument.relPath} · {activeDocType}
-            </small>
+        <Button type="button" variant="secondary" className="studio-active-document" onClick={onUseActive}>
+          <span className="studio-document-card">
+            <span className="studio-document-summary">
+              <strong>{activeDocument.title}</strong>
+              <small>{activeDocument.relPath} · {activeDocType}</small>
+            </span>
+            <span className="studio-document-action">{t("studio.source.useActive")}</span>
           </span>
-          <span>{t("studio.source.useActive")}</span>
-        </button>
+        </Button>
       ) : (
-        <div className="studio-inline-note">{t("studio.source.noActive")}</div>
+        <EmptyState className="studio-step-empty" title={t("studio.source.noActive")} />
       )}
 
       <div className="studio-form-grid">
@@ -1241,41 +1246,39 @@ function TemplateStep({
         </div>
       </div>
 
-      <div className="studio-segmented" role="group" aria-label={t("studio.category.label")}>
-        {CATEGORY_OPTIONS.map((option) => (
-          <button
-            type="button"
-            key={option.value}
-            className={category === option.value ? "active" : ""}
-            onClick={() => onCategory(option.value)}
-          >
-            {t(option.key)}
-          </button>
-        ))}
-      </div>
+      <SegmentedControl
+        className="studio-segmented"
+        label={t("studio.category.label")}
+        value={category}
+        options={CATEGORY_OPTIONS.map(({ value, key }) => ({ value, label: t(key) }))}
+        onChange={onCategory}
+      />
 
-      {loading ? <div className="studio-inline-note">{t("studio.library.loading")}</div> : null}
-      {error ? <div className="studio-inline-error">{error}</div> : null}
+      {loading ? <EmptyState className="studio-step-empty" title={t("studio.library.loading")} role="status" /> : null}
+      {error ? <StatusBanner tone="danger">{error}</StatusBanner> : null}
       {!loading && templates.length === 0 ? (
-        <div className="studio-inline-note">{t("studio.template.empty")}</div>
+        <EmptyState className="studio-step-empty" title={t("studio.template.empty")} />
       ) : null}
 
       <div className="studio-template-grid">
         {templates.map((template) => (
-          <button
+          <Button
             type="button"
+            variant="secondary"
             key={template.id}
             className={activeTemplateSlug === template.slug ? "active" : ""}
             onClick={() => onApply(template)}
             disabled={busyAction === `template:${template.id}`}
           >
-            <strong>{template.title}</strong>
-            <span>
-              {template.document_type_code} · {template.business_unit_slug ?? t("studio.scope.global")} · v
-              {template.version}
+            <span className="studio-template-card">
+              <strong>{template.title}</strong>
+              <span>
+                {template.document_type_code} · {template.business_unit_slug ?? t("studio.scope.global")} · v
+                {template.version}
+              </span>
+              {template.summary ? <small>{template.summary}</small> : null}
             </span>
-            {template.summary ? <small>{template.summary}</small> : null}
-          </button>
+          </Button>
         ))}
       </div>
     </div>
@@ -1305,30 +1308,24 @@ function GuidelinesStep({
           <p>{t("studio.guidelines.description")}</p>
         </div>
       </div>
-      {loading ? <div className="studio-inline-note">{t("studio.library.loading")}</div> : null}
-      {error ? <div className="studio-inline-error">{error}</div> : null}
+      {loading ? <EmptyState className="studio-step-empty" title={t("studio.library.loading")} role="status" /> : null}
+      {error ? <StatusBanner tone="danger">{error}</StatusBanner> : null}
       {!loading && guidelines.length === 0 ? (
-        <div className="studio-inline-note">{t("studio.guidelines.empty")}</div>
+        <EmptyState className="studio-step-empty" title={t("studio.guidelines.empty")} />
       ) : null}
       <div className="studio-guideline-list">
         {guidelines.map((guideline) => {
           const checked = selectedIds.includes(guideline.id);
           return (
-            <label key={guideline.id} className={checked ? "active" : ""}>
-              <input
-                type="checkbox"
-                checked={checked}
-                onChange={() => onToggle(guideline.id)}
-              />
-              <span>
-                <strong>{guideline.title}</strong>
-                <small>
-                  {guideline.scope}
-                  {guideline.business_unit_slug ? ` · ${guideline.business_unit_slug}` : ""}
-                  {guideline.document_type_code ? ` · ${guideline.document_type_code}` : ""}
-                </small>
-              </span>
-            </label>
+            <div key={guideline.id} className={checked ? "studio-check-row active" : "studio-check-row"}>
+              <Field
+                label={guideline.title}
+                helper={[guideline.scope === "global" ? t("studio.scope.global") : guideline.scope,
+                  guideline.business_unit_slug, guideline.document_type_code].filter(Boolean).join(" · ")}
+              >
+                <input type="checkbox" checked={checked} onChange={() => onToggle(guideline.id)} />
+              </Field>
+            </div>
           );
         })}
       </div>
@@ -1373,24 +1370,18 @@ function SectionsStep({
         </div>
       </div>
       <div className="studio-editor-toolbar">
-        <div className="studio-segmented" role="group" aria-label={t("studio.sections.editorMode")}>
-          <button
-            type="button"
-            className={editorMode === "rich" ? "active" : ""}
-            onClick={() => onEditorMode("rich")}
-          >
-            {t("studio.sections.rich")}
-          </button>
-          <button
-            type="button"
-            className={editorMode === "source" ? "active" : ""}
-            onClick={() => onEditorMode("source")}
-          >
-            {t("studio.sections.source")}
-          </button>
-        </div>
+        <SegmentedControl<EditorMode>
+          className="studio-segmented"
+          label={t("studio.sections.editorMode")}
+          value={editorMode}
+          options={[
+            { value: "rich", label: t("studio.sections.rich") },
+            { value: "source", label: t("studio.sections.source") },
+          ]}
+          onChange={onEditorMode}
+        />
         <Button
-          variant="secondary"
+          variant="primary"
           size="sm"
           icon={<Save size={14} />}
           disabled={!canModifyDocument || busy}
@@ -1406,11 +1397,13 @@ function SectionsStep({
             : t("studio.sections.lint.count", { count: lintIssues.length })}
         </span>
         {lintIssues.slice(0, 4).map((issue) => (
-          <button key={issue.id} type="button" onClick={() => onDismissLint(issue.id)}>
-            <span>{issue.line}</span>
-            {issue.suggestion}
-            <X size={12} />
-          </button>
+          <Button key={issue.id} type="button" variant="ghost" size="sm" onClick={() => onDismissLint(issue.id)}>
+            <span className="studio-lint-content">
+              <span>{issue.line}</span>
+              {issue.suggestion}
+              <X size={12} />
+            </span>
+          </Button>
         ))}
       </div>
       {editorMode === "rich" ? (
@@ -1449,7 +1442,15 @@ function HwpStep({
   onFill: () => void;
   onRevealPath?: (path: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, locale } = useTranslation();
+  const hwpStatus = state.hwpFields.status;
+  const hwpStatusKey: Record<StudioState["hwpFields"]["status"], string> = {
+    placeholder: "studio.release.state.pending",
+    ready: "skills.runtime.readyShort",
+    filled: "studio.release.state.done",
+    manualFallback: "studio.hwp.manualFallback",
+    error: "inbox.processed.status.failed",
+  };
   const fieldCount = state.hwpFields.fields.length;
   const templateKey = state.template?.hwpxTemplateKey ?? "";
   const canFill = fieldCount > 0 && state.hwpFields.status !== "manualFallback";
@@ -1489,7 +1490,7 @@ function HwpStep({
 
       <div className="studio-action-row">
         <Button
-          variant="secondary"
+          variant={canFill ? "secondary" : "primary"}
           icon={<Search size={14} />}
           onClick={onScan}
           disabled={busyAction === "hwp-scan"}
@@ -1497,7 +1498,7 @@ function HwpStep({
           {busyAction === "hwp-scan" ? t("studio.hwp.scanning") : t("studio.hwp.scan")}
         </Button>
         <Button
-          variant="primary"
+          variant={canFill ? "primary" : "secondary"}
           icon={<Wand2 size={14} />}
           onClick={onFill}
           disabled={!canFill || busyAction === "hwp-fill"}
@@ -1507,7 +1508,7 @@ function HwpStep({
       </div>
 
       <div className="studio-hwp-status">
-        <strong>{t("studio.hwp.status", { status: state.hwpFields.status })}</strong>
+        <strong>{t("studio.hwp.status", { status: locale === "ko" && hwpStatusKey[hwpStatus] ? t(hwpStatusKey[hwpStatus]) : hwpStatus })}</strong>
         <span>{t("studio.hwp.fields", { count: fieldCount })}</span>
         {state.hwpFields.formFilledCount > 0 ? (
           <span>{t("studio.hwp.formFilled", { count: state.hwpFields.formFilledCount })}</span>
@@ -1595,18 +1596,19 @@ function HwpStep({
           })}
         </div>
       ) : (
-        <div className="studio-placeholder-block">
-          <strong>{t("studio.hwp.placeholder.title")}</strong>
-          <span>{t("studio.hwp.placeholder.description")}</span>
-        </div>
+        <EmptyState
+          className="studio-step-empty"
+          title={t("studio.hwp.placeholder.title")}
+          description={t("studio.hwp.placeholder.description")}
+        />
       )}
 
       {state.hwpFields.lastOutputPath ? (
         <div className="studio-result-block">
           <strong>{t("studio.hwp.lastOutput")}</strong>
-          <button type="button" onClick={() => onRevealPath?.(state.hwpFields.lastOutputPath!)}>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onRevealPath?.(state.hwpFields.lastOutputPath!)}>
             {state.hwpFields.lastOutputPath}
-          </button>
+          </Button>
         </div>
       ) : null}
       </div>
@@ -1654,14 +1656,15 @@ function ExportStep({
       </div>
       <div className="studio-format-list">
         {FORMAT_OPTIONS.map((format) => (
-          <label key={format} className={state.export.formats.includes(format) ? "active" : ""}>
-            <input
-              type="checkbox"
-              checked={state.export.formats.includes(format)}
-              onChange={() => onToggleFormat(format)}
-            />
-            <span>{format.toUpperCase()}</span>
-          </label>
+          <div key={format} className={state.export.formats.includes(format) ? "studio-check-row active" : "studio-check-row"}>
+            <Field label={format.toUpperCase()}>
+              <input
+                type="checkbox"
+                checked={state.export.formats.includes(format)}
+                onChange={() => onToggleFormat(format)}
+              />
+            </Field>
+          </div>
         ))}
       </div>
       <div className="studio-action-row">
@@ -1679,9 +1682,9 @@ function ExportStep({
           <strong>{t("studio.export.lastRun")}</strong>
           <span>{state.export.summary}</span>
           {state.export.manifestPath ? (
-            <button type="button" onClick={() => onRevealPath?.(state.export.manifestPath!)}>
+            <Button type="button" variant="ghost" size="sm" onClick={() => onRevealPath?.(state.export.manifestPath!)}>
               {state.export.manifestPath}
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
