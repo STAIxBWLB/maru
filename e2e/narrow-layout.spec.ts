@@ -8,6 +8,8 @@ const sites = [
   { id: "alpha", label: "Alpha Docs", url: "http://127.0.0.1:9/alpha" },
   { id: "bravo", label: "Bravo Board", url: "http://127.0.0.1:9/bravo" },
   { id: "charlie", label: "차트 대시보드", url: "http://127.0.0.1:9/charlie" },
+  { id: "kakao", label: "Kakao Relay", url: "http://127.0.0.1:9/kakao" },
+  { id: "kanban", label: "Kanban", url: "http://127.0.0.1:9/kanban" },
 ];
 
 test("each narrow Sites entry has a distinct mark and accessible name", async ({ page }) => {
@@ -31,11 +33,20 @@ test("each narrow Sites entry has a distinct mark and accessible name", async ({
   const marks = await items.evaluateAll((nodes) => nodes.map((node) => {
     const initial = node.querySelector(".sites-item-initial");
     const box = node.getBoundingClientRect();
-    return { text: initial?.textContent ?? null, width: box.width, visible: box.width > 0 };
+    return {
+      text: initial?.textContent ?? null,
+      background: initial ? getComputedStyle(initial).backgroundColor : null,
+      width: box.width,
+    };
   }));
-  expect(marks.map((mark) => mark.text)).toEqual(["A", "B", "차"]);
+  expect(marks.map((mark) => mark.text)).toEqual(["A", "B", "차", "K", "K"]);
   for (const mark of marks) expect(mark.width).toBeLessThanOrEqual(40);
+  // Favicon-less sites sharing an initial must still look different at rest.
+  const [kakao, kanban] = marks.slice(3);
+  expect(kakao.background).not.toBe(kanban.background);
 });
+
+const gwsPath = "/Users/example/workspace/.local/share/dotfiles/tools/google-workspace-cli/versions/current/bin/gws";
 
 test("settings numeric fields share one width and path fields fill their row", async ({ page }) => {
   await page.goto("/?window=settings&tab=appearance");
@@ -53,7 +64,6 @@ test("settings numeric fields share one width and path fields fill their row", a
   }
   expect([...widths]).toHaveLength(1);
 
-  const gwsPath = "/Users/example/.local/share/dotfiles/tools/gws/current/bin/gws";
   const field = settings.locator("#comms-gmail-gws-path");
   for (const tab of await settings.locator(".settings-sidebar").getByRole("tab").all()) {
     await tab.click();
@@ -61,17 +71,53 @@ test("settings numeric fields share one width and path fields fill their row", a
   }
   await expect(field).toBeVisible();
   await field.fill(gwsPath);
-  await field.blur();
-  const geometry = await field.evaluate((input: HTMLInputElement) => {
-    const row = input.closest(".settings-row")!.getBoundingClientRect();
-    const box = input.getBoundingClientRect();
-    return {
-      rowFill: box.width / row.width,
-      tailShown: input.scrollWidth <= input.clientWidth || input.scrollLeft + input.clientWidth >= input.scrollWidth - 1,
-    };
+  // Leave the caret at the start, as after clicking into the field, then blur.
+  await field.evaluate((input: HTMLInputElement) => {
+    input.setSelectionRange(0, 0);
+    input.scrollLeft = 0;
   });
+  await field.blur();
+  const geometry = await field.evaluate((input: HTMLInputElement) => ({
+    rowFill: input.getBoundingClientRect().width / input.closest(".settings-row")!.getBoundingClientRect().width,
+    overflow: input.scrollWidth - input.clientWidth,
+    scrollLeft: input.scrollLeft,
+    tailGap: input.scrollWidth - (input.scrollLeft + input.clientWidth),
+  }));
   expect(geometry.rowFill).toBeGreaterThan(0.85);
-  expect(geometry.tailShown).toBe(true);
+  expect(geometry.overflow).toBeGreaterThan(0);
+  expect(geometry.scrollLeft).toBeGreaterThan(0);
+  expect(geometry.tailGap).toBeLessThanOrEqual(1);
+
+});
+
+test("a saved overflowing path shows its tail on the first unfocused render", async ({ page }) => {
+  await page.addInitScript((path) => {
+    window.__MARU_E2E_INVOKE__ = {
+      read_inbox_runtime_config: ({ defaults }) => {
+        const base = defaults as { gmail: Record<string, unknown> };
+        return { ...base, gmail: { ...base.gmail, gws_path: path } };
+      },
+    };
+  }, gwsPath);
+  await page.goto("/?window=settings&tab=appearance");
+  const settings = page.locator(".settings-overlay");
+  await expect(settings.locator(".settings-content .settings-tab")).toBeVisible();
+  const field = settings.locator("#comms-gmail-gws-path");
+  for (const tab of await settings.locator(".settings-sidebar").getByRole("tab").all()) {
+    await tab.click();
+    if (await field.count()) break;
+  }
+  await expect(field).toHaveValue(gwsPath);
+  const geometry = await field.evaluate((input: HTMLInputElement) => ({
+    focused: document.activeElement === input,
+    overflow: input.scrollWidth - input.clientWidth,
+    scrollLeft: input.scrollLeft,
+    tailGap: input.scrollWidth - (input.scrollLeft + input.clientWidth),
+  }));
+  expect(geometry.focused).toBe(false);
+  expect(geometry.overflow).toBeGreaterThan(0);
+  expect(geometry.scrollLeft).toBeGreaterThan(0);
+  expect(geometry.tailGap).toBeLessThanOrEqual(1);
 });
 
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
