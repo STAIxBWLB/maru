@@ -15374,42 +15374,6 @@ button.git-badge:hover {
   object-fit: contain;
 }
 
-/* Fallback mark when a site has no favicon: its initial, so rail entries differ. */
-.sites-item-initial {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--type-micro-size);
-  font-weight: 700;
-  line-height: 1;
-}
-
-/* Same-initial sites get distinct tints (see siteMarkTones in SitesSidebar). */
-.sites-item-initial[data-tone="1"] {
-  background: var(--info-soft);
-  color: var(--info);
-}
-
-.sites-item-initial[data-tone="2"] {
-  background: var(--purple-soft);
-  color: var(--purple);
-}
-
-.sites-item-initial[data-tone="3"] {
-  background: var(--brown-soft);
-  color: var(--brown);
-}
-
-.sites-item-initial[data-tone="4"] {
-  background: var(--warn-soft);
-  color: var(--warn);
-}
-
 .sites-item-grip {
   width: 18px;
   height: 26px;

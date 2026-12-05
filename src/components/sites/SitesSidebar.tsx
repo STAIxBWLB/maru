@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import "./sites-marks.css";
 import { clampMenuPosition } from "../../lib/menu";
 import { useContextMenuKeyboard } from "../../lib/useContextMenuKeyboard";
 import { usePointerReorder } from "../ui/usePointerReorder";
