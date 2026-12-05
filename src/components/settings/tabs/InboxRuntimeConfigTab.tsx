@@ -431,7 +431,7 @@ export function InboxRuntimeConfigTab({
     workspaceConfigLoad.status === "error" ? workspaceConfigLoad.error : commsError;
 
   return (
-    <div ref={tabRef} className="settings-tab wide">
+    <div ref={tabRef} className="settings-tab wide intake-settings-tab">
       <ModeHeader
         title={t("system.tab.inboxChannels")}
         actions={
@@ -455,6 +455,13 @@ export function InboxRuntimeConfigTab({
         }
       />
 
+      {status ? <div className="save-state saved" role="status">{status}</div> : null}
+      {visibleError ? (
+        <div className="toast" role="alert" title={visibleError}>
+          <AlertTriangle size={13} />
+          <span>{visibleError}</span>
+        </div>
+      ) : null}
       {visibleCommsError ? <div className="inbox-error" role="status">{visibleCommsError}</div> : null}
       <fieldset className="intake-settings-fields" disabled={!runtimeReady || saving}>
         <SettingsSection
@@ -792,13 +799,6 @@ export function InboxRuntimeConfigTab({
           onOpenSkillsEnvSettings={onOpenSkills}
         />
       </fieldset>
-      {status ? <div className="toast">{status}</div> : null}
-      {visibleError ? (
-        <div className="toast" role="alert" title={visibleError}>
-          <AlertTriangle size={13} />
-          <span>{visibleError}</span>
-        </div>
-      ) : null}
     </div>
   );
 }

@@ -172,6 +172,17 @@
   max-width: none;
 }
 
+.intake-settings-tab > .mode-header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 1;
+}
+
+.intake-settings-fields > [id],
+.intake-settings-fields .comms-settings-form > [id] {
+  scroll-margin-block-start: 64px;
+}
+
 .intake-settings-fields {
   min-inline-size: 0;
   margin: 0;
