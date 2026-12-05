@@ -9,6 +9,10 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.37 - Form Panel (2026-12-05)
+
+- The HWP editor moves to `@hwp-editor` 1.5.0. On a form document the editor shows its Form panel, which previews and applies field values through Maru's existing form commands. A refused edit shows the editor's code-based message (#626, #711).
+
 ## v1.1.36 - Suite Resolver (2026-12-05)
 
 - Office skills and sites find `askill` in the package agent-suite installs, before falling back to npm global installs. The install must stay inside the agent-suite askill folder. When none is found, the error now suggests `asuite update askill` first (#708, #709).
