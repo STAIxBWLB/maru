@@ -2198,7 +2198,7 @@
     },
     {
       "path": "src-tauri/src/agent_host/structured_loop.rs",
-      "sha256": "f735abe94f2d52657da277aeec0a42e890eff317ce6faad12b94b4d8529dc3d3"
+      "sha256": "6f8d8203332c6156723d9eddc1e9449f3bf5acd195fbaf8fa1aa1737379568fa"
     },
     {
       "path": "src-tauri/src/agents.rs",
@@ -2206,7 +2206,7 @@
     },
     {
       "path": "src-tauri/src/ai_router.rs",
-      "sha256": "79ba519f60d6b378a45044a60ea41c09f32af7e0cebc0acdab88766b48583e50"
+      "sha256": "e4559d4fdbd1c41e01503d2d1c89ba5f92b9e7c60e9f962a4401585b30bf5386"
     },
     {
       "path": "src-tauri/src/approval.rs",
@@ -2354,7 +2354,7 @@
     },
     {
       "path": "src-tauri/src/mission_state.rs",
-      "sha256": "8afb71912692025ccce5b48f434c2d2f279a191d09c0e6fed762511f5ed1666e"
+      "sha256": "3d3365e75577e2124c4f5ad1bbf6f3f1eae841e6ac5f60075d796acc84f2117e"
     },
     {
       "path": "src-tauri/src/ops_catalog/mod.rs",
@@ -2513,5 +2513,5 @@
       "sha256": "a2fbee04e06614bcb3de5d7836b9e186873a77adb14a3ba2e08980d2b1ce4dc8"
     }
   ],
-  "sourceCommit": "47b012ba80e49a93f153a8ddfda3fa8b548087ba"
+  "sourceCommit": "83d7d8826df4d1f16651886441a7d6a599aa738b"
 }
