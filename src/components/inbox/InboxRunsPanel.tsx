@@ -23,6 +23,8 @@ import { InboxReviewPanel, type InboxApplyResult, type InboxReviewBundle } from 
 const INBOX_ROUTE_APPROVAL_KIND = "inbox.route";
 
 interface InboxRunsPanelProps {
+  /** Omit the panel heading when the host section already names the block. */
+  headless?: boolean;
   workPath: string | null;
   missions: MissionRecord[];
   logLines: Record<string, string[]>;
@@ -38,6 +40,7 @@ interface InboxRunsPanelProps {
 }
 
 export function InboxRunsPanel({
+  headless = false,
   workPath,
   missions,
   logLines,
@@ -195,7 +198,7 @@ export function InboxRunsPanel({
 
   return (
     <section className="inbox-runs-panel">
-      <header className="inbox-runs-head">
+      {!headless && <header className="inbox-runs-head">
         <div>
           <strong>{t("inbox.progress.title")}</strong>
           <span>{t("inbox.progress.count", { count: missions.length })}</span>
@@ -209,11 +212,11 @@ export function InboxRunsPanel({
         >
           <RefreshCcw size={14} />
         </button>
-      </header>
+      </header>}
 
       <div className="inbox-run-list">
         {missions.length === 0 ? (
-          <div className="inbox-run-empty">
+          <div className="inbox-empty">
             <ClipboardCheck size={16} />
             <strong>{t("inbox.progress.empty")}</strong>
             <span>{t("inbox.progress.emptyCta")}</span>

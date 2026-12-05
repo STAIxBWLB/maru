@@ -60,6 +60,7 @@ import { InboxProcessComposer } from "./inbox/InboxProcessComposer";
 import { ProcessedItemsBrowser } from "./inbox/ProcessedItemsBrowser";
 import { InboxRunsPanel } from "./inbox/InboxRunsPanel";
 import { formatBytes } from "./inbox/processedFormat";
+import "./inbox/intake.css";
 
 interface InboxPaneProps {
   items: InboxItemState[];
@@ -815,8 +816,23 @@ export const InboxPane = memo(function InboxPane({
             </div>
         </InboxSection>
 
-        <InboxSection title={t("inbox.section.processing")}>
+        <InboxSection
+          title={t("inbox.section.processing")}
+          meta={t("inbox.progress.count", { count: processingMissions.length })}
+          actions={(
+            <button
+              type="button"
+              className="icon-button"
+              onClick={onRefresh}
+              title={t("inbox.progress.refresh")}
+              aria-label={t("inbox.progress.refresh")}
+            >
+              <RefreshCcw size={14} />
+            </button>
+          )}
+        >
           <InboxRunsPanel
+            headless
             workPath={workPath}
             missions={processingMissions}
             logLines={processingLogLines}
@@ -1083,9 +1099,13 @@ export const InboxPane = memo(function InboxPane({
 
 function InboxSection({
   title,
+  meta,
+  actions,
   children,
 }: {
   title: string;
+  meta?: string;
+  actions?: React.ReactNode;
   children: React.ReactNode;
 }) {
   return (
@@ -1093,7 +1113,9 @@ function InboxSection({
       <div className="inbox-section-header">
         <div className="inbox-section-title">
           <span>{title}</span>
+          {meta ? <span className="inbox-section-meta">{meta}</span> : null}
         </div>
+        {actions ? <div className="inbox-section-actions">{actions}</div> : null}
       </div>
       {children}
     </section>
