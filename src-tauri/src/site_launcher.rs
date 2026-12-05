@@ -273,7 +273,7 @@ pub(crate) fn resolve_tool_at_for_platform(
         .join(".bun/install/global/node_modules")
         .canonicalize()
         .ok();
-    let suite = suite_launcher_program(&home, alias, &program)?;
+    let suite = suite_launcher_program(&home, tool, alias, &program, windows)?;
     let (package, ownership, expected_version) = if suite {
         let (package, _) = suite_package(&home, tool, package_name)?.ok_or_else(|| {
             install_failure(
@@ -414,9 +414,18 @@ pub(crate) fn resolve_tool_at_for_platform(
     })
 }
 
-/// True when `alias` is an agent-suite bin link and `program` is the suite's
-/// shared launcher in that same bin directory.
-fn suite_launcher_program(home: &Path, alias: &Path, program: &Path) -> Result<bool, String> {
+/// True when `program` (the canonical alias target) is the agent-suite's shared
+/// launcher and the suite's own `bin/<tool>` link resolves to that launcher.
+/// Ownership is decided from the canonical program, so an alias such as
+/// `~/.local/bin/<tool>` linking into `suite/bin/<tool>` is accepted, while
+/// any other program inside the suite tree is refused.
+fn suite_launcher_program(
+    home: &Path,
+    tool: &str,
+    alias: &Path,
+    program: &Path,
+    windows: bool,
+) -> Result<bool, String> {
     let Ok(suite) = home.join(".agenthub/suite").canonicalize() else {
         return Ok(false);
     };
@@ -424,8 +433,21 @@ fn suite_launcher_program(home: &Path, alias: &Path, program: &Path) -> Result<b
         return Ok(false);
     }
     let bin = suite.join("bin");
-    let alias_dir = alias.parent().and_then(|dir| dir.canonicalize().ok());
-    if alias_dir.as_deref() != Some(bin.as_path()) || program != bin.join(".asuite-launcher") {
+    let names = if windows {
+        vec![format!("{tool}.exe"), tool.to_string()]
+    } else {
+        vec![tool.to_string()]
+    };
+    let alias_named = alias
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| names.iter().any(|n| n == name));
+    let suite_link_ok = names.iter().any(|name| {
+        bin.join(name)
+            .canonicalize()
+            .is_ok_and(|target| target == program)
+    });
+    if program != bin.join(".asuite-launcher") || !alias_named || !suite_link_ok {
         return Err(install_failure(
             "validate suite launcher",
             format!("{} is inside the agent-suite tree but is not a suite bin link to its launcher; repair it with the agent-suite installer", program.display()),
@@ -1966,6 +1988,44 @@ echo '{{"ok":true,"url":"{origin}/#ticket","origin":"{origin}","mode":"{mode}"}}
             error.contains("package is outside the suite vmem tree"),
             "{error}"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn resolves_a_suite_tool_through_a_local_bin_link_to_the_suite_bin() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (suite_alias, entry) =
+            link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        let local = home.join(".local/bin");
+        fs::create_dir_all(&local).unwrap();
+        let _ = fs::remove_file(local.join("vmem"));
+        std::os::unix::fs::symlink(&suite_alias, local.join("vmem")).unwrap();
+        // The owner's real layout: ~/.local/bin/vmem is found first.
+        let alias = active_program_with_path(&home, "vmem", false, Some(OsStr::new(""))).unwrap();
+        assert_eq!(alias, local.join("vmem"));
+        let trusted = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &alias).unwrap();
+        assert_eq!(trusted.ownership, "agent-suite");
+        assert_eq!(trusted.entry, entry);
+        assert_eq!(
+            trusted.program,
+            home.join(".agenthub/suite/bin/.asuite-launcher")
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_a_launcher_link_whose_alias_names_another_tool() {
+        let home = fixture("valid");
+        let home = home.path().canonicalize().unwrap();
+        let (suite_alias, _) =
+            link_suite_vmem(&home, &home.join(".agenthub/suite/pkgs/vmem/1.0.0"));
+        let local = home.join(".local/bin");
+        fs::create_dir_all(&local).unwrap();
+        let wrong = local.join("not-vmem");
+        std::os::unix::fs::symlink(&suite_alias, &wrong).unwrap();
+        let error = resolve_tool_at(&home, "vmem", "@staix/vault-mem", &wrong).unwrap_err();
+        assert!(error.contains("validate suite launcher"), "{error}");
     }
 
     #[test]
