@@ -293,6 +293,8 @@ export async function chooseSaveFile(
 
 export async function scanVault(vaultPath: string, scanOptions?: ScanOptions): Promise<VaultEntry[]> {
   if (!isTauri()) {
+    const override = await invokeE2EOverride<VaultEntry[]>("scan_vault", { vaultPath });
+    if (override) return override;
     // e2e opt-in: exercise the dense-graph path in web mode without a backend.
     try {
       if (
@@ -606,7 +608,10 @@ export async function readTasksLog(
 }
 
 export async function readVaultCache(vaultPath: string): Promise<VaultEntry[] | null> {
-  if (!isTauri()) return mockEntries(vaultPath);
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<VaultEntry[]>("scan_vault", { vaultPath });
+    return override ?? mockEntries(vaultPath);
+  }
   return invoke<VaultEntry[] | null>("read_vault_cache", { vaultPath });
 }
 

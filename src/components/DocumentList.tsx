@@ -674,7 +674,7 @@ export const DocumentList = memo(function DocumentList({
                   >
                     <div className="doc-row-top">
                       {fmType ? (
-                        <span className="type-badge" data-type={fmType.toLowerCase()}>
+                        <span className="type-badge" data-type={fmType.toLowerCase()} title={fmType}>
                           {fmType}
                         </span>
                       ) : (

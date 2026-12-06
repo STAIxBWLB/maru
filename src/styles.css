@@ -2982,7 +2982,13 @@ mark.find-mark-current {
 }
 
 .doc-row-top .type-badge {
+  display: block;
   flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* A status is free frontmatter text: keep it to one ellipsized line. */
