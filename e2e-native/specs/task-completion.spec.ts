@@ -104,7 +104,7 @@ async function stage(name: string, ready: () => Promise<boolean>): Promise<void>
   }
 }
 
-async function openTask(filterName = "Unscheduled"): Promise<void> {
+async function openTask(filterName = "^(일정 미지정|Unscheduled)$"): Promise<void> {
   await openNativeMode("tasks");
   await stage("Tasks surface", () => browser.execute(() => Boolean(document.querySelector(".tasks-pane:not(.tasks-empty)"))));
   await stage("Tasks refresh", () => browser.execute(() => {
