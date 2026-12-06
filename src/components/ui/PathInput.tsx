@@ -11,21 +11,46 @@ import {
   type InputHTMLAttributes,
 } from "react";
 
+// Longest tail of `text` (cut on a code point, prefixed "...") that fits `room`.
+// Width only shrinks as the cut moves right, so binary search.
+export function fitTail(
+  text: string,
+  room: number,
+  measure: (value: string) => number,
+): string {
+  if (measure(text) <= room) return text;
+  const points = Array.from(text);
+  const tail = (start: number) => `...${points.slice(start).join("")}`;
+  let low = 1;
+  let high = points.length - 1;
+  let best = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (measure(tail(mid)) <= room) {
+      best = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  return best < 0 ? text : tail(best);
+}
+
+let measureContext: CanvasRenderingContext2D | null | undefined;
+
 function tailFit(node: HTMLInputElement, text: string): string {
   const style = getComputedStyle(node);
   const room =
     node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   // No layout (hidden or jsdom): nothing to fit yet.
   if (!(room > 0)) return text;
-  const context = node.ownerDocument.createElement("canvas").getContext("2d");
+  if (measureContext === undefined) {
+    measureContext = node.ownerDocument.createElement("canvas").getContext("2d");
+  }
+  const context = measureContext;
   if (!context) return text;
   context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-  if (context.measureText(text).width <= room) return text;
-  for (let start = 1; start < text.length; start += 1) {
-    const candidate = `...${text.slice(start)}`;
-    if (context.measureText(candidate).width <= room) return candidate;
-  }
-  return text;
+  return fitTail(text, room, (value) => context.measureText(value).width);
 }
 
 export function PathInput({
