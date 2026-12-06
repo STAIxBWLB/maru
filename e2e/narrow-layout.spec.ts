@@ -187,14 +187,18 @@ test("an inherited Tasks root tail is cut on grapheme boundaries (#741)", async 
   }
   await field.fill("");
   await field.blur();
-  const placeholder = (await field.getAttribute("placeholder")) ?? "";
-  const tail = placeholder.slice(3);
-  expect(placeholder.startsWith("...")).toBe(true);
-  expect(root.endsWith(tail)).toBe(true);
-  // The cut lands on a grapheme boundary: the tail is a whole-cluster suffix.
   const segments = [...new Intl.Segmenter().segment(root)].map((part) => part.segment);
-  const suffixes = segments.map((_, index) => segments.slice(index).join(""));
-  expect(suffixes).toContain(tail);
+  const suffixes = new Set(segments.map((_, index) => segments.slice(index).join("")));
+  // Sweep widths so a code-point cut would land inside an emoji at least once.
+  for (let width = 160; width <= 300; width += 7) {
+    await field.evaluate((node, px) => {
+      node.style.width = `${px}px`;
+    }, width);
+    await expect.poll(async () => (await field.getAttribute("placeholder")) ?? "").toMatch(/^\.\.\./);
+    const tail = ((await field.getAttribute("placeholder")) ?? "").slice(3);
+    expect(root.endsWith(tail)).toBe(true);
+    expect(suffixes.has(tail)).toBe(true);
+  }
 });
 
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
