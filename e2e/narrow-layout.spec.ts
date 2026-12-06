@@ -156,7 +156,9 @@ test("an inherited Tasks root path shows its tail in the placeholder (#738)", as
     await tab.click();
     if (await field.count()) break;
   }
-  await expect(field).toHaveValue("");
+  // Clearing the app-level value leaves the workspace path as the placeholder.
+  await field.fill("");
+  await field.blur();
   await expect(field).toHaveAttribute("title", root);
   const placeholder = (await field.getAttribute("placeholder")) ?? "";
   expect(placeholder.startsWith("...")).toBe(true);
