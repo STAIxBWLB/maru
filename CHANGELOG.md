@@ -9,6 +9,16 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.39 - Tidy Rows (2026-12-06)
+
+- A long frontmatter `status` or `type` in the document list stays on one line ending in "..." with the full value on hover, so it no longer overlaps the title. The Tasks and Meetings Settings path fields fill the row and show the end of the path, and the workspace tab strip no longer repeats a label that matches the mode name (#738, #739).
+- Sites keeps each site name accessible in the narrow rail and shows the site's initial when it has no favicon. Settings numeric fields share one width and the Comms path fields show the end of the path. Studio guideline rows match the export format spacing (#730, #736).
+- The Korean UI translates the remaining Today, Settings, task status and meeting labels, and task, Inbox, meeting and agent times use the app locale (#729, #735).
+- Inbox ignores a channel-root `_index.json` and Office lock files (`~$*`) (#728, #734).
+- The Comms Gmail card shows the newest run that covers Gmail, with its time, counts and digest (#727, #733).
+- Sites resolves suite tools through the trusted install layout (#726, #732).
+- Missions keep loading when one mission state file is corrupt, and the Review Queue names the skipped files (#725, #731).
+
 ## v1.1.38 - Polished Desk (2026-12-05)
 
 - The Dashboard mode is retired. Today opens with a summary header: due-today, overdue and waiting task counts, catalog attention signals and recent documents, each opening the matching Tasks filter, Catalog view or document. A saved `dashboard` or `agents` mode opens Today (#692, #717).
