@@ -15,13 +15,11 @@ import {
 // `room`. Cutting inside a cluster (a ZWJ emoji, a combining mark) breaks its
 // shaping and can make the tail wider, so clusters are never split; between
 // clusters width shrinks as the cut moves right, so binary search.
-const segmenter =
-  typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter() : null;
+// Intl.Segmenter ships in WKWebView, WebView2 and Chromium, so no fallback.
+const segmenter = new Intl.Segmenter();
 
 function clusters(text: string): string[] {
-  return segmenter
-    ? Array.from(segmenter.segment(text), (part) => part.segment)
-    : Array.from(text);
+  return Array.from(segmenter.segment(text), (part) => part.segment);
 }
 
 export function fitTail(
