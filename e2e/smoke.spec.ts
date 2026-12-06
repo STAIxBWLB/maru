@@ -1752,6 +1752,32 @@ test("keeps document list rows from overlapping in list mode", async ({ page }) 
   expect(firstCard.y + firstCard.height).toBeLessThanOrEqual(secondCard.y + 1);
 });
 
+test("keeps a long document status to one ellipsized line (#738)", async ({ page }) => {
+  await page.goto("/");
+
+  const documentList = page.locator(".document-list");
+  await documentList.getByRole("button", { name: "목록" }).click();
+  const row = documentList.locator(".doc-row", { has: page.locator(".status-pill") }).first();
+  await expect(row).toBeVisible();
+  const layout = await row.evaluate((node) => {
+    const pill = node.querySelector<HTMLElement>(".status-pill")!;
+    pill.textContent = "보완; 2026-12-06 사용자 결정으로 긴 상태 문장이 frontmatter에 그대로 들어간 경우 ".repeat(3);
+    const time = node.querySelector<HTMLElement>(".doc-row-top time")!;
+    const title = node.querySelector<HTMLElement>("strong")!;
+    return {
+      pillHeight: pill.getBoundingClientRect().height,
+      pillBottom: pill.getBoundingClientRect().bottom,
+      pillClipped: pill.scrollWidth > pill.clientWidth,
+      timeClipped: time.scrollWidth > time.clientWidth,
+      titleTop: title.getBoundingClientRect().top,
+    };
+  });
+  expect(layout.pillHeight).toBeLessThanOrEqual(20);
+  expect(layout.pillClipped).toBe(true);
+  expect(layout.timeClipped).toBe(false);
+  expect(layout.pillBottom).toBeLessThanOrEqual(layout.titleTop);
+});
+
 test("places the right pane active marker on the rail edge", async ({ page }) => {
   await page.goto("/");
 

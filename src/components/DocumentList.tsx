@@ -681,7 +681,11 @@ export const DocumentList = memo(function DocumentList({
                         <span className="type-badge">{entry.fileKind.toUpperCase()}</span>
                       )}
                       {fmStatus ? (
-                        <span className="status-pill" data-status={fmStatus.toLowerCase()}>
+                        <span
+                          className="status-pill"
+                          data-status={fmStatus.toLowerCase()}
+                          title={fmStatus}
+                        >
                           {fmStatus}
                         </span>
                       ) : null}

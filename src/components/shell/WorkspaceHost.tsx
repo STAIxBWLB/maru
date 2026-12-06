@@ -155,9 +155,8 @@ export function WorkspaceHost({
   const workspace = getWorkspaceForMode(visibleAppMode);
   const modes = workspace?.modes.filter((mode) => diagramEnabled || mode !== "diagram") ?? [];
   const workspaceLabel = workspace ? t(workspace.labelKey) : "";
-  // Today already has a tab named after its workspace.
-  const showWorkspaceLabel = workspace?.id !== "today"
-    || !modes.some((mode) => t(`mode.${mode}`) === workspaceLabel);
+  // Hide the workspace label when one of its tabs already carries it.
+  const showWorkspaceLabel = !modes.some((mode) => t(`mode.${mode}`) === workspaceLabel);
   const select = (mode: MaruAppMode) => mode === "pkm" ? onOpenPkm() : onOpenPrimary(mode);
   const moveFocus = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = modes.length - 1;

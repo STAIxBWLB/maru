@@ -4,6 +4,7 @@ import { CompactSelect } from "../ui/ModeChrome";
 import { Toggle } from "../ui/Toggle";
 import { SettingsSection } from "../settings/SettingsSection";
 import { SettingsRow } from "../settings/SettingsRow";
+import { PathInput } from "../ui/PathInput";
 
 interface TasksSettingsTabProps {
   settings: TasksSettings;
@@ -39,8 +40,9 @@ export function TasksSettingsTab({
         <SettingsRow
           label={t("tasks.settings.root")}
           htmlFor="tasks-settings-root"
+          wide
           control={
-            <input
+            <PathInput
               id="tasks-settings-root"
               value={settings.root ?? ""}
               placeholder={effectiveSettings?.root ?? "tasks"}
@@ -63,8 +65,9 @@ export function TasksSettingsTab({
         <SettingsRow
           label={t("tasks.settings.gwsBinary")}
           htmlFor="tasks-settings-gws-binary"
+          wide
           control={
-            <input
+            <PathInput
               id="tasks-settings-gws-binary"
               value={settings.gwsBinary ?? ""}
               placeholder={effectiveSettings?.gwsBinary ?? ""}

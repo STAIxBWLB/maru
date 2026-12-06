@@ -26,7 +26,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         await workspaceButton(page, "documents").click();
         await workspaceTab(page, "pkm").click();
         await openModeRight(page, "회의록");
-        await expect(page.locator(".workspace-host-label")).toHaveText("문서");
+        await expect(page.getByRole("tablist", { name: "문서", exact: true }).getByText("문서", { exact: true })).toHaveCount(1);
         await expect(page.locator(".workbench-secondary-surface .meetings-pane")).toBeVisible();
         await capture("documents");
 
