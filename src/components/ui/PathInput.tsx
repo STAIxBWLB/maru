@@ -12,14 +12,15 @@ import {
 } from "react";
 
 function tailFit(node: HTMLInputElement, text: string): string {
-  if (typeof OffscreenCanvas === "undefined") return text;
-  const context = new OffscreenCanvas(1, 1).getContext("2d");
-  if (!context) return text;
   const style = getComputedStyle(node);
-  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
   const room =
     node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  if (room <= 0 || context.measureText(text).width <= room) return text;
+  // No layout (hidden or jsdom): nothing to fit yet.
+  if (!(room > 0)) return text;
+  const context = node.ownerDocument.createElement("canvas").getContext("2d");
+  if (!context) return text;
+  context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  if (context.measureText(text).width <= room) return text;
   for (let start = 1; start < text.length; start += 1) {
     const candidate = `...${text.slice(start)}`;
     if (context.measureText(candidate).width <= room) return candidate;
@@ -57,7 +58,7 @@ export function PathInput({
       ref={ref}
       className={className ? `path-input ${className}` : "path-input"}
       placeholder={shownPlaceholder}
-      title={title ?? (shownPlaceholder !== placeholder ? placeholder : undefined)}
+      title={title ?? (!props.value && shownPlaceholder !== placeholder ? placeholder : undefined)}
       onBlur={(event) => {
         onBlur?.(event);
         showTail();

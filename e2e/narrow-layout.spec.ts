@@ -163,6 +163,9 @@ test("an inherited Tasks root path shows its tail in the placeholder (#738)", as
   const placeholder = (await field.getAttribute("placeholder")) ?? "";
   expect(placeholder.startsWith("...")).toBe(true);
   expect(placeholder.endsWith("archive/tasks-root")).toBe(true);
+  // A typed value hides the placeholder, so its tooltip goes too.
+  await field.fill("tasks");
+  await expect(field).not.toHaveAttribute("title", root);
 });
 
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
