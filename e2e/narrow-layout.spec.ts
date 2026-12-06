@@ -194,7 +194,19 @@ test("an inherited Tasks root tail is cut on grapheme boundaries (#741)", async 
     await field.evaluate((node, px) => {
       node.style.width = `${px}px`;
     }, width);
-    await expect.poll(async () => (await field.getAttribute("placeholder")) ?? "").toMatch(/^\.\.\./);
+    // Wait for this width's result: the placeholder must fit the current width.
+    await expect
+      .poll(() =>
+        field.evaluate((node: HTMLInputElement) => {
+          const style = getComputedStyle(node);
+          const context = document.createElement("canvas").getContext("2d")!;
+          context.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+          const room =
+            node.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+          return node.placeholder.startsWith("...") && context.measureText(node.placeholder).width <= room;
+        }),
+      )
+      .toBe(true);
     const tail = ((await field.getAttribute("placeholder")) ?? "").slice(3);
     expect(root.endsWith(tail)).toBe(true);
     expect(suffixes.has(tail)).toBe(true);

@@ -15,11 +15,14 @@ import {
 // `room`. Cutting inside a cluster (a ZWJ emoji, a combining mark) breaks its
 // shaping and can make the tail wider, so clusters are never split; between
 // clusters width shrinks as the cut moves right, so binary search.
-// Intl.Segmenter ships in WKWebView, WebView2 and Chromium, so no fallback.
-const segmenter = new Intl.Segmenter();
+// Older WebViews lack Intl.Segmenter; fall back to code points there (a ZWJ
+// sequence may then be cut, but the tail still fits).
+const segmenter = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
 
 function clusters(text: string): string[] {
-  return Array.from(segmenter.segment(text), (part) => part.segment);
+  return segmenter
+    ? Array.from(segmenter.segment(text), (part) => part.segment)
+    : Array.from(text);
 }
 
 export function fitTail(
@@ -29,6 +32,7 @@ export function fitTail(
 ): string {
   if (measure(text) <= room) return text;
   const points = clusters(text);
+  if (points.length < 2) return text;
   const tail = (start: number) => `...${points.slice(start).join("")}`;
   let low = 1;
   let high = points.length - 1;
@@ -42,7 +46,8 @@ export function fitTail(
       low = mid + 1;
     }
   }
-  return best < 0 ? text : tail(best);
+  // Nothing fits: the shortest tail, so the prefix is never what shows.
+  return tail(best < 0 ? points.length - 1 : best);
 }
 
 let measureContext: CanvasRenderingContext2D | null | undefined;

@@ -13,8 +13,12 @@ describe("fitTail", () => {
     expect(fitTail("/Users/me/notes.md", 11, measure)).toBe("...notes.md");
   });
 
-  it("returns the text when even the shortest tail does not fit", () => {
-    expect(fitTail("/a/b/c", 3, measure)).toBe("/a/b/c");
+  it("falls back to the shortest tail when nothing fits", () => {
+    expect(fitTail("/a/b/c", 3, measure)).toBe("...c");
+  });
+
+  it("returns a single cluster unchanged", () => {
+    expect(fitTail("x", 0, measure)).toBe("x");
   });
 
   it("never splits a surrogate pair", () => {
