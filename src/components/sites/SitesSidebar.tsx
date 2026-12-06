@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import "./sites-marks.css";
 import { clampMenuPosition } from "../../lib/menu";
 import { useContextMenuKeyboard } from "../../lib/useContextMenuKeyboard";
 import { usePointerReorder } from "../ui/usePointerReorder";
@@ -119,6 +120,7 @@ export function SitesSidebar({
     return filtered.filter((site) => (site.category ?? "") === categoryFilter);
   }, [sites, query, categoryFilter]);
   const groups = useMemo(() => groupSitesByCategory(visible), [visible]);
+  const markTones = useMemo(() => siteMarkTones(sites), [sites]);
   const visibleIndexById = useMemo(
     () => new Map(visible.map((site, index) => [site.id, index])),
     [visible],
@@ -231,6 +233,7 @@ export function SitesSidebar({
                   <SiteRow
                     key={site.id}
                     site={site}
+                    markTone={markTones.get(site.id) ?? 0}
                     residentState={site.connection?.kind === "resident-loopback"
                       && site.connection.origin === ACON_RESIDENT_CONNECTION.origin
                       && (site.providerKey === "family:acon" || site.providerKey?.startsWith("family:acon:"))
@@ -326,6 +329,7 @@ export function SitesSidebar({
 // The row is structural; its primary action and reorder handle are real buttons.
 function SiteRow({
   site,
+  markTone,
   residentState,
   active,
   dragging,
@@ -340,6 +344,7 @@ function SiteRow({
   onMoveDown,
 }: {
   site: SiteEntry;
+  markTone: number;
   residentState?: "online" | "offline";
   active: boolean;
   dragging: boolean;
@@ -403,7 +408,9 @@ function SiteRow({
             onError={() => setFaviconFailed(true)}
           />
         ) : (
-          <Globe size={14} strokeWidth={1.8} />
+          <span className="sites-item-initial" data-tone={markTone} aria-hidden="true">
+            {siteInitial(site.label)}
+          </span>
         )}
         <span className="sites-item-label">{site.label}</span>
         {site.pinned && <Star size={12} aria-label={t("sites.pinned")} />}
@@ -437,4 +444,34 @@ function SiteRow({
       </span>
     </div>
   );
+}
+
+/** Number of `.sites-item-initial[data-tone]` palettes in styles.css. */
+const SITE_MARK_TONES = 5;
+
+/** First visible character of a site label, for the narrow-rail fallback mark. */
+function siteInitial(label: string): string {
+  const trimmed = label.trim();
+  if (!trimmed) return "?";
+  // Intl.Segmenter is missing on WebKit before Safari 14.1.
+  const first = typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(trimmed))[0]?.segment
+    : Array.from(trimmed)[0];
+  return (first ?? trimmed[0]).toLocaleUpperCase();
+}
+
+/**
+ * Tint index per site. Sites sharing an initial get consecutive tints in list
+ * order, so up to SITE_MARK_TONES same-letter fallback marks never look alike.
+ */
+function siteMarkTones(sites: SiteEntry[]): Map<string, number> {
+  const seen = new Map<string, number>();
+  const tones = new Map<string, number>();
+  for (const site of sites) {
+    const initial = siteInitial(site.label);
+    const count = seen.get(initial) ?? 0;
+    seen.set(initial, count + 1);
+    tones.set(site.id, count % SITE_MARK_TONES);
+  }
+  return tones;
 }

@@ -42,6 +42,7 @@ import { CompactSelect, ModeHeader } from "../../ui/ModeChrome";
 import type { IntakeSettingsSection } from "../../../lib/appOverlayStore";
 import { SettingsSection } from "../SettingsSection";
 import { SettingsRow } from "../SettingsRow";
+import { PathInput } from "../../ui/PathInput";
 import { cloneInboxConfig } from "./shared";
 
 export function InboxRuntimeConfigTab({
@@ -472,8 +473,9 @@ export function InboxRuntimeConfigTab({
           <SettingsRow
             label={t("system.inboxChannels.inboxRoot")}
             htmlFor="inbox-runtime-root"
+            wide
             control={
-              <input
+              <PathInput
                 id="inbox-runtime-root"
                 value={config.root}
                 onChange={(event) => updateConfig({ root: event.target.value })}
@@ -530,8 +532,9 @@ export function InboxRuntimeConfigTab({
               key={key}
               label={key}
               htmlFor={`inbox-path-${key}`}
+              wide
               control={
-                <input
+                <PathInput
                   id={`inbox-path-${key}`}
                   value={String(value)}
                   onChange={(event) =>
