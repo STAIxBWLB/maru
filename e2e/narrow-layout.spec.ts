@@ -190,8 +190,10 @@ test("an inherited Tasks root tail is cut on grapheme boundaries (#741)", async 
   const tail = placeholder.slice(3);
   expect(placeholder.startsWith("...")).toBe(true);
   expect(root.endsWith(tail)).toBe(true);
-  // The cut never lands inside a ZWJ sequence or a surrogate pair.
-  expect(tail).not.toMatch(/^[\u200D\uFE0F\uDC00-\uDFFF]/);
+  // The cut lands on a grapheme boundary: the tail is a whole-cluster suffix.
+  const segments = [...new Intl.Segmenter().segment(root)].map((part) => part.segment);
+  const suffixes = segments.map((_, index) => segments.slice(index).join(""));
+  expect(suffixes).toContain(tail);
 });
 
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
