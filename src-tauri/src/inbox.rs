@@ -872,7 +872,8 @@ fn file_raw_originals(
         let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
             continue;
         };
-        if name == ".DS_Store" {
+        // Noise names apply to files only: a raw directory named `~$...` is content.
+        if metadata.is_file() && is_inbox_noise(&path, None) {
             continue;
         }
         let kind = if metadata.is_dir() {
@@ -1057,6 +1058,9 @@ fn scan_inbox_with_settings(
         if !allow_all_sources && !settings.sources.iter().any(|s| s == &source) {
             continue;
         }
+        if is_inbox_noise(&path, Some(&inbox_root.join(&source))) {
+            continue;
+        }
         let title = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -1123,7 +1127,7 @@ fn scan_inbox_entries_with_config(
                     continue;
                 }
                 let path = inbox_settings::lexical_normalize_path(entry.path());
-                if is_inbox_noise(&path) {
+                if is_inbox_noise(&path, Some(&drop_root)) {
                     continue;
                 }
                 let metadata = fs::metadata(&path)
@@ -2611,11 +2615,21 @@ fn source_kind_for_drop(
         .or_else(|| Some(first.to_string()))
 }
 
-fn is_inbox_noise(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some(".DS_Store" | ".gitkeep" | ".keep" | "Thumbs.db")
-    )
+/// Files the inbox never lists or queues. `channel_root` is the drop root of
+/// the channel being enumerated: a monitor's `_index.json` there is channel
+/// metadata, while one nested inside an item folder is real content.
+fn is_inbox_noise(path: &Path, channel_root: Option<&Path>) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if matches!(name, ".DS_Store" | ".gitkeep" | ".keep" | "Thumbs.db") {
+        return true;
+    }
+    // Office lock files (`~$Report.xlsx`) exist only while a document is open.
+    if name.starts_with("~$") {
+        return true;
+    }
+    name == "_index.json" && channel_root.is_some_and(|root| path.parent() == Some(root))
 }
 
 #[derive(Debug)]
@@ -3018,6 +3032,57 @@ mod tests {
     }
 
     #[test]
+    fn scan_inbox_drop_skips_channel_index_and_office_lock_files() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let channel = root.join("inbox/downloads/kakao");
+        fs::create_dir_all(&channel).unwrap();
+        fs::write(channel.join("_index.json"), b"{}").unwrap();
+        fs::write(channel.join("~$budget.xlsx"), b"lock").unwrap();
+        fs::write(channel.join("budget.xlsx"), b"xlsx").unwrap();
+
+        let items = scan_inbox_drop(root.to_string_lossy().to_string(), None).unwrap();
+
+        let titles: Vec<_> = items.iter().map(|item| item.title.as_str()).collect();
+        assert_eq!(titles, vec!["budget.xlsx"]);
+    }
+
+    #[test]
+    fn scan_inbox_drop_keeps_real_index_files_and_nested_item_index() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let channel = root.join("inbox/downloads/kakao");
+        fs::create_dir_all(channel.join("item-1")).unwrap();
+        fs::write(channel.join("index.json"), b"{}").unwrap();
+        fs::write(channel.join("item-1/_index.json"), b"{}").unwrap();
+
+        let items = scan_inbox_drop(root.to_string_lossy().to_string(), None).unwrap();
+
+        let mut paths: Vec<_> = items.iter().map(|item| item.rel_path.as_str()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "inbox/downloads/kakao/index.json",
+                "inbox/downloads/kakao/item-1/_index.json"
+            ]
+        );
+    }
+
+    #[test]
+    fn inbox_noise_predicate_scopes_channel_index_to_the_channel_root() {
+        let root = Path::new("/w/inbox/auto/kakao");
+        assert!(is_inbox_noise(&root.join("_index.json"), Some(root)));
+        assert!(is_inbox_noise(&root.join("~$deck.pptx"), None));
+        assert!(is_inbox_noise(&root.join("item/~$memo.docx"), Some(root)));
+        assert!(!is_inbox_noise(&root.join("item/_index.json"), Some(root)));
+        assert!(!is_inbox_noise(&root.join("_index.json"), None));
+        assert!(!is_inbox_noise(&root.join("index.json"), Some(root)));
+    }
+
+    #[test]
     fn scan_inbox_drop_skips_dot_folders_unless_allowlisted() {
         let _home = crate::atomic_file::phase08_06::Home::new();
         let tmp = TempDir::new().unwrap();
@@ -3249,6 +3314,42 @@ mod tests {
         )
         .unwrap_err();
         assert!(unregistered.contains("drop_path_not_registered"));
+    }
+
+    #[test]
+    fn scan_inbox_entries_skips_channel_index_and_lock_files_at_the_drop_root() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(
+            root.join("workspace.config.yaml"),
+            "inbox:\n  root: inbox\n  channels:\n    kakao:\n      provider: kakao\n      kind: file\n      dedupe: sha256\n      drop_paths:\n        - auto/kakao\n",
+        )
+        .unwrap();
+        let channel = root.join("inbox/auto/kakao");
+        fs::create_dir_all(channel.join("room-1")).unwrap();
+        fs::write(channel.join("_index.json"), b"{}").unwrap();
+        fs::write(channel.join("~$notes.docx"), b"lock").unwrap();
+        fs::write(channel.join("room-1/~$sheet.xlsx"), b"lock").unwrap();
+        fs::write(channel.join("chat.txt"), b"hello").unwrap();
+        fs::write(channel.join("index.json"), b"{}").unwrap();
+        fs::write(channel.join("room-1/_index.json"), b"{}").unwrap();
+
+        let entries = scan_inbox_entries(root.to_string_lossy().to_string(), None, None).unwrap();
+
+        let mut paths: Vec<_> = entries
+            .iter()
+            .map(|entry| entry.rel_path.as_str())
+            .collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "inbox/auto/kakao/chat.txt",
+                "inbox/auto/kakao/index.json",
+                "inbox/auto/kakao/room-1/_index.json",
+            ]
+        );
     }
 
     #[test]
@@ -4633,6 +4734,33 @@ inbox:
         assert!(!root
             .join("rejected/kakao/260604-kakao-unsupported")
             .exists());
+    }
+
+    #[test]
+    fn apply_inbox_decision_files_raw_directories_with_lock_like_names() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let item = apply_fixture(&root, "260604-kakao-lockdir");
+        fs::create_dir_all(item.join("raw/~$drafts")).unwrap();
+        fs::write(item.join("raw/~$drafts/note.txt"), b"draft").unwrap();
+        fs::write(item.join("raw/~$chat.docx"), b"lock").unwrap();
+
+        let config = inbox_settings::load_runtime_config_or_legacy(&root).unwrap();
+        let inbox_root = inbox_settings::resolve_runtime_root(&root, &config).unwrap();
+        let decision = InboxApplyDecision {
+            item_dir: "inbox/items/pending/260604-kakao-lockdir".to_string(),
+            decision: "accept".to_string(),
+            destination: Some("projects/rise/inbox".to_string()),
+            classification: Some("action".to_string()),
+            project: Some("rise".to_string()),
+        };
+
+        apply_inbox_decision_at(&root, &config, &inbox_root, &decision).unwrap();
+        // A directory is content even when its name looks like an Office lock file.
+        assert!(root.join("projects/rise/inbox/~$drafts/note.txt").is_file());
+        assert!(root.join("projects/rise/inbox/chat.txt").is_file());
+        assert!(!root.join("projects/rise/inbox/~$chat.docx").exists());
     }
 
     #[test]
