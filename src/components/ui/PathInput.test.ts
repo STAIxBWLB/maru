@@ -26,4 +26,16 @@ describe("fitTail", () => {
   it("keeps Korean paths intact", () => {
     expect(fitTail("/문서/회의록/결과.md", 8, measure)).toBe("...결과.md");
   });
+
+  it("measures O(log n) times on a long path", () => {
+    let calls = 0;
+    const counted = (value: string) => {
+      calls += 1;
+      return measure(value);
+    };
+    const path = `/${"abcdefgh/".repeat(100)}file.md`;
+    expect(fitTail(path, 20, counted).endsWith("file.md")).toBe(true);
+    // 1 for the whole text + about log2(n) probes, far below n = ~1000.
+    expect(calls).toBeLessThanOrEqual(15);
+  });
 });
