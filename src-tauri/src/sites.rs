@@ -768,6 +768,17 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    #[test]
+    fn local_route_accepts_console_palette_before_fragment() {
+        for route in [
+            "/?palette=maru#/local/inbox",
+            "/?ticket=a%20b&palette=maru#/custom",
+            "/?palette=system#/custom",
+        ] {
+            validate_local_route(route).unwrap();
+        }
+    }
+
     fn write(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();

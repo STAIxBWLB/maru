@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SiteEntry } from "../../lib/sites";
 
 const mocks = vi.hoisted(() => ({
-  invoke: vi.fn(), readSites: vi.fn(), clipboard: vi.fn(), setError: vi.fn(),
+  invoke: vi.fn(), readSites: vi.fn(), saveSites: vi.fn(async () => {}), clipboard: vi.fn(), setError: vi.fn(),
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   deferOpenUnsubscribe: false,
   deferredOpenUnsubscribes: [] as Array<() => void>,
@@ -35,7 +35,7 @@ vi.mock("../../lib/siteView", async (importOriginal) => {
   };
 });
 vi.mock("../../lib/errorStore", () => ({ setError: mocks.setError }));
-vi.mock("../../lib/maruDir", () => ({ readSites: mocks.readSites, saveSites: vi.fn(async () => {}) }));
+vi.mock("../../lib/maruDir", () => ({ readSites: mocks.readSites, saveSites: mocks.saveSites }));
 vi.mock("../../lib/confirmDialog", () => ({ confirmDialog: vi.fn(async () => true) }));
 vi.mock("../../lib/clipboard", () => ({ clipboardWriteText: mocks.clipboard }));
 vi.mock("../../lib/browserPasskeys", () => ({
@@ -130,7 +130,10 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(container.querySelectorAll(".sites-tab")).toHaveLength(tabCount);
   });
 
-  it("mounts Sites and opens the Agent Console Skills request from Documents", async () => {
+  it.each([
+    ["askill", "/?palette=maru#/local/askill"],
+    [undefined, "/?palette=maru#/local/inbox"],
+  ] as const)("opens the queued Family Console launch for %s", async (panel, route) => {
     const openRight = vi.fn();
     function Shell() {
       const [mode, setMode] = useState<"pkm" | "sites">("pkm");
@@ -140,7 +143,7 @@ describe("Sites launch privacy and pane lifetime", () => {
           openPrimary={setMode} openRight={openRight} />
         {mode === "sites" ? <SitesPane overlayOpen={false} openedUrls={openedUrls}
           onOpenedUrlsHandled={visualModeController.acknowledgeSiteUrls} /> : (
-          <button data-console onClick={() => visualModeController.enqueueFamilyConsole("askill")}>Skills</button>
+          <button data-console onClick={() => visualModeController.enqueueFamilyConsole(panel)}>Open Console</button>
         )}
       </>;
     }
@@ -155,9 +158,11 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(openRight).not.toHaveBeenCalled();
     expect(container.querySelector(".sites-pane")).not.toBeNull();
     expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
-      connection: expect.objectContaining({ route: "/#/local/askill" }),
+      url: "http://127.0.0.1:8790" + route,
+      connection: expect.objectContaining({ route }),
     }));
     expect(visualModeController.getSitesModeSlice().openedUrls).toEqual([]);
+    expect(mocks.saveSites).not.toHaveBeenCalled();
   });
 
   it("refreshes the resident badge on focus and after opening a resident entry", async () => {
@@ -182,6 +187,10 @@ describe("Sites launch privacy and pane lifetime", () => {
     await click('[data-select="console"]');
     await frame(); await frame();
     expect(badge?.textContent).toBe("offline");
+    expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
+      connection: expect.objectContaining({ route: "/?palette=maru#/local/inbox" }),
+    }));
+    expect(mocks.saveSites).not.toHaveBeenCalled();
     expect(mocks.invoke.mock.calls.filter(([name]) => name === "family_tools_status"))
       .toEqual(Array(3).fill(["family_tools_status", { residentOnly: true }]));
   });
@@ -193,9 +202,10 @@ describe("Sites launch privacy and pane lifetime", () => {
     expect(mocks.invoke).toHaveBeenCalledWith("site_view_open", expect.objectContaining({
       connection: {
         kind: "resident-loopback", origin: "http://127.0.0.1:8790",
-        route: "/#/local/inbox", healthPath: "/healthz", fallbackPreset: "acon-local",
+        route: "/?palette=maru#/local/inbox", healthPath: "/healthz", fallbackPreset: "acon-local",
       },
     }));
+    expect(mocks.saveSites).not.toHaveBeenCalled();
     expect(mocks.invoke.mock.calls.find(([command]) => command === "site_view_open")?.[1]).not.toHaveProperty("launch");
     expect(container.querySelector<HTMLInputElement>('[aria-label="sites.address.label"]')?.value).toBe(ticket);
     const copy = container.querySelector<HTMLButtonElement>('[aria-label="sites.toolbar.copyUrl"]')!;

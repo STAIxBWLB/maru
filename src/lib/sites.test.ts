@@ -10,6 +10,7 @@ import {
   parseSiteCandidates,
   parseSitesDocument,
   removeSite,
+  resolveSiteEntry,
   reorderSites,
   serializeSitesDocument,
   shouldShowSiteView,
@@ -54,6 +55,42 @@ it("matches a linked bookmark in Prod and Dev but allows bookmarking another pag
   expect(findSiteBookmark(sites, `${development}/`, linked.id)).toBe(linked);
   expect(findSiteBookmark(sites, `${production}/`, linked.id)).toBe(linked);
   expect(findSiteBookmark(sites, `${development}/new-page`, linked.id)).toBeUndefined();
+});
+
+describe("resolveSiteEntry", () => {
+  it.each([
+    ["/#/local/inbox", "/?palette=maru#/local/inbox"],
+    ["/?ticket=a%20b&tag=one&tag=two#/custom", "/?ticket=a%20b&tag=one&tag=two&palette=maru#/custom"],
+    ["/?ticket=keep?&palette=system#/custom", "/?ticket=keep?&palette=system#/custom"],
+    ["/?palette=#/custom", "/?palette=#/custom"],
+    ["/?%70alette=system#/custom", "/?%70alette=system#/custom"],
+  ])("resolves the console route %s to %s", (route, expected) => {
+    const connection = { ...ACON_RESIDENT_CONNECTION, route };
+    const entry = site({ connection });
+    const before = JSON.stringify(serializeSitesDocument([entry]));
+    expect(resolveSiteEntry(entry)).toEqual({
+      url: connection.origin + expected,
+      connection: { ...connection, route: expected },
+    });
+    expect(JSON.stringify(serializeSitesDocument([entry]))).toBe(before);
+  });
+
+  it("recognizes the canonical provider key, including direct URLs", () => {
+    const url = "https://console.example/?ticket=keep?#/inbox";
+    expect(resolveSiteEntry(site({ url, providerKey: "family:acon" })).url)
+      .toBe("https://console.example/?ticket=keep?&palette=maru#/inbox");
+  });
+
+  it("preserves unrelated static URLs and launch connections", () => {
+    const url = "https://example.com/?token=a%20b#/inbox";
+    const resident = { ...ACON_RESIDENT_CONNECTION, route: "/?token=a%20b#/inbox", fallbackPreset: null };
+    const managed = { kind: "managed-launcher", preset: "acon-local", route: "/#/inbox" } as const;
+    expect(resolveSiteEntry(site({ url })).url).toBe(url);
+    expect(resolveSiteEntry(site({ url, connection: { kind: "static-url", url, devUrl: url, preferDev: true } })).url).toBe(url);
+    expect(resolveSiteEntry(site({ connection: resident })))
+      .toEqual({ url: resident.origin + resident.route, connection: resident });
+    expect(resolveSiteEntry(site({ url, connection: managed }))).toEqual({ url, connection: managed });
+  });
 });
 
 describe("parseSitesDocument", () => {

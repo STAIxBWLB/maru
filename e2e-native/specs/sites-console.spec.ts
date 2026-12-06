@@ -19,6 +19,7 @@ interface ConsoleProof {
   httpOnlyHidden: boolean;
   cookie: boolean;
   panel: string;
+  palette: string | null;
 }
 
 describe("native console site launch", () => {
@@ -39,7 +40,8 @@ describe("native console site launch", () => {
     await fs.writeFile(path.join(bin, "bun"), `#!/bin/sh\nexec ${shellQuote(process.execPath)} "$@"\n`, { mode: 0o755 });
     await fs.rm(path.join(bin, "acon"), { force: true });
     await fs.symlink(path.join(pkg, "bin", "acon.js"), path.join(bin, "acon"));
-    await fs.writeFile(path.join(home, ".maru", "sites.json"), JSON.stringify({
+    const registryPath = path.join(home, ".maru", "sites.json");
+    const registryBefore = JSON.stringify({
       version: 2,
       sites: [{
         id: "native-console", label: "Native Console", url: "http://127.0.0.1",
@@ -48,7 +50,8 @@ describe("native console site launch", () => {
           route: "/#/local/space", healthPath: "/healthz", fallbackPreset: "acon-local",
         },
       }],
-    }));
+    });
+    await fs.writeFile(registryPath, registryBefore);
     for (const name of ["acon-ready.json", "acon-proof.json", "acon-starts.log"]) {
       await fs.rm(path.join(home, name), { force: true });
     }
@@ -71,6 +74,8 @@ describe("native console site launch", () => {
     assert.equal(proof.ipcDenied, true, "the console document must not receive Tauri IPC");
     assert.equal(proof.httpOnlyHidden, true, "the console document must not read its HttpOnly session cookie");
     assert.equal(proof.cookie, true, "the same-origin bootstrap must set its session cookie");
+    assert.equal(proof.palette, "maru", "the resolved panel URL must request the Maru palette");
+    assert.deepEqual(await fs.readFile(registryPath), Buffer.from(registryBefore), "opening the console must preserve the registry bytes");
     assert.equal(proof.requestOrigin, proof.origin, "the console bootstrap request must keep its declared origin");
 
     const calls = (await fs.readFile(path.join(home, "acon-starts.log"), "utf8")).trim().split(/\r?\n/);
