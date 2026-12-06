@@ -2398,7 +2398,7 @@
     },
     {
       "path": "src-tauri/src/sites.rs",
-      "sha256": "0f71f06e81e73447dbf0dfd6abfd897805f614d7dbef41069580617aafeebf16"
+      "sha256": "8cd4b73652a325a9a2a5dd07b7c86c04b5d68e01f98f9e125f44233f7d83bad2"
     },
     {
       "path": "src-tauri/src/skill_host/dispatch.rs",
@@ -2513,5 +2513,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "bc6e6a428a626379bb4aab44954e9229087093c5"
+  "sourceCommit": "82ff142252e5d5bdeb6417befe5ae45b316aecef"
 }
