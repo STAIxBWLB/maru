@@ -170,7 +170,8 @@ test("an inherited Tasks root path shows its tail in the placeholder (#738)", as
 
 test("an inherited Tasks root tail is cut on grapheme boundaries (#741)", async ({ page }) => {
   const family = "\u{1F469}\u200D\u2764\uFE0F\u200D\u{1F48B}\u200D\u{1F468}";
-  const root = `/Users/someone/${`${family}/문서/`.repeat(14)}tasks-root`;
+  // Dense emoji with no separators: most code-point cuts fall inside a cluster.
+  const root = `/Users/someone/${family.repeat(40)}/tasks-root`;
   await page.addInitScript((path) => {
     window.__MARU_E2E_INVOKE__ = {
       read_workspace_config: () => ({ task_management: { root: path } }),
