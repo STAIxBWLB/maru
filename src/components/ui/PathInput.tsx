@@ -11,15 +11,26 @@ import {
   type InputHTMLAttributes,
 } from "react";
 
-// Longest tail of `text` (cut on a code point, prefixed "...") that fits `room`.
-// Width only shrinks as the cut moves right, so binary search.
+// Longest tail of `text` (cut on a grapheme cluster, prefixed "...") that fits
+// `room`. Cutting inside a cluster (a ZWJ emoji, a combining mark) breaks its
+// shaping and can make the tail wider, so clusters are never split; between
+// clusters width shrinks as the cut moves right, so binary search.
+const segmenter =
+  typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter() : null;
+
+function clusters(text: string): string[] {
+  return segmenter
+    ? Array.from(segmenter.segment(text), (part) => part.segment)
+    : Array.from(text);
+}
+
 export function fitTail(
   text: string,
   room: number,
   measure: (value: string) => number,
 ): string {
   if (measure(text) <= room) return text;
-  const points = Array.from(text);
+  const points = clusters(text);
   const tail = (start: number) => `...${points.slice(start).join("")}`;
   let low = 1;
   let high = points.length - 1;

@@ -168,6 +168,32 @@ test("an inherited Tasks root path shows its tail in the placeholder (#738)", as
   await expect(field).not.toHaveAttribute("title", root);
 });
 
+test("an inherited Tasks root tail is cut on grapheme boundaries (#741)", async ({ page }) => {
+  const family = "\u{1F469}\u200D\u2764\uFE0F\u200D\u{1F48B}\u200D\u{1F468}";
+  const root = `/Users/someone/${`${family}/문서/`.repeat(14)}tasks-root`;
+  await page.addInitScript((path) => {
+    window.__MARU_E2E_INVOKE__ = {
+      read_workspace_config: () => ({ task_management: { root: path } }),
+    };
+  }, root);
+  await page.goto("/?window=settings&tab=appearance");
+  const settings = page.locator(".settings-overlay");
+  await expect(settings.locator(".settings-content .settings-tab")).toBeVisible();
+  const field = settings.locator("#tasks-settings-root");
+  for (const tab of await settings.locator(".settings-sidebar").getByRole("tab").all()) {
+    await tab.click();
+    if (await field.count()) break;
+  }
+  await field.fill("");
+  await field.blur();
+  const placeholder = (await field.getAttribute("placeholder")) ?? "";
+  const tail = placeholder.slice(3);
+  expect(placeholder.startsWith("...")).toBe(true);
+  expect(root.endsWith(tail)).toBe(true);
+  // The cut never lands inside a ZWJ sequence or a surrogate pair.
+  expect(tail).not.toMatch(/^[\u200D\uFE0F\uDC00-\uDFFF]/);
+});
+
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("maru:locale:v1", "ko"));
   await page.goto("/");
