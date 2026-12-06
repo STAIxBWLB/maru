@@ -31,7 +31,8 @@ test("groups every office mode under six workspace entries and a bottom App Hub"
     if (modes.length) {
       await expect(workspaceTab(page, modes[0])).toHaveAttribute("aria-selected", "true");
       const strip = page.getByRole("tablist", { name: label, exact: true });
-      if (id === "today") {
+      // A workspace whose tab shares its name shows that name once.
+      if (id === "today" || id === "documents") {
         await expect(strip.getByText(label, { exact: true })).toHaveCount(1);
         await expect(strip.getByRole("tab", { name: label, exact: true })).toBeVisible();
       } else {

@@ -674,14 +674,18 @@ export const DocumentList = memo(function DocumentList({
                   >
                     <div className="doc-row-top">
                       {fmType ? (
-                        <span className="type-badge" data-type={fmType.toLowerCase()}>
+                        <span className="type-badge" data-type={fmType.toLowerCase()} title={fmType}>
                           {fmType}
                         </span>
                       ) : (
                         <span className="type-badge">{entry.fileKind.toUpperCase()}</span>
                       )}
                       {fmStatus ? (
-                        <span className="status-pill" data-status={fmStatus.toLowerCase()}>
+                        <span
+                          className="status-pill"
+                          data-status={fmStatus.toLowerCase()}
+                          title={fmStatus}
+                        >
                           {fmStatus}
                         </span>
                       ) : null}

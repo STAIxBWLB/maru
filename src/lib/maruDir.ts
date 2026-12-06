@@ -189,6 +189,8 @@ export async function detectWorkspace(path: string): Promise<WorkspaceDetect | n
 
 export async function readWorkspaceConfig(workPath: string): Promise<WorkspaceConfig> {
   if (!isTauri()) {
+    const override = await invokeE2EOverride<WorkspaceConfig>("read_workspace_config", { workPath });
+    if (override) return override;
     throw new Error("workspace.config.yaml requires the Tauri shell");
   }
   return invoke<WorkspaceConfig>("read_workspace_config", { workPath });

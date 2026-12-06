@@ -1752,6 +1752,58 @@ test("keeps document list rows from overlapping in list mode", async ({ page }) 
   expect(firstCard.y + firstCard.height).toBeLessThanOrEqual(secondCard.y + 1);
 });
 
+test("keeps a long document status and type to one ellipsized line (#738)", async ({ page }) => {
+  const status = "보완; 2026-12-06 사용자 결정으로 긴 상태 문장이 frontmatter에 그대로 들어간 경우 ".repeat(3);
+  const type = "custom-type-".repeat(8);
+  await page.addInitScript(({ status, type }) => {
+    window.__MARU_E2E_INVOKE__ = {
+      scan_vault: ({ vaultPath }) => [{
+        path: `${vaultPath}/notes/long-status.md`,
+        relPath: "notes/long-status.md",
+        title: "Long status note",
+        frontmatter: { type, status },
+        updatedAt: "2026-12-06T09:00:00+09:00",
+        wordCount: 3,
+        snippet: "Long status note",
+        fileKind: "markdown",
+        versionCount: 0,
+      }],
+    };
+  }, { status, type });
+  await page.goto("/");
+
+  const documentList = page.locator(".document-list");
+  await documentList.getByRole("button", { name: "목록" }).click();
+  const row = documentList.locator(".doc-row", { hasText: "Long status note" });
+  await expect(row.locator(".status-pill")).toHaveAttribute("title", status);
+  const layout = await row.evaluate((node) => {
+    const pill = node.querySelector<HTMLElement>(".status-pill")!;
+    const badge = node.querySelector<HTMLElement>(".type-badge")!;
+    const time = node.querySelector<HTMLElement>(".doc-row-top time")!;
+    const title = node.querySelector<HTMLElement>("strong")!;
+    const row = node.querySelector<HTMLElement>(".doc-row-top")!.getBoundingClientRect();
+    return {
+      pillHeight: pill.getBoundingClientRect().height,
+      pillBottom: pill.getBoundingClientRect().bottom,
+      pillClipped: pill.scrollWidth > pill.clientWidth,
+      pillEllipsis: getComputedStyle(pill).textOverflow,
+      badgeClipped: badge.scrollWidth > badge.clientWidth,
+      badgeEllipsis: getComputedStyle(badge).textOverflow,
+      timeClipped: time.scrollWidth > time.clientWidth,
+      timeInside: time.getBoundingClientRect().right <= row.right + 1,
+      titleTop: title.getBoundingClientRect().top,
+    };
+  });
+  expect(layout.pillHeight).toBeLessThanOrEqual(20);
+  expect(layout.pillClipped).toBe(true);
+  expect(layout.pillEllipsis).toBe("ellipsis");
+  expect(layout.badgeClipped).toBe(true);
+  expect(layout.badgeEllipsis).toBe("ellipsis");
+  expect(layout.timeClipped).toBe(false);
+  expect(layout.timeInside).toBe(true);
+  expect(layout.pillBottom).toBeLessThanOrEqual(layout.titleTop);
+});
+
 test("places the right pane active marker on the rail edge", async ({ page }) => {
   await page.goto("/");
 

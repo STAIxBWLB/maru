@@ -3,6 +3,7 @@ import { useTranslation } from "../../lib/i18n";
 import { Toggle } from "../ui/Toggle";
 import { SettingsSection } from "../settings/SettingsSection";
 import { SettingsRow } from "../settings/SettingsRow";
+import { PathInput } from "../ui/PathInput";
 
 interface MeetingsSettingsTabProps {
   settings: MeetingsSettings;
@@ -40,8 +41,9 @@ export function MeetingsSettingsTab({
         <SettingsRow
           label={t("meetings.settings.root")}
           htmlFor="meetings-settings-root"
+          wide
           control={
-            <input
+            <PathInput
               id="meetings-settings-root"
               value={settings.root ?? ""}
               placeholder={effectiveSettings?.root ?? "meetings"}
@@ -66,8 +68,9 @@ export function MeetingsSettingsTab({
               key={key}
               label={t(`meetings.settings.guides.${key}`)}
               htmlFor={`meetings-settings-guide-${key}`}
+              wide
               control={
-                <input
+                <PathInput
                   id={`meetings-settings-guide-${key}`}
                   value={settings.guides[key] ?? ""}
                   placeholder={effectiveSettings?.guides[key] ?? ""}

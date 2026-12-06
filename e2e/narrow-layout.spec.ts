@@ -141,6 +141,33 @@ test("a saved overflowing path shows its tail on the first unfocused render", as
   expect(rootGeometry.tailGap).toBeLessThanOrEqual(1);
 });
 
+test("an inherited Tasks root path shows its tail in the placeholder (#738)", async ({ page }) => {
+  const root = `/Users/someone/workspace/${"archive/".repeat(12)}tasks-root`;
+  await page.addInitScript((path) => {
+    window.__MARU_E2E_INVOKE__ = {
+      read_workspace_config: () => ({ task_management: { root: path } }),
+    };
+  }, root);
+  await page.goto("/?window=settings&tab=appearance");
+  const settings = page.locator(".settings-overlay");
+  await expect(settings.locator(".settings-content .settings-tab")).toBeVisible();
+  const field = settings.locator("#tasks-settings-root");
+  for (const tab of await settings.locator(".settings-sidebar").getByRole("tab").all()) {
+    await tab.click();
+    if (await field.count()) break;
+  }
+  // Clearing the app-level value leaves the workspace path as the placeholder.
+  await field.fill("");
+  await field.blur();
+  await expect(field).toHaveAttribute("title", root);
+  const placeholder = (await field.getAttribute("placeholder")) ?? "";
+  expect(placeholder.startsWith("...")).toBe(true);
+  expect(placeholder.endsWith("archive/tasks-root")).toBe(true);
+  // A typed value hides the placeholder, so its tooltip goes too.
+  await field.fill("tasks");
+  await expect(field).not.toHaveAttribute("title", root);
+});
+
 test("Studio step headers and check rows share one spacing", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("maru:locale:v1", "ko"));
   await page.goto("/");
