@@ -37,7 +37,8 @@ The Paper commands accept the same document reference as render. The host
 stages the paper map and Markdown manuscript as private files. Build rejects
 Markdown and HTML image references before invoking ahwp, since the engine
 does not yet constrain the files those references can read. The returned
-filename follows the document's CFB or ZIP signature. Capabilities advertise
+filename follows the document's CFB or ZIP signature, with a 32 MiB output
+limit. Capabilities advertise
 `paperMethods: []` below agent-hwp 2.5.0, `["inspect"]` from 2.5.0, and also
 `"build"` on 2.6.0 through the rest of the 2.x series.
 

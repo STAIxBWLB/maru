@@ -695,6 +695,18 @@
     },
     {
       "surface": "app",
+      "name": "hwped_paper_build",
+      "registrationPath": "src-tauri/src/lib.rs::hwped::hwped_paper_build",
+      "sourcePath": "src-tauri/src/hwped.rs"
+    },
+    {
+      "surface": "app",
+      "name": "hwped_paper_inspect",
+      "registrationPath": "src-tauri/src/lib.rs::hwped::hwped_paper_inspect",
+      "sourcePath": "src-tauri/src/hwped.rs"
+    },
+    {
+      "surface": "app",
       "name": "hwped_read",
       "registrationPath": "src-tauri/src/lib.rs::hwped::hwped_read",
       "sourcePath": "src-tauri/src/hwped.rs"
@@ -2147,9 +2159,9 @@
     }
   ],
   "counts": {
-    "app": 349,
+    "app": 351,
     "plugin": 8,
-    "total": 357
+    "total": 359
   },
   "sourceFiles": [
     {
@@ -2294,7 +2306,7 @@
     },
     {
       "path": "src-tauri/src/hwped.rs",
-      "sha256": "8f9a6acfbd712ec7a441962bd398490be8c889825dd33b86464b093625578bd1"
+      "sha256": "52b22a9b9768d296df26da06c53e455428adfb9e9bc0eeab9ee4e874b72e7c88"
     },
     {
       "path": "src-tauri/src/inbox.rs",
@@ -2334,7 +2346,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "96902335e61f69b5c0a532e5360f31df6a0d2b75b2bc89d2f8f6953b07b010d8"
+      "sha256": "9078e7c35da665b464d991b2ce70dab504f2fe3bb968f34057cc9ed564aa3a8d"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2513,5 +2525,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "bc6e6a428a626379bb4aab44954e9229087093c5"
+  "sourceCommit": "89f2740ce63741bd353d2c8fb4663541fe242345"
 }
