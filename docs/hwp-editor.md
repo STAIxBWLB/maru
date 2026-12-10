@@ -1,7 +1,7 @@
 # hwp-editor integration (hwped_*)
 
 Maru hosts the [hwp-editor](https://github.com/STAIxBWLB/hwp-editor) engine
-bridge: seven Tauri commands (`src-tauri/src/hwped.rs`) that spawn the HWP engine
+bridge: Tauri commands (`src-tauri/src/hwped.rs`) that spawn the HWP engine
 ([agent-hwp](https://github.com/STAIxBWLB/agent-hwp) >= 0.8.7, formerly hwp-cli)
 behind the editor's `HwpEngine` contract. Maru looks for the engine's own name
 `ahwp` first and falls back to `hwp`, the compatibility name every 1.x release
@@ -27,9 +27,20 @@ CliEngine (`packages/server/src/cli-engine.ts` in hwp-editor).
 | `hwped_edit` | `hwp edit <in> -o <out> (--ops <file> or <opsArgv...>) [--verify] [--allow-partial] [--report <file>]` (`--report` on ahwp >= 1.6.3) | `{ name, dataBase64 }` |
 | `hwped_compose` | `hwp compose <spec.json> -o <out> --report` | `{ name, dataBase64, report? }` |
 | `hwped_validate` | `hwp validate <in> --json` (exit 1 = invalid, report still parsed) | `{ valid, errors }` |
-| `hwped_capabilities` | `hwp --version` (enforces >= 0.8.7, memoized) | `{ version, editable, formats, editOps?: "v1", formBindings?: "v1" }` |
+| `hwped_capabilities` | `hwp --version` (enforces >= 0.8.7, memoized) | `{ version, editable, formats, editOps?: "v1", formBindings?: "v1", paperMethods }` |
 | `hwped_discover_forms` | `ahwp slots <in> --forms --occurrences --json` (>= 2.0.0) | form-discovery-v1 JSON |
 | `hwped_apply_form_bindings` | `ahwp edit <in> -o <out> --ops <one apply_form_bindings op> --verify [--dry-run]` (>= 2.0.0, never `--report`) | `{ receipt, preview, name?, dataBase64? }`; a dry run has `published: false` and no bytes |
+| `hwped_paper_inspect` | `ahwp paper inspect <in> --json` (>= 2.5.0) | paper-map-v1 JSON |
+| `hwped_paper_build` | `ahwp paper build --template <in> --map <map.json> --from <manuscript.md> -o <out> --variant <review or final> --report` (>= 2.6.0, < 3.0.0) | `{ name, dataBase64, report }` with the paper-build-report-v1 JSON from stdout |
+
+The Paper commands accept the same document reference as render. The host
+stages the paper map and Markdown manuscript as private files. Build rejects
+Markdown and HTML image references before invoking ahwp, since the engine
+does not yet constrain the files those references can read. The returned
+filename follows the document's CFB or ZIP signature, with a 32 MiB output
+limit. Capabilities advertise
+`paperMethods: []` below agent-hwp 2.5.0, `["inspect"]` from 2.5.0, and also
+`"build"` on 2.6.0 through the rest of the 2.x series.
 
 Documents cross the bridge as `HwpedDocumentRef`: a workspace `path`
 (relative paths are resolved against `workspaceRoot` with an escape guard)

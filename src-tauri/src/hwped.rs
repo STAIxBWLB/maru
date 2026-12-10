@@ -24,10 +24,12 @@
 #[cfg(test)]
 use crate::atomic_file::PathTransactionLease;
 mod forms;
+mod paper;
 mod persistence;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 pub use forms::{HwpedFormOptions, HwpedFormResult};
+pub use paper::HwpedPaperBuild;
 pub use persistence::HwpedSaveResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -231,6 +233,8 @@ pub struct HwpedCapabilities {
     /// Form panel otherwise.
     #[serde(rename = "formBindings", skip_serializing_if = "Option::is_none")]
     pub form_bindings: Option<&'static str>,
+    #[serde(rename = "paperMethods")]
+    pub paper_methods: Vec<&'static str>,
     pub version: String,
     pub editable: bool,
     pub formats: Vec<String>,
@@ -1648,6 +1652,7 @@ fn capabilities_now() -> Result<HwpedCapabilities, String> {
     Ok(HwpedCapabilities {
         edit_ops: supports_feature_version(&version).then_some("v1"),
         form_bindings: forms::supports_form_bindings(&version).then_some("v1"),
+        paper_methods: paper::methods(&version),
         version,
         editable: true,
         formats: vec!["hwp".to_string(), "hwpx".to_string()],
@@ -1738,6 +1743,37 @@ pub async fn hwped_edit(
     })
     .await
     .map_err(|err| format!("hwped_task_failed: {err}"))?
+}
+
+#[tauri::command]
+pub async fn hwped_paper_inspect(
+    document: HwpedDocumentRef,
+    workspace_root: Option<String>,
+) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(test)]
+        PathTransactionLease::test_stage(&[std::env::temp_dir()], "worker:hwped_paper_inspect");
+        paper::inspect_now(document, workspace_root)
+    })
+    .await
+    .map_err(|err| paper::worker_error("inspect", err))?
+}
+
+#[tauri::command]
+pub async fn hwped_paper_build(
+    template: HwpedDocumentRef,
+    map: Value,
+    manuscript: String,
+    variant: String,
+    workspace_root: Option<String>,
+) -> Result<HwpedPaperBuild, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(test)]
+        PathTransactionLease::test_stage(&[std::env::temp_dir()], "worker:hwped_paper_build");
+        paper::build_now(template, map, manuscript, variant, workspace_root)
+    })
+    .await
+    .map_err(|err| paper::worker_error("build", err))?
 }
 
 #[tauri::command]
@@ -2757,6 +2793,78 @@ echo "hwp 0.20.0"
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn hwped_paper_capabilities_match_engine_version() {
+        for (version, expected) in [
+            ("2.4.9", serde_json::json!([])),
+            ("2.5.0", serde_json::json!(["inspect"])),
+            ("2.5.99", serde_json::json!(["inspect"])),
+            ("2.6.0", serde_json::json!(["inspect", "build"])),
+            ("2.99.0", serde_json::json!(["inspect", "build"])),
+            ("3.0.0", serde_json::json!(["inspect"])),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let bin = fake_hwp_version(temp.path(), version);
+            let _env = EnvGuard::set("MARU_HWP_BIN", &bin);
+            let caps = serde_json::to_value(run(hwped_capabilities()).unwrap()).unwrap();
+            assert_eq!(caps["paperMethods"], expected, "{version}");
+            if expected.as_array().unwrap().len() < 2 {
+                let error = run(hwped_paper_build(
+                    doc_with_path("missing.hwp"),
+                    serde_json::json!({"contract": "paper-map-v1"}),
+                    String::new(),
+                    "review".into(),
+                    None,
+                ))
+                .unwrap_err();
+                assert!(error.starts_with("hwp_version:"), "{error}");
+            }
+            if expected.as_array().unwrap().is_empty() {
+                let error =
+                    run(hwped_paper_inspect(doc_with_path("missing.hwp"), None)).unwrap_err();
+                assert!(error.starts_with("hwp_version:"), "{error}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires MARU_HWPED_PAPER_FIXTURES with journal-template.hwp and journal-manuscript.md, plus released ahwp 2.6.x"]
+    fn hwped_paper_released_engine_builds_and_reopens_both_variants() {
+        let fixtures = PathBuf::from(std::env::var_os("MARU_HWPED_PAPER_FIXTURES").unwrap());
+        let root = Some(text(&fixtures));
+        let manuscript = std::fs::read_to_string(fixtures.join("journal-manuscript.md")).unwrap();
+        let template = HwpedDocumentRef {
+            name: "journal-template.hwp".into(),
+            path: Some("journal-template.hwp".into()),
+            data_base64: None,
+        };
+        let map = run(hwped_paper_inspect(template.clone(), root.clone())).unwrap();
+        assert_eq!(map["contract"], "paper-map-v1");
+        for variant in ["review", "final"] {
+            let result = run(hwped_paper_build(
+                template.clone(),
+                map.clone(),
+                manuscript.clone(),
+                variant.into(),
+                root.clone(),
+            ))
+            .unwrap();
+            let result = serde_json::to_value(result).unwrap();
+            assert_eq!(result["name"], "paper-build.hwp");
+            assert_eq!(result["report"]["contract"], "paper-build-report-v1");
+            assert_eq!(result["report"]["variant"], variant);
+            let built = HwpedDocumentRef {
+                name: result["name"].as_str().unwrap().into(),
+                path: None,
+                data_base64: Some(result["dataBase64"].as_str().unwrap().into()),
+            };
+            let reopened = run(hwped_read(built, None, None)).unwrap();
+            assert!(reopened.is_object());
+        }
+    }
+
     #[test]
     fn phase08_21_hwped_each_wrapper_yields_same_poll_and_maps_join_failure() {
         boundary_hwped(
@@ -2779,6 +2887,22 @@ echo "hwp 0.20.0"
                 None,
                 None,
                 Some("/tmp".to_string()),
+            ),
+        );
+        boundary_hwped(
+            std::env::temp_dir(),
+            "hwped_paper_inspect",
+            hwped_paper_inspect(doc_with_path("docs/a.hwpx"), None),
+        );
+        boundary_hwped(
+            std::env::temp_dir(),
+            "hwped_paper_build",
+            hwped_paper_build(
+                doc_with_path("docs/a.hwpx"),
+                serde_json::json!({}),
+                String::new(),
+                "review".to_string(),
+                None,
             ),
         );
         boundary_hwped(
