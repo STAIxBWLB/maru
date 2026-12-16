@@ -17,7 +17,7 @@ function normalizeOwnerPath(value: string | null | undefined): string | null {
  * while the Rust scanner stamps an owner on every real node — requiring exact
  * equality against null made every real handoff report the target missing. */
 export function graphNodeMatchesLocalTarget(
-  node: GraphNode,
+  node: Pick<GraphNode, "relPath" | "ownerWorkspacePath">,
   target: GraphLocalTarget,
 ): boolean {
   if (!node.relPath || normalizeRelPath(node.relPath) !== normalizeRelPath(target.relPath)) {

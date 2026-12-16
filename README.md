@@ -208,8 +208,9 @@ brew upgrade maru-cli
 - Diagram documents live at `diagrams/*.cmd.json`; report assets live under
   `attachments/diagrams/<docId>/`; pattern presets live in
   `.maru/diagram-patterns/`.
-- Graph uses a multi-directed Graphology model, Sigma WebGL, an off-thread
-  ForceAtlas2 worker, visibility reducers, saved views, and schema-gated writes.
+- Graph uses the shared vault-mem-ui client. Registered vaults load paged
+  vmem snapshots and confirm links through the vmem worker. Workspace and
+  offline graphs use read-only scanner projections. See [Graph](docs/graph.md).
 
 ### Sites and Local Agent Console
 

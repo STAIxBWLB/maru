@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { GraphView } from "../../components/graph/GraphView";
 import { readVaultCache, vaultGraphRoot } from "../api";
+import { refreshGraphDocuments } from "../graph/refresh";
 import type { ModeAdapterProps } from "../modeRegistry";
 import { updateShellSettings, useShellSettings } from "../shellSettingsStore";
 import { useGraphModeSlice, visualModeController } from "../visualModeStore";
@@ -96,6 +97,7 @@ export function GraphModeAdapter({ scope, commands }: ModeAdapterProps) {
       focusTarget={graphSlice.focusTarget}
       onFocusTargetChange={visualModeController.setGraphFocusTarget}
       onOpenEntry={(entry) => commands.openGraphEntry?.(entry)}
+      onGraphChanged={(path) => void refreshGraphDocuments(path, commands.graphScanOptions)}
       onCreateNote={(target) => commands.createGraphNote?.(target)}
       graphSettings={settings.graph}
       onGraphSettingsChange={(graph) => updateShellSettings((current) => ({ ...current, graph }))}
