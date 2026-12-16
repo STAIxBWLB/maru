@@ -99,7 +99,11 @@ test("switches tabs by keyboard and keeps mode shortcuts and right workbench rou
     .map((button) => button.getAttribute("data-workspace-id")));
   expect(marked).toEqual(["documents"]);
 
-  await page.keyboard.press("ControlOrMeta+Shift+m");
+  // ControlOrMeta follows the host. Desktop Chrome can report Win32 on a Mac.
+  const mod = await page.evaluate(() =>
+    navigator.platform.toLowerCase().includes("mac") ? "Meta" : "Control",
+  );
+  await page.keyboard.press(`${mod}+Shift+m`);
   await expect(workspaceTab(page, "comms")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".workbench-primary-surface .comms-pane")).toBeVisible();
 });
