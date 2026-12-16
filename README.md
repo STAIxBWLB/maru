@@ -628,7 +628,7 @@ promotion and Gap analysis remain Maru workspace features.
   registered production command carries final justified worker-boundary,
   mutation-admission and processing-caller evidence against the 361-command
   inventory (`node scripts/check-command-isolation.mjs --all --expected-count 361`).
-  The current source manifest records 351 app handlers
+  The current source manifest records 353 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.
