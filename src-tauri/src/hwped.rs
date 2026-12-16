@@ -13,6 +13,10 @@
 //!   hwped_capabilities hwp --version (>= 0.8.7; JSON/layout require >= 0.20.0; formBindings >= 2.0.0)
 //!   hwped_discover_forms       ahwp slots <in> --forms --occurrences --json        (hwped/forms.rs)
 //!   hwped_apply_form_bindings  ahwp edit <in> -o <out> --ops <op> --verify [--dry-run]
+//!   hwped_paper_inspect        ahwp paper inspect <in> --json
+//!   hwped_paper_build          ahwp paper build --template <in> --map <map> --from <md> -o <out> --variant <variant> --report
+//!   hwped_paper_anonymize      ahwp paper anonymize [--map <map>] [--from <authors>] [-o <out>] --json <in>
+//!   hwped_export               ahwp convert <in> -o <out>
 //!
 //! JSON edit arrays are staged per call; legacy clients can still send argv
 //! fragments (`opsToArgv`). This module owns no op grammar. Documents cross the bridge
@@ -29,7 +33,7 @@ mod persistence;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 pub use forms::{HwpedFormOptions, HwpedFormResult};
-pub use paper::HwpedPaperBuild;
+pub use paper::{HwpedExport, HwpedPaperAnonymize, HwpedPaperAsset, HwpedPaperBuild};
 pub use persistence::HwpedSaveResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -235,6 +239,10 @@ pub struct HwpedCapabilities {
     pub form_bindings: Option<&'static str>,
     #[serde(rename = "paperMethods")]
     pub paper_methods: Vec<&'static str>,
+    #[serde(rename = "paperImages", skip_serializing_if = "Option::is_none")]
+    pub paper_images: Option<&'static str>,
+    #[serde(rename = "exportFormats")]
+    pub export_formats: Vec<&'static str>,
     pub version: String,
     pub editable: bool,
     pub formats: Vec<String>,
@@ -304,9 +312,12 @@ fn run_hwp(bin: &Path, args: &[OsString]) -> Result<CliRun, String> {
         )),
         CommandTermination::Aborted => Err(format!("hwp_aborted: hwp {subcommand}")),
         CommandTermination::Exited => Ok(CliRun {
-            code: output.status.code().unwrap_or(1),
+            // Signal termination must never look like exit 1 (anonymize findings).
+            code: output.status.code().unwrap_or(-1),
             stdout: output.stdout,
-            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr)
+                .trim_end()
+                .to_string(),
         }),
     }
 }
@@ -333,7 +344,8 @@ pub(crate) fn run_hwp_ok(
             .unwrap_or_default();
         return Err(format!(
             "hwp_failed: hwp {subcommand} failed (exit {}){reported}: {}",
-            run.code, run.stderr
+            run.code,
+            run.stderr.trim_start()
         ));
     }
     Ok(run.stdout)
@@ -341,15 +353,33 @@ pub(crate) fn run_hwp_ok(
 
 fn parse_version(stdout: &[u8]) -> Option<(u64, u64, u64)> {
     let text = String::from_utf8_lossy(stdout);
-    let mut parts = text.split_whitespace().find_map(|token| {
-        let nums: Vec<u64> = token
-            .trim_start_matches('v')
-            .split('.')
-            .map(|part| part.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?;
-        (nums.len() == 3).then_some(nums)
-    })?;
-    Some((parts.remove(0), parts.remove(0), parts.remove(0)))
+    // Do not skip a prerelease to pick up an unrelated triplet in the
+    // build information following it. Stable build metadata is harmless.
+    let token = text
+        .split_whitespace()
+        .map(|part| part.strip_prefix('v').unwrap_or(part))
+        .find(|part| {
+            part.as_bytes().first().is_some_and(u8::is_ascii_digit) && part.contains('.')
+        })?;
+    let stable = match token.split_once('+') {
+        Some((core, metadata))
+            if !metadata.is_empty()
+                && metadata
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-')) =>
+        {
+            core
+        }
+        Some(_) => return None,
+        None => token,
+    };
+    let mut parts = stable.split('.');
+    let version = (
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+        parts.next()?.parse().ok()?,
+    );
+    parts.next().is_none().then_some(version)
 }
 
 fn version_at_least(v: (u64, u64, u64), min: (u64, u64, u64)) -> bool {
@@ -1621,7 +1651,8 @@ fn validate_now(
     let parsed: Value = serde_json::from_slice(&run.stdout).map_err(|err| {
         format!(
             "hwp_parse_failed: hwp validate failed (exit {}): {} ({err})",
-            run.code, run.stderr
+            run.code,
+            run.stderr.trim_start()
         )
     })?;
     let errors = parsed
@@ -1649,10 +1680,13 @@ fn validate_now(
 fn capabilities_now() -> Result<HwpedCapabilities, String> {
     let bin = hwp_bin()?;
     let version = ensure_version(&bin)?;
+    let paper_methods = paper::methods(&version);
     Ok(HwpedCapabilities {
         edit_ops: supports_feature_version(&version).then_some("v1"),
         form_bindings: forms::supports_form_bindings(&version).then_some("v1"),
-        paper_methods: paper::methods(&version),
+        paper_images: paper_methods.contains(&"build").then_some("v1"),
+        paper_methods,
+        export_formats: paper::export_formats(&version),
         version,
         editable: true,
         formats: vec!["hwp".to_string(), "hwpx".to_string()],
@@ -1765,15 +1799,48 @@ pub async fn hwped_paper_build(
     map: Value,
     manuscript: String,
     variant: String,
+    assets: Option<Vec<HwpedPaperAsset>>,
     workspace_root: Option<String>,
 ) -> Result<HwpedPaperBuild, String> {
     tauri::async_runtime::spawn_blocking(move || {
         #[cfg(test)]
         PathTransactionLease::test_stage(&[std::env::temp_dir()], "worker:hwped_paper_build");
-        paper::build_now(template, map, manuscript, variant, workspace_root)
+        paper::build_now(template, map, manuscript, variant, assets, workspace_root)
     })
     .await
     .map_err(|err| paper::worker_error("build", err))?
+}
+
+#[tauri::command]
+pub async fn hwped_paper_anonymize(
+    document: HwpedDocumentRef,
+    map: Option<Value>,
+    names: Vec<String>,
+    copy: bool,
+    workspace_root: Option<String>,
+) -> Result<HwpedPaperAnonymize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(test)]
+        PathTransactionLease::test_stage(&[std::env::temp_dir()], "worker:hwped_paper_anonymize");
+        paper::anonymize_now(document, map, names, copy, workspace_root)
+    })
+    .await
+    .map_err(|err| paper::worker_error("anonymize", err))?
+}
+
+#[tauri::command]
+pub async fn hwped_export(
+    document: HwpedDocumentRef,
+    format: String,
+    workspace_root: Option<String>,
+) -> Result<HwpedExport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(test)]
+        PathTransactionLease::test_stage(&[std::env::temp_dir()], "worker:hwped_export");
+        paper::export_now(document, format, workspace_root)
+    })
+    .await
+    .map_err(|err| paper::worker_error("export", err))?
 }
 
 #[tauri::command]
@@ -1862,6 +1929,8 @@ mod tests {
         assert_eq!(parse_version(b"ahwp 1.6.2\n"), Some((1, 6, 2)));
         assert_eq!(parse_version(b"hwp-cli v1.2.3 (build)"), Some((1, 2, 3)));
         assert_eq!(parse_version(b"no version here"), None);
+        assert_eq!(parse_version(b"ahwp 2.6.0+release.1"), Some((2, 6, 0)));
+        assert_eq!(parse_version(b"ahwp 2.7.0-rc.1 (built with 1.98.0 )"), None);
     }
 
     #[test]
@@ -2247,9 +2316,12 @@ mod phase08_21 {
         // Each wrapper stages the same temp-root path. Hold the fixture lock
         // until the hooked worker joins and the hook is removed, otherwise a
         // parallel real fixture call can enter it after its receiver is gone.
-        let form_command = matches!(
+        let private_command = matches!(
             command,
-            "hwped_discover_forms" | "hwped_apply_form_bindings"
+            "hwped_discover_forms"
+                | "hwped_apply_form_bindings"
+                | "hwped_paper_anonymize"
+                | "hwped_export"
         );
         let _fixture_lock = super::PHASE08_21_ENV_LOCK
             .lock()
@@ -2266,7 +2338,7 @@ mod phase08_21 {
                 .unwrap()
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap();
-            if form_command {
+            if private_command {
                 panic!("fixture worker failure at /Users/form-fixture/private.hwpx");
             }
             panic!("fixture worker failure");
@@ -2298,7 +2370,7 @@ mod phase08_21 {
                 Ok(_) => panic!("the injected worker panic must fail the wrapper"),
             };
             assert!(message.starts_with("hwped_task_failed:"));
-            if form_command {
+            if private_command {
                 assert!(!message.contains("/Users/form-fixture/"), "{message}");
                 assert!(message.contains("worker_panicked"), "{message}");
                 assert!(message.contains("retry"), "{message}");
@@ -2796,33 +2868,63 @@ echo "hwp 0.20.0"
     #[cfg(unix)]
     #[test]
     fn hwped_paper_capabilities_match_engine_version() {
+        let doc = || doc_with_path("missing.hwp");
         for (version, expected) in [
-            ("2.4.9", serde_json::json!([])),
-            ("2.5.0", serde_json::json!(["inspect"])),
-            ("2.5.99", serde_json::json!(["inspect"])),
-            ("2.6.0", serde_json::json!(["inspect", "build"])),
-            ("2.99.0", serde_json::json!(["inspect", "build"])),
-            ("3.0.0", serde_json::json!(["inspect"])),
+            ("2.4.9", vec![]),
+            ("2.5.0", vec!["inspect"]),
+            ("2.5.99", vec!["inspect"]),
+            ("2.6.0", vec!["inspect", "build", "anonymize"]),
+            ("2.7.0", vec!["inspect", "build", "anonymize"]),
+            ("2.99.0", vec!["inspect", "build", "anonymize"]),
+            ("3.0.0", vec!["inspect", "anonymize"]),
+            ("2.6.0-rc.1", vec![]),
+            ("2.7.0-beta", vec![]),
         ] {
             let temp = tempfile::tempdir().unwrap();
             let bin = fake_hwp_version(temp.path(), version);
             let _env = EnvGuard::set("MARU_HWP_BIN", &bin);
-            let caps = serde_json::to_value(run(hwped_capabilities()).unwrap()).unwrap();
-            assert_eq!(caps["paperMethods"], expected, "{version}");
-            if expected.as_array().unwrap().len() < 2 {
+            let caps = run(hwped_capabilities());
+            if version.contains('-') {
+                assert!(caps.unwrap_err().starts_with("hwp_version:"));
+            } else {
+                let caps = serde_json::to_value(caps.unwrap()).unwrap();
+                assert_eq!(
+                    caps["paperMethods"],
+                    serde_json::json!(expected),
+                    "{version}"
+                );
+                assert_eq!(
+                    caps.get("paperImages").map(|v| v.as_str().unwrap()),
+                    expected.contains(&"build").then_some("v1")
+                );
+                let formats = if expected.contains(&"anonymize") {
+                    vec!["pdf", "hwp"]
+                } else {
+                    vec![]
+                };
+                assert_eq!(caps["exportFormats"], serde_json::json!(formats));
+            }
+            if !expected.contains(&"build") {
                 let error = run(hwped_paper_build(
-                    doc_with_path("missing.hwp"),
-                    serde_json::json!({"contract": "paper-map-v1"}),
+                    doc(),
+                    serde_json::json!({"contract":"paper-map-v1"}),
                     String::new(),
                     "review".into(),
+                    None,
                     None,
                 ))
                 .unwrap_err();
                 assert!(error.starts_with("hwp_version:"), "{error}");
             }
-            if expected.as_array().unwrap().is_empty() {
+            if !expected.contains(&"inspect") {
+                let error = run(hwped_paper_inspect(doc(), None)).unwrap_err();
+                assert!(error.starts_with("hwp_version:"), "{error}");
+            }
+            if !expected.contains(&"anonymize") {
                 let error =
-                    run(hwped_paper_inspect(doc_with_path("missing.hwp"), None)).unwrap_err();
+                    run(hwped_paper_anonymize(doc(), None, vec![], false, None)).unwrap_err();
+                assert!(error.starts_with("hwp_version:"), "{error}");
+                let error = run(hwped_export(doc(), "pdf".into(), None)).unwrap_err();
                 assert!(error.starts_with("hwp_version:"), "{error}");
             }
         }
@@ -2848,6 +2950,7 @@ echo "hwp 0.20.0"
                 map.clone(),
                 manuscript.clone(),
                 variant.into(),
+                None,
                 root.clone(),
             ))
             .unwrap();
@@ -2862,6 +2965,104 @@ echo "hwp 0.20.0"
             };
             let reopened = run(hwped_read(built, None, None)).unwrap();
             assert!(reopened.is_object());
+        }
+    }
+
+    // MARU_HWPED_PAPER_FIXTURES holds agent-hwp's synthetic journal samples
+    // and journal-template.hwpx converted from the same .hwp with ahwp.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires the synthetic journal fixtures and released ahwp 2.6.0 or 2.7.0"]
+    fn hwped_paper_released_engine_blind_copy_image_and_export() {
+        let _lock = super::PHASE08_21_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let bin = hwp_bin().unwrap();
+        assert!(matches!(
+            ensure_version(&bin).unwrap().as_str(),
+            "2.6.0" | "2.7.0"
+        ));
+        let fixtures = PathBuf::from(std::env::var_os("MARU_HWPED_PAPER_FIXTURES").unwrap());
+        let root = Some(text(&fixtures));
+        let manuscript = std::fs::read_to_string(fixtures.join("journal-manuscript.md")).unwrap();
+        let template = doc_with_path("journal-template.hwp");
+        let map = run(hwped_paper_inspect(template.clone(), root.clone())).unwrap();
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+        let image = HwpedPaperAsset {
+            name: "figure.png".into(),
+            data_base64: png.into(),
+        };
+        let built = run(hwped_paper_build(
+            template,
+            map,
+            format!("{manuscript}\n\n![sample](figure.png)\n"),
+            "final".into(),
+            Some(vec![image]),
+            root.clone(),
+        ))
+        .unwrap();
+        let result = serde_json::to_value(built).unwrap();
+        let doc = HwpedDocumentRef {
+            name: result["name"].as_str().unwrap().into(),
+            path: None,
+            data_base64: Some(result["dataBase64"].as_str().unwrap().into()),
+        };
+        let dir = private_temp_dir(None, None).unwrap();
+        let file = stage_document(dir.path(), &doc, None).unwrap();
+        let info: Value = serde_json::from_slice(
+            &run_hwp_ok(
+                &bin,
+                &["info".into(), file.into_os_string(), "--json".into()],
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(info["streams"].as_array().unwrap().iter().any(|stream| {
+            stream["path"].as_str().unwrap().starts_with("/BinData/")
+                && stream["size"] == BASE64.decode(png).unwrap().len()
+        }));
+        for copy in [false, true] {
+            let checked = run(hwped_paper_anonymize(
+                doc.clone(),
+                None,
+                vec!["가상저자 윤새벽".into()],
+                copy,
+                None,
+            ))
+            .unwrap();
+            let value = serde_json::to_value(checked).unwrap();
+            assert_eq!(value["report"]["clean"], copy);
+            assert_eq!(value["report"]["needles"], 1);
+            assert!(
+                value["report"].get("input").is_none() && value["report"].get("output").is_none()
+            );
+            if copy {
+                assert_eq!(value["name"], "blind-review.hwp");
+                assert!(value["report"]["scrubbed"].is_object());
+                assert!(!BASE64
+                    .decode(value["dataBase64"].as_str().unwrap())
+                    .unwrap()
+                    .is_empty());
+            } else {
+                assert!(!value["report"]["findings"].as_array().unwrap().is_empty());
+                assert!(value["name"].is_null() && value["dataBase64"].is_null());
+            }
+        }
+        for format in ["pdf", "hwp"] {
+            let exported = run(hwped_export(
+                doc_with_path("journal-template.hwpx"),
+                format.into(),
+                root.clone(),
+            ))
+            .unwrap();
+            let value = serde_json::to_value(exported).unwrap();
+            assert_eq!(value["name"], format!("문서.{format}"));
+            assert!(!BASE64
+                .decode(value["dataBase64"].as_str().unwrap())
+                .unwrap()
+                .is_empty());
+            assert!(value["warnings"].is_array());
         }
     }
 
@@ -2903,7 +3104,18 @@ echo "hwp 0.20.0"
                 String::new(),
                 "review".to_string(),
                 None,
+                None,
             ),
+        );
+        boundary_hwped(
+            std::env::temp_dir(),
+            "hwped_paper_anonymize",
+            hwped_paper_anonymize(doc_with_path("docs/a.hwpx"), None, vec![], false, None),
+        );
+        boundary_hwped(
+            std::env::temp_dir(),
+            "hwped_export",
+            hwped_export(doc_with_path("docs/a.hwpx"), "pdf".into(), None),
         );
         boundary_hwped(
             std::env::temp_dir(),
