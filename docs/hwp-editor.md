@@ -36,9 +36,11 @@ CliEngine (`packages/server/src/cli-engine.ts` in hwp-editor).
 The Paper commands accept the same document reference as render. The host
 stages the paper map and Markdown manuscript as private files. Build rejects
 Markdown and HTML image references before invoking ahwp, since the engine
-does not yet constrain the files those references can read. The returned
-filename follows the document's CFB or ZIP signature, with a 32 MiB output
-limit. Capabilities advertise
+does not yet constrain the files those references can read. The host checks
+the staged template's signature to select `-o paper-build.hwp` for CFB or
+`-o paper-build.hwpx` for ZIP. It names the result from its own signature
+and rejects unknown formats, a change of container, or output over 32 MiB.
+Capabilities advertise
 `paperMethods: []` below agent-hwp 2.5.0, `["inspect"]` from 2.5.0, and also
 `"build"` on 2.6.0 through the rest of the 2.x series.
 

@@ -106,14 +106,29 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|err| stage_io_error("write private paper build input", err))
 }
 
-fn output_name(bytes: &[u8]) -> Result<String, String> {
+fn output_name(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) {
-        Ok("paper-build.hwp".to_string())
+        Some("paper-build.hwp")
     } else if bytes.starts_with(&[b'P', b'K', 3, 4]) {
-        Ok("paper-build.hwpx".to_string())
+        Some("paper-build.hwpx")
     } else {
-        Err("hwp_parse_failed: ahwp paper build produced an unknown document format. Check the installed agent-hwp version and retry.".to_string())
+        None
     }
+}
+
+// The -o extension selects the writer in agent-hwp #815. A staged filename
+// can come from the editor, so choose the writer from the template bytes.
+fn template_output_name(template: &Path) -> Result<&'static str, String> {
+    if !template.is_file() {
+        return Err("hwped_bad_request: The paper template is not a readable file. Select an HWP or HWPX file and retry.".to_string());
+    }
+    let mut header = Vec::with_capacity(8);
+    std::fs::File::open(template)
+        .and_then(|file| file.take(8).read_to_end(&mut header))
+        .map_err(|err| format!("hwp_stage_failed: cannot read the paper template header ({:?}). Check the template's read permissions and retry.", err.kind()))?;
+    output_name(&header).ok_or_else(|| {
+        "hwped_bad_request: Unknown paper template format. Select an HWP or HWPX template and retry.".to_string()
+    })
 }
 
 fn read_output(path: &Path) -> Result<Vec<u8>, String> {
@@ -151,7 +166,8 @@ pub(super) fn build_now(
     let template = stage_document(dir, &template, workspace_root.as_deref())?;
     let map_path = dir.join("paper-map.json");
     let manuscript_path = dir.join("manuscript.md");
-    let output = dir.join("paper-build.hwpx");
+    let requested_name = template_output_name(&template)?;
+    let output = dir.join(requested_name);
     write_private(&map_path, map.to_string().as_bytes())?;
     write_private(&manuscript_path, manuscript.as_bytes())?;
     let args = [
@@ -171,8 +187,14 @@ pub(super) fn build_now(
     ];
     let report = parse_json(&run_hwp_feature_ok(&bin, &args, Some(&stage))?, "build")?;
     let bytes = read_output(&output)?;
+    let name = output_name(&bytes).ok_or_else(|| {
+        "hwp_parse_failed: ahwp paper build produced an unknown document format. Check the installed agent-hwp version and retry.".to_string()
+    })?;
+    if name != requested_name {
+        return Err(format!("hwp_parse_failed: The output signature matches {name}, but the template requires {requested_name}. Update agent-hwp or use a template in the returned format, then retry."));
+    }
     Ok(HwpedPaperBuild {
-        name: output_name(&bytes)?,
+        name: name.to_string(),
         data_base64: BASE64.encode(bytes),
         report,
     })
@@ -225,8 +247,57 @@ mod tests {
             output_name(&[b'P', b'K', 3, 4]).unwrap(),
             "paper-build.hwpx"
         );
-        assert!(output_name(&[0xd0, 0xcf, 0x11, 0xe0]).is_err());
-        assert!(output_name(b"unknown").is_err());
+        assert!(output_name(&[0xd0, 0xcf, 0x11, 0xe0]).is_none());
+        assert!(output_name(b"unknown").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn paper_build_requests_the_template_container_and_checks_the_result() {
+        let fixture = crate::hwped::persistence::tests::Fixture::new();
+        // Report the actual -o argument independently of the bytes the engine writes.
+        let script = r#"#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then echo 'ahwp 2.7.0'; exit 0; fi
+[ "$1 $2" = "paper build" ] || exit 2
+while [ "$1" != "-o" ]; do shift; done
+cp "$0.result" "$2"
+printf '{"output":"%s"}' "$(basename "$2")"
+"#;
+        crate::test_support::write_executable_fixture(&fixture.bin, script, 0o755).unwrap();
+        let build = |template: &[u8], result: &[u8]| {
+            std::fs::write(fixture.bin.with_extension("result"), result).unwrap();
+            build_now(
+                HwpedDocumentRef {
+                    name: "template.hwpx".into(),
+                    path: None,
+                    data_base64: Some(BASE64.encode(template)),
+                },
+                json!({"contract": "paper-map-v1"}),
+                "Text".into(),
+                "review".into(),
+                None,
+            )
+        };
+        let cfb: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+        let zip: &[u8] = &[b'P', b'K', 3, 4];
+        for (template, other, expected) in [
+            (cfb, zip, "paper-build.hwp"),
+            (zip, cfb, "paper-build.hwpx"),
+        ] {
+            let built = build(template, template).unwrap();
+            assert_eq!(built.report["output"], expected);
+            assert_eq!(built.name, expected);
+            let error = build(template, other).unwrap_err();
+            assert!(error.starts_with("hwp_parse_failed:"), "{error}");
+            assert!(error.contains(expected), "{error}");
+        }
+        assert!(build(cfb, b"unknown")
+            .unwrap_err()
+            .starts_with("hwp_parse_failed:"));
+        assert!(build(b"unknown", zip)
+            .unwrap_err()
+            .starts_with("hwped_bad_request:"));
     }
 
     #[cfg(unix)]
