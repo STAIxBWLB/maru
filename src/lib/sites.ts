@@ -301,7 +301,7 @@ export function normalizeSiteUrl(raw: string): string | null {
   }
 }
 
-export function siteEntryUrl(site: SiteEntry): string {
+export function siteEntryUrl(site: Pick<SiteEntry, "url" | "connection">): string {
   const connection = site.connection;
   if (connection?.kind === "static-url") {
     return (connection.preferDev && connection.devUrl) || connection.url;
@@ -310,6 +310,41 @@ export function siteEntryUrl(site: SiteEntry): string {
     return connection.origin + (connection.route ?? "/");
   }
   return site.url;
+}
+
+export function isAconSite(site: Pick<SiteEntry, "connection" | "providerKey">): boolean {
+  return site.providerKey === ACON_PROVIDER_KEY || isAconResident(site.connection);
+}
+
+function withMaruPalette(target: string): string {
+  const hashIndex = target.indexOf("#");
+  const base = hashIndex === -1 ? target : target.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? "" : target.slice(hashIndex);
+  const queryIndex = base.indexOf("?");
+  if (queryIndex !== -1 && new URLSearchParams(base.slice(queryIndex)).has("palette")) {
+    return target;
+  }
+  const separator = queryIndex === -1 ? "?" : queryIndex === base.length - 1 ? "" : "&";
+  return base + separator + "palette=maru" + hash;
+}
+
+export function resolveSiteEntry(
+  site: Pick<SiteEntry, "url" | "connection" | "providerKey">,
+): { url: string; connection?: ExternalUiConnection } {
+  const url = siteEntryUrl(site);
+  const { connection } = site;
+  if (!isAconSite(site)) return { url, connection };
+  if (!connection || connection.kind === "static-url") {
+    return { url: withMaruPalette(url), connection };
+  }
+  const defaultRoute = connection.kind === "managed-launcher" && connection.preset === "acon-local"
+    ? ACON_RESIDENT_CONNECTION.route ?? "/"
+    : "/";
+  const route = withMaruPalette(connection.route ?? defaultRoute);
+  return {
+    url: connection.kind === "resident-loopback" ? connection.origin + route : url,
+    connection: { ...connection, route },
+  };
 }
 
 export function findSiteBookmark(sites: readonly SiteEntry[], url: string, siteId: string | null): SiteEntry | undefined {
