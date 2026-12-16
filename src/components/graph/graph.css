@@ -150,6 +150,15 @@
   padding: 6px;
 }
 
+/* The package's .vmem-input shorthand resets the shared select arrow. */
+.graph-client select.vmem-input {
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 9px center;
+  background-size: 12px 12px;
+  padding-right: 26px;
+}
+
 .graph-client .vmem-graph {
   min-height: 0;
   flex: 1;
