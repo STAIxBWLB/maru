@@ -71,8 +71,11 @@ validation and snapshots. Vault note deletion stays MCP-only.
 - Maru waits for a nonzero container before mounting the client. A hidden
   panel releases the client and its worker after a grace period. Closing
   the panel releases them immediately.
-- The layout worker loads the same-origin `dist/panel.js` shipped with
-  `@staix/vault-mem-ui`. Positions and pins warm-start from
+- The dev server serves the package's prebuilt `dist/panel.js` entry.
+  Production bundles the layout worker separately and binds the worker
+  constructor to that same-origin file. Recheck `vite.config.ts` and
+  `src/lib/graph/layout.worker.ts` on package upgrades.
+- Positions and pins warm-start from
   `.maru/cache/graph-layout.json`. Maru debounces saves for 1.5 seconds and
   flushes on teardown. This cache is disposable.
 

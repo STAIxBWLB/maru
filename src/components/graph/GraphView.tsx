@@ -3,8 +3,7 @@ import {
   VaultGraphSurface, type GraphClientLayout, type GraphNodeMark, type GraphNoteTarget, type Theme,
 } from "@staix/vault-mem-ui/graph-client";
 import "@staix/vault-mem-ui/panel.css";
-// The documented same-origin worker ships alongside panel.css without a JS subpath export.
-import layoutWorkerUrl from "../../../node_modules/@staix/vault-mem-ui/dist/panel.js?url";
+import bundledWorkerUrl from "../../lib/graph/layout.worker.ts?worker&url";
 import { vaultGraphLayoutRead, vaultGraphLayoutSave, type GraphLayoutCache } from "../../lib/api";
 import { createDebouncedSaver } from "../../lib/debouncedSave";
 import { useTeardownFlush } from "../../lib/teardownSave";
@@ -49,6 +48,11 @@ interface GraphViewProps {
   onExitReferenceFocus?: () => void;
 }
 
+// Vite dev serves the provider's prebuilt worker. The production bundle
+// contains only the layout module, with a fixed URL (vite.config.ts).
+const layoutWorkerUrl = import.meta.env.DEV
+  ? "/node_modules/@staix/vault-mem-ui/dist/panel.js"
+  : bundledWorkerUrl;
 const SAVE_DEBOUNCE_MS = 1500;
 
 function currentTheme(preference: GraphSettingsV3["display"]["theme"]): Theme {
