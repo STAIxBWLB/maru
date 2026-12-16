@@ -229,6 +229,10 @@ test("hidden graph pauses the live layout in place and preserves a manual pause"
   const graph = page.getByTestId("panel-graph-tab");
   const status = surface.locator(".vmem-graph-status");
   await expect(status).toContainText("Laying out");
+  // Check the installed client's markup and literal labels independently of
+  // the host adapter, so a package upgrade points directly to a broken control.
+  const controls = surface.locator(".vmem-graph-bar > button");
+  await expect(controls.filter({ hasText: /^Pause layout$/ }), "Expected the live layout pause control").toHaveCount(1);
   const canvas = await surface.locator(".vmem-graph-canvas canvas").first().evaluateHandle(node => node);
   const messages = () => page.evaluate(() =>
     (window as unknown as { __MARU_LAYOUT_MESSAGES__: string[] }).__MARU_LAYOUT_MESSAGES__);
@@ -236,6 +240,7 @@ test("hidden graph pauses the live layout in place and preserves a manual pause"
 
   await terminal.click();
   await expect(surface).toBeHidden();
+  await expect(controls.filter({ hasText: /^Resume layout$/ }), "Expected the hidden layout resume control").toHaveCount(1);
   await expect(status).toContainText("Layout paused");
   await graph.click();
   await expect(status).toContainText("Laying out");

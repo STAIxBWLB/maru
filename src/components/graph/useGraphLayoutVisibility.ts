@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 
-// vault-mem-ui 0.5.1 exposes pause/resume only through the toolbar.
+// ponytail: vault-mem-ui 0.5.1 only exposes pause through .vmem-graph-bar > button
+// with the exact English labels "Pause layout" and "Resume layout". Replace this
+// adapter with GraphHostHooks.layoutPaused when STAIxBWLB/vault-mem-ui#73 AC5 ships.
 // Removing layoutWorkerUrl destroys the worker and resets its iteration budget.
 const CONTROL = ".vmem-graph-bar > button";
 const PAUSE = "Pause layout";
