@@ -27,24 +27,55 @@ CliEngine (`packages/server/src/cli-engine.ts` in hwp-editor).
 | `hwped_edit` | `hwp edit <in> -o <out> (--ops <file> or <opsArgv...>) [--verify] [--allow-partial] [--report <file>]` (`--report` on ahwp >= 1.6.3) | `{ name, dataBase64 }` |
 | `hwped_compose` | `hwp compose <spec.json> -o <out> --report` | `{ name, dataBase64, report? }` |
 | `hwped_validate` | `hwp validate <in> --json` (exit 1 = invalid, report still parsed) | `{ valid, errors }` |
-| `hwped_capabilities` | `hwp --version` (enforces >= 0.8.7, memoized) | `{ version, editable, formats, editOps?: "v1", formBindings?: "v1", paperMethods }` |
+| `hwped_capabilities` | `hwp --version` (enforces >= 0.8.7, memoized) | `{ version, editable, formats, editOps?: "v1", formBindings?: "v1", paperMethods, paperImages?: "v1", exportFormats }` |
 | `hwped_discover_forms` | `ahwp slots <in> --forms --occurrences --json` (>= 2.0.0) | form-discovery-v1 JSON |
 | `hwped_apply_form_bindings` | `ahwp edit <in> -o <out> --ops <one apply_form_bindings op> --verify [--dry-run]` (>= 2.0.0, never `--report`) | `{ receipt, preview, name?, dataBase64? }`; a dry run has `published: false` and no bytes |
 | `hwped_paper_inspect` | `ahwp paper inspect <in> --json` (>= 2.5.0) | paper-map-v1 JSON |
 | `hwped_paper_build` | `ahwp paper build --template <in> --map <map.json> --from <manuscript.md> -o <out> --variant <review or final> --report` (>= 2.6.0, < 3.0.0) | `{ name, dataBase64, report }` with the paper-build-report-v1 JSON from stdout |
+| `hwped_paper_anonymize` | `ahwp paper anonymize [--map <map.json>] [--from <authors.md>] [-o <out>] --json <in>` (>= 2.6.0) | `{ name, dataBase64, report }` with anonymize-report-v1. Both file fields are null without a copy. |
+| `hwped_export` | `ahwp convert <in> -o <out>` (>= 2.6.0) | `{ name, dataBase64, warnings }` for PDF or HWP |
 
-The Paper commands accept the same document reference as render. The host
-stages the paper map and Markdown manuscript as private files. Build rejects
-Markdown and HTML image references before invoking ahwp, since the engine
-does not yet constrain the files those references can read. The host checks
-the staged template's signature to select `-o paper-build.hwp` for CFB or
-`-o paper-build.hwpx` for ZIP. Both ahwp 2.6.0 and 2.7.0 can write HWP
-even when the template is HWPX. The host names the result from the output
-signature (CFB for `.hwp`, ZIP for `.hwpx`) and rejects unknown formats
-or output over 32 MiB.
-Capabilities advertise
-`paperMethods: []` below agent-hwp 2.5.0, `["inspect"]` from 2.5.0, and also
-`"build"` on 2.6.0 through the rest of the 2.x series.
+### Paper and export
+
+The host checks the stable engine version on each command, including direct
+IPC calls. A prerelease fails the version check. `paperMethods` is empty below
+2.5.0. It includes `inspect` from 2.5.0, `anonymize` from 2.6.0, and `build`
+only from 2.6.0 up to but excluding 3.0.0. Only a host offering build advertises
+`paperImages: "v1"`. `exportFormats` is `["pdf", "hwp"]` from 2.6.0 and empty
+on older engines. DOCX conversion can lose captions and is unavailable here.
+Prefer agent-hwp 2.7.0 or newer for documents with captions. Hancom Office can
+refuse a captioned table converted to HWP by 2.6.0
+([agent-hwp #830](https://github.com/STAIxBWLB/agent-hwp/issues/830)).
+The editor can require a newer version than this host minimum.
+
+Each command uses the same document reference as render, a private work
+directory and a 32 MiB file output cap. It leaves the original untouched.
+
+- Build takes `template`, `map`, `manuscript`, `variant` and optional `assets`
+  (an array of `{ name, dataBase64 }`). Each body image must use
+  `![caption](name.png)` with the exact name of an upload. The host rejects
+  other image syntax, paths, URLs and unused uploads before engine lookup.
+  Each name starts with an ASCII letter or digit and contains up to 128
+  ASCII letters, digits, dots, hyphens or underscores. Consecutive dots
+  and case-insensitive duplicates are refused. Up to 32 PNG or JPEG files
+  are allowed (10 MiB each, 40 MiB total), with signatures matching
+  `.png`, `.jpg` or `.jpeg`. They are staged beside the manuscript with
+  exclusive creation and Unix mode 0600.
+- Build requests `paper-build.hwp` for a CFB template and `paper-build.hwpx`
+  for ZIP. Since ahwp 2.6.0 and 2.7.0 can emit HWP for either input, the
+  host chooses the returned extension from the bytes and rejects unknown formats.
+- Anonymize takes `document`, optional `map`, `names` and `copy`. Names travel
+  in order in a private Markdown front matter file. A scan omits `-o`.
+  Exit 1 with findings returns the report without a file. Exit 0 means
+  clean. A requested clean copy requires both a scrub report and a readable
+  HWP or HWPX file. The host omits private report paths and returns a neutral
+  `blind-review` filename. Failure messages omit raw engine diagnostics.
+- Export takes `document` and `format` (`pdf` or `hwp`). The host checks the
+  PDF or HWP signature and returns the sanitized source basename with the new
+  extension. English and Korean engine warnings are preserved in order with
+  their prefixes and host paths removed. Review these warnings for conversion loss.
+
+### Document references
 
 Documents cross the bridge as `HwpedDocumentRef`: a workspace `path`
 (relative paths are resolved against `workspaceRoot` with an escape guard)

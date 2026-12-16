@@ -149,7 +149,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  359-command inventory, worker-boundary, and admission evidence are gated by
+  361-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -184,7 +184,8 @@ brew upgrade maru-cli
   fails closed on malformed fill reports, unmatched fields, or validation
   failure.
 - The lower-level `hwped_*` engine bridge supports read, render, edit, compose,
-  validate, and capabilities with `hwp` 0.8.7 or newer.
+  validate, and capabilities with `hwp` 0.8.7 or newer. Newer engines also
+  support [Paper inspection, figure builds, blind review and PDF/HWP export](docs/hwp-editor.md#paper-and-export).
 - Export manifests bind source hashes to DOCX, HWPX, and PDF outputs and record
   partial failures instead of reporting silent success.
 - The gaejosik linter supports Korean public-document style during authoring.
@@ -572,8 +573,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (359 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 359
+# Phase 08 evidence closure gate alone (361 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 361
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -624,8 +625,8 @@ promotion and Gap analysis remain Maru workspace features.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 359-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 359`).
+  mutation-admission and processing-caller evidence against the 361-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 361`).
   The current source manifest records 351 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
