@@ -166,8 +166,7 @@ pub(super) fn build_now(
     let template = stage_document(dir, &template, workspace_root.as_deref())?;
     let map_path = dir.join("paper-map.json");
     let manuscript_path = dir.join("manuscript.md");
-    let requested_name = template_output_name(&template)?;
-    let output = dir.join(requested_name);
+    let output = dir.join(template_output_name(&template)?);
     write_private(&map_path, map.to_string().as_bytes())?;
     write_private(&manuscript_path, manuscript.as_bytes())?;
     let args = [
@@ -187,12 +186,10 @@ pub(super) fn build_now(
     ];
     let report = parse_json(&run_hwp_feature_ok(&bin, &args, Some(&stage))?, "build")?;
     let bytes = read_output(&output)?;
+    // ahwp 2.6.0 and 2.7.0 write CFB even for a requested .hwpx output.
     let name = output_name(&bytes).ok_or_else(|| {
         "hwp_parse_failed: ahwp paper build produced an unknown document format. Check the installed agent-hwp version and retry.".to_string()
     })?;
-    if name != requested_name {
-        return Err(format!("hwp_parse_failed: The output signature matches {name}, but the template requires {requested_name}. Update agent-hwp or use a template in the returned format, then retry."));
-    }
     Ok(HwpedPaperBuild {
         name: name.to_string(),
         data_base64: BASE64.encode(bytes),
@@ -253,20 +250,20 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn paper_build_requests_the_template_container_and_checks_the_result() {
+    fn paper_build_requests_the_template_container_but_names_the_result_from_bytes() {
         let fixture = crate::hwped::persistence::tests::Fixture::new();
-        // Report the actual -o argument independently of the bytes the engine writes.
+        // The engine always writes the supplied bytes, ignoring the -o extension.
         let script = r#"#!/bin/sh
 set -eu
-if [ "$1" = "--version" ]; then echo 'ahwp 2.7.0'; exit 0; fi
+if [ "$1" = "--version" ]; then echo 'ahwp 2.6.0'; exit 0; fi
 [ "$1 $2" = "paper build" ] || exit 2
 while [ "$1" != "-o" ]; do shift; done
 cp "$0.result" "$2"
 printf '{"output":"%s"}' "$(basename "$2")"
 "#;
         crate::test_support::write_executable_fixture(&fixture.bin, script, 0o755).unwrap();
-        let build = |template: &[u8], result: &[u8]| {
-            std::fs::write(fixture.bin.with_extension("result"), result).unwrap();
+        let output = fixture.bin.with_extension("result");
+        let build = |template: &[u8]| {
             build_now(
                 HwpedDocumentRef {
                     name: "template.hwpx".into(),
@@ -281,21 +278,19 @@ printf '{"output":"%s"}' "$(basename "$2")"
         };
         let cfb: &[u8] = &[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
         let zip: &[u8] = &[b'P', b'K', 3, 4];
-        for (template, other, expected) in [
-            (cfb, zip, "paper-build.hwp"),
-            (zip, cfb, "paper-build.hwpx"),
-        ] {
-            let built = build(template, template).unwrap();
-            assert_eq!(built.report["output"], expected);
-            assert_eq!(built.name, expected);
-            let error = build(template, other).unwrap_err();
-            assert!(error.starts_with("hwp_parse_failed:"), "{error}");
-            assert!(error.contains(expected), "{error}");
+        let formats = [(cfb, "paper-build.hwp"), (zip, "paper-build.hwpx")];
+        for (bytes, name) in formats {
+            std::fs::write(&output, bytes).unwrap();
+            for (template, requested) in formats {
+                let built = build(template).unwrap();
+                assert_eq!(built.report, json!({"output": requested}));
+                assert_eq!(built.name, name);
+                assert_eq!(built.data_base64, BASE64.encode(bytes));
+            }
         }
-        assert!(build(cfb, b"unknown")
-            .unwrap_err()
-            .starts_with("hwp_parse_failed:"));
-        assert!(build(b"unknown", zip)
+        std::fs::write(&output, b"unknown").unwrap();
+        assert!(build(cfb).unwrap_err().starts_with("hwp_parse_failed:"));
+        assert!(build(b"unknown")
             .unwrap_err()
             .starts_with("hwped_bad_request:"));
     }

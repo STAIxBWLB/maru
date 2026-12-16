@@ -38,8 +38,10 @@ stages the paper map and Markdown manuscript as private files. Build rejects
 Markdown and HTML image references before invoking ahwp, since the engine
 does not yet constrain the files those references can read. The host checks
 the staged template's signature to select `-o paper-build.hwp` for CFB or
-`-o paper-build.hwpx` for ZIP. It names the result from its own signature
-and rejects unknown formats, a change of container, or output over 32 MiB.
+`-o paper-build.hwpx` for ZIP. Both ahwp 2.6.0 and 2.7.0 can write HWP
+even when the template is HWPX. The host names the result from the output
+signature (CFB for `.hwp`, ZIP for `.hwpx`) and rejects unknown formats
+or output over 32 MiB.
 Capabilities advertise
 `paperMethods: []` below agent-hwp 2.5.0, `["inspect"]` from 2.5.0, and also
 `"build"` on 2.6.0 through the rest of the 2.x series.
