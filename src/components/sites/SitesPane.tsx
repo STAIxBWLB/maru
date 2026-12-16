@@ -37,12 +37,15 @@ import {
 } from "../../lib/browserTabs";
 import {
   ACON_RESIDENT_CONNECTION,
+  ACON_SITE_LAUNCH,
   findSiteBookmark,
+  isAconSite,
   newSiteId,
   nextSiteOrder,
   normalizeSiteUrl,
   parseSitesDocument,
   removeSite,
+  resolveSiteEntry,
   serializeSitesDocument,
   shouldShowSiteView,
   siteViewBoundsFromRect,
@@ -471,8 +474,8 @@ export function SitesPane({
   // ── user actions
   const openSite = useCallback(
     (site: SiteEntry, inNewTab = false): boolean => {
-      persistSites(touchSiteUsage(sites, site.id));
-      const url = siteEntryUrl(site);
+      if (!isAconSite(site)) persistSites(touchSiteUsage(sites, site.id));
+      const { url, connection: resolvedConnection } = resolveSiteEntry(site);
       const defaultResident = site.connection?.kind === "resident-loopback"
         && site.connection.origin === ACON_RESIDENT_CONNECTION.origin;
       if (site.openPolicy === "system-browser" || site.openPolicy === "safari-passkey") {
@@ -486,7 +489,7 @@ export function SitesPane({
         });
         return true;
       }
-      const connection = siteLaunchConnection(site.connection);
+      const connection = siteLaunchConnection(resolvedConnection);
       const ephemeral = site.launch != null || connection != null;
       if (inNewTab) return openInNewTab(url, site.id, site.launch, connection);
       const existing = tabs.find((tab) => tab.siteId === site.id);
@@ -536,12 +539,16 @@ export function SitesPane({
     for (const request of candidates) {
       const normalized = normalizeSiteUrl(request.url ?? "");
       if (!normalized) continue;
-      // Dedicated local console routes carry their fragment in the connection.
-      // The generic URL normalizer intentionally strips bookmark fragments.
-      const connection = request.connection;
-      const url = connection?.kind === "resident-loopback" && connection.origin === normalized && connection.route
-        ? normalized + connection.route : normalized;
-      if (!openInNewTab(url, null, request.launch, connection)) continue;
+      const connection = request.connection ?? (request.launch === ACON_SITE_LAUNCH
+        ? ACON_RESIDENT_CONNECTION : undefined);
+      const resolved = isAconSite({ connection })
+        ? resolveSiteEntry({ url: normalized, connection })
+        : {
+            url: connection?.kind === "resident-loopback" && connection.origin === normalized && connection.route
+              ? normalized + connection.route : normalized,
+            connection,
+          };
+      if (!openInNewTab(resolved.url, null, request.launch, siteLaunchConnection(resolved.connection))) continue;
       handledOpenedUrlIdsRef.current.add(request.id);
       handledIds.push(request.id);
     }
@@ -785,7 +792,7 @@ export function SitesPane({
         onTogglePin={(site) => handleSaveSite({ ...site, pinned: !site.pinned })}
         onToggleDev={toggleSiteEnvironment}
         onOpenInNewTab={(site) => openSite(site, true)}
-        onOpenExternal={(site) => openExternal(siteEntryUrl(site))}
+        onOpenExternal={(site) => openExternal(resolveSiteEntry(site).url)}
         onCopyUrl={(site) => void clipboardWriteText(siteEntryUrl(site)).catch(reportError)}
         onReorder={(next) => persistSites(next)}
         onAdd={() => setNewSiteOpen(true)}
