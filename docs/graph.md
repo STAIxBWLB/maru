@@ -54,10 +54,17 @@ validation and snapshots. Vault note deletion stays MCP-only.
 
 ## Navigation and layout
 
-- Use / to search by name or path. Arrow keys traverse notes on the canvas,
-  L opens a local view, P chooses path endpoints and Escape clears focus.
+- Entering Graph focuses its root unless you are typing in another pane.
+  Use Cmd+F, Ctrl+F or / to search by name or path while Graph has focus.
+  On the canvas, arrow keys traverse notes, L opens a local view, P chooses
+  path endpoints and Escape clears focus. Press Enter or choose **Open note**
+  in the inspector to open the selected note in the editor.
   Use the inspector to toggle a favorite or create a missing note. Stars
   and reference marks appear on labels and in the selection announcement.
+- Double-click zooms the canvas. The 0.5.1 client reports selection changes
+  without identifying the node under a double-click. Double-click opening
+  and the `+`, `-` and `0` shortcuts await `onNodeActivate` and camera commands
+  in [vault-mem-ui #73](https://github.com/STAIxBWLB/vault-mem-ui/issues/73).
 - Search and filters in the details column narrow the graph. Decision chains,
   insights and filtered HTML export come from the shared graph client.
   The export contains metadata and positions and omits document bodies.

@@ -79,7 +79,7 @@ async function settle(): Promise<void> {
   });
 }
 
-describe("GraphView teardown flush (REL-02, D3)", () => {
+describe("GraphView mount and teardown (REL-02, D3)", () => {
   let host: HTMLDivElement;
   let root: Root | null;
 
@@ -121,7 +121,7 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
     vi.useRealTimers();
   });
 
-  it("flushes a pending layout write made inside the 1500ms debounce window when GraphView unmounts", async () => {
+  async function mountGraph() {
     const entries = [entry()];
 
     await act(async () => {
@@ -143,7 +143,22 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
       );
     });
     await settle();
+  }
 
+  it("preserves focus in an active editor when Graph mounts beside it", async () => {
+    const editor = document.createElement("textarea");
+    host.before(editor);
+    try {
+      editor.focus();
+      await mountGraph();
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      editor.remove();
+    }
+  });
+
+  it("flushes a pending layout write made inside the 1500ms debounce window when GraphView unmounts", async () => {
+    await mountGraph();
     expect(client?.initialLayout).toEqual({ positions: {}, pinnedIds: [] });
     await act(async () => {
       client?.onLayoutSave?.({ positions: { note: [0, 1] }, pinnedIds: ["note"] });

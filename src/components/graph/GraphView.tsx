@@ -6,6 +6,7 @@ import "@staix/vault-mem-ui/panel.css";
 import bundledWorkerUrl from "../../lib/graph/layout.worker.ts?worker&url";
 import { vaultGraphLayoutRead, vaultGraphLayoutSave, type GraphLayoutCache } from "../../lib/api";
 import { createDebouncedSaver } from "../../lib/debouncedSave";
+import { isInEditable, matchesShortcut } from "../../lib/diagram/shortcuts";
 import { useTeardownFlush } from "../../lib/teardownSave";
 import { graphSuspendGraceMs, useGraphSurfaceVisible, useSuspendedAfter } from "../../lib/graphSurfaceVisibility";
 import { createMaruGraphHost, type GraphStatus } from "../../lib/graph/maruGraphHost";
@@ -67,9 +68,10 @@ export function GraphView(props: GraphViewProps) {
   const { workspacePath, graphSettings, entries, referenceFocus, focusTarget, isFavorite } = props;
   const { source, display } = graphSettings;
   const { t } = useTranslation();
+  const root = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<GraphStatus | null>(null);
-  const selection = useRef<GraphNoteTarget | null>(null);
   const [layout, setLayout] = useState<GraphClientLayout>();
   const [sized, setSized] = useState(false);
   const visible = useGraphSurfaceVisible();
@@ -80,6 +82,11 @@ export function GraphView(props: GraphViewProps) {
   const [picked, setPicked] = useState<{ target: GraphNoteTarget; key: number } | null>(null);
   const [step, setStep] = useState(0);
   const [paused, setPaused] = useState(false);
+
+  useEffect(() => {
+    // Keep focus in a neighboring editor or terminal if it is still in use.
+    if (!isInEditable(document.activeElement)) root.current?.focus({ preventScroll: true });
+  }, []);
 
   useLayoutEffect(() => {
     if (!mount) return;
@@ -215,16 +222,27 @@ export function GraphView(props: GraphViewProps) {
     props.onGraphSettingsChange({ ...graphSettings, source: next });
   };
   return (
-    <div className="graph-view" tabIndex={-1} data-testid="graph-mode" data-graph-theme={display.theme}
+    <div className="graph-view" ref={root} tabIndex={-1} data-testid="graph-mode" data-graph-theme={display.theme}
       onKeyDown={event => {
+        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+        if (matchesShortcut(event.nativeEvent, { key: "f", mod: true, shift: false, alt: false }) ||
+            (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !isInEditable(event.target))) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearch(true);
+          searchInput.current?.focus();
+          return;
+        }
         if (event.key === "Escape") {
-          setSearch(false);
+          if (search) {
+            event.preventDefault();
+            event.stopPropagation();
+            setSearch(false);
+            root.current?.focus({ preventScroll: true });
+            return;
+          }
           if (referenceFocus) props.onExitReferenceFocus?.();
           if (local) props.onFocusTargetChange(null);
-        }
-        if (event.key === "/" && !event.metaKey && !event.ctrlKey && !(event.target instanceof HTMLInputElement)) {
-          event.preventDefault();
-          setSearch(true);
         }
       }}>
       <div className="graph-host-bar" data-testid="graph-toolbar">
@@ -243,7 +261,7 @@ export function GraphView(props: GraphViewProps) {
         {status?.overlayFailed && <span role="status">{t("graph.hint.noEnrichment")}</span>}
       </div>
       {search && <div className="graph-host-search">
-        <input type="search" data-testid="graph-search" aria-label={t("graph.searchPlaceholder")} autoFocus
+        <input ref={searchInput} type="search" data-testid="graph-search" aria-label={t("graph.searchPlaceholder")} autoFocus
           placeholder={t("graph.searchPlaceholder")} value={query} onChange={event => setQuery(event.target.value)} />
         {matches.map(note => <button type="button" key={note.id} onClick={() => {
           setPicked({ target: note, key: performance.now() });
@@ -268,15 +286,7 @@ export function GraphView(props: GraphViewProps) {
         </div>}
         <button type="button" data-testid="graph-ref-focus-exit" onClick={props.onExitReferenceFocus}>{t("graph.focus.exit")}</button>
       </div>}
-      <div className="graph-client" ref={setMount} onClickCapture={event => {
-        // Sigma handles the second click as a zoom and stops propagation.
-        // Use the selection reported for the first click before that happens.
-        if (event.detail === 2 && selection.current && event.target instanceof Element &&
-            event.target.closest(".vmem-graph-canvas")) {
-          event.stopPropagation();
-          open(selection.current);
-        }
-      }}>
+      <div className="graph-client" ref={setMount}>
         {suspended ? <div data-testid="graph-canvas-suspended" /> : host && layout && sized &&
           <VaultGraphSurface
             host={host}
@@ -287,7 +297,6 @@ export function GraphView(props: GraphViewProps) {
               saver?.schedule({ ...next, positions: sanitizePositions(next.positions), version: 2 });
             }}
             onOpenNote={open}
-            onSelectionChange={target => { selection.current = target; }}
             focus={focus}
             marks={marks}
             inspectorActions={target => {

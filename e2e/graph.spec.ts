@@ -104,6 +104,35 @@ test("host focus reveals a filtered note and updates accessible favorites, pin a
   await expect(pin).toHaveAttribute("aria-pressed", "false");
 });
 
+test("primary Graph takes focus on entry before any canvas interaction", async ({ page }) => {
+  await page.goto("/");
+  // openMode would click the already active tab after entering Knowledge.
+  await workspaceButton(page, "knowledge").click();
+  await expect(canvas(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("graph-mode");
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(page.getByTestId("graph-search")).toBeFocused();
+});
+
+test("Graph owns Cmd/Ctrl+F only when focused and can refocus an open search", async ({ page }) => {
+  await enterGraph(page);
+  const search = page.getByTestId("graph-search");
+  for (const key of ["Control+f", "Meta+f"]) {
+    await canvas(page).focus();
+    await page.keyboard.press(key);
+    await expect(search).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(page.getByTestId("graph-mode")).toBeFocused();
+  await page.keyboard.press("/");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await workspaceTab(page, "graph").focus();
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(search).toHaveCount(0);
+});
+
 test("keyboard traversal, local view, chains, insights, filters and offline HTML export", async ({ page }) => {
   await enterGraph(page);
   await canvas(page).press("ArrowRight");
@@ -135,7 +164,34 @@ test("unresolved links offer note creation without a file action", async ({ page
   await expect(dialog.getByRole("textbox").first()).toHaveValue(/Maru Project/i);
 });
 
-test("double-click opens the centered node after clearing selection", async ({ page }) => {
+test("double-clicking blank stage never opens a selected note", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await enterGraph(page);
+  await expect(page.locator(".vmem-graph-status")).toContainText("Layout settled");
+  await focus(page);
+  const stage = canvas(page);
+  const activeTabs = page.locator(".document-tab.active");
+  const before = await activeTabs.allTextContents();
+  await stage.dblclick({ position: { x: 8, y: 8 } });
+  await expect(inspector(page)).toContainText("Select a note");
+  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await expect(activeTabs).toHaveText(before);
+});
+
+test("an unmatched second click on blank stage cannot reuse a search selection", async ({ page }) => {
+  await enterGraph(page);
+  await focus(page);
+  // Only the second click reached the graph. Keep it inside the blank corner.
+  const point = await canvas(page).evaluate(el => {
+    const { left, top } = el.getBoundingClientRect();
+    return { clientX: left + 8, clientY: top + 8 };
+  });
+  await canvas(page).locator("canvas").last().dispatchEvent("click", { detail: 2, ...point });
+  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await expect(page.locator(".document-tab.active", { hasText: "Maru 용어집" })).toHaveCount(0);
+});
+
+test("double-click leaves the centered node in Graph until explicitly opened", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await enterGraph(page);
   await expect(page.locator(".vmem-graph-status")).toContainText("Layout settled");
@@ -144,6 +200,9 @@ test("double-click opens the centered node after clearing selection", async ({ p
   await expect(inspector(page)).toContainText("Select a note");
   await canvas(page).hover();
   await canvas(page).dblclick();
+  await expect(inspector(page)).toContainText("Maru 용어집");
+  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await inspector(page).getByRole("button", { name: "Open note" }).click();
   await expect(page.locator(".document-tab.active")).toContainText("Maru 용어집");
 });
 
