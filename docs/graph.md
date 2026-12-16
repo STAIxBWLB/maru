@@ -67,10 +67,16 @@ validation and snapshots. Vault note deletion stays MCP-only.
   references and replay of stored filters await the public hooks tracked in
   [vault-mem-ui #73](https://github.com/STAIxBWLB/vault-mem-ui/issues/73).
   The reference walk still follows each citing paragraph and focuses a
-  marked note in that paragraph.
-- Maru waits for a nonzero container before mounting the client. A hidden
-  panel releases the client and its worker after a grace period. Closing
-  the panel releases them immediately.
+  marked note in that paragraph. A search selection lasts until the next
+  manual or automatic step.
+- Maru waits for a nonzero container before mounting the client. Hiding the
+  graph pauses layout immediately and releases the client and its worker
+  after 30 seconds. An earlier return resumes only a layout Maru paused.
+  Closing the panel releases the client immediately.
+- Version 0.5.1 exposes pause and resume through its toolbar. On upgrades,
+  check the button labels and selector in
+  `src/components/graph/useGraphLayoutVisibility.ts` against the client.
+  The shell test checks worker messages and canvas identity across tab changes.
 - The dev server serves the package's prebuilt `dist/panel.js` entry.
   Production bundles the layout worker separately and binds the worker
   constructor to that same-origin file. Recheck `vite.config.ts` and

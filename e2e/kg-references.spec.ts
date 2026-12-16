@@ -431,12 +431,29 @@ test("reference walk steps through the citing paragraphs", async ({ page }) => {
 
   // The walk parks at the end paused, so it can be stepped through by hand.
   await expect(page.getByTestId("graph-ref-walk-next")).toBeDisabled();
+  const inspector = page.getByRole("region", { name: "Graph inspector" });
+  const pickFromSearch = async () => {
+    await page.getByTestId("graph-search-toggle").click();
+    await page.getByTestId("graph-search").fill("Maru Project");
+    await page.locator(".graph-host-search").getByRole("button", { name: "Maru Project" }).click();
+    await expect(inspector).toContainText("Unresolved");
+  };
+  // A search selection belongs to the current leg only.
+  await pickFromSearch();
   await page.getByTestId("graph-ref-walk-prev").click();
   await expect(label).toHaveText("문단 1/2");
-  const inspector = page.getByRole("region", { name: "Graph inspector" });
   await expect(inspector).toContainText("maru-weekly-meeting.md");
   await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
   await expect(page.getByTestId("graph-ref-walk-prev")).toBeDisabled();
+
+  // Resuming the timer after a second search must also focus the new leg.
+  await pickFromSearch();
+  await page.getByTestId("graph-ref-walk-play").click();
+  await expect(label).toHaveText("문단 2/2", { timeout: 20_000 });
+  await expect(inspector).toContainText("references/maru-glossary.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+
+  await page.getByTestId("graph-ref-walk-prev").click();
   await page.getByTestId("graph-ref-walk-next").click();
   await expect(label).toHaveText("문단 2/2");
 

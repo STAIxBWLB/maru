@@ -201,6 +201,55 @@ test("closing the panel while Graph is selected releases the graph node and reop
   await expect.poll(() => canvasMounted(page)).toBe(true);
 });
 
+test("hidden graph pauses the live layout in place and preserves a manual pause", async ({ page }) => {
+  // The small sample settles in a single batch. Publish one iteration per
+  // batch and keep it moving long enough to toggle the panel. Both the
+  // client and the worker still run the actual graph package.
+  await page.addInitScript(() => {
+    const messages: string[] = [];
+    Object.assign(window, { __MARU_LAYOUT_MESSAGES__: messages });
+    const layouts = new WeakSet<Worker>();
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(send, worker, args) {
+        const message = args[0];
+        if (message?.type === "init" && message.graph?.positions instanceof Float32Array) {
+          layouts.add(worker);
+          args[0] = { ...message, batchMs: 0, convergedMovement: -1, maxIterations: 30_000 };
+        }
+        if (layouts.has(worker)) messages.push(message.type);
+        return Reflect.apply(send, worker, args);
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("패널에서 그래프 열기").click();
+  const surface = page.getByTestId("panel-graph-surface");
+  const terminal = page.locator(".terminal-panel").getByRole("tab", { name: "터미널" });
+  const graph = page.getByTestId("panel-graph-tab");
+  const status = surface.locator(".vmem-graph-status");
+  await expect(status).toContainText("Laying out");
+  const canvas = await surface.locator(".vmem-graph-canvas canvas").first().evaluateHandle(node => node);
+  const messages = () => page.evaluate(() =>
+    (window as unknown as { __MARU_LAYOUT_MESSAGES__: string[] }).__MARU_LAYOUT_MESSAGES__);
+  const beforeHide = (await messages()).length;
+
+  await terminal.click();
+  await expect(surface).toBeHidden();
+  await expect(status).toContainText("Layout paused");
+  await graph.click();
+  await expect(status).toContainText("Laying out");
+  expect(await canvas.evaluate(node => node.isConnected)).toBe(true);
+
+  await surface.getByRole("button", { name: "Pause layout" }).click();
+  await expect(status).toContainText("Layout paused");
+  await terminal.click();
+  await graph.click();
+  await expect(surface.getByRole("button", { name: "Resume layout" })).toBeVisible();
+  await expect(status).toContainText("Layout paused");
+  expect((await messages()).slice(beforeHide)).toEqual(["pause", "resume", "pause"]);
+});
+
 test("hidden graph surface suspends its canvas after the grace period and restores on reveal", async ({ page }) => {
   await page.addInitScript(() => {
     window.localStorage.setItem("maru:graph-suspend-grace-ms", "200");

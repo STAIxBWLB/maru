@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   VaultGraphSurface, type GraphClientLayout, type GraphNodeMark, type GraphNoteTarget, type Theme,
 } from "@staix/vault-mem-ui/graph-client";
@@ -17,6 +17,7 @@ import type { FavoriteKind, GraphOpenTarget, GraphSettingsV3, GraphSource } from
 import type { VaultEntry } from "../../lib/types";
 import { visualModeController } from "../../lib/visualModeStore";
 import type { FavoriteTarget } from "../FavoritesSection";
+import { useGraphLayoutVisibility } from "./useGraphLayoutVisibility";
 import "./graph.css";
 
 interface GraphViewProps {
@@ -72,6 +73,7 @@ export function GraphView(props: GraphViewProps) {
   const [layout, setLayout] = useState<GraphClientLayout>();
   const [sized, setSized] = useState(false);
   const visible = useGraphSurfaceVisible();
+  useGraphLayoutVisibility(mount, visible);
   const suspended = useSuspendedAfter(!visible, useMemo(graphSuspendGraceMs, []));
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState("");
@@ -166,23 +168,26 @@ export function GraphView(props: GraphViewProps) {
   const total = refs?.steps.length ?? 0;
   const leg = refs?.steps[step];
   const highlighted = leg?.ids ?? refs?.ids;
-  useEffect(() => {
-    setStep(0);
-    setPaused(false);
+  const goToStep = useCallback((next: number) => {
     setPicked(null);
-  }, [referenceFocus]);
+    setStep(next);
+  }, []);
+  useEffect(() => {
+    goToStep(0);
+    setPaused(false);
+  }, [referenceFocus, goToStep]);
   useEffect(() => {
     if (!leg || total < 2) return;
     visualModeController.setGraphReferenceWalk({ step, total, paragraph: leg.paragraph, paused });
     const timer = !paused && step + 1 < total ? window.setTimeout(() => {
-      setStep(step + 1);
+      goToStep(step + 1);
       if (step + 2 === total) setPaused(true);
     }, 2400) : undefined;
     return () => {
       window.clearTimeout(timer);
       visualModeController.setGraphReferenceWalk(null);
     };
-  }, [leg, step, total, paused]);
+  }, [leg, step, total, paused, goToStep]);
   const reference = highlighted && notes.find(n => highlighted.has(n.id));
   const focus = picked ?? (reference
     ? { target: reference, key: `ref:${referenceFocus?.nonce}:${step}` }
@@ -253,12 +258,12 @@ export function GraphView(props: GraphViewProps) {
       {refs && <div className="graph-host-bar" data-testid="graph-ref-focus-bar" data-ref-focus-empty={refs.ids.size ? undefined : "true"}>
         {refs.ids.size ? t("kgref.focusBar", { count: String(refs.ids.size) }) : t("kgref.focusBarEmpty")}
         {total > 1 && <div data-testid="graph-ref-walk">
-          <button type="button" data-testid="graph-ref-walk-prev" disabled={!step} onClick={() => { setStep(step - 1); setPaused(true); }}>{t("kgref.walk.prev")}</button>
+          <button type="button" data-testid="graph-ref-walk-prev" disabled={!step} onClick={() => { goToStep(step - 1); setPaused(true); }}>{t("kgref.walk.prev")}</button>
           <button type="button" data-testid="graph-ref-walk-play" onClick={() => {
-            if (paused && step === total - 1) setStep(0);
+            if (paused && step === total - 1) goToStep(0);
             setPaused(!paused);
           }}>{t(paused ? "kgref.walk.play" : "kgref.walk.pause")}</button>
-          <button type="button" data-testid="graph-ref-walk-next" disabled={step >= total - 1} onClick={() => { setStep(step + 1); setPaused(true); }}>{t("kgref.walk.next")}</button>
+          <button type="button" data-testid="graph-ref-walk-next" disabled={step >= total - 1} onClick={() => { goToStep(step + 1); setPaused(true); }}>{t("kgref.walk.next")}</button>
           <span data-testid="graph-ref-walk-label">{t("kgref.walk.step", { step: String(step + 1), total: String(total) })}</span>
         </div>}
         <button type="button" data-testid="graph-ref-focus-exit" onClick={props.onExitReferenceFocus}>{t("graph.focus.exit")}</button>
