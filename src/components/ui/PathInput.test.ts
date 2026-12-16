@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { fitTail } from "./PathInput";
 
 // One unit per code point; "..." costs 3.
@@ -13,8 +13,34 @@ describe("fitTail", () => {
     expect(fitTail("/Users/me/notes.md", 11, measure)).toBe("...notes.md");
   });
 
-  it("returns the text when even the shortest tail does not fit", () => {
-    expect(fitTail("/a/b/c", 3, measure)).toBe("/a/b/c");
+  it("keeps the last whole cluster even when the shortest tail does not fit", () => {
+    expect(fitTail("/a/b/c", 3, measure)).toBe("...c");
+    expect(fitTail("/notes/👩‍💻", 4, measure)).toBe("...👩‍💻");
+    expect(fitTail("é", 1, measure)).toBe("...é");
+  });
+
+  it("cuts before or after a ZWJ sequence, never inside it", () => {
+    expect(fitTail("/notes/👩‍💻/f", 8, measure)).toBe("...👩‍💻/f");
+    expect(fitTail("/notes/👩‍💻/f", 7, measure)).toBe(".../f");
+    expect(fitTail("/notes/👩‍💻/f", 6, measure)).toBe(".../f");
+  });
+
+  it("keeps a combining mark with its base", () => {
+    expect(fitTail("/notes/é/f", 7, measure)).toBe("...é/f");
+    expect(fitTail("/notes/é/f", 6, measure)).toBe(".../f");
+  });
+
+  it("loads and cuts on code points without Intl.Segmenter", async () => {
+    vi.resetModules();
+    vi.stubGlobal("Intl", Object.create(Intl, { Segmenter: { value: undefined } }));
+    try {
+      const { fitTail: fallback } = await import("./PathInput");
+      expect(fallback("/notes/👩‍💻/f", 6, measure)).toBe("...💻/f");
+      expect(fallback("/notes/😀", 3, measure)).toBe("...😀");
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
   });
 
   it("never splits a surrogate pair", () => {
@@ -35,7 +61,7 @@ describe("fitTail", () => {
     };
     const path = `/${"abcdefgh/".repeat(100)}file.md`;
     expect(fitTail(path, 20, counted).endsWith("file.md")).toBe(true);
-    // 1 for the whole text + about log2(n) probes, far below n = ~1000.
+    // Whole text, shortest tail and about log2(n) probes for ~1000 clusters.
     expect(calls).toBeLessThanOrEqual(15);
   });
 });

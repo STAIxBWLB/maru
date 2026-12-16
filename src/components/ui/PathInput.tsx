@@ -11,29 +11,35 @@ import {
   type InputHTMLAttributes,
 } from "react";
 
-// Longest tail of `text` (cut on a code point, prefixed "...") that fits `room`.
-// Width only shrinks as the cut moves right, so binary search.
+// Find a fitting tail with logarithmically many measurements. Shaping can
+// make widths non-monotonic, so the longest fitting tail is not guaranteed.
+// If even the last cluster with "..." overflows, let the input clip it.
 export function fitTail(
   text: string,
   room: number,
   measure: (value: string) => number,
 ): string {
-  if (measure(text) <= room) return text;
-  const points = Array.from(text);
-  const tail = (start: number) => `...${points.slice(start).join("")}`;
+  if (!text || measure(text) <= room) return text;
+  // Older WebKit can load this module and fall back to code points.
+  const clusters = typeof Intl.Segmenter === "function"
+    ? Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text), part => part.segment)
+    : Array.from(text);
+  const tail = (start: number) => `...${clusters.slice(start).join("")}`;
   let low = 1;
-  let high = points.length - 1;
-  let best = -1;
-  while (low <= high) {
+  let high = clusters.length - 1;
+  let best = tail(high);
+  if (measure(best) > room) return best;
+  while (low < high) {
     const mid = (low + high) >> 1;
-    if (measure(tail(mid)) <= room) {
-      best = mid;
-      high = mid - 1;
+    const candidate = tail(mid);
+    if (measure(candidate) <= room) {
+      best = candidate;
+      high = mid;
     } else {
       low = mid + 1;
     }
   }
-  return best < 0 ? text : tail(best);
+  return best;
 }
 
 let measureContext: CanvasRenderingContext2D | null | undefined;
