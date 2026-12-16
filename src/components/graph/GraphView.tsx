@@ -64,7 +64,7 @@ export function GraphView(props: GraphViewProps) {
   const { t } = useTranslation();
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<GraphStatus | null>(null);
-  const [selected, setSelected] = useState<GraphNoteTarget | null>(null);
+  const selection = useRef<GraphNoteTarget | null>(null);
   const [layout, setLayout] = useState<GraphClientLayout>();
   const [sized, setSized] = useState(false);
   const visible = useGraphSurfaceVisible();
@@ -259,8 +259,14 @@ export function GraphView(props: GraphViewProps) {
         </div>}
         <button type="button" data-testid="graph-ref-focus-exit" onClick={props.onExitReferenceFocus}>{t("graph.focus.exit")}</button>
       </div>}
-      <div className="graph-client" ref={setMount} onDoubleClick={event => {
-        if (selected && event.target instanceof Element && event.target.closest(".vmem-graph-canvas")) open(selected);
+      <div className="graph-client" ref={setMount} onClickCapture={event => {
+        // Sigma handles the second click as a zoom and stops propagation.
+        // Use the selection reported for the first click before that happens.
+        if (event.detail === 2 && selection.current && event.target instanceof Element &&
+            event.target.closest(".vmem-graph-canvas")) {
+          event.stopPropagation();
+          open(selection.current);
+        }
       }}>
         {suspended ? <div data-testid="graph-canvas-suspended" /> : host && layout && sized &&
           <VaultGraphSurface
@@ -272,7 +278,7 @@ export function GraphView(props: GraphViewProps) {
               saver?.schedule({ ...next, positions: sanitizePositions(next.positions), version: 2 });
             }}
             onOpenNote={open}
-            onSelectionChange={setSelected}
+            onSelectionChange={target => { selection.current = target; }}
             focus={focus}
             marks={marks}
             inspectorActions={target => {

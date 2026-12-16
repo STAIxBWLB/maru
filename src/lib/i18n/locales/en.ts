@@ -342,7 +342,7 @@ export const en: Record<string, string> = {
   "graph.searchPlaceholder": "Search notes…",
   "graph.search.clear": "Clear search",
   "graph.readOnly.workspace": "Workspace links are read-only.",
-  "graph.readOnly.vault": "Read-only. Check your vmem installation and vault registration, then refresh.",
+  "graph.readOnly.vault": "Read-only. Check that vmem is installed and this folder is registered, then refresh.",
   "graph.createNote": "Create note",
   "graph.source.label": "Graph source",
   "graph.source.vault": "Knowledge",

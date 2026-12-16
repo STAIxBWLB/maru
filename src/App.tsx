@@ -7203,6 +7203,7 @@ export function MainApp() {
               isGraphFavorite: isFavorite,
               toggleGraphFavorite: toggleFavorite,
               graphScanOptions: scanOptions,
+              updateSettings,
             }}
           />
         ),
@@ -7217,6 +7218,7 @@ export function MainApp() {
       setPersistedAppMode,
       settingsWorkPath,
       toggleFavorite,
+      updateSettings,
       visibleAppMode,
     ],
   );

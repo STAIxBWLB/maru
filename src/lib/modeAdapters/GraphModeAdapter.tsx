@@ -4,7 +4,7 @@ import { GraphView } from "../../components/graph/GraphView";
 import { readVaultCache, vaultGraphRoot } from "../api";
 import { refreshGraphDocuments } from "../graph/refresh";
 import type { ModeAdapterProps } from "../modeRegistry";
-import { updateShellSettings, useShellSettings } from "../shellSettingsStore";
+import { useShellSettings } from "../shellSettingsStore";
 import { useGraphModeSlice, visualModeController } from "../visualModeStore";
 import {
   getWorkspaceStoreState,
@@ -100,7 +100,7 @@ export function GraphModeAdapter({ scope, commands }: ModeAdapterProps) {
       onGraphChanged={(path) => void refreshGraphDocuments(path, commands.graphScanOptions)}
       onCreateNote={(target) => commands.createGraphNote?.(target)}
       graphSettings={settings.graph}
-      onGraphSettingsChange={(graph) => updateShellSettings((current) => ({ ...current, graph }))}
+      onGraphSettingsChange={(graph) => commands.updateSettings?.((current) => ({ ...current, graph }))}
       isFavorite={(kind, relPath) => commands.isGraphFavorite?.(kind, relPath) ?? false}
       onToggleFavorite={(target) => commands.toggleGraphFavorite?.(target)}
       referenceFocus={graphSlice.referenceFocus}
