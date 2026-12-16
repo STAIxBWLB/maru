@@ -149,7 +149,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  357-command inventory, worker-boundary, and admission evidence are gated by
+  359-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -572,8 +572,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (357 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 357
+# Phase 08 evidence closure gate alone (359 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 359
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -624,9 +624,9 @@ promotion and Gap analysis remain Maru workspace features.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 357-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 357`).
-  The current source manifest records 349 app handlers
+  mutation-admission and processing-caller evidence against the 359-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 359`).
+  The current source manifest records 351 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.

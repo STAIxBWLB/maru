@@ -1131,6 +1131,152 @@
           }
         ]
       }
+    },
+    {
+      "name": "hwped_paper_inspect",
+      "module": "src-tauri/src/hwped.rs",
+      "registrationPath": "src-tauri/src/lib.rs::hwped::hwped_paper_inspect",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/hwped.rs::hwped_paper_inspect invokes src-tauri/src/hwped/paper.rs::inspect_now on an awaited spawn_blocking worker.",
+        "src-tauri/src/hwped/paper.rs::inspect_now gates on the engine version, uses src-tauri/src/hwped.rs::stage_document with a private per-call directory, and runs src-tauri/src/hwped.rs::run_hwp_feature_ok with a 60-second CLI deadline and bounded stdout and stderr.",
+        "Inspect returns the parsed engine map directly."
+      ],
+      "workerBoundary": "src-tauri/src/hwped.rs::hwped_paper_inspect awaits spawn_blocking and maps join failures to hwped_task_failed.",
+      "syncCallers": [
+        "No synchronous Rust or CLI entry uses hwped_paper_inspect; the worker is private."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "sharedAdmissionEntry": "No filesystem mutation outside private per-call staging. Workspace sources are read and results return over IPC.",
+        "postAdmissionPreconditions": [
+          "No workspace mutation to admit."
+        ],
+        "domainLockOrder": "No mutation admission or domain locks are taken."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib hwped -- --test-threads=2",
+          "passed": 127,
+          "failed": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/hwped.ts"
+        ],
+        "payload": "The hwp-editor Paper tab uses hwped_paper_inspect via createTauriEngine and paperMethods discovery once a Paper-capable client is installed.",
+        "terminalNoticeOwner": "The hwp-editor Paper tab owns command status and results.",
+        "classifier": "The client maps hwped_bad_request to bad_request, hwp_version to version and hwp_failed to failed.",
+        "successRetention": "The tab keeps the current template map.",
+        "failureReasons": "The tab shows the operation error and retains the current source.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "phase08_21_hwped_each_wrapper_yields_same_poll_and_maps_join_failure",
+          "hwped_paper_capabilities_match_engine_version"
+        ],
+        "contractTests": [
+          "hwped_paper_capabilities_match_engine_version"
+        ],
+        "workerProof": "phase08_21_hwped_each_wrapper_yields_same_poll_and_maps_join_failure holds the worker before polling the wrapper again, proves a distinct thread and maps a fixture panic to hwped_task_failed.",
+        "platformScope": "Rust worker and transport serialization tests with disposable files and fake engine versions.",
+        "sourceCommit": "89f2740ce63741bd353d2c8fb4663541fe242345",
+        "logSha256": "e8a46bd26b006f3532d716fac232ec62f92431624aaa757b346718fe2f73c07a",
+        "sourceFiles": [
+          {
+            "path": "src-tauri/src/lib.rs",
+            "sha256": "9078e7c35da665b464d991b2ce70dab504f2fe3bb968f34057cc9ed564aa3a8d"
+          },
+          {
+            "path": "src-tauri/src/hwped.rs",
+            "sha256": "52b22a9b9768d296df26da06c53e455428adfb9e9bc0eeab9ee4e874b72e7c88"
+          },
+          {
+            "path": "src-tauri/src/hwped/paper.rs",
+            "sha256": "a1103c30b76b6a4d3aa52834cddf8d2c1f560b35c1874dcd167b73acae6adaf7"
+          }
+        ]
+      }
+    },
+    {
+      "name": "hwped_paper_build",
+      "module": "src-tauri/src/hwped.rs",
+      "registrationPath": "src-tauri/src/lib.rs::hwped::hwped_paper_build",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/hwped.rs::hwped_paper_build invokes src-tauri/src/hwped/paper.rs::build_now on an awaited spawn_blocking worker.",
+        "src-tauri/src/hwped/paper.rs::build_now gates on the engine version, uses src-tauri/src/hwped.rs::stage_document with a private per-call directory, and runs src-tauri/src/hwped.rs::run_hwp_feature_ok with a 60-second CLI deadline and bounded stdout and stderr.",
+        "Build rejects image references before engine lookup, stages inputs with exclusive owner-only files and reads a size-bounded output before detecting its format."
+      ],
+      "workerBoundary": "src-tauri/src/hwped.rs::hwped_paper_build awaits spawn_blocking and maps join failures to hwped_task_failed.",
+      "syncCallers": [
+        "No synchronous Rust or CLI entry uses hwped_paper_build; the worker is private."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "sharedAdmissionEntry": "No filesystem mutation outside private per-call staging. Workspace sources are read and results return over IPC.",
+        "postAdmissionPreconditions": [
+          "No workspace mutation to admit."
+        ],
+        "domainLockOrder": "No mutation admission or domain locks are taken."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib hwped -- --test-threads=2",
+          "passed": 127,
+          "failed": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/hwped.ts"
+        ],
+        "payload": "The hwp-editor Paper tab uses hwped_paper_build via createTauriEngine and paperMethods discovery once a Paper-capable client is installed.",
+        "terminalNoticeOwner": "The hwp-editor Paper tab owns command status and results.",
+        "classifier": "The client maps hwped_bad_request to bad_request, hwp_version to version and hwp_failed to failed.",
+        "successRetention": "The tab retains the build result and can open its document bytes.",
+        "failureReasons": "The tab shows the operation error and retains the current source.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "phase08_21_hwped_each_wrapper_yields_same_poll_and_maps_join_failure",
+          "hwped_paper_capabilities_match_engine_version"
+        ],
+        "contractTests": [
+          "paper_image_references_are_refused_before_engine_lookup",
+          "paper_output_name_uses_full_cfb_or_zip_signature",
+          "paper_staged_inputs_are_private_and_exclusive"
+        ],
+        "workerProof": "phase08_21_hwped_each_wrapper_yields_same_poll_and_maps_join_failure holds the worker before polling the wrapper again, proves a distinct thread and maps a fixture panic to hwped_task_failed.",
+        "platformScope": "Rust worker and transport serialization tests with disposable files and fake engine versions.",
+        "sourceCommit": "89f2740ce63741bd353d2c8fb4663541fe242345",
+        "logSha256": "e8a46bd26b006f3532d716fac232ec62f92431624aaa757b346718fe2f73c07a",
+        "sourceFiles": [
+          {
+            "path": "src-tauri/src/lib.rs",
+            "sha256": "9078e7c35da665b464d991b2ce70dab504f2fe3bb968f34057cc9ed564aa3a8d"
+          },
+          {
+            "path": "src-tauri/src/hwped.rs",
+            "sha256": "52b22a9b9768d296df26da06c53e455428adfb9e9bc0eeab9ee4e874b72e7c88"
+          },
+          {
+            "path": "src-tauri/src/hwped/paper.rs",
+            "sha256": "a1103c30b76b6a4d3aa52834cddf8d2c1f560b35c1874dcd167b73acae6adaf7"
+          }
+        ]
+      }
     }
   ]
 }

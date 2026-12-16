@@ -238,6 +238,20 @@
       "module": "src-tauri/src/vault_graph.rs",
       "originalDisposition": "ISOLATED",
       "reason": "The read-only Today proposal source reads pending summaries through the trusted vmem worker."
+    },
+    {
+      "name": "hwped_paper_inspect",
+      "owner": "08-21",
+      "module": "src-tauri/src/hwped.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Issue #746: paper template inspection and manuscript build through agent-hwp on blocking workers with private staging."
+    },
+    {
+      "name": "hwped_paper_build",
+      "owner": "08-21",
+      "module": "src-tauri/src/hwped.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Issue #746: paper template inspection and manuscript build through agent-hwp on blocking workers with private staging."
     }
   ],
   "relocations": [

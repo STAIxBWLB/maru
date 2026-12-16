@@ -136,7 +136,7 @@ use html_editor::ipc::prepare_html_editor_assets;
 use hwp_cli_template::ipc::{hwp_cli_template_fields, hwp_cli_template_fill};
 use hwped::{
     hwped_apply_form_bindings, hwped_capabilities, hwped_compose, hwped_discover_forms, hwped_edit,
-    hwped_read, hwped_render, hwped_save, hwped_validate,
+    hwped_paper_build, hwped_paper_inspect, hwped_read, hwped_render, hwped_save, hwped_validate,
 };
 use inbox_settings::ipc::{
     read_inbox_runtime_config, read_inbox_settings, save_inbox_runtime_config, save_inbox_settings,
@@ -608,6 +608,8 @@ pub fn run() {
             task_completion::task_completion,
             hwped_render,
             hwped_edit,
+            hwped_paper_inspect,
+            hwped_paper_build,
             hwped_compose,
             hwped_validate,
             hwped_capabilities,
