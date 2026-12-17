@@ -392,6 +392,7 @@ mod tests {
         let home = crate::atomic_file::phase08_06::Home::new();
         let work = home.root.path().join("precompose");
         std::fs::create_dir_all(work.join("tasks/active")).unwrap();
+        std::fs::create_dir_all(work.join(".maru")).unwrap();
         let path = work.join("tasks/active/task.md");
         std::fs::write(&path, "---\nstatus: active\n---\nTask\n").unwrap();
         let app = tauri::test::mock_app();

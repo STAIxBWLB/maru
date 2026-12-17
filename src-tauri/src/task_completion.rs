@@ -288,7 +288,13 @@ fn namespace_guard(work: &Path, path: &Path) -> Result<(), IpcError> {
     let physical = physical_path(path)?;
     let state = canonical.join(".maru");
     let lock = state.join("atask.lock");
-    if path == state || physical == state || path == lock || physical == lock {
+    // A global settings directory at the home root is separate from
+    // workspace state. Keep its existing Files move and trash semantics.
+    let workspace_state = (path == state || physical == state)
+        && (crate::maru_dir::maru_home_dir().as_deref() != Ok(state.as_path())
+            || canonical.join("tasks").exists()
+            || lock.exists());
+    if workspace_state || path == lock || physical == lock {
         return Err(refused(
             "The workspace lock must remain at its original path",
             "leave .maru/ and .maru/atask.lock in place",

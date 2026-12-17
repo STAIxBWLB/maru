@@ -556,7 +556,7 @@ fn with_task_edit(
         PathBuf::from(work_path)
     } else {
         std::env::current_dir()
-            .map_err(|err| err.to_string())?
+            .map_err(|err| format!("Cannot resolve the relative workspace: {err}. Reopen the workspace using its absolute path"))?
             .join(work_path)
     };
     let paths = paths
