@@ -194,9 +194,152 @@ fn failed_note_write_after_prepared_outbox_keeps_the_evidence() {
     assert!(applied_ledger_path(&work)
         .with_file_name(format!("{ID}.json"))
         .is_file());
+    // A concurrent edit still prevents automatic cleanup on the next apply.
+    fs::write(work.join(NOTE), "Edited after failure").unwrap();
     assert_held(&tmp, &pending);
     assert_eq!(list_records(&work).unwrap(), rows);
+    assert_eq!(
+        fs::read_to_string(work.join(NOTE)).unwrap(),
+        "Edited after failure"
+    );
+}
+
+fn assert_reapplied_once(tmp: &tempfile::TempDir, pending: &Path, old: &str) {
+    let work = tmp.path();
+    let original = fs::read(pending).unwrap();
+    let retry = apply(tmp);
+    assert_eq!(
+        (retry.applied, retry.skipped, retry.stale),
+        (1, 0, 0),
+        "{retry:?}"
+    );
+    assert!(work.join(ARCHIVE).is_file());
+    assert!(!work.join(NOTE).exists() && !pending.exists());
+    let rows = list_records(work).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_ne!(rows[0].id, old);
+    assert_eq!(rows[0].status, OutboxStatus::Ready);
+    assert_eq!(rows[0].web_action_id.as_deref(), Some(ID));
+    assert!(!receipt_intent::pending(work, &rows[0]).unwrap());
+    fs::write(pending, original).unwrap();
+    assert_eq!(apply(tmp).skipped, 1);
+    assert_eq!(list_records(work).unwrap(), rows);
+    assert_eq!(fs::read_dir(work.join("tasks/archive")).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(applied_ledger_path(work))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn linked_note_write_failure_retries_once_when_the_before_image_survives() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path().canonicalize().unwrap();
+    {
+        let _failure = crate::atomic_file::AtomicWriteTestFailure::new(work.join(NOTE), "rename");
+        assert_held(&tmp, &pending);
+    }
+    let row = list_records(&work).unwrap().pop().unwrap();
+    assert_eq!(row.status, OutboxStatus::Prepared);
     assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), LINKED);
+    recover_outbox(&work).unwrap();
+    assert_reapplied_once(&tmp, &pending, &row.id);
+}
+
+// Literal pre-#772 persisted schema, without an intent or acknowledgement.
+fn legacy_row(work: &Path, op: &str, status: &str) -> PathBuf {
+    let file = work.join(".maru/today/outbox/legacy.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut row = serde_json::json!({
+        "id":"legacy", "webActionId":ID, "taskPath":NOTE, "op":op,
+        "status":status, "attempts":0, "createdAt":NOW, "updatedAt":NOW,
+        "googleTaskId": if op == "complete" { "fake" } else { "" },
+    });
+    if op == "upsert" {
+        row["payload"] = serde_json::json!({"title":"Test","notes":format!("File: {NOTE}")});
+    }
+    fs::write(&file, row.to_string()).unwrap();
+    file
+}
+
+#[test]
+fn legacy_unsent_completion_restarts_only_on_the_original_note() {
+    let _home = Home::new();
+    for status in ["prepared", "ready"] {
+        let (tmp, pending) = setup("complete", NOTE, LINKED);
+        legacy_row(tmp.path(), "complete", status);
+        assert_reapplied_once(&tmp, &pending, "legacy");
+    }
+}
+
+#[test]
+fn legacy_matching_queue_finishes_acknowledgement_without_a_second_effect() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("upsert", NOTE, CONTENT);
+    let work = tmp.path();
+    let row = legacy_row(work, "upsert", "ready");
+    let original = fs::read(&row).unwrap();
+    interrupt(&tmp, "ledger");
+    assert_eq!(apply(&tmp).skipped, 1);
+    assert!(!pending.exists());
+    assert_eq!(list_records(work).unwrap().len(), 1);
+    assert_eq!(fs::read(row).unwrap(), original);
+    assert_eq!(
+        fs::read_to_string(applied_ledger_path(work))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn ambiguous_legacy_row_names_receipt_and_blocking_evidence_without_mutating_it() {
+    let _home = Home::new();
+    for fault in [
+        "changed note",
+        "attempts",
+        "provider",
+        "payload",
+        "syncing",
+        "last error",
+    ] {
+        let (tmp, pending) = setup("upsert", NOTE, CONTENT);
+        let work = tmp.path();
+        let file = legacy_row(work, "upsert", "ready");
+        let mut record = list_records(work).unwrap().pop().unwrap();
+        match fault {
+            "changed note" => fs::write(work.join(NOTE), "New note").unwrap(),
+            "attempts" => record.attempts = 1,
+            "provider" => record.google_task_id = "returned-id".into(),
+            "payload" => record.payload.as_mut().unwrap().title = "Other task".into(),
+            "syncing" => record.status = OutboxStatus::Syncing,
+            _ => record.last_error = Some("provider outcome unknown".into()),
+        }
+        write_record(work, &record).unwrap();
+        let saved = fs::read(&file).unwrap();
+        let outcome = apply(&tmp);
+        assert_eq!(
+            (outcome.applied, outcome.skipped, outcome.stale),
+            (0, 0, 1),
+            "{fault}"
+        );
+        let reason = outcome.items[0].reason.as_deref().unwrap();
+        assert!(
+            reason.contains(ID) && reason.contains("Review"),
+            "{fault}: {reason}"
+        );
+        assert!(
+            reason.contains("note") || reason.contains("outbox"),
+            "{reason}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert!(pending.is_file() && !applied_ledger_path(work).exists());
+    }
 }
 
 #[test]
@@ -328,6 +471,9 @@ fn ready_record_without_acknowledgement_cannot_drain_even_if_intent_was_lost() {
     interrupt(&tmp, "upsert");
     fs::remove_file(applied_ledger_path(work).with_file_name(format!("{ID}.json"))).unwrap();
     let before = list_records(work).unwrap();
+    // Neither the drain alone nor an explicit apply against changed bytes
+    // can acknowledge this row.
+    fs::write(work.join(NOTE), "Changed after the intent disappeared").unwrap();
     assert_held(&tmp, &pending);
     let result = crate::today_outbox::task_integrations_drain(
         work_path(&tmp),
