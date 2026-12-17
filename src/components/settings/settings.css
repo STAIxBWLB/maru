@@ -221,8 +221,11 @@
   margin-inline: auto;
 }
 
-.settings-tab.wide {
+/* The scroll container already supplies the inset for full-width forms. */
+.settings-content .system-body > .settings-tab.wide {
+  width: 100%;
   max-width: none;
+  margin: 0;
 }
 
 .intake-settings-tab > .mode-header {
