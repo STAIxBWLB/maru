@@ -8,13 +8,13 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useState } from "react";
 import { readTaskMetadata, updateTaskDetails } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
-import type { TaskEntry } from "../../lib/tasks";
+import { rowToTaskEntry, type TaskEntry } from "../../lib/tasks";
 import type { TaskDetailsPatch, TaskMetadata } from "../../lib/types";
 import { TaskFormFields } from "../tasks/TaskFormFields";
 import { useToday } from "./todayContext";
 
 interface TaskSheetProps {
-  /** Task to edit. Null (or open=false) renders nothing. */
+  /** A scan may lose the selected row while a draft is open. */
   entry: TaskEntry | null;
   open: boolean;
   onClose: () => void;
@@ -23,24 +23,63 @@ interface TaskSheetProps {
 }
 
 export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
+  const { workPath } = useToday();
+  const [dirty, setDirty] = useState(false);
+  return (
+    <Dialog.Root
+      open={open && (entry !== null || dirty)}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) {
+          setDirty(false);
+          onClose();
+        }
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog-overlay task-sheet-backdrop" />
+        <Dialog.Content className="task-sheet" aria-describedby={undefined}>
+          <TaskSheetEditor
+            key={workPath}
+            entry={entry}
+            onSaved={onSaved}
+            dirty={dirty}
+            onDirtyChange={setDirty}
+          />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+// Keep the edit session inside the portal so closing the sheet discards its
+// local row, even if a previous save resolves after another task opens.
+interface TaskSheetEditorProps extends Pick<TaskSheetProps, "entry" | "onSaved"> {
+  dirty: boolean;
+  onDirtyChange: (dirty: boolean) => void;
+}
+
+function TaskSheetEditor({ entry, onSaved, dirty, onDirtyChange }: TaskSheetEditorProps) {
   const { t } = useTranslation();
   const { workPath, refreshEpoch, reload } = useToday();
   const [metadata, setMetadata] = useState<TaskMetadata | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [lastEntry, setLastEntry] = useState<TaskEntry | null>(entry);
-  const entryRelPath = entry?.relPath ?? null;
-  const entryRevision = entry?.revision;
+  const [current, setCurrent] = useState(entry);
+  const entryRelPath = entry ? current?.relPath : null;
+  const entryRevision = current?.revision;
 
   useEffect(() => {
-    if (entry) setLastEntry(entry);
+    if (entry) setCurrent(entry);
   }, [entry]);
 
   useEffect(() => {
-    if (!open || !entryRelPath || !workPath) return;
-    let cancelled = false;
     setMetadata(null);
     setLoadFailed(false);
+    if (!entryRelPath || !workPath) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
     setLoading(true);
     readTaskMetadata(workPath, entryRelPath)
       .then((next) => {
@@ -55,58 +94,52 @@ export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, entryRelPath, entryRevision, workPath, refreshEpoch]);
+  }, [entryRelPath, entryRevision, workPath, refreshEpoch]);
 
-  const renderEntry = entry ?? lastEntry;
-  if (!renderEntry) return null;
+  if (!current) return null;
+  const unavailable = !entry || loadFailed;
 
   const saveDetails = async (target: TaskEntry, fields: TaskDetailsPatch) => {
     if (!workPath) return;
-    await updateTaskDetails(workPath, target.relPath, fields, target.revision, null, target.bucketTargets);
+    const updated = await updateTaskDetails(
+      workPath, target.relPath, fields, target.revision, null, target.bucketTargets,
+    );
+    // Use the committed row even when the background rescan fails.
+    setCurrent(rowToTaskEntry(updated));
     onSaved?.();
   };
 
   return (
-    <Dialog.Root
-      open={open && Boolean(entry)}
-      onOpenChange={(nextOpen) => {
-        if (!nextOpen) onClose();
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Overlay className="dialog-overlay task-sheet-backdrop" />
-        <Dialog.Content className="task-sheet" aria-describedby={undefined}>
-          <header className="task-sheet-header">
-            <Dialog.Title className="task-sheet-title">{renderEntry.title}</Dialog.Title>
-            <Dialog.Close asChild>
-              <button
-                type="button"
-                className="today-icon-button today-icon-button-sm"
-                aria-label={t("today.sheet.close")}
-                title={t("today.sheet.close")}
-              >
-                <X size={15} strokeWidth={1.9} aria-hidden="true" />
-              </button>
-            </Dialog.Close>
-          </header>
-          <div className="task-sheet-body">
-            {loadFailed ? (
-              <p className="today-panel-empty">{t("today.sheet.loadError")}</p>
-            ) : (
-              <TaskFormFields
-                key={renderEntry.absPath}
-                entry={renderEntry}
-                metadata={metadata}
-                loading={loading}
-                onSaveDetails={saveDetails}
-                onRefresh={() => void reload()}
-                onDirtyChange={() => {}}
-                lifecycleStatusLocked
-              />
-            )}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <>
+      <header className="task-sheet-header">
+        <Dialog.Title className="task-sheet-title">{current.title}</Dialog.Title>
+        <Dialog.Close asChild>
+          <button
+            type="button"
+            className="today-icon-button today-icon-button-sm"
+            aria-label={t("today.sheet.close")}
+            title={t("today.sheet.close")}
+          >
+            <X size={15} strokeWidth={1.9} aria-hidden="true" />
+          </button>
+        </Dialog.Close>
+      </header>
+      <div className="task-sheet-body">
+        {unavailable && (
+          <p className="today-panel-empty">{t("today.sheet.loadError")}</p>
+        )}
+        {(!unavailable || dirty) && (
+          <TaskFormFields
+            entry={current}
+            metadata={unavailable ? null : metadata}
+            loading={loading}
+            onSaveDetails={saveDetails}
+            onRefresh={() => void reload()}
+            onDirtyChange={onDirtyChange}
+            lifecycleStatusLocked
+          />
+        )}
+      </div>
+    </>
   );
 }

@@ -68,14 +68,15 @@ export function TaskFormFields({
   // Never combine them into an editable draft across different revisions.
   const detail = metadata?.relPath === entry.relPath ? metadata : null;
   const ready = !loading && !!detail?.revision && detail.revision === entry.revision;
+  const taskKey = entry.taskId ?? entry.relPath;
 
   useEffect(() => {
     setConflict(false);
     const next = draftFromEntry(entry, ready ? detail : null);
     applyDraft(next);
     setPristine(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the form should only reset when the user switches to a different entry (relPath change), not on every re-render of the same entry/metadata object identity
-  }, [entry?.relPath]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only on selection changes. A rescan may find the same task in another bucket.
+  }, [taskKey]);
 
   const currentDraft = useMemo<TaskDetailDraft>(() => ({
     source: entry,
@@ -91,10 +92,11 @@ export function TaskFormFields({
   }), [body, calendarEnd, calendarStart, due, entry, estimateMinutes, priority, project, status, title]);
 
   const dirty = pristine ? !draftsEqual(currentDraft, pristine) : false;
-  const stale = conflict || (dirty && pristine?.source.revision !== entry.revision)
-    || (!loading && detail !== null && !ready);
-  const editable = ready && !stale && !busy && pristine?.source.relPath === entry.relPath
+  const sameSource = pristine?.source.relPath === entry.relPath
     && pristine.source.revision === entry.revision;
+  const stale = conflict || (dirty && !sameSource)
+    || (!loading && !ready && (dirty || detail !== null));
+  const editable = ready && sameSource && !stale && !busy;
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -129,7 +131,6 @@ export function TaskFormFields({
       if (isTaskConflict(err)) {
         setConflict(true);
         onRefresh();
-        // A moved or removed note may close the form during the refresh.
         setError(t("today.execute.conflict"));
       } else {
         setError(err instanceof Error ? err.message : String(err));
@@ -255,7 +256,7 @@ export function TaskFormFields({
       </section>
       <section className="task-detail-section task-body-section">
         <h3>{t("tasks.detail.body")}</h3>
-        {loading ? (
+        {loading && !dirty ? (
           <p className="muted">{t("tasks.loading")}</p>
         ) : (
           <div className="task-body-editor">
@@ -308,8 +309,7 @@ function normalizeDraft(draft: TaskDetailDraft): TaskDetailDraft {
 
 function draftsEqual(left: TaskDetailDraft, right: TaskDetailDraft): boolean {
   return (
-    left.source.relPath === right.source.relPath
-    && left.title.trim() === right.title.trim()
+    left.title.trim() === right.title.trim()
     && left.status === right.status
     && left.project.trim() === right.project.trim()
     && left.priority === right.priority

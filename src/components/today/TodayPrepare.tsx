@@ -203,7 +203,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
       </div>
       <TaskSheet
         entry={sheetEntry}
-        open={sheetTaskId !== null && sheetEntry !== null}
+        open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
         onSaved={() => { void reload(); planner.notifyChange("tasks"); }}
       />

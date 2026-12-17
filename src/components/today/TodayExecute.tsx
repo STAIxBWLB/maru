@@ -601,7 +601,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       </div>
       <TaskSheet
         entry={sheetEntry}
-        open={sheetTaskId !== null && sheetEntry !== null}
+        open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
         onSaved={() => void refresh()}
       />
