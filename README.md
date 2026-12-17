@@ -334,6 +334,18 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   Provider calls run outside the lock. Write-back takes it again and checks
   the record, path and note before attaching provider IDs. Maru alone handles
   web receipts and human approval of protected completions.
+  Task and calendar write-back preserve unrelated edits made during a provider call. A changed
+  task identity, status or provider binding requires reconciliation.
+- Web actions are applied explicitly on one desktop per workspace. Each receipt
+  ID is bound to its contents, excluding the local retry marker. Before changing
+  a note or queuing an operation, Maru writes the expected note revisions,
+  destination and outbox fingerprint under `.maru/today/web-actions/`. A matching
+  result can finish acknowledgement in `applied.jsonl` without repeating the
+  effect. The outbox leaves these operations untouched while the intent is
+  pending. An older ledger row needs its matching archived receipt to prove a
+  replay. On a hold, inspect the pending and applied receipts, the note and the
+  local evidence together. Keep ambiguous evidence for desktop review. Never
+  change the receipt's expected blob to make it match a newer note.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
   `taskExecution: {requestId, taskPath, sourceRevision, tasksRoot?}`. The revision is
   the task document revision read before admission; `tasksRoot` defaults to `tasks`.

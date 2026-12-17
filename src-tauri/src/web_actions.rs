@@ -39,9 +39,8 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    enqueue_record_in_transaction, has_unusable_task_list_linkage, has_web_action, read_record,
-    record_revision, write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus,
-    UpsertPayload,
+    has_unusable_task_list_linkage, new_record, read_record, record_revision, web_action_record,
+    write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -52,10 +51,15 @@ use crate::win_process::NoWindow;
 use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+
+pub(crate) mod receipt_intent;
+#[cfg(test)]
+use receipt_intent::applied_ledger_path;
+use receipt_intent::{ledger_append, ledger_has};
 
 pub const WEB_ACTION_SCHEMA_VERSION: &str = "maru.web-task-action.v1";
 
@@ -116,9 +120,7 @@ pub struct WebActionsOutcome {
 
 // --- Receipt parsing + validation --------------------------------------------
 
-/// Raw document shape. Every field is a String and validated below; serde
-/// ignores unknown keys, so a receipt carrying our own `status:` marker (or a
-/// future v1-compatible field) still parses.
+/// Keep extension fields in the identity, excluding the desktop retry marker.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawReceipt {
@@ -136,16 +138,19 @@ struct RawReceipt {
     requested_at: String,
     #[serde(default)]
     requested_by: String,
+    #[serde(flatten)]
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Receipt {
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct Receipt {
     id: String,
     operation: WebActionOperation,
     task_path: String,
     expected_task_blob_sha: String,
     requested_at: String,
     requested_by: String,
+    extra: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// Task paths a receipt may name. Fails closed: anything that could escape
@@ -210,7 +215,8 @@ fn validate_receipt(raw: &RawReceipt) -> Result<Receipt, String> {
             raw.schema_version
         ));
     }
-    uuid::Uuid::parse_str(raw.id.trim()).map_err(|_| format!("id is not a uuid: {}", raw.id))?;
+    let id = uuid::Uuid::parse_str(raw.id.trim())
+        .map_err(|_| format!("id is not a uuid: {}", raw.id))?;
     let operation = match raw.operation.as_str() {
         "upsert" => WebActionOperation::Upsert,
         "complete" => WebActionOperation::Complete,
@@ -225,8 +231,12 @@ fn validate_receipt(raw: &RawReceipt) -> Result<Receipt, String> {
     if raw.requested_by.trim().is_empty() {
         return Err("requestedBy is empty".to_string());
     }
+    // Only the desktop's retry marker can change between attempts.
+    let mut extra = raw.extra.clone();
+    extra.remove("status");
     Ok(Receipt {
-        id: raw.id.trim().to_string(),
+        id: id.to_string(),
+        extra,
         operation,
         task_path: raw.task_path.clone(),
         expected_task_blob_sha: raw.expected_task_blob_sha.trim().to_string(),
@@ -546,72 +556,25 @@ fn move_to_applied(work: &Path, receipt_path: &Path) -> Result<String, String> {
     Ok(rel_path_for(work, &dest))
 }
 
-// --- Applied ledger -----------------------------------------------------------
-
-/// Durable, local (untracked) acknowledgement of applied receipts, appended
-/// after the side effect lands and before the pending -> applied move.
-///
-/// Without it, a `complete` on a note carrying no `googleTaskId` leaves no
-/// trace at all: it creates no outbox record, so a crash before the move would
-/// strand the receipt in `pending/` forever — every later run would report it
-/// stale, because its note has already been archived.
-fn applied_ledger_path(work: &Path) -> PathBuf {
-    crate::today_store::today_dir(work)
-        .join("web-actions")
-        .join("applied.jsonl")
-}
-
-fn ledger_has(work: &Path, id: &str) -> bool {
-    let Ok(raw) = fs::read_to_string(applied_ledger_path(work)) else {
-        return false;
-    };
-    raw.lines().any(|line| {
-        serde_json::from_str::<serde_json::Value>(line)
-            .ok()
-            .and_then(|entry| {
-                entry
-                    .get("id")
-                    .and_then(|value| value.as_str())
-                    .map(|value| value == id)
-            })
-            .unwrap_or(false)
-    })
-}
-
-fn ledger_append(work: &Path, receipt: &Receipt, now_iso: &str) -> Result<(), String> {
-    let path = applied_ledger_path(work);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|err| format!("Cannot create web-actions directory: {err}"))?;
-    }
-    let line = serde_json::json!({
-        "id": receipt.id,
-        "operation": receipt.operation,
-        "taskPath": receipt.task_path,
-        "appliedAt": now_iso,
-    });
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|err| format!("Cannot open applied ledger: {err}"))?;
-    writeln!(file, "{line}").map_err(|err| format!("Cannot append applied ledger: {err}"))
-}
-
 // --- Blob sha -----------------------------------------------------------------
 
 /// Git blob sha of the working-tree file, computed by git itself so it always
 /// matches the id GitHub assigned the blob the web committed. `--no-filters`
 /// hashes the raw bytes, which is what the web hashed. The bytes go through
 /// stdin: git cannot open the verbatim `\\?\` paths Windows canonicalizes to.
+#[cfg(test)]
 fn blob_sha(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|err| format!("git hash-object failed: {err}"))?;
+    hash_blob(path, &bytes)
+}
+
+fn hash_blob(_path: &Path, bytes: &[u8]) -> Result<String, String> {
     let mut command = Command::new("git");
     // Tests hash only disposable notes; inherited user Git configuration,
     // repository overrides, credentials and hooks never enter the fixture.
     #[cfg(test)]
     command
-        .current_dir(path.parent().expect("fixture note parent"))
+        .current_dir(_path.parent().expect("fixture note parent"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(
             "GIT_CONFIG_GLOBAL",
@@ -637,7 +600,7 @@ fn blob_sha(path: &Path) -> Result<String, String> {
         .spawn()
         .map_err(|err| format!("git hash-object failed: {err}"))?;
     // git reads all of stdin before printing the 40-byte id, so this cannot block.
-    let written = child.stdin.take().expect("piped stdin").write_all(&bytes);
+    let written = child.stdin.take().expect("piped stdin").write_all(bytes);
     let output = child
         .wait_with_output()
         .map_err(|err| format!("git hash-object failed: {err}"))?;
@@ -735,15 +698,16 @@ fn provider_due(value: &str) -> Option<String> {
 /// resolved once: note frontmatter, then the caller's configured default,
 /// then the outbox's `@default` fallback.
 fn queue_upsert(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
-    note: &Path,
+    raw: &str,
     receipt: &Receipt,
     default_task_list_id: Option<&str>,
     now_iso: &str,
 ) -> Result<(), String> {
-    let raw = fs::read_to_string(note).map_err(|err| format!("Cannot read task note: {err}"))?;
-    let parts = parse_frontmatter(&raw);
+    let note = work.join(&receipt.task_path);
+    let parts = parse_frontmatter(raw);
     let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
     let file_name = note
         .file_name()
@@ -762,9 +726,7 @@ fn queue_upsert(
             .filter(|value| !value.is_empty())
             .map(ToString::to_string)
     });
-    enqueue_record_in_transaction(
-        lease,
-        work,
+    let record = new_record(
         OutboxRecordDraft {
             op: OutboxOp::Upsert,
             task_path: receipt.task_path.clone(),
@@ -781,7 +743,13 @@ fn queue_upsert(
             calendar: None,
         },
         now_iso,
-    )?;
+    );
+    workspace.check_revision(&note, &revision_for(raw))?;
+    receipt.prepare(work, raw, &note, raw, Some(&record), false)?;
+    workspace.check_revision(&note, &revision_for(raw))?;
+    write_record_in_transaction(lease, work, &record)?;
+    #[cfg(test)]
+    receipt_intent::interruption("upsert")?;
     Ok(())
 }
 
@@ -822,11 +790,8 @@ fn batch_claim_lock<'a>(
 
 /// Apply one validated receipt. Returns the state to report.
 ///
-/// Replay safety uses two checks because they cover different crash windows:
-/// the applied ledger is written for every receipt but only after the side
-/// effect, while an outbox record carrying `web_action_id` exists from the
-/// moment the provider op is queued. Together they mean a replay never
-/// duplicates a side effect and never strands an already-applied receipt.
+/// Replay requires an acknowledgement or a proven result of the recorded
+/// intent. Hash and derive the effect from the very same note bytes.
 #[allow(clippy::too_many_arguments)]
 fn apply_receipt(
     workspace: &crate::atask_lock::AtaskWorkspaceLock,
@@ -838,24 +803,27 @@ fn apply_receipt(
     now_iso: &str,
     locks: &mut BatchClaimLocks,
 ) -> Result<WebActionState, String> {
-    if ledger_has(work, &receipt.id) || has_web_action(work, &receipt.id)? {
-        return Ok(WebActionState::Skipped);
+    workspace.ensure_workspace(work)?;
+    if let Some(state) = receipt_intent::replay(work, receipt, now_iso)? {
+        return Ok(state);
     }
     let note = resolve_inside_vault(work_path, &receipt.task_path)?;
     if !note.is_file() {
         return Err("task note is missing".to_string());
     }
-    let actual_sha = blob_sha(&note)?;
+    let raw = fs::read_to_string(&note)
+        .map_err(|err| format!("Cannot read task note: {err}. Check the note before retrying"))?;
+    let actual_sha = hash_blob(&note, raw.as_bytes())?;
     if actual_sha != receipt.expected_task_blob_sha {
         return Err(format!(
             "task blob changed locally: expected {}, found {actual_sha}",
             receipt.expected_task_blob_sha
         ));
     }
+    #[cfg(test)]
+    PathTransactionLease::test_stage(std::slice::from_ref(&note), "web-action:blob-checked");
     match receipt.operation {
         WebActionOperation::Complete => {
-            let raw =
-                fs::read_to_string(&note).map_err(|err| format!("Cannot read task note: {err}"))?;
             // The web already recorded WHEN the task was completed, and the
             // blob check just proved those values are the current ones. The
             // desktop is only mirroring the completion, so the transition is
@@ -887,17 +855,26 @@ fn apply_receipt(
                     payload: serde_json::json!({}),
                 },
                 claim,
+                Some(receipt),
             )
             .map_err(|e| e.to_string())?;
-            ledger_append(work, receipt, now_iso)?;
-            Ok(WebActionState::Applied)
+            #[cfg(test)]
+            receipt_intent::interruption("archive")?;
         }
         WebActionOperation::Upsert => {
-            queue_upsert(lease, work, &note, receipt, default_task_list_id, now_iso)?;
-            ledger_append(work, receipt, now_iso)?;
-            Ok(WebActionState::Applied)
+            queue_upsert(
+                workspace,
+                lease,
+                work,
+                &raw,
+                receipt,
+                default_task_list_id,
+                now_iso,
+            )?;
         }
     }
+    ledger_append(work, receipt, now_iso)?;
+    Ok(WebActionState::Applied)
 }
 
 // --- Web-selected Top 3 -------------------------------------------------------
@@ -1332,12 +1309,12 @@ fn batch_claim_sources(work_path: &str, work: &Path) -> Vec<PathBuf> {
         if receipt.operation != WebActionOperation::Complete {
             continue;
         }
-        if ledger_has(work, &receipt.id) {
+        if !matches!(ledger_has(work, &receipt), Ok(false)) {
             continue;
         }
         // A replay, or a replay check that cannot answer, holds no claim: the
         // loop reports the latter against the receipt itself.
-        if !matches!(has_web_action(work, &receipt.id), Ok(false)) {
+        if !matches!(web_action_record(work, &receipt.id), Ok(None)) {
             continue;
         }
         let Ok(note) = resolve_inside_vault(work_path, &receipt.task_path) else {
@@ -1385,7 +1362,19 @@ pub(crate) fn web_actions_apply_in_transaction(
         .map_err(|err| format!("now_iso must be RFC3339: {err}"))?;
     let work = normalize_existing_dir(&work_path)?;
     let mut outcome = WebActionsOutcome::default();
-    for path in pending_receipt_files(&work) {
+    let pending = pending_receipt_files(&work);
+    // Reject both sides of a conflicting batch before the first effect.
+    let mut by_id = std::collections::HashMap::new();
+    let mut conflicts = HashSet::new();
+    for path in &pending {
+        if let Ok(receipt) = load_receipt(&work, path) {
+            let previous = by_id.insert(receipt.id.clone(), receipt.clone());
+            if previous.is_some_and(|old| old != receipt) {
+                conflicts.insert(receipt.id);
+            }
+        }
+    }
+    for path in pending {
         let receipt = match load_receipt(&work, &path) {
             Ok(receipt) => receipt,
             Err(summary) => {
@@ -1394,18 +1383,34 @@ pub(crate) fn web_actions_apply_in_transaction(
                 continue;
             }
         };
-        // The entire batch borrows the workspace guard through acknowledgement.
-        match apply_receipt(
-            workspace,
-            lease,
-            &work_path,
-            &work,
-            &receipt,
-            default_task_list_id.as_deref(),
-            &now_iso,
-            locks,
-        ) {
+        let dest = applied_path_for(&work, &path)?;
+        let result = if conflicts.contains(&receipt.id) || by_id.get(&receipt.id) != Some(&receipt)
+        {
+            Err("Conflicting pending receipt ID. Review both requests before retrying".into())
+        } else if dest.try_exists().unwrap_or(true)
+            && load_receipt(&work, &dest).as_ref().ok() != Some(&receipt)
+        {
+            Err(
+                "Applied receipt differs or is unreadable. Review the archive before retrying"
+                    .into(),
+            )
+        } else {
+            apply_receipt(
+                workspace,
+                lease,
+                &work_path,
+                &work,
+                &receipt,
+                default_task_list_id.as_deref(),
+                &now_iso,
+                locks,
+            )
+        };
+        match result {
             Ok(state) => {
+                if load_receipt(&work, &path).as_ref().ok() != Some(&receipt) {
+                    return Err("The pending receipt changed during apply. Review both versions before retrying".into());
+                }
                 move_to_applied(&work, &path)?;
                 match state {
                     WebActionState::Skipped => outcome.skipped += 1,
@@ -1520,6 +1525,8 @@ pub mod ipc {
 
 #[cfg(test)]
 mod tests {
+    mod receipt_recovery;
+
     use super::*;
     use crate::today_outbox::{list_records, write_record, OutboxOp, OutboxStatus};
     use crate::today_store::today_mutate;
@@ -2054,7 +2061,12 @@ mod tests {
                     match op {
                         "apply" => {
                             assert_eq!(list_records(&destination).unwrap().len(), 1);
-                            assert!(ledger_has(&destination, ID));
+                            let applied = destination
+                                .join(APPLIED_ROOT)
+                                .join("2026-08")
+                                .join(format!("{ID}.yaml"));
+                            let receipt = load_receipt(&destination, &applied).unwrap();
+                            assert!(ledger_has(&destination, &receipt).unwrap());
                             assert!(destination
                                 .join(APPLIED_ROOT)
                                 .join("2026-08")
@@ -2713,6 +2725,7 @@ mod tests {
             "tasks/active/task.md",
             "---\nstatus: done\ndone: 2026-08-16\n---\n# Body\n",
         );
+        let original = fs::read(&receipt).unwrap();
         assert_eq!(apply(&tmp).applied, 1);
         assert!(list_records(tmp.path()).unwrap().is_empty());
         let ledger =
@@ -2723,13 +2736,7 @@ mod tests {
         // Simulate a crash after the transition but before the move: the
         // receipt is back in pending/ while the note is already archived.
         fs::create_dir_all(receipt.parent().unwrap()).unwrap();
-        fs::write(
-            &receipt,
-            format!(
-                "schemaVersion: {WEB_ACTION_SCHEMA_VERSION}\nid: {ID}\noperation: complete\ntaskPath: tasks/active/task.md\nexpectedTaskBlobSha: deadbeef\nrequestedAt: \"{NOW}\"\nrequestedBy: web:owner\n"
-            ),
-        )
-        .unwrap();
+        fs::write(&receipt, original).unwrap();
 
         // Recovery finishes the move instead of reporting it stale forever.
         let outcome = apply(&tmp);
@@ -2742,25 +2749,19 @@ mod tests {
     fn replaying_an_applied_receipt_is_a_no_op() {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
-        let (tmp, _) = setup(
+        let (tmp, receipt) = setup(
             "complete",
             "tasks/active/task.md",
             "---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n",
         );
+        let original = fs::read(&receipt).unwrap();
         assert_eq!(apply(&tmp).applied, 1);
 
         // The web re-delivers the same receipt (e.g. a revert + re-pull).
         let note = tmp.path().join("tasks/active/task.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, "---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n").unwrap();
-        let sha = blob_sha(&note).unwrap();
-        write_receipt(
-            tmp.path(),
-            ID,
-            &format!(
-                "schemaVersion: {WEB_ACTION_SCHEMA_VERSION}\nid: {ID}\noperation: complete\ntaskPath: tasks/active/task.md\nexpectedTaskBlobSha: {sha}\nrequestedAt: \"{NOW}\"\nrequestedBy: web:owner\n"
-            ),
-        );
+        fs::write(&receipt, original).unwrap();
 
         let outcome = apply(&tmp);
         assert_eq!(outcome.skipped, 1);

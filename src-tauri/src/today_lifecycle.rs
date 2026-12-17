@@ -16,7 +16,8 @@
 // provider completion. A crash between 1 and 3 leaves a `prepared` record;
 // `recover_outbox` marks it ready when the note landed at the expected
 // status, drops it otherwise. A crash between 3 and 4 leaves a done note in
-// its old bucket — cosmetic, the provider op is preserved.
+// its old bucket. Web completions first record a separate receipt intent,
+// including when no provider exists. Explicit web recovery owns those rows.
 
 use crate::atask_lock::{ipc_error, AtaskWorkspaceLock};
 use crate::atomic_file::{with_path_transactions, PathTransactionLease, PathTransactionRequest};
@@ -197,12 +198,12 @@ fn run_complete(
     ctx: TransitionContext,
     request: &TaskTransitionRequest,
     updated: String,
+    web: Option<&crate::web_actions::Receipt>,
+    claimed: bool,
 ) -> Result<TransitionResult, String> {
-    // 1. Durable prepared record FIRST (see module docs for recovery rules).
+    // Reserve the provider record identity without publishing it.
     let prepared = match &ctx.google_task_id {
-        Some(google_task_id) => Some(today_outbox::enqueue_record_in_transaction(
-            lease,
-            &ctx.work,
+        Some(google_task_id) => Some(today_outbox::new_record(
             today_outbox::OutboxRecordDraft {
                 op: OutboxOp::Complete,
                 task_path: ctx.rel_path.clone(),
@@ -215,11 +216,28 @@ fn run_complete(
                 calendar: None,
             },
             &ctx.now_iso,
-        )?),
+        )),
         None => None,
     };
+    if let Some(receipt) = web {
+        receipt.prepare(
+            &ctx.work,
+            &ctx.raw,
+            &ctx.destination,
+            &updated,
+            prepared.as_ref(),
+            claimed,
+        )?;
+    }
+    if let Some(record) = &prepared {
+        today_outbox::write_record_in_transaction(lease, &ctx.work, record)?;
+    }
     // 2. Publish the checked frontmatter; unknown keys/comments are preserved.
     ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
+    #[cfg(test)]
+    if web.is_some() {
+        crate::web_actions::receipt_intent::interruption("note")?;
+    }
     // 3. Prepared -> ready, BEFORE the move invalidates the recorded path;
     // until this lands, recovery owns the record.
     let sync_status = match prepared {
@@ -500,6 +518,7 @@ pub fn task_transition(
             work_path,
             request,
             claim.as_mut(),
+            None,
         ))
     })?
 }
@@ -515,7 +534,11 @@ pub(crate) fn task_transition_in_transaction(
     work_path: String,
     request: TaskTransitionRequest,
     mut claim: Option<&mut crate::task_execution_claims::TaskMutationGuard>,
+    web: Option<&crate::web_actions::Receipt>,
 ) -> Result<TaskTransitionOutcome, IpcError> {
+    if web.is_none() && request.web_action_id.is_some() {
+        return Err("Only a validated web receipt may supply a web action ID. Apply the pending receipt instead".to_string().into());
+    }
     let work = normalize_existing_dir(&work_path)?;
     let source = resolve_inside_vault(&work_path, &request.task_path)?;
     let tasks_root = resolve_tasks_root(&work, "tasks")?;
@@ -611,7 +634,7 @@ pub(crate) fn task_transition_in_transaction(
                 &ctx.path,
                 &ctx.destination,
             )?;
-            run_complete(lease, ctx, &request, updated)
+            run_complete(lease, ctx, &request, updated, web, claim.is_some())
         }
         TaskTransitionKind::Reopen => {
             assert_maru_can_write(&work_path, WorkspaceWriteAction::RenameMove)?;
@@ -967,6 +990,20 @@ mod tests {
 
     fn work(tmp: &tempfile::TempDir) -> String {
         tmp.path().to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn desktop_transition_cannot_attach_an_unverified_receipt_id() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskId: fake\n---\n# Test\n";
+        let (tmp, hash, rel) = setup_task(raw);
+        let mut input = request(TaskTransitionKind::Complete, &hash, &rel);
+        input.web_action_id = Some(uuid::Uuid::new_v4().to_string());
+        let error = task_transition(work(&tmp), input).unwrap_err();
+        assert!(error.message.contains("validated web receipt"));
+        assert_eq!(fs::read_to_string(tmp.path().join(&rel)).unwrap(), raw);
+        assert!(list_records(tmp.path()).unwrap().is_empty());
+        assert!(!tmp.path().join("tasks/archive/task.md").exists());
     }
 
     #[test]
@@ -1993,6 +2030,7 @@ mod phase08_11 {
                         lease,
                         text(root),
                         request(TaskTransitionKind::Defer, REL, revision_for(RAW)),
+                        None,
                         None,
                     )
                     .map(|_| ())
