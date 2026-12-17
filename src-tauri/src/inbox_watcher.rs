@@ -771,6 +771,82 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn canonical_events_preserve_symlinked_drop_pending_and_vault_paths() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+        use std::os::unix::fs::symlink;
+
+        for (configured, link_vault) in [
+            ("inbox/drop/incoming", false),
+            ("inbox/items/pending", false),
+            ("inbox/drop/incoming", true),
+            ("inbox/items/pending", true),
+        ] {
+            let temp = workspace();
+            let links = tempfile::tempdir().unwrap();
+            let work = if link_vault {
+                let alias = links.path().join("vault");
+                symlink(temp.path(), &alias).unwrap();
+                alias
+            } else {
+                let root = temp.path().join(configured);
+                let backing = links.path().join("backing");
+                fs::rename(&root, &backing).unwrap();
+                symlink(backing, root).unwrap();
+                temp.path().to_path_buf()
+            };
+            let root = work.join(configured);
+            let real = root.canonicalize().unwrap();
+            assert_ne!(real, root);
+            let check = |event, expected, name: &str| {
+                let events = collect(&work, &root, event);
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "{configured} vault link={link_vault} {name}"
+                );
+                let file = root.join("item").join(name);
+                assert_eq!(events[0].kind, expected);
+                assert_eq!(events[0].vault_path, work.to_string_lossy());
+                assert_eq!(events[0].abs_path, file.to_string_lossy());
+                assert_eq!(
+                    events[0].rel_path,
+                    file.strip_prefix(&work).unwrap().to_string_lossy()
+                );
+                assert_eq!(events[0].source, "item");
+            };
+
+            let stage = work.join("stage");
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join("note"), "fixture").unwrap();
+            symlink(&work, stage.join("link")).unwrap();
+            let item = real.join("item");
+            fs::rename(&stage, &item).unwrap();
+            let moved = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(stage)
+                .add_path(item.clone());
+            check(moved, "added", "note");
+            let file = item.join("file");
+            fs::write(&file, "test").unwrap();
+            let added = Event::new(EventKind::Create(CreateKind::File))
+                .add_path(item.join("link/workspace.config.yaml"))
+                .add_path(file.clone());
+            check(added, "added", "file");
+            check(
+                Event::new(EventKind::Modify(ModifyKind::Any)).add_path(file.clone()),
+                "modified",
+                "file",
+            );
+            fs::remove_file(&file).unwrap();
+            check(
+                Event::new(EventKind::Remove(RemoveKind::File)).add_path(file),
+                "removed",
+                "file",
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn directory_events_do_not_follow_symlinks_even_on_direct_notifications() {
         use std::os::unix::fs::symlink;
         let temp = workspace();
