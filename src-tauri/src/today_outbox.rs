@@ -1607,6 +1607,55 @@ mod tests {
     }
 
     #[test]
+    fn damaged_web_ledger_blocks_only_the_web_record() {
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+        let work = tmp.path();
+        let mut web = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+        let id = uuid::Uuid::new_v4().to_string();
+        web.web_action_id = Some(id.clone());
+        web.google_task_id = "web-only".into();
+        write_record(work, &web).unwrap();
+        let original = fs::read(record_path(work, &web.id)).unwrap();
+        let local = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+        let ledger = today_dir(work).join("web-actions/applied.jsonl");
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let ack = json!({"id":id,"operation":"complete","taskPath":web.task_path,"appliedAt":NOW});
+        fs::write(&ledger, format!("{ack}\n{{\"id\":\"broken\"}}\n")).unwrap();
+        let log = work.join("called");
+        let fake = write_fake_gws(
+            work,
+            "fake-gws",
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/called\"\n",
+        );
+        let drain = || {
+            task_integrations_drain(
+                work.to_string_lossy().into_owned(),
+                NOW.into(),
+                Some(fake.to_string_lossy().into_owned()),
+            )
+            .unwrap()
+        };
+        let outcome = drain();
+        assert_eq!(
+            (outcome.drained, outcome.blocked, outcome.failed),
+            (1, 1, 0)
+        );
+        assert_eq!(fs::read(record_path(work, &web.id)).unwrap(), original);
+        assert_eq!(
+            read_record(work, &local.id).unwrap().status,
+            OutboxStatus::Synced
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("gtask-1") && !calls.contains("web-only"));
+        fs::write(ledger, format!("{ack}\n")).unwrap();
+        let resumed = drain();
+        assert_eq!((resumed.drained, resumed.blocked), (1, 0));
+        assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
+    }
+
+    #[test]
     fn drain_marks_success_synced_and_second_drain_is_noop() {
         let tmp = tempfile::tempdir().unwrap();
         let work_path = tmp.path().to_string_lossy().to_string();

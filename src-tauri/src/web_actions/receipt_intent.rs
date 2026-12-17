@@ -224,6 +224,8 @@ impl Receipt {
         write_atomic_private(&path, &bytes).map_err(hold)?;
         #[cfg(test)]
         interruption("prepare")?;
+        #[cfg(test)]
+        PathTransactionLease::test_stage(&[path], "web-action:prepared");
         Ok(())
     }
 }

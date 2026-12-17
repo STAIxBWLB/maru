@@ -95,6 +95,86 @@ fn replay_finishes_only_the_recorded_effect_even_after_redelivery() {
 }
 
 #[test]
+fn returned_error_before_first_write_allows_exactly_one_retry() {
+    use crate::atomic_file::{AtomicWriteTestFailure, PathTransactionTestHook};
+    let _home = Home::new();
+    for (op, content, fault) in [
+        ("complete", CONTENT, "note"),
+        ("complete", LINKED, "outbox"),
+        ("upsert", CONTENT, "outbox"),
+        ("upsert", CONTENT, "revision"),
+    ] {
+        let (tmp, pending) = setup(op, NOTE, content);
+        let work = tmp.path().canonicalize().unwrap();
+        let note = work.join(NOTE);
+        let intent = applied_ledger_path(&work).with_file_name(format!("{ID}.json"));
+        let outbox = work.join(".maru/today/outbox");
+        {
+            let _failure =
+                (fault == "note").then(|| AtomicWriteTestFailure::new(note.clone(), "rename"));
+            let changed = note.clone();
+            let obstacle = outbox.clone();
+            let _hook =
+                PathTransactionTestHook::new(intent.clone(), "web-action:prepared", move || {
+                    match fault {
+                        "outbox" => fs::write(&obstacle, "blocked").unwrap(),
+                        "revision" => fs::write(&changed, "other revision").unwrap(),
+                        _ => (),
+                    }
+                });
+            assert_held(&tmp, &pending);
+        }
+        match fault {
+            "outbox" => fs::remove_file(outbox).unwrap(),
+            "revision" => {
+                assert_eq!(fs::read_to_string(&note).unwrap(), "other revision");
+                fs::write(&note, content).unwrap();
+            }
+            _ => (),
+        }
+        assert_eq!(fs::read_to_string(&note).unwrap(), content);
+        assert!(list_records(&work).unwrap().is_empty());
+        assert!(!applied_ledger_path(&work).exists());
+        assert!(!intent.exists(), "{op} {fault}");
+        let retry = apply(&tmp);
+        assert_eq!(retry.applied, 1, "{op} {fault} {retry:?}");
+        assert_eq!(apply(&tmp), WebActionsOutcome::default());
+        assert_eq!(
+            list_records(&work).unwrap().len(),
+            usize::from(op == "upsert" || content == LINKED)
+        );
+        assert_eq!(work.join(ARCHIVE).exists(), op == "complete");
+        assert_eq!(
+            fs::read_to_string(applied_ledger_path(&work))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn failed_note_write_after_prepared_outbox_keeps_the_evidence() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path().canonicalize().unwrap();
+    {
+        let _failure = crate::atomic_file::AtomicWriteTestFailure::new(work.join(NOTE), "rename");
+        assert_held(&tmp, &pending);
+    }
+    let rows = list_records(&work).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, OutboxStatus::Prepared);
+    assert!(applied_ledger_path(&work)
+        .with_file_name(format!("{ID}.json"))
+        .is_file());
+    assert_held(&tmp, &pending);
+    assert_eq!(list_records(&work).unwrap(), rows);
+    assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), LINKED);
+}
+
+#[test]
 fn interrupted_preparation_or_unarchived_note_never_proves_completion() {
     let _home = Home::new();
     for (op, content, stage) in [
