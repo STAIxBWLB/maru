@@ -313,6 +313,7 @@ pub fn web_action_repair_task_list_linkage(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -826,7 +827,9 @@ fn batch_claim_lock<'a>(
 /// effect, while an outbox record carrying `web_action_id` exists from the
 /// moment the provider op is queued. Together they mean a replay never
 /// duplicates a side effect and never strands an already-applied receipt.
+#[allow(clippy::too_many_arguments)]
 fn apply_receipt(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: &str,
     work: &Path,
@@ -868,6 +871,7 @@ fn apply_receipt(
                 .unwrap_or_else(|| completed_at.get(..10).unwrap_or(&completed_at).to_string());
             let claim = batch_claim_lock(locks, work, &note)?;
             task_transition_in_transaction(
+                workspace,
                 lease,
                 work_path.to_string(),
                 TaskTransitionRequest {
@@ -1262,6 +1266,7 @@ pub fn web_actions_apply(
     default_task_list_id: Option<String>,
 ) -> Result<WebActionsOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -1292,7 +1297,7 @@ pub fn web_actions_apply(
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
-    // Claim locks first, sorted by task id, for every opted-in note this batch
+    // After workspace exclusion, claim locks sorted by task id, for every opted-in note this batch
     // will complete. The batch may not take one later: its own lease is held.
     // A claim that cannot be locked is reported against its own receipt by the
     // loop, so one unreadable note cannot abort the rest of the batch.
@@ -1300,6 +1305,7 @@ pub fn web_actions_apply(
     let mut locks = lock_task_claims(&work, &claims);
     with_path_transactions(admission, |lease| {
         web_actions_apply_in_transaction(
+            &workspace,
             lease,
             work_path,
             now_iso,
@@ -1344,6 +1350,7 @@ fn batch_claim_sources(work_path: &str, work: &Path) -> Vec<PathBuf> {
 }
 
 pub(crate) fn web_actions_apply_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     now_iso: String,
@@ -1386,9 +1393,9 @@ pub(crate) fn web_actions_apply_in_transaction(
                 continue;
             }
         };
-        // Each receipt is applied independently: `task_transition` takes the
-        // workspace lock itself, so this loop must never hold it.
+        // The entire batch borrows the workspace guard through acknowledgement.
         match apply_receipt(
+            workspace,
             lease,
             &work_path,
             &work,
@@ -1527,6 +1534,7 @@ mod tests {
     /// Task note + a receipt whose expectedTaskBlobSha matches it.
     fn setup(operation: &str, task_path: &str, content: &str) -> (tempfile::TempDir, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".maru")).unwrap();
         let note = tmp.path().join(task_path);
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, content).unwrap();
@@ -1774,7 +1782,11 @@ mod tests {
                 let held = Held::new(root.clone(), "admitted");
                 let first = start(w.clone(), record.clone());
                 held.wait();
-                let waiting = Held::new(root.clone(), "before-admission");
+                let waiting = if op == "import" {
+                    Held::new(root.clone(), "before-admission")
+                } else {
+                    Held::new(root.join(".maru"), "before-atask-lock")
+                };
                 let second = start(w, record);
                 waiting.wait();
                 waiting.release();
@@ -1867,7 +1879,11 @@ mod tests {
                 tx.send(result).unwrap();
             });
             held.wait();
-            let waiting = Held::new(root.join(&rel), "before-admission");
+            let waiting = if op == "import" {
+                Held::new(root.join(&rel), "before-admission")
+            } else {
+                Held::new(root.join(".maru"), "before-atask-lock")
+            };
             let (tx, doc) = mpsc::channel();
             let document_w = w.clone();
             let document_rel = rel.clone();
@@ -1892,7 +1908,14 @@ mod tests {
                 .recv_timeout(Duration::from_secs(5))
                 .unwrap()
                 .unwrap_err();
-            assert_eq!(error.code, crate::ipc_error::DOCUMENT_CONFLICT);
+            assert_eq!(
+                error.code,
+                if op == "import" {
+                    crate::ipc_error::DOCUMENT_CONFLICT
+                } else {
+                    crate::ipc_error::TASK_CONFLICT
+                }
+            );
             // A denied/stale document leaves admission available for the next
             // real web operation; no hidden provider drain is involved.
             assert!(run(ipc::web_actions_scan(w)).unwrap().is_empty());
@@ -2242,6 +2265,7 @@ mod tests {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
         let receipt = write_receipt(tmp.path(), ID, "schemaVersion: nope\nid: x\n");
         let outcome = apply(&tmp);
         assert_eq!(outcome.invalid, 1);
@@ -2256,6 +2280,7 @@ mod tests {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
         assert!(web_actions_scan(work_path(&tmp)).unwrap().is_empty());
         assert_eq!(apply(&tmp), WebActionsOutcome::default());
     }

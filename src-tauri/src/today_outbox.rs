@@ -25,6 +25,7 @@
 // written back to the note → ledger updated → `synced`, so a crash anywhere
 // in that chain retries as a patch instead of a second insert.
 
+use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
     with_path_transactions, write_atomic, PathTransactionLease, PathTransactionParent,
     PathTransactionRequest,
@@ -342,6 +343,17 @@ pub(crate) fn enqueue_record(
     draft: OutboxRecordDraft,
     now_iso: &str,
 ) -> Result<OutboxRecord, String> {
+    let workspace = AtaskWorkspaceLock::acquire(work)?;
+    enqueue_record_locked(&workspace, work, draft, now_iso)
+}
+
+pub(crate) fn enqueue_record_locked(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    draft: OutboxRecordDraft,
+    now_iso: &str,
+) -> Result<OutboxRecord, String> {
+    workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
     with_path_transactions(outbox_transaction_request(work)?, |lease| {
         enqueue_record_in_transaction(lease, work, draft, now_iso)
     })
@@ -412,6 +424,7 @@ pub(crate) fn set_record_status(
     status: OutboxStatus,
     now_iso: &str,
 ) -> Result<(), String> {
+    let _workspace = AtaskWorkspaceLock::acquire(work)?;
     with_path_transactions(outbox_transaction_request(work)?, |lease| {
         let current = read_record(work, &record.id)?;
         if record_revision(&current) != record_revision(record) {
@@ -458,15 +471,18 @@ pub(crate) fn has_web_action(work: &Path, web_action_id: &str) -> Result<bool, S
 /// Reconcile crash-interrupted records. Tolerant by design: callers (e.g.
 /// `today_open`) treat a failure here as log-worthy, never fatal.
 pub fn recover_outbox(work: &Path) -> Result<OutboxRecovery, String> {
+    let workspace = AtaskWorkspaceLock::acquire(work)?;
     with_path_transactions(outbox_transaction_request(work)?, |lease| {
-        recover_outbox_in_transaction(lease, work)
+        recover_outbox_in_transaction(&workspace, lease, work)
     })
 }
 
 pub(crate) fn recover_outbox_in_transaction(
+    workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
 ) -> Result<OutboxRecovery, String> {
+    workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
     lease.ensure_covered([outbox_dir_for(work), work.join("tasks")])?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
@@ -845,6 +861,30 @@ fn record_due(record: &OutboxRecord, now: DateTime<chrono::FixedOffset>) -> bool
     }
 }
 
+// A missing or unwritable target still needs the existing provider-ID
+// retention and backoff logic. Never attach a result to a newly appeared note.
+#[derive(PartialEq, Eq)]
+enum WriteBackRevision {
+    NoWrite,
+    Missing,
+    Directory,
+    Note(String),
+}
+
+fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRevision, String> {
+    if !record.op.creates_remote() && record.op != OutboxOp::CalendarDelete {
+        return Ok(WriteBackRevision::NoWrite);
+    }
+    if path.is_dir() {
+        return Ok(WriteBackRevision::Directory);
+    }
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(WriteBackRevision::Note(crate::document::revision_for(&raw))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WriteBackRevision::Missing),
+        Err(e) => Err(format!("Cannot verify task before provider write-back: {e}. Check note permissions and review the sync record")),
+    }
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -856,6 +896,7 @@ fn drain_record(
     now: DateTime<chrono::FixedOffset>,
     caller_parent: &PathTransactionParent,
 ) -> Result<OutboxStatus, String> {
+    let workspace = AtaskWorkspaceLock::acquire(work)?;
     let selected_note =
         crate::vault::resolve_inside_vault(&work.to_string_lossy(), &record.task_path)?;
     let alias_for = |path: &Path| -> Result<PathBuf, String> {
@@ -917,6 +958,7 @@ fn drain_record(
             }
             // Validate lexical containment before the external effect.
             crate::vault::resolve_inside_vault(&work.to_string_lossy(), &current.task_path)?;
+            let note_revision = write_back_revision(&selected_note, &current)?;
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
             current.last_error = Some(format!(
@@ -969,10 +1011,10 @@ fn drain_record(
                     Ok((path, alias))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Some((current, selected_aliases)))
+            Ok(Some((current, selected_aliases, note_revision)))
         },
     )?;
-    let Some((mut record, selected_aliases)) = claimed else {
+    let Some((mut record, selected_aliases, note_revision)) = claimed else {
         return Ok(OutboxStatus::Syncing);
     };
     let claimed_revision = record_revision(&record);
@@ -980,6 +1022,7 @@ fn drain_record(
     let settlement_id = record.id.clone();
     let settlement_path = record_path(work, &settlement_id);
     let settlement_alias = alias_for(&settlement_path)?;
+    drop(workspace);
     let output = Command::new(gws_bin)
         .env("PATH", augmented_path())
         .args(gws_args(&record))
@@ -1001,6 +1044,7 @@ fn drain_record(
         Some(record.google_task_id.clone())
     };
     let commit = || {
+        let _workspace = AtaskWorkspaceLock::acquire(work)?;
         let mut request = outbox_transaction_request(work)?;
         for snapshot in &originals {
             request = request.require_parent_snapshot(snapshot)?;
@@ -1027,7 +1071,10 @@ fn drain_record(
             if alias_for(&selected)? != selected_alias {
                 return Err("Outbox task alias changed; local commit rejected".into());
             }
-            lease.ensure_covered([selected])?;
+            lease.ensure_covered([selected.clone()])?;
+            if write_back_revision(&selected, &current)? != note_revision {
+                return Err(crate::atask_lock::conflict("Task changed while the provider was running. Review the provider outcome before retrying"));
+            }
             let next = match output {
                 Ok(output) if output.status.success() => {
                     // The attempt counter is NOT reset here: an upsert whose local
@@ -1192,6 +1239,7 @@ fn drain_record(
             // still safely accepts a provider receipt. This fresh narrow lease
             // never recreates a vanished root and never overwrites a changed row.
             let settle = || -> Result<(), String> {
+                let _workspace = AtaskWorkspaceLock::acquire(work)?;
                 let request =
                     PathTransactionRequest::new([outbox_dir_for(work), settlement_path.clone()])?
                         .require_parent_snapshot(&parent)?
@@ -1257,15 +1305,17 @@ pub fn task_integrations_drain(
     };
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
+    let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let caller_parent = PathTransactionParent::capture(Path::new(&work_path))?;
     with_path_transactions(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
-        |lease| recover_outbox_in_transaction(lease, &work),
+        |lease| recover_outbox_in_transaction(&workspace, lease, &work),
     )?;
     let due: Vec<OutboxRecord> = list_records(&work)?
         .into_iter()
         .filter(|record| record_due(record, now))
         .collect();
+    drop(workspace);
     if due.is_empty() {
         return Ok(outcome);
     }
@@ -1290,6 +1340,7 @@ pub fn task_integrations_retry(
 ) -> Result<RetryOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     parse_now(&now_iso)?;
+    let _workspace = AtaskWorkspaceLock::acquire(&work)?;
     with_path_transactions(
         outbox_transaction_request(&work)?.require_parent(Path::new(&work_path))?,
         |lease| task_integrations_retry_in_transaction(lease, &work, ids, &now_iso),
@@ -1414,6 +1465,7 @@ mod tests {
     }
 
     fn sample_record(work: &Path, op: OutboxOp, status: OutboxStatus) -> OutboxRecord {
+        fs::create_dir_all(work.join(".maru")).unwrap();
         enqueue_record(
             work,
             OutboxRecordDraft {
@@ -1720,6 +1772,7 @@ mod tests {
 
         // Missing outbox dir is fine.
         let empty = tempfile::tempdir().unwrap();
+        fs::create_dir(empty.path().join(".maru")).unwrap();
         let outcome = recover_outbox(empty.path()).unwrap();
         assert_eq!(
             outcome,
@@ -1749,6 +1802,7 @@ mod tests {
     }
 
     fn upsert_record(work: &Path, google_task_id: &str) -> OutboxRecord {
+        fs::create_dir_all(work.join(".maru")).unwrap();
         let note = work.join("tasks/active/task.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, "---\nstatus: active\nowner: Luca\n---\n# Ship it\n").unwrap();
@@ -2361,7 +2415,7 @@ mod tests {
                 .unwrap();
         });
         held.wait();
-        let waiting = Held::new(today_dir(root), "before-admission");
+        let waiting = Held::new(root.join(".maru"), "before-atask-lock");
         let (tx2, rx2) = std::sync::mpsc::channel();
         let second = w.clone();
         tauri::async_runtime::spawn(async move {
@@ -2490,7 +2544,7 @@ mod tests {
         };
         use crate::scratchpad::phase08_08::registry;
         let home = Home::new();
-        for rejection in ["parent", "policy", "revision"] {
+        for rejection in ["parent", "policy", "revision", "note"] {
             let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
             let root = tmp.path();
             let record = upsert_record(root, "");
@@ -2514,6 +2568,18 @@ mod tests {
                         fs::rename(selected.join("tasks"), selected.join("moved-tasks")).unwrap()
                     }
                     "policy" => registry(&selected, "readOnly"),
+                    "note" => {
+                        // Another process can take the workspace lock during the call.
+                        let handle = crate::atask_lock::tests::peer_handle(&selected);
+                        handle
+                            .try_lock()
+                            .expect("provider call held the workspace lock");
+                        fs::write(
+                            selected.join("tasks/active/task.md"),
+                            "Concurrent body edit",
+                        )
+                        .unwrap();
+                    }
                     _ => {
                         let mut current = read_record(&selected, &record_id).unwrap();
                         current.attempts = 7;
@@ -2555,7 +2621,14 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["insert"]
             );
-            if rejection == "parent" {
+            if rejection == "note" {
+                assert!(err.contains("task_conflict:"), "{err}");
+                assert_eq!(stored.google_task_id, "provider-created");
+                assert_eq!(
+                    fs::read(root.join("tasks/active/task.md")).unwrap(),
+                    b"Concurrent body edit"
+                );
+            } else if rejection == "parent" {
                 assert!(!root.join("tasks").exists());
                 assert_eq!(stored.google_task_id, "provider-created");
                 fs::rename(root.join("moved-tasks"), root.join("tasks")).unwrap();

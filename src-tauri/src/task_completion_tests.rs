@@ -181,6 +181,7 @@ fn completion_required_status_done_without_evidence_is_refused_before_effects() 
     let fixture = Fixture::new(&home, Some(true));
 
     let result = crate::tasks::update_task_status(
+        crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
         fixture.work_path(),
         TASK_PATH.into(),
         TaskStatus::Done,
@@ -200,6 +201,7 @@ fn completion_required_details_done_without_evidence_is_refused_before_effects()
     let fixture = Fixture::new(&home, Some(true));
 
     let result = crate::tasks::update_task_details(
+        crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
         fixture.work_path(),
         TASK_PATH.into(),
         done_details(),
@@ -237,6 +239,7 @@ fn completion_manual_status_done_keeps_existing_archive_behavior() {
     for completion_required in [None, Some(false)] {
         let fixture = Fixture::new(&home, completion_required);
         let row = crate::tasks::update_task_status(
+            crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
             fixture.work_path(),
             TASK_PATH.into(),
             TaskStatus::Done,
@@ -261,6 +264,7 @@ fn completion_manual_details_done_keeps_edits_and_existing_archive_behavior() {
     for completion_required in [None, Some(false)] {
         let fixture = Fixture::new(&home, completion_required);
         let row = crate::tasks::update_task_details(
+            crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
             fixture.work_path(),
             TASK_PATH.into(),
             done_details(),
@@ -309,6 +313,7 @@ fn completion_guard_cancelled_archive_cannot_default_to_done_after_status_edit()
     ] {
         let fixture = Fixture::new(&home, Some(true));
         let cancelled = crate::tasks::update_task_status(
+            crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
             fixture.work_path(),
             TASK_PATH.into(),
             TaskStatus::Cancelled,
@@ -400,6 +405,7 @@ fn completion_guard_nested_archive_name_does_not_change_the_source_bucket() {
     fs::create_dir_all(fixture.work.join("tasks/active/archive")).unwrap();
     fs::rename(fixture.work.join(TASK_PATH), fixture.work.join(source)).unwrap();
     let result = crate::tasks::move_task_note(
+        crate::atask_lock::fixture_revision(&fixture.work, source),
         fixture.work_path(),
         source.into(),
         TaskBucket::Archive,
@@ -426,6 +432,7 @@ fn completion_guard_uppercase_markdown_matches_the_task_scanner() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].bucket, TaskBucket::Active);
     let result = crate::tasks::move_task_note(
+        crate::atask_lock::fixture_revision(&fixture.work, source),
         fixture.work_path(),
         source.into(),
         TaskBucket::Archive,
@@ -454,6 +461,7 @@ fn completion_guard_physical_archive_destination_alias_is_checked_before_move() 
     )
     .unwrap();
     let result = crate::document::move_document(
+        crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
         fixture.work_path(),
         TASK_PATH.into(),
         "finished/task.md".into(),
@@ -482,6 +490,7 @@ fn completion_guard_nonopted_creation_and_cancelled_metadata_edits_stay_ordinary
     assert_eq!(ordinary.bucket, TaskBucket::Archive);
     let opted = Fixture::new(&home, Some(true));
     let cancelled = crate::tasks::update_task_status(
+        crate::atask_lock::fixture_revision(&opted.work, TASK_PATH),
         opted.work_path(),
         TASK_PATH.into(),
         TaskStatus::Cancelled,
@@ -543,6 +552,7 @@ fn completion_guard_custom_scope_is_recorded_and_omitted_updates_keep_it() {
     }
     let before = fs::read_to_string(fixture.work.join(&task)).unwrap();
     assert!(crate::tasks::move_task_note(
+        crate::atask_lock::fixture_revision(&fixture.work, &task),
         fixture.work_path(),
         task.clone(),
         TaskBucket::Archive,
@@ -643,6 +653,7 @@ fn completion_guard_scope_root_alias_keeps_authorization_and_physical_identity()
             .as_ref()
     );
     assert!(crate::tasks::move_task_note(
+        crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
         fixture.work_path(),
         TASK_PATH.into(),
         TaskBucket::Archive,
@@ -691,6 +702,7 @@ fn completion_guard_document_suffix_conversion_cannot_mint_policy() {
     let content = "---\nstatus: done\nmaruCompletionRequired: true\n---\n# Unreviewed\n";
     fs::write(&source, content).unwrap();
     let result = crate::document::move_document(
+        crate::atask_lock::fixture_revision(&fixture.work, "unreviewed.markdown"),
         fixture.work_path(),
         "unreviewed.markdown".into(),
         "tasks/archive/unreviewed.md".into(),
@@ -776,6 +788,7 @@ fn completion_guard_generic_tasks_scope_keeps_supported_external_directory_alias
             .as_ref()
     );
     let result = crate::document::move_document(
+        crate::atask_lock::fixture_revision(&fixture.work, &task),
         fixture.work_path(),
         task.into(),
         "external-tasks/archive/task.md".into(),
@@ -1023,7 +1036,12 @@ fn completion_guard_symlinked_config_root_still_protects_existing_physical_names
 
 fn completion_suffix_roundtrip(fixture: &Fixture) -> Result<(), Box<dyn std::error::Error>> {
     let html_path = "tasks/active/task.html";
-    crate::document::move_document(fixture.work_path(), TASK_PATH.into(), html_path.into())?;
+    crate::document::move_document(
+        crate::atask_lock::fixture_revision(&fixture.work, TASK_PATH),
+        fixture.work_path(),
+        TASK_PATH.into(),
+        html_path.into(),
+    )?;
     let html_before = fs::read_to_string(fixture.work.join(html_path))?;
     // The ordinary HTML writer does not carry task policy or identity fields.
     // Returning these bytes to Markdown would present Done to the Tasks parser.
@@ -1033,7 +1051,12 @@ fn completion_suffix_roundtrip(fixture: &Fixture) -> Result<(), Box<dyn std::err
         "---\nstatus: done\n---\n# Unreviewed roundtrip\n".into(),
         Some(crate::document::revision_for(&html_before)),
     )?;
-    crate::document::move_document(fixture.work_path(), html_path.into(), TASK_PATH.into())?;
+    crate::document::move_document(
+        crate::atask_lock::fixture_revision(&fixture.work, html_path),
+        fixture.work_path(),
+        html_path.into(),
+        TASK_PATH.into(),
+    )?;
     Ok(())
 }
 

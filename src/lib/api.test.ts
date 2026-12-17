@@ -33,6 +33,11 @@ import {
   trashInboxItems,
   trashWorkspaceEntries,
   updateFrontmatterField,
+  moveDocument,
+  moveTaskNote,
+  updateTaskDetails,
+  updateTaskScheduleFields,
+  updateTaskStatus,
 } from "./api";
 import { getProcessingOperation } from "./processingOperations";
 import { IpcError } from "./ipcError";
@@ -117,6 +122,39 @@ describe("scanInboxProcessedSnapshot", () => {
     } finally {
       delete (globalThis as { window?: unknown }).window;
     }
+  });
+});
+
+describe("task writer revisions", () => {
+  beforeEach(() => { vi.stubGlobal("window", { __TAURI_INTERNALS__: {} }); });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it("passes the displayed revision to every editor and move command", async () => {
+    const workPath = "/workspace";
+    const relPath = "tasks/active/a.md";
+    const expectedRevision = "displayed";
+    const common = { workPath, relPath, expectedRevision };
+    const fields = { due: "2026-09-15" };
+    await updateTaskStatus(workPath, relPath, "done", expectedRevision, "notes");
+    expect(invoke).toHaveBeenLastCalledWith("update_task_status",
+      { ...common, status: "done", root: "notes" });
+    await updateTaskScheduleFields(workPath, relPath, fields, expectedRevision);
+    expect(invoke).toHaveBeenLastCalledWith("update_task_schedule_fields", { ...common, fields });
+    await updateTaskDetails(workPath, relPath, fields, expectedRevision);
+    expect(invoke).toHaveBeenLastCalledWith("update_task_details", { ...common, fields, root: null });
+    await moveTaskNote(workPath, relPath, "backlog", expectedRevision);
+    expect(invoke).toHaveBeenLastCalledWith("move_task_note",
+      { ...common, targetBucket: "backlog", root: null });
+    await moveDocument(workPath, relPath, "renamed.md", expectedRevision);
+    expect(invoke).toHaveBeenLastCalledWith("move_document",
+      { vaultPath: workPath, documentPath: relPath, targetRelPath: "renamed.md", expectedRevision });
+  });
+
+  it("normalizes a task conflict without rereading or retrying", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce({ code: "task_conflict", message: "changed" });
+    await expect(updateTaskDetails("/work", "tasks/active/a.md", {}, "old"))
+      .rejects.toMatchObject({ code: "task_conflict", message: "task_conflict: changed" });
+    expect(invoke).toHaveBeenCalledTimes(1);
   });
 });
 

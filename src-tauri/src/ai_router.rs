@@ -1059,6 +1059,7 @@ mod phase08_16 {
         let handle = app.handle().clone();
         let (work, cli) = fixture(&home);
         fs::create_dir_all(work.join("tasks/active")).unwrap();
+        fs::create_dir_all(work.join(".maru")).unwrap();
         let task = work.join("tasks/active/example.md");
         let original = "---\ntitle: Example\nstatus: active\n---\nWork\n";
         fs::write(&task, original).unwrap();

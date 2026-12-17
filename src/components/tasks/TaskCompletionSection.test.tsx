@@ -3,6 +3,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IpcError } from "../../lib/ipcError";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import { TaskCompletionSection } from "./TaskCompletionSection";
 
@@ -138,6 +139,18 @@ describe("TaskCompletionSection opt-in and review", () => {
     expect(!accept || accept.disabled).toBe(true);
     expect(api.prepareTaskCompletionAcceptance).not.toHaveBeenCalled();
     expect(api.finalizeTaskCompletion).not.toHaveBeenCalled();
+  });
+
+  it("refreshes a stale policy without reissuing the edit", async () => {
+    api.setTaskCompletionPolicy.mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));
+    await render();
+    api.readTaskCompletion.mockResolvedValue(view({ sourceRevision: "refreshed" }));
+    await click(checkbox());
+    expect(api.setTaskCompletionPolicy).toHaveBeenCalledTimes(1);
+    expect(api.readTaskCompletion).toHaveBeenCalledTimes(2);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("today.execute.conflict");
+    expect(container.textContent).toContain("refreshed");
   });
 
   it("changes policy only through the UI setter with the loaded source revision", async () => {

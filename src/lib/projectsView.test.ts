@@ -12,7 +12,7 @@ const projects: ProjectPickerEntry[] = [
 
 function task(name: string, projects: string[], due?: string, bucket: TaskNoteRow["bucket"] = "active"): TaskNoteRow {
   const relPath = `tasks/${bucket}/${name}.md`;
-  return { relPath, path: `/work/${relPath}`, fileName: `${name}.md`, bucket, sizeBytes: 0, updatedAt: null,
+  return { revision: "displayed-revision", relPath, path: `/work/${relPath}`, fileName: `${name}.md`, bucket, sizeBytes: 0, updatedAt: null,
     frontmatter: { title: name, projects, due } };
 }
 

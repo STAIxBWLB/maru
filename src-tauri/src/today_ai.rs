@@ -362,6 +362,7 @@ mod tests {
     const SLEEP: &str = "21:30";
 
     fn open_day(work: &str) -> TodaySnapshot {
+        fs::create_dir_all(std::path::Path::new(work).join(".maru")).unwrap();
         today_open(
             work.to_string(),
             "2026-07-21T09:00:00+09:00".to_string(),

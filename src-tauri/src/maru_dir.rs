@@ -169,6 +169,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
         "scratchpad",
         false
     ),
+    layout!("atask.lock", Workspace, Runtime, "atask_lock", false),
     layout!(
         "task-execution/locks",
         Workspace,

@@ -205,7 +205,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
         entry={sheetEntry}
         open={sheetTaskId !== null && sheetEntry !== null}
         onClose={() => setSheetTaskId(null)}
-        onSaved={() => planner.notifyChange("tasks")}
+        onSaved={() => { void reload(); planner.notifyChange("tasks"); }}
       />
       {pendingFinalize ? (
         <DialogSurface

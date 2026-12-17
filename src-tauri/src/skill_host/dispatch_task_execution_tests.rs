@@ -12,6 +12,7 @@ const TASK: &str = "tasks/active/task.md";
 fn workspace(home: &Home) -> PathBuf {
     let work = home.root.path().join("work");
     fs::create_dir_all(work.join("tasks/active")).unwrap();
+    fs::create_dir_all(work.join(".maru")).unwrap();
     fs::write(
         work.join(TASK),
         "---\nstatus: active\n---\n# Dispatch task\n",

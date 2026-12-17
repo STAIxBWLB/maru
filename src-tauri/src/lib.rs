@@ -5,6 +5,7 @@ mod ai_router;
 mod app_menu;
 mod approval;
 mod artifact_checks;
+mod atask_lock;
 mod atomic_file;
 mod binary_viewer;
 mod browser_passkeys;

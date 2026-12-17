@@ -615,6 +615,7 @@ export function mockTaskNoteRows(rootPath = MOCK_VAULT_PATH): TaskNoteRow[] {
       path: `${rootPath}/tasks/active/260514-maru-tasks-mode.md`,
       relPath: "tasks/active/260514-maru-tasks-mode.md",
       fileName: "260514-maru-tasks-mode.md",
+      revision: "mock-tasks-mode",
       bucket: "active",
       sizeBytes: 320,
       updatedAt: now,
@@ -631,6 +632,7 @@ export function mockTaskNoteRows(rootPath = MOCK_VAULT_PATH): TaskNoteRow[] {
       path: `${rootPath}/tasks/backlog/260515-google-sync-review.md`,
       relPath: "tasks/backlog/260515-google-sync-review.md",
       fileName: "260515-google-sync-review.md",
+      revision: "mock-sync-review",
       bucket: "backlog",
       sizeBytes: 210,
       updatedAt: "2026-05-13T11:00:00+09:00",
@@ -646,6 +648,7 @@ export function mockTaskNoteRows(rootPath = MOCK_VAULT_PATH): TaskNoteRow[] {
 
 export function mockTaskMetadata(relPath: string): TaskMetadata {
   return {
+    revision: mockTaskNoteRows().find(row => row.relPath === relPath)?.revision ?? "mock-task",
     relPath,
     frontmatter: {
       title: "Maru tasks mode",

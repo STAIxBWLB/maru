@@ -92,6 +92,7 @@ const SNAPSHOT: TodaySnapshot = {
 
 function taskRow(relPath: string, frontmatter: Record<string, unknown>): TaskNoteRow {
   return {
+    revision: "displayed-revision",
     path: `/tmp/work/${relPath}`,
     relPath,
     fileName: relPath.split("/").pop() ?? relPath,

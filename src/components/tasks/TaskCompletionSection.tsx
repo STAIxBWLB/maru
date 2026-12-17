@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { isTaskConflict } from "../../lib/today";
 import { isTauri } from "../../lib/api";
 import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import { useTranslation } from "../../lib/i18n";
@@ -108,7 +109,14 @@ export function TaskCompletionSection({ workPath, taskPath, tasksRoot, onChanged
         await reload(generation);
       }
     } catch (failure) {
-      if (generation === epoch.current) setError(failure instanceof Error ? failure.message : String(failure));
+      if (generation !== epoch.current) return;
+      if (isTaskConflict(failure)) {
+        setNotice(t("today.execute.conflict"));
+        onChanged();
+        await reload(generation);
+      } else {
+        setError(failure instanceof Error ? failure.message : String(failure));
+      }
     } finally {
       if (generation === epoch.current) {
         operationBusy.current = false;

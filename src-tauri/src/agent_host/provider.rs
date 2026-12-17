@@ -942,6 +942,7 @@ mod tests {
         let home = crate::atomic_file::phase08_06::Home::new();
         let work = home.root.path().join("claimed-work");
         std::fs::create_dir_all(work.join("tasks/active")).unwrap();
+        std::fs::create_dir_all(work.join(".maru")).unwrap();
         let task = work.join("tasks/active/task.md");
         let source = "---\nstatus: active\n---\nTask\n";
         std::fs::write(&task, source).unwrap();

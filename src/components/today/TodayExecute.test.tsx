@@ -110,6 +110,7 @@ const SNAPSHOT: TodaySnapshot = {
 
 function taskRow(relPath: string, frontmatter: Record<string, unknown>): TaskNoteRow {
   return {
+    revision: "displayed-revision",
     path: `/tmp/work/${relPath}`,
     relPath,
     fileName: relPath.split("/").pop() ?? relPath,
@@ -158,6 +159,7 @@ async function renderExecute(
   vi.mocked(readDocument).mockResolvedValue(doc("tasks/active/alpha.md", "note content"));
   vi.mocked(readTaskMetadata).mockResolvedValue({
     relPath: "tasks/active/alpha.md",
+    revision: ACTIVE_ROWS[0].revision,
     frontmatter: {},
     body: "",
     preview: "",
@@ -211,7 +213,7 @@ describe("TodayExecute", () => {
     document.body.innerHTML = "";
   });
 
-  it("issues taskTransition with the expected note hash on complete", async () => {
+  it("completes against the displayed revision without substituting a newer on-disk hash", async () => {
     const { container } = await renderExecute();
     vi.mocked(taskTransition).mockResolvedValue({
       taskId: "t1",
@@ -222,12 +224,13 @@ describe("TodayExecute", () => {
     await act(async () => {
       completeButtons(container)[0].click();
     });
-    expect(readDocument).toHaveBeenCalledWith("/tmp/work", "tasks/active/alpha.md");
+    expect(readDocument).not.toHaveBeenCalled();
+    expect(sha256Hex).not.toHaveBeenCalled();
     expect(taskTransition).toHaveBeenCalledWith("/tmp/work", {
       taskId: "t1",
       taskPath: "tasks/active/alpha.md",
       kind: "complete",
-      expectedTaskHash: "hash-abc",
+      expectedTaskHash: ACTIVE_ROWS[0].revision,
       date: DAY,
       nowIso: expect.any(String),
       payload: { displayTitle: "알파 작업" },
@@ -262,6 +265,7 @@ describe("TodayExecute", () => {
       translate("ko", "today.execute.conflict"),
     );
     expect(reload).toHaveBeenCalled();
+    expect(taskTransition).toHaveBeenCalledTimes(1);
   });
 
   it("always renders the Done Today section, with an empty state when idle", async () => {
@@ -307,7 +311,7 @@ describe("TodayExecute", () => {
     });
     expect(taskTransition).toHaveBeenCalledWith(
       "/tmp/work",
-      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/done8.md" }),
+      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/done8.md", expectedTaskHash: rows[3].revision }),
     );
   });
 

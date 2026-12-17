@@ -537,6 +537,7 @@ pub fn today_open(
     sleep_start: String,
 ) -> Result<TodaySnapshot, String> {
     let work = normalize_existing_dir(&work_path)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -580,11 +581,20 @@ pub fn today_open(
         .require_parent(&work)?
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
-        today_open_in_transaction(lease, work_path, now_iso, timezone, day_start, sleep_start)
+        today_open_in_transaction(
+            &workspace,
+            lease,
+            work_path,
+            now_iso,
+            timezone,
+            day_start,
+            sleep_start,
+        )
     })
 }
 
 pub(crate) fn today_open_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     now_iso: String,
@@ -634,7 +644,7 @@ pub(crate) fn today_open_in_transaction(
     // Best-effort integration-outbox recovery: reconcile crash-interrupted
     // `prepared`/`syncing` records. Never fails open — a recovery error is
     // logged to the day's event log and opening continues.
-    if let Err(err) = crate::today_outbox::recover_outbox_in_transaction(lease, &work) {
+    if let Err(err) = crate::today_outbox::recover_outbox_in_transaction(workspace, lease, &work) {
         let _ = append_task_event(
             &work,
             &day,
@@ -846,6 +856,7 @@ pub fn today_finalize_setup(
     request: TodayFinalizeSetupRequest,
 ) -> Result<TodayFinalizeSetupOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -890,12 +901,13 @@ pub fn today_finalize_setup(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(today_finalize_setup_in_transaction(
-            lease, work_path, request,
+            &workspace, lease, work_path, request,
         ))
     })?
 }
 
 pub(crate) fn today_finalize_setup_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     request: TodayFinalizeSetupRequest,
@@ -1108,7 +1120,8 @@ pub(crate) fn today_finalize_setup_in_transaction(
                     });
                     write_finalize_journal(&journal_path, &journal)?;
                 }
-                let write = materialize_capture_task_in_transaction(lease, &work, &prepared)?;
+                let write =
+                    materialize_capture_task_in_transaction(workspace, lease, &work, &prepared)?;
                 let task_id = write
                     .row
                     .frontmatter
@@ -1885,6 +1898,7 @@ mod tests {
     const SLEEP_START: &str = "21:30";
 
     fn open_day(work: &str, now_iso: &str) -> TodaySnapshot {
+        fs::create_dir_all(Path::new(work).join(".maru")).unwrap();
         today_open(
             work.to_string(),
             now_iso.to_string(),
@@ -2955,6 +2969,7 @@ mod phase08_11 {
     fn fixture(home: &Home) -> tempfile::TempDir {
         let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
         fs::create_dir_all(tmp.path().join("tasks/active")).unwrap();
+        fs::create_dir_all(tmp.path().join(".maru")).unwrap();
         open(text(tmp.path()));
         tmp
     }
@@ -3092,8 +3107,10 @@ mod phase08_11 {
             .unwrap()
             .with_workspace_registry()
             .unwrap();
+        let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(root).unwrap();
         let denied = with_path_transactions(incomplete, |lease| {
             Ok(today_finalize_setup_in_transaction(
+                &workspace,
                 lease,
                 w.clone(),
                 req.clone(),
@@ -3101,6 +3118,7 @@ mod phase08_11 {
         })
         .unwrap()
         .unwrap_err();
+        drop(workspace);
         assert!(denied.message.contains("exceeds the admitted"));
         assert_eq!(fs::read_dir(root.join("tasks/active")).unwrap().count(), 0);
         let outcome = run(ipc::today_finalize_setup(w.clone(), req.clone())).unwrap();
@@ -3148,7 +3166,11 @@ mod phase08_11 {
             let held = Held::new(key.clone(), "admitted");
             let first = start(write(op, w.clone(), snapshot.clone()));
             held.wait();
-            let waiting = Held::new(key, "before-admission");
+            let waiting = if matches!(op, "today_open" | "today_finalize_setup") {
+                Held::new(root.join(".maru"), "before-atask-lock")
+            } else {
+                Held::new(key, "before-admission")
+            };
             let second = start(write(op, w.clone(), snapshot));
             waiting.wait();
             waiting.release();

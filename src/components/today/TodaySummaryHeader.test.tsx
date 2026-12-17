@@ -20,6 +20,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 function task(title: string, due: string | null, bucket: TaskNoteRow["bucket"] = "active"): TaskNoteRow {
   const fileName = `${title}.md`;
   return {
+    revision: "displayed-revision",
     path: `/work/tasks/${fileName}`,
     relPath: `tasks/${fileName}`,
     fileName,

@@ -30,6 +30,7 @@ describe("toUnifiedTaskEvents", () => {
 
 function task(overrides: Partial<TaskEntry>): TaskEntry {
   return {
+    revision: "displayed-revision",
     absPath: "/work/tasks/active/sample.md",
     relPath: "tasks/active/sample.md",
     fileName: "sample.md",

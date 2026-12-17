@@ -1175,6 +1175,7 @@ mod tests {
         let home = crate::atomic_file::phase08_06::Home::new();
         let work = home.root.path().join("task-work");
         fs::create_dir_all(work.join("tasks/active")).unwrap();
+        fs::create_dir_all(work.join(".maru")).unwrap();
         let content = "---\nstatus: active\n---\nTask\n";
         fs::write(work.join("tasks/active/task.md"), content).unwrap();
         let request = serde_json::json!({"taskExecution": {

@@ -32,6 +32,7 @@ const tasksRoot = "notes/tasks";
 const sourceRevision = "fresh-task-source";
 const taskPath = `${tasksRoot}/active/task.md`;
 const entry: TaskEntry = {
+  revision: "displayed-revision",
   absPath: `${workPath}/${taskPath}`, relPath: taskPath, fileName: "task.md", title: "Custom-root task",
   bucket: "active", status: "active", priority: "none", project: null,
   projects: [], projectKeys: [], projectLabels: [], topics: [], due: null, calendarStart: null,

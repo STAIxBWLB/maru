@@ -24,12 +24,13 @@ interface TaskSheetProps {
 
 export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
   const { t } = useTranslation();
-  const { workPath } = useToday();
+  const { workPath, refreshEpoch, reload } = useToday();
   const [metadata, setMetadata] = useState<TaskMetadata | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [lastEntry, setLastEntry] = useState<TaskEntry | null>(entry);
   const entryRelPath = entry?.relPath ?? null;
+  const entryRevision = entry?.revision;
 
   useEffect(() => {
     if (entry) setLastEntry(entry);
@@ -54,14 +55,14 @@ export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
     return () => {
       cancelled = true;
     };
-  }, [open, entryRelPath, workPath]);
+  }, [open, entryRelPath, entryRevision, workPath, refreshEpoch]);
 
   const renderEntry = entry ?? lastEntry;
   if (!renderEntry) return null;
 
   const saveDetails = async (target: TaskEntry, fields: TaskDetailsPatch) => {
     if (!workPath) return;
-    await updateTaskDetails(workPath, target.relPath, fields);
+    await updateTaskDetails(workPath, target.relPath, fields, target.revision);
     onSaved?.();
   };
 
@@ -93,10 +94,12 @@ export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
               <p className="today-panel-empty">{t("today.sheet.loadError")}</p>
             ) : (
               <TaskFormFields
+                key={renderEntry.absPath}
                 entry={renderEntry}
                 metadata={metadata}
                 loading={loading}
                 onSaveDetails={saveDetails}
+                onRefresh={() => void reload()}
                 onDirtyChange={() => {}}
                 lifecycleStatusLocked
               />

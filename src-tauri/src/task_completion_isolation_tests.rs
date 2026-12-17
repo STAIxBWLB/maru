@@ -151,9 +151,10 @@ pub(crate) fn task_completion_isolation_policy_serializes_aliases_rechecks_and_r
     #[cfg(not(unix))]
     let alias = fixture.work.join(".");
     let (waiting_tx, waiting_rx) = mpsc::channel();
-    let _waiting = PathTransactionTestHook::new(task.clone(), "before-admission", move || {
-        waiting_tx.send(()).unwrap();
-    });
+    let _waiting =
+        PathTransactionTestHook::new(fixture.work.join(".maru"), "before-atask-lock", move || {
+            waiting_tx.send(()).unwrap();
+        });
     let app = mock_app();
     let main = WebviewWindowBuilder::new(&app, "main", Default::default())
         .build()
@@ -180,7 +181,7 @@ pub(crate) fn task_completion_isolation_policy_serializes_aliases_rechecks_and_r
         .recv_timeout(Duration::from_secs(5))
         .unwrap()
         .unwrap_err();
-    assert_eq!(conflict.code, crate::ipc_error::DOCUMENT_CONFLICT);
+    assert_eq!(conflict.code, crate::ipc_error::TASK_CONFLICT);
     second.join().unwrap();
     drop(_waiting);
     assert!(std::fs::read_to_string(&task)

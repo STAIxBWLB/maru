@@ -1,6 +1,6 @@
+use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
-    with_path_transactions, write_atomic, PathTransactionLease, PathTransactionParent,
-    PathTransactionRequest,
+    with_path_transactions, PathTransactionLease, PathTransactionParent, PathTransactionRequest,
 };
 use crate::document::revision_for;
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
@@ -90,6 +90,7 @@ impl TaskStatus {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskNoteRow {
+    pub revision: String,
     pub path: String,
     pub rel_path: String,
     pub file_name: String,
@@ -103,6 +104,7 @@ pub struct TaskNoteRow {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskMetadata {
+    pub revision: String,
     pub rel_path: String,
     pub frontmatter: JsonValue,
     pub body: String,
@@ -257,6 +259,7 @@ pub fn read_task_metadata(work_path: String, rel_path: String) -> Result<TaskMet
     let frontmatter_json = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
     let preview = parts.body.lines().take(200).collect::<Vec<_>>().join("\n");
     Ok(TaskMetadata {
+        revision: revision_for(&raw),
         rel_path,
         tags: string_list_field(&frontmatter_json, "tags")
             .into_iter()
@@ -298,15 +301,17 @@ pub fn create_task_note(
             [path, alias]
         })
         .collect::<Vec<_>>();
+    let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let request = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
-        create_task_note_in_transaction(lease, work_path, draft, root)
+        create_task_note_in_transaction(&workspace, lease, work_path, draft, root)
     })
 }
 
 pub(crate) fn create_task_note_in_transaction(
+    workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     draft: CreateTaskDraft,
@@ -316,6 +321,7 @@ pub(crate) fn create_task_note_in_transaction(
     let paths = vec![
         resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?.join(draft.bucket.as_str()),
     ];
+    workspace.ensure_workspace(&work)?;
     lease.ensure_covered(paths)?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
@@ -358,7 +364,7 @@ pub(crate) fn create_task_note_in_transaction(
     crate::task_completion::guard_new_task_document(&work, &path, &content)
         .map_err(|e| e.message)?;
     fs::create_dir_all(&bucket_root).map_err(|err| format!("Cannot create task bucket: {err}"))?;
-    fs::write(&path, content).map_err(|err| format!("Cannot write task note: {err}"))?;
+    crate::atomic_file::write_atomic_create(&path, content.as_bytes())?;
     task_row_for_path(&work, &path, draft.bucket)
 }
 
@@ -445,20 +451,23 @@ pub(crate) fn materialize_capture_task(
     work: &Path,
     prepared: &PreparedCaptureTask,
 ) -> Result<MaterializedTaskWrite, String> {
+    let workspace = AtaskWorkspaceLock::acquire(work)?;
     let request = PathTransactionRequest::new(vec![prepared.path.clone()])?
         .require_parent_snapshot(&prepared.parent)?
         .require_parent_snapshot(&prepared.workspace_parent)?
         .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
-        materialize_capture_task_in_transaction(lease, work, prepared)
+        materialize_capture_task_in_transaction(&workspace, lease, work, prepared)
     })
 }
 
 pub(crate) fn materialize_capture_task_in_transaction(
+    workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     prepared: &PreparedCaptureTask,
 ) -> Result<MaterializedTaskWrite, String> {
+    workspace.ensure_workspace(work)?;
     lease.ensure_covered(vec![prepared.path.clone()])?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
@@ -480,7 +489,7 @@ pub(crate) fn materialize_capture_task_in_transaction(
 
     crate::task_completion::guard_new_task_document(work, &prepared.path, &prepared.content)
         .map_err(|e| e.message)?;
-    write_atomic(&prepared.path, prepared.content.as_bytes())
+    crate::atomic_file::write_atomic_create(&prepared.path, prepared.content.as_bytes())
         .map_err(|err| format!("Cannot write capture task note: {err}"))?;
     let row = task_row_for_path(work, &prepared.path, prepared.bucket)?;
     Ok(MaterializedTaskWrite { row, created: true })
@@ -522,25 +531,33 @@ pub(crate) fn completion_task_row(
     task_row_for_path(work, path, bucket_from_task_path(tasks_root, path)?)
 }
 
-pub fn update_task_status(
-    work_path: String,
-    rel_path: String,
-    status: TaskStatus,
-    root: Option<String>,
+pub(crate) struct TaskEdit<'a> {
+    pub workspace: &'a AtaskWorkspaceLock,
+    pub expected: &'a str,
+}
+
+fn with_task_edit(
+    work_path: &str,
+    rel_path: &str,
+    expected: &str,
+    root: Option<&str>,
+    apply: impl FnOnce(&TaskEdit<'_>, &PathTransactionLease) -> Result<TaskNoteRow, String>,
 ) -> Result<TaskNoteRow, String> {
-    let work = normalize_existing_dir(&work_path)?;
-    let source = resolve_inside_vault(&work_path, &rel_path)?;
+    let work = normalize_existing_dir(work_path)?;
+    let workspace = AtaskWorkspaceLock::acquire(&work)?;
+    let source = resolve_inside_vault(work_path, rel_path)?;
+    workspace.check_revision(&source, expected)?;
     let mut claim = crate::task_execution_claims::guard_task_mutation(&work, &source)?;
-    let paths = vec![
-        resolve_inside_vault(&work_path, &rel_path)?,
-        resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?,
-    ];
-    let lexical_work = if Path::new(&work_path).is_absolute() {
-        PathBuf::from(&work_path)
+    let mut paths = vec![source.clone()];
+    if let Some(root) = root {
+        paths.push(resolve_tasks_root(&work, root)?);
+    }
+    let lexical_work = if Path::new(work_path).is_absolute() {
+        PathBuf::from(work_path)
     } else {
         std::env::current_dir()
             .map_err(|err| err.to_string())?
-            .join(&work_path)
+            .join(work_path)
     };
     let paths = paths
         .into_iter()
@@ -563,7 +580,13 @@ pub fn update_task_status(
         if let Some(guard) = &claim {
             guard.check(lease, &source)?;
         }
-        let row = update_task_status_in_transaction(lease, work_path, rel_path, status, root)?;
+        let row = apply(
+            &TaskEdit {
+                workspace: &workspace,
+                expected,
+            },
+            lease,
+        )?;
         if let Some(guard) = &mut claim {
             guard.after_mutation(lease, Path::new(&row.path))?;
         }
@@ -571,7 +594,33 @@ pub fn update_task_status(
     })
 }
 
+pub fn update_task_status(
+    expected_revision: String,
+    work_path: String,
+    rel_path: String,
+    status: TaskStatus,
+    root: Option<String>,
+) -> Result<TaskNoteRow, String> {
+    with_task_edit(
+        &work_path,
+        &rel_path,
+        &expected_revision,
+        Some(root.as_deref().unwrap_or("tasks")),
+        |edit, lease| {
+            update_task_status_in_transaction(
+                edit,
+                lease,
+                work_path.clone(),
+                rel_path.clone(),
+                status,
+                root.clone(),
+            )
+        },
+    )
+}
+
 pub(crate) fn update_task_status_in_transaction(
+    edit: &TaskEdit<'_>,
     lease: &PathTransactionLease,
     work_path: String,
     rel_path: String,
@@ -579,11 +628,13 @@ pub(crate) fn update_task_status_in_transaction(
     root: Option<String>,
 ) -> Result<TaskNoteRow, String> {
     update_task_status_in_transaction_with_completion(
-        lease, work_path, rel_path, status, root, None, None,
+        edit, lease, work_path, rel_path, status, root, None, None,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_task_status_in_transaction_with_completion(
+    edit: &TaskEdit<'_>,
     lease: &PathTransactionLease,
     work_path: String,
     rel_path: String,
@@ -608,8 +659,8 @@ pub(crate) fn update_task_status_in_transaction_with_completion(
     let work = normalize_existing_dir(&work_path)?;
     let path = resolve_inside_vault(&work_path, &rel_path)?;
     let tasks_root = resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?;
-    let original =
-        fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
+    edit.workspace.ensure_workspace(&work)?;
+    let original = edit.workspace.read_checked(&path, edit.expected)?;
     let updated = update_frontmatter_content(
         &original,
         "status",
@@ -642,7 +693,7 @@ pub(crate) fn update_task_status_in_transaction_with_completion(
         // filename collision has since disappeared. Never choose another name.
         expected.to_path_buf()
     } else {
-        conflict_free_path(&target_path_for_bucket(&tasks_root, &path, target_bucket)?)
+        target_path_for_bucket(&tasks_root, &path, target_bucket)?
     };
     if expected_target.is_some_and(|expected| expected != target) {
         return Err("task_completion_conflict: archive target changed; refresh the task and confirm the new target".into());
@@ -652,6 +703,9 @@ pub(crate) fn update_task_status_in_transaction_with_completion(
         .is_some_and(|parent| parent.exists() && !parent.is_dir())
     {
         return Err("Cannot create task target: the Archive parent is not a directory; move that entry aside and retry the task transition".into());
+    }
+    if target != path {
+        edit.workspace.check_target(&target)?;
     }
     // A precompleted Active note still needs authority for the Archive move.
     // Sealed receipt finalization has its own evidence checks; Cancelled is
@@ -668,8 +722,7 @@ pub(crate) fn update_task_status_in_transaction_with_completion(
             })
             .map_err(|e: crate::ipc_error::IpcError| e.message)?;
         } else {
-            write_atomic(&path, updated.as_bytes())
-                .map_err(|err| format!("Cannot update task status: {err}"))?;
+            edit.workspace.replace(&path, &original, &updated)?;
         }
     }
     #[cfg(any(test, feature = "native-e2e"))]
@@ -718,51 +771,30 @@ pub(crate) fn update_task_status_in_transaction_with_completion(
 }
 
 pub fn update_task_schedule_fields(
+    expected_revision: String,
     work_path: String,
     rel_path: String,
     fields: UpdateTaskScheduleFields,
 ) -> Result<TaskNoteRow, String> {
-    let work = normalize_existing_dir(&work_path)?;
-    let source = resolve_inside_vault(&work_path, &rel_path)?;
-    let mut claim = crate::task_execution_claims::guard_task_mutation(&work, &source)?;
-    let paths = vec![resolve_inside_vault(&work_path, &rel_path)?];
-    let lexical_work = if Path::new(&work_path).is_absolute() {
-        PathBuf::from(&work_path)
-    } else {
-        std::env::current_dir()
-            .map_err(|err| err.to_string())?
-            .join(&work_path)
-    };
-    let paths = paths
-        .into_iter()
-        .flat_map(|path| {
-            let alias = path
-                .strip_prefix(&work)
-                .map(|rel| lexical_work.join(rel))
-                .unwrap_or_else(|_| path.clone());
-            [path, alias]
-        })
-        .collect::<Vec<_>>();
-    let mut paths = paths;
-    if let Some(guard) = &claim {
-        paths.extend(guard.paths());
-    }
-    let request = PathTransactionRequest::new(paths)?
-        .require_parent(&work)?
-        .with_workspace_registry()?;
-    with_path_transactions(request, |lease| {
-        if let Some(guard) = &claim {
-            guard.check(lease, &source)?;
-        }
-        let row = update_task_schedule_fields_in_transaction(lease, work_path, rel_path, fields)?;
-        if let Some(guard) = &mut claim {
-            guard.after_mutation(lease, Path::new(&row.path))?;
-        }
-        Ok(row)
-    })
+    with_task_edit(
+        &work_path,
+        &rel_path,
+        &expected_revision,
+        None,
+        |edit, lease| {
+            update_task_schedule_fields_in_transaction(
+                edit,
+                lease,
+                work_path.clone(),
+                rel_path.clone(),
+                fields,
+            )
+        },
+    )
 }
 
 pub(crate) fn update_task_schedule_fields_in_transaction(
+    edit: &TaskEdit<'_>,
     lease: &PathTransactionLease,
     work_path: String,
     rel_path: String,
@@ -781,8 +813,8 @@ pub(crate) fn update_task_schedule_fields_in_transaction(
     let path = resolve_inside_vault(&work_path, &rel_path)?;
     crate::task_completion::guard_managed_task_write(&work, &path, None, None)
         .map_err(|error| error.to_string())?;
-    let original =
-        fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
+    edit.workspace.ensure_workspace(&work)?;
+    let original = edit.workspace.read_checked(&path, edit.expected)?;
     let mut updated = original.clone();
     updated = patch_optional_string_field(updated, "project", fields.project)?;
     updated = patch_optional_string_field(updated, "priority", fields.priority)?;
@@ -798,62 +830,39 @@ pub(crate) fn update_task_schedule_fields_in_transaction(
             Some(&updated),
         )
         .map_err(|error| error.to_string())?;
-        fs::write(&path, &updated).map_err(|err| format!("Cannot update task schedule: {err}"))?;
+        edit.workspace.replace(&path, &original, &updated)?;
     }
     let bucket = bucket_from_rel_path(&rel_path).unwrap_or(TaskBucket::Active);
     task_row_for_path(&work, &path, bucket)
 }
 
 pub fn update_task_details(
+    expected_revision: String,
     work_path: String,
     rel_path: String,
     fields: UpdateTaskDetailsFields,
     root: Option<String>,
 ) -> Result<TaskNoteRow, String> {
-    let work = normalize_existing_dir(&work_path)?;
-    let source = resolve_inside_vault(&work_path, &rel_path)?;
-    let mut claim = crate::task_execution_claims::guard_task_mutation(&work, &source)?;
-    let paths = vec![
-        resolve_inside_vault(&work_path, &rel_path)?,
-        resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?,
-    ];
-    let lexical_work = if Path::new(&work_path).is_absolute() {
-        PathBuf::from(&work_path)
-    } else {
-        std::env::current_dir()
-            .map_err(|err| err.to_string())?
-            .join(&work_path)
-    };
-    let paths = paths
-        .into_iter()
-        .flat_map(|path| {
-            let alias = path
-                .strip_prefix(&work)
-                .map(|rel| lexical_work.join(rel))
-                .unwrap_or_else(|_| path.clone());
-            [path, alias]
-        })
-        .collect::<Vec<_>>();
-    let mut paths = paths;
-    if let Some(guard) = &claim {
-        paths.extend(guard.paths());
-    }
-    let request = PathTransactionRequest::new(paths)?
-        .require_parent(&work)?
-        .with_workspace_registry()?;
-    with_path_transactions(request, |lease| {
-        if let Some(guard) = &claim {
-            guard.check(lease, &source)?;
-        }
-        let row = update_task_details_in_transaction(lease, work_path, rel_path, fields, root)?;
-        if let Some(guard) = &mut claim {
-            guard.after_mutation(lease, Path::new(&row.path))?;
-        }
-        Ok(row)
-    })
+    with_task_edit(
+        &work_path,
+        &rel_path,
+        &expected_revision,
+        Some(root.as_deref().unwrap_or("tasks")),
+        |edit, lease| {
+            update_task_details_in_transaction(
+                edit,
+                lease,
+                work_path.clone(),
+                rel_path.clone(),
+                fields,
+                root.clone(),
+            )
+        },
+    )
 }
 
 pub(crate) fn update_task_details_in_transaction(
+    edit: &TaskEdit<'_>,
     lease: &PathTransactionLease,
     work_path: String,
     rel_path: String,
@@ -877,8 +886,8 @@ pub(crate) fn update_task_details_in_transaction(
     let path = resolve_inside_vault(&work_path, &rel_path)?;
     let tasks_root = resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?;
     let current_bucket = bucket_from_task_path(&tasks_root, &path)?;
-    let original =
-        fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
+    edit.workspace.ensure_workspace(&work)?;
+    let original = edit.workspace.read_checked(&path, edit.expected)?;
     let current_status = task_status_from_content(&original, current_bucket);
     let target_status = fields.status.unwrap_or(current_status);
 
@@ -923,18 +932,17 @@ pub(crate) fn update_task_details_in_transaction(
     }
     crate::task_completion::guard_managed_task_write(&work, &path, Some(&original), Some(&updated))
         .map_err(|e| e.message)?;
+    let target = if will_move {
+        let target = target_path_for_bucket(&tasks_root, &path, target_bucket)?;
+        edit.workspace.check_target(&target)?;
+        Some(target)
+    } else {
+        None
+    };
     if updated != original {
-        write_atomic(&path, updated.as_bytes())
-            .map_err(|err| format!("Cannot update task details: {err}"))?;
+        edit.workspace.replace(&path, &original, &updated)?;
     }
-    if fields.status.is_some() && target_status != current_status && current_bucket != target_bucket
-    {
-        assert_maru_can_write(
-            &normalize_existing_dir(&work_path)?.to_string_lossy(),
-            WorkspaceWriteAction::RenameMove,
-        )?;
-        let target =
-            conflict_free_path(&target_path_for_bucket(&tasks_root, &path, target_bucket)?);
+    if let Some(target) = target {
         let moved = (|| {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)
@@ -943,7 +951,8 @@ pub(crate) fn update_task_details_in_transaction(
             fs::rename(&path, &target).map_err(|err| format!("Cannot move task note: {err}"))
         })();
         if let Err(error) = moved {
-            write_atomic(&path, original.as_bytes())
+            edit.workspace
+                .replace(&path, &updated, &original)
                 .map_err(|rollback| format!("{error}; rollback failed: {rollback}"))?;
             return Err(error);
         }
@@ -954,55 +963,32 @@ pub(crate) fn update_task_details_in_transaction(
 }
 
 pub fn move_task_note(
+    expected_revision: String,
     work_path: String,
     rel_path: String,
     target_bucket: TaskBucket,
     root: Option<String>,
 ) -> Result<TaskNoteRow, String> {
-    let work = normalize_existing_dir(&work_path)?;
-    let source = resolve_inside_vault(&work_path, &rel_path)?;
-    let mut claim = crate::task_execution_claims::guard_task_mutation(&work, &source)?;
-    let paths = vec![
-        resolve_inside_vault(&work_path, &rel_path)?,
-        resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?,
-    ];
-    let lexical_work = if Path::new(&work_path).is_absolute() {
-        PathBuf::from(&work_path)
-    } else {
-        std::env::current_dir()
-            .map_err(|err| err.to_string())?
-            .join(&work_path)
-    };
-    let paths = paths
-        .into_iter()
-        .flat_map(|path| {
-            let alias = path
-                .strip_prefix(&work)
-                .map(|rel| lexical_work.join(rel))
-                .unwrap_or_else(|_| path.clone());
-            [path, alias]
-        })
-        .collect::<Vec<_>>();
-    let mut paths = paths;
-    if let Some(guard) = &claim {
-        paths.extend(guard.paths());
-    }
-    let request = PathTransactionRequest::new(paths)?
-        .require_parent(&work)?
-        .with_workspace_registry()?;
-    with_path_transactions(request, |lease| {
-        if let Some(guard) = &claim {
-            guard.check(lease, &source)?;
-        }
-        let row = move_task_note_in_transaction(lease, work_path, rel_path, target_bucket, root)?;
-        if let Some(guard) = &mut claim {
-            guard.after_mutation(lease, Path::new(&row.path))?;
-        }
-        Ok(row)
-    })
+    with_task_edit(
+        &work_path,
+        &rel_path,
+        &expected_revision,
+        Some(root.as_deref().unwrap_or("tasks")),
+        |edit, lease| {
+            move_task_note_in_transaction(
+                edit,
+                lease,
+                work_path.clone(),
+                rel_path.clone(),
+                target_bucket,
+                root.clone(),
+            )
+        },
+    )
 }
 
 pub(crate) fn move_task_note_in_transaction(
+    edit: &TaskEdit<'_>,
     lease: &PathTransactionLease,
     work_path: String,
     rel_path: String,
@@ -1025,11 +1011,14 @@ pub(crate) fn move_task_note_in_transaction(
     let work = normalize_existing_dir(&work_path)?;
     let path = resolve_inside_vault(&work_path, &rel_path)?;
     let tasks_root = resolve_tasks_root(&work, root.as_deref().unwrap_or("tasks"))?;
+    edit.workspace.ensure_workspace(&work)?;
+    edit.workspace.check_revision(&path, edit.expected)?;
     let current_bucket = bucket_from_task_path(&tasks_root, &path)?;
     if current_bucket == target_bucket {
         return task_row_for_path(&work, &path, current_bucket);
     }
-    let target = conflict_free_path(&target_path_for_bucket(&tasks_root, &path, target_bucket)?);
+    let target = target_path_for_bucket(&tasks_root, &path, target_bucket)?;
+    edit.workspace.check_target(&target)?;
     crate::task_completion::guard_managed_task_move(&work, &path, &target)
         .map_err(|e| e.message)?;
     if let Some(parent) = target.parent() {
@@ -1041,6 +1030,7 @@ pub(crate) fn move_task_note_in_transaction(
 
 pub fn append_tasks_log(work_path: String, line: String) -> Result<(), String> {
     let work = normalize_existing_dir(&work_path)?;
+    let _workspace = AtaskWorkspaceLock::acquire(&work)?;
     let paths = vec![work.join(".maru/tasks-log.md")];
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
@@ -1130,7 +1120,9 @@ pub fn read_tasks_log(
 }
 
 fn task_row_for_path(work: &Path, path: &Path, bucket: TaskBucket) -> Result<TaskNoteRow, String> {
-    let raw = fs::read_to_string(path).unwrap_or_default();
+    let raw = fs::read_to_string(path).map_err(|e| {
+        format!("Cannot read the task note: {e}. Check note permissions and refresh Tasks")
+    })?;
     let parts = parse_frontmatter(&raw);
     let metadata = path
         .metadata()
@@ -1144,6 +1136,7 @@ fn task_row_for_path(work: &Path, path: &Path, bucket: TaskBucket) -> Result<Tas
     let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
     let display_title = task_display_title(&frontmatter, &parts.body, &file_name);
     Ok(TaskNoteRow {
+        revision: revision_for(&raw),
         path: path.to_string_lossy().to_string(),
         rel_path: rel_path.clone(),
         file_name,
@@ -1550,7 +1543,11 @@ fn string_list_field(value: &JsonValue, key: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use tempfile::tempdir;
+    fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        let tmp = tempfile::tempdir()?;
+        fs::create_dir(tmp.path().join(".maru"))?;
+        Ok(tmp)
+    }
 
     #[test]
     fn scan_task_notes_reads_bucketed_markdown_only() {
@@ -1664,6 +1661,7 @@ mod tests {
         fs::write(&note, "---\nstatus: active\npriority: high\n---\n# Body\n").unwrap();
 
         let row = update_task_status(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             TaskStatus::Done,
@@ -1691,6 +1689,7 @@ mod tests {
         .unwrap();
 
         let row = update_task_schedule_fields(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             UpdateTaskScheduleFields {
@@ -1722,6 +1721,7 @@ mod tests {
         let tmp = tempdir().unwrap();
 
         let err = update_task_schedule_fields(
+            String::new(),
             tmp.path().to_string_lossy().to_string(),
             "../outside.md".to_string(),
             UpdateTaskScheduleFields {
@@ -1750,6 +1750,7 @@ mod tests {
         .unwrap();
 
         update_task_schedule_fields(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             UpdateTaskScheduleFields {
@@ -1794,6 +1795,7 @@ mod tests {
         .unwrap();
 
         let row = update_task_details(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             UpdateTaskDetailsFields {
@@ -1836,6 +1838,7 @@ mod tests {
         fs::write(&note, "---\ntitle: Task\nstatus: active\n---\n# Body\n").unwrap();
 
         let row = update_task_details(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             UpdateTaskDetailsFields {
@@ -1869,6 +1872,7 @@ mod tests {
         fs::write(&note, "---\ntitle: Task\nstatus: active\n---\n# Body\n").unwrap();
 
         let row = update_task_details(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/calendar/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/calendar/task.md".to_string(),
             UpdateTaskDetailsFields {
@@ -1896,6 +1900,7 @@ mod tests {
         let tmp = tempdir().unwrap();
 
         let err = update_task_details(
+            String::new(),
             tmp.path().to_string_lossy().to_string(),
             "../outside.md".to_string(),
             UpdateTaskDetailsFields {
@@ -1917,7 +1922,7 @@ mod tests {
     }
 
     #[test]
-    fn move_task_note_uses_conflict_safe_target() {
+    fn move_task_note_refuses_occupied_target_without_retargeting() {
         let tmp = tempdir().unwrap();
         let active = tmp.path().join("tasks/active");
         let backlog = tmp.path().join("tasks/backlog");
@@ -1926,15 +1931,19 @@ mod tests {
         fs::write(active.join("task.md"), "# A").unwrap();
         fs::write(backlog.join("task.md"), "# B").unwrap();
 
-        let row = move_task_note(
+        let error = move_task_note(
+            crate::atask_lock::fixture_revision(tmp.path(), "tasks/active/task.md"),
             tmp.path().to_string_lossy().to_string(),
             "tasks/active/task.md".to_string(),
             TaskBucket::Backlog,
             None,
         )
-        .unwrap();
+        .unwrap_err();
 
-        assert_eq!(row.rel_path, "tasks/backlog/task-2.md");
+        assert!(error.starts_with("task_conflict:"));
+        assert_eq!(fs::read_to_string(active.join("task.md")).unwrap(), "# A");
+        assert_eq!(fs::read_to_string(backlog.join("task.md")).unwrap(), "# B");
+        assert!(!backlog.join("task-2.md").exists());
     }
 
     #[test]
@@ -1947,6 +1956,10 @@ mod tests {
         fs::write(&task, "---\nstatus: active\n---\n# A").unwrap();
 
         let row = move_task_note(
+            crate::atask_lock::fixture_revision(
+                tmp.path(),
+                "work/active/tasks/active/project/active/task.md",
+            ),
             tmp.path().to_string_lossy().to_string(),
             "work/active/tasks/active/project/active/task.md".to_string(),
             TaskBucket::Archive,
@@ -2177,71 +2190,79 @@ pub mod ipc {
     }
     #[tauri::command]
     pub async fn update_task_status(
+        expected_revision: String,
         work_path: String,
         rel_path: String,
         status: TaskStatus,
         root: Option<String>,
-    ) -> Result<TaskNoteRow, String> {
+    ) -> Result<TaskNoteRow, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(
                 &[PathBuf::from(&work_path)],
                 "worker:update_task_status",
             );
-            super::update_task_status(work_path, rel_path, status, root)
+            super::update_task_status(expected_revision, work_path, rel_path, status, root)
         })
         .await
         .map_err(|err| format!("update_task_status_task_failed: {err}"))?
+        .map_err(crate::atask_lock::ipc_error)
     }
     #[tauri::command]
     pub async fn update_task_schedule_fields(
+        expected_revision: String,
         work_path: String,
         rel_path: String,
         fields: UpdateTaskScheduleFields,
-    ) -> Result<TaskNoteRow, String> {
+    ) -> Result<TaskNoteRow, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(
                 &[PathBuf::from(&work_path)],
                 "worker:update_task_schedule_fields",
             );
-            super::update_task_schedule_fields(work_path, rel_path, fields)
+            super::update_task_schedule_fields(expected_revision, work_path, rel_path, fields)
         })
         .await
         .map_err(|err| format!("update_task_schedule_fields_task_failed: {err}"))?
+        .map_err(crate::atask_lock::ipc_error)
     }
     #[tauri::command]
     pub async fn update_task_details(
+        expected_revision: String,
         work_path: String,
         rel_path: String,
         fields: UpdateTaskDetailsFields,
         root: Option<String>,
-    ) -> Result<TaskNoteRow, String> {
+    ) -> Result<TaskNoteRow, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(
                 &[PathBuf::from(&work_path)],
                 "worker:update_task_details",
             );
-            super::update_task_details(work_path, rel_path, fields, root)
+            super::update_task_details(expected_revision, work_path, rel_path, fields, root)
         })
         .await
         .map_err(|err| format!("update_task_details_task_failed: {err}"))?
+        .map_err(crate::atask_lock::ipc_error)
     }
     #[tauri::command]
     pub async fn move_task_note(
+        expected_revision: String,
         work_path: String,
         rel_path: String,
         target_bucket: TaskBucket,
         root: Option<String>,
-    ) -> Result<TaskNoteRow, String> {
+    ) -> Result<TaskNoteRow, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(&[PathBuf::from(&work_path)], "worker:move_task_note");
-            super::move_task_note(work_path, rel_path, target_bucket, root)
+            super::move_task_note(expected_revision, work_path, rel_path, target_bucket, root)
         })
         .await
         .map_err(|err| format!("move_task_note_task_failed: {err}"))?
+        .map_err(crate::atask_lock::ipc_error)
     }
     #[tauri::command]
     pub async fn append_tasks_log(work_path: String, line: String) -> Result<(), String> {
@@ -2347,29 +2368,45 @@ mod phase08_09 {
     async fn mutate(operation: &'static str, work: String) -> Result<(), String> {
         match operation {
             "create" => ipc::create_task_note(work, draft(), None).await.map(|_| ()),
-            "status" => {
-                ipc::update_task_status(work, "tasks/active/task.md".into(), TaskStatus::Done, None)
-                    .await
-                    .map(|_| ())
-            }
-            "schedule" => {
-                ipc::update_task_schedule_fields(work, "tasks/active/task.md".into(), schedule())
-                    .await
-                    .map(|_| ())
-            }
-            "details" => {
-                ipc::update_task_details(work, "tasks/active/task.md".into(), details(), None)
-                    .await
-                    .map(|_| ())
-            }
+            "status" => ipc::update_task_status(
+                crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
+                work,
+                "tasks/active/task.md".into(),
+                TaskStatus::Done,
+                None,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+            "schedule" => ipc::update_task_schedule_fields(
+                crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
+                work,
+                "tasks/active/task.md".into(),
+                schedule(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+            "details" => ipc::update_task_details(
+                crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
+                work,
+                "tasks/active/task.md".into(),
+                details(),
+                None,
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
             "move" => ipc::move_task_note(
+                crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
                 work,
                 "tasks/active/task.md".into(),
                 TaskBucket::Backlog,
                 None,
             )
             .await
-            .map(|_| ()),
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
             "log" => {
                 ipc::append_tasks_log(
                     work,
@@ -2412,6 +2449,7 @@ mod phase08_09 {
             root.into(),
             "update_task_status",
             ipc::update_task_status(
+                String::new(),
                 w.clone(),
                 "tasks/active/task.md".into(),
                 TaskStatus::Done,
@@ -2421,17 +2459,29 @@ mod phase08_09 {
         boundary(
             root.into(),
             "update_task_schedule_fields",
-            ipc::update_task_schedule_fields(w.clone(), "tasks/active/task.md".into(), schedule()),
+            ipc::update_task_schedule_fields(
+                String::new(),
+                w.clone(),
+                "tasks/active/task.md".into(),
+                schedule(),
+            ),
         );
         boundary(
             root.into(),
             "update_task_details",
-            ipc::update_task_details(w.clone(), "tasks/active/task.md".into(), details(), None),
+            ipc::update_task_details(
+                String::new(),
+                w.clone(),
+                "tasks/active/task.md".into(),
+                details(),
+                None,
+            ),
         );
         boundary(
             root.into(),
             "move_task_note",
             ipc::move_task_note(
+                String::new(),
                 w.clone(),
                 "tasks/active/task.md".into(),
                 TaskBucket::Backlog,
@@ -2471,6 +2521,7 @@ mod phase08_09 {
         assert_eq!(meta.frontmatter["estimateMinutes"], 30.0);
         assert!(meta.body.contains("Changed"));
         let moved = run(ipc::update_task_status(
+            crate::atask_lock::fixture_revision(&w, "tasks/active/task.md"),
             w.clone(),
             "tasks/active/task.md".into(),
             TaskStatus::Done,
@@ -2480,6 +2531,7 @@ mod phase08_09 {
         assert_eq!(moved.bucket, TaskBucket::Archive);
         assert_eq!(moved.frontmatter["status"], "done");
         let moved = run(ipc::move_task_note(
+            moved.revision,
             w.clone(),
             moved.rel_path,
             TaskBucket::Backlog,
@@ -2505,7 +2557,15 @@ mod phase08_09 {
             ..details()
         };
         assert_eq!(
-            run(ipc::update_task_details(w, moved.rel_path, bad, None)).unwrap_err(),
+            run(ipc::update_task_details(
+                moved.revision,
+                w,
+                moved.rel_path,
+                bad,
+                None
+            ))
+            .unwrap_err()
+            .message,
             "task_title_required"
         );
     }
@@ -2520,7 +2580,7 @@ mod phase08_09 {
             let held = Held::new(k.clone(), "admitted");
             let first = start(mutate(op, w.clone()));
             held.wait();
-            let waiting = Held::new(k.clone(), "before-admission");
+            let waiting = Held::new(root.join(".maru"), "before-atask-lock");
             let second = start(mutate(op, w));
             waiting.wait();
             waiting.release();
@@ -2720,7 +2780,7 @@ mod phase08_09 {
                 let held = Held::new(path.clone(), "admitted");
                 let first = start(mutate("schedule", w.clone()));
                 held.wait();
-                let waiting = Held::new(path.clone(), "before-admission");
+                let waiting = Held::new(root.join(".maru"), "before-atask-lock");
                 let second = start(crate::document::ipc::save_document(
                     w.clone(),
                     text(&path),
@@ -2733,7 +2793,7 @@ mod phase08_09 {
                 held.release();
                 done(first).unwrap();
                 let error = done(second).unwrap_err();
-                assert_eq!(error.code, crate::ipc_error::DOCUMENT_CONFLICT);
+                assert_eq!(error.code, crate::ipc_error::TASK_CONFLICT);
             } else {
                 let held = Held::new(path.clone(), "admitted");
                 let first = start(crate::document::ipc::save_document(
@@ -2743,14 +2803,18 @@ mod phase08_09 {
                     Some(revision),
                 ));
                 held.wait();
-                let waiting = Held::new(path.clone(), "before-admission");
+                let waiting = Held::new(root.join(".maru"), "before-atask-lock");
                 let second = start(mutate("schedule", w.clone()));
                 waiting.wait();
                 waiting.release();
                 assert!(second.recv_timeout(Duration::from_millis(30)).is_err());
                 held.release();
                 done(first).unwrap();
-                done(second).unwrap();
+                assert!(done(second).unwrap_err().starts_with("task_conflict:"));
+                assert!(!fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("project: project"));
+                run(mutate("schedule", w.clone())).unwrap();
                 let result = fs::read_to_string(&path).unwrap();
                 assert!(result.contains("Editor"));
                 assert!(result.contains("project: project"));
@@ -2775,12 +2839,14 @@ mod phase08_09 {
                     ..details()
                 };
                 run(ipc::update_task_details(
+                    crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
                     work.clone(),
                     "tasks/active/task.md".into(),
                     fields,
                     None,
                 ))
                 .unwrap_err()
+                .message
             };
             assert!(error.contains("Cannot create task target"));
             assert_eq!(
@@ -2799,17 +2865,21 @@ mod phase08_09 {
         let root = tmp.path();
         let work = text(root);
         let key = root.join("tasks/active/task.md");
-        let held = Held::new(key.clone(), "admitted");
+        let held = Held::new(key, "admitted");
         let first = start(mutate("schedule", work.clone()));
         held.wait();
-        let waiting = Held::new(key, "before-admission");
+        let waiting = Held::new(root.join(".maru"), "before-atask-lock");
         let second = start(mutate("details", work.clone()));
         waiting.wait();
         waiting.release();
         assert!(second.recv_timeout(Duration::from_millis(30)).is_err());
         held.release();
         done(first).unwrap();
-        done(second).unwrap();
+        assert!(done(second).unwrap_err().starts_with("task_conflict:"));
+        assert!(!fs::read_to_string(root.join("tasks/active/task.md"))
+            .unwrap()
+            .contains("Changed"));
+        run(mutate("details", work.clone())).unwrap();
         let result = run(ipc::read_task_metadata(work, "tasks/active/task.md".into())).unwrap();
         assert_eq!(result.frontmatter["title"], "Changed");
         assert_eq!(result.frontmatter["project"], "project");
@@ -2825,10 +2895,12 @@ mod phase08_09 {
             .unwrap()
             .with_workspace_registry()
             .unwrap();
+        let workspace = AtaskWorkspaceLock::acquire(root).unwrap();
         let error = with_path_transactions(request, |lease| {
-            create_task_note_in_transaction(lease, text(root), draft(), None)
+            create_task_note_in_transaction(&workspace, lease, text(root), draft(), None)
         })
         .unwrap_err();
+        drop(workspace);
         assert_eq!(error, "Nested mutation exceeds the admitted path set");
         assert_eq!(fs::read_dir(root.join("tasks/active")).unwrap().count(), 1);
         run(ipc::create_task_note(text(root), draft(), None)).unwrap();
@@ -2838,13 +2910,13 @@ mod phase08_09 {
     fn phase08_09_tasks_capture_preparation_is_read_only_and_parent_snapshot_survives() {
         let home = Home::new();
         let root = home.root.path().join("capture");
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(root.join(".maru")).unwrap();
         let prepared =
             prepare_capture_task_materialization(&root, "2026-09-05", "capture-id", draft())
                 .unwrap();
         assert!(!root.join("tasks").exists());
         fs::rename(&root, home.root.path().join("old")).unwrap();
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(root.join(".maru")).unwrap();
         assert!(materialize_capture_task(&root, &prepared).is_err());
         assert!(!root.join("tasks").exists());
         let prepared =
@@ -2898,11 +2970,13 @@ mod completion_schedule_review_tests {
     fn completion_review_schedule_values_preserve_required_task_metadata() {
         let home = Home::new();
         let work = home.root.path().join("schedule-review");
+        fs::create_dir_all(work.join(".maru")).unwrap();
         fs::create_dir_all(work.join("tasks/active")).unwrap();
         registry(&work, "direct");
         let path = work.join("tasks/active/task.md");
         fs::write(&path, "---\nstatus: active\nmaruCompletionRequired: true\nmaruCompletionPolicyRevision: fixture-epoch\ntaskId: schedule-task\n---\n# Body\n").unwrap();
         update_task_schedule_fields(
+            crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
             work.to_string_lossy().into(),
             "tasks/active/task.md".into(),
             fields(),
@@ -2927,8 +3001,12 @@ mod completion_schedule_review_tests {
         registry(&work, "direct");
         let before = "{\"schemaVersion\":\"backend-owned\"}";
         fs::write(&path, before).unwrap();
-        let result =
-            update_task_schedule_fields(work.to_string_lossy().into(), relative.into(), fields());
+        let result = update_task_schedule_fields(
+            crate::atask_lock::fixture_revision(&work, relative),
+            work.to_string_lossy().into(),
+            relative.into(),
+            fields(),
+        );
         assert!(
             result.is_err(),
             "schedule writer modified backend evidence: {result:?}"
@@ -2944,6 +3022,7 @@ mod completion_review_precompleted_archive_tests {
     use crate::scratchpad::phase08_08::registry;
 
     fn seed_precompleted_active(work: &Path) -> String {
+        fs::create_dir_all(work.join(".maru")).unwrap();
         fs::create_dir_all(work.join("tasks/active")).unwrap();
         registry(work, "direct");
         let content =
@@ -2973,6 +3052,7 @@ mod completion_review_precompleted_archive_tests {
         );
         assert!(!work.join(".maru/task-completion/receipts").exists());
         let result = update_task_status(
+            crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
             work.to_string_lossy().into_owned(),
             "tasks/active/task.md".into(),
             TaskStatus::Done,
@@ -3010,6 +3090,7 @@ mod completion_review_precompleted_archive_tests {
             }
             let before = fs::read_to_string(work.join("tasks/active/task.md")).unwrap();
             let row = update_task_status(
+                crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
                 work.to_string_lossy().into_owned(),
                 "tasks/active/task.md".into(),
                 TaskStatus::Done,
@@ -3039,6 +3120,7 @@ mod completion_review_precompleted_archive_tests {
         )
         .unwrap();
         let row = update_task_status(
+            crate::atask_lock::fixture_revision(&work, "tasks/active/task.md"),
             work.to_string_lossy().into_owned(),
             "tasks/active/task.md".into(),
             TaskStatus::Cancelled,

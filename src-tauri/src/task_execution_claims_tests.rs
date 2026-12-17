@@ -15,6 +15,7 @@ impl Fixture {
         let work = home.root.path().join("work");
         let path = work.join("tasks/active/task.md");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(work.join(".maru")).unwrap();
         fs::write(&path, "---\ntitle: Task\nstatus: active\n---\nTask body\n").unwrap();
         Self {
             _home: home,
@@ -319,6 +320,7 @@ fn identity_survives_managed_bucket_move_and_workspace_rename() {
         .unwrap()
         .claim;
     let moved = crate::tasks::move_task_note(
+        crate::atask_lock::fixture_revision(&f.work, "tasks/active/task.md"),
         display(&f.work),
         "tasks/active/task.md".into(),
         crate::tasks::TaskBucket::Backlog,
@@ -362,6 +364,7 @@ fn ordinary_rename_and_custom_task_roots_keep_their_existing_defaults() {
     assert_eq!(fs::read(work.join("renamed.md")).unwrap(), [255, 0, 1]);
     assert!(!work.join("tasks").exists());
     assert!(!work.join(CLAIM_DIR).exists());
+    fs::create_dir_all(work.join(".maru")).unwrap();
     let path = work.join("work-items/active/custom.md");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let source = "---\nstatus: active\n---\nCustom\n";
@@ -667,6 +670,7 @@ fn ordinary_modify_only_schedule_edits_create_no_claim_infrastructure() {
     )
     .is_err());
     let row = crate::tasks::update_task_schedule_fields(
+        crate::atask_lock::fixture_revision(&f.work, "tasks/active/task.md"),
         display(&f.work),
         "tasks/active/task.md".into(),
         crate::tasks::UpdateTaskScheduleFields {
@@ -949,7 +953,7 @@ fn writer_contender() {
             format!(
                 "---\ntitle: Task\ntaskId: {task_id}\nstatus: active\n---\nBody saved by the other process\n"
             ),
-            None,
+            Some(crate::document::revision_for(&current)),
         )
         .map(|_| ())
     } else {
@@ -1167,6 +1171,7 @@ fn unclaimed_notes_and_tasks_keep_unlocked_writes_and_create_no_claim() {
     assert!(!work.join(CLAIM_DIR).exists());
 
     // A task note with a taskId but no claim is not opted in.
+    fs::create_dir_all(work.join(".maru")).unwrap();
     let task = work.join("tasks/active/plain.md");
     fs::create_dir_all(task.parent().unwrap()).unwrap();
     fs::write(
@@ -1178,7 +1183,10 @@ fn unclaimed_notes_and_tasks_keep_unlocked_writes_and_create_no_claim() {
         display(&work),
         "tasks/active/plain.md".into(),
         "---\ntitle: Plain\ntaskId: plain-task\nstatus: active\n---\nPlain body edited\n".into(),
-        None,
+        Some(crate::atask_lock::fixture_revision(
+            &work,
+            "tasks/active/plain.md",
+        )),
     )
     .unwrap();
     assert!(!work.join(CLAIM_DIR).exists());

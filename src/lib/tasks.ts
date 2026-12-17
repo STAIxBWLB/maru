@@ -13,6 +13,7 @@ export type TaskPriority = "highest" | "high" | "medium" | "low" | "none";
 export type TaskSyncStatus = "local" | "syncing" | "synced" | "retryNeeded" | "authBlocked";
 
 export interface TaskEntry {
+  revision: string;
   absPath: string;
   relPath: string;
   fileName: string;
@@ -99,6 +100,7 @@ export function rowToTaskEntry(row: TaskNoteRow): TaskEntry {
     ?? row.fileName.replace(/\.md$/i, "");
   return {
     absPath: row.path,
+    revision: row.revision,
     relPath: row.relPath,
     fileName: row.fileName,
     bucket: row.bucket,

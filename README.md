@@ -317,6 +317,18 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   themes and remembered layout.
 - Claude Code, Codex, Kimi, and Kiro are first-class runtimes. Each named agent
   binds a skill, runtime, permission mode, and optional schedule.
+- Maru shares the **atask 0.2.0** workspace lock for task edits. Unix writers
+  lock the existing `.maru/` directory. Other platforms open `.maru/atask.lock`
+  for reading and writing without truncating or replacing it. Use an initialized
+  workspace with a real state directory and a filesystem that supports local
+  locks. Synced copies on different machines do not share a lock.
+  Writers compare the displayed note's whole-file SHA-256 under the lock.
+  A changed, moved or deleted note or an occupied move destination returns
+  `task_conflict`. Refresh Tasks, check the current note and make a new edit.
+  A pending edit never acquires a newer revision automatically.
+  Provider calls run outside the lock. Write-back takes it again and checks
+  the record, path and note before attaching provider IDs. Maru alone handles
+  web receipts and human approval of protected completions.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
   `taskExecution: {requestId, taskPath, sourceRevision, tasksRoot?}`. The revision is
   the task document revision read before admission; `tasksRoot` defaults to `tasks`.
@@ -363,8 +375,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   and window; ordinary approval kinds retain their existing window behavior.
   The Tasks UI forwards its configured root to policy and tracked execution.
   Ordinary invocations and task mutations do not create task identities, claim
-  layouts or locks. Only existing opt-in claims take a task lock before the
-  mutation path lease. Request IDs are scoped to each task, not the workspace.
+  layouts or per-task claim locks. Request IDs are scoped to each task.
   Source-independent cleanup/reviewed release remains available after a legacy
   writer overwrites or moves the note. For a recovered task mission, an
   explicit `stop_ai_mission` performs reviewed conditional release after positive
@@ -372,7 +383,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   ownership. Exact request replay remains read-only after edits or completion.
   Cross-process document/frontmatter, task-field, Today and web-action writers to
   an opted-in note take that task's existing claim lock before their path lease,
-  in the order claim lock, path lease, Today work lock, event append lock. The
+  in the order workspace lock, claim lock, path lease, Today work lock,
+  event append lock. The
   web-actions batch locks the claims its pending receipts touch in ascending task
   id before its lease, and a claim it cannot lock rejects only that receipt, with
   its cause and next step, while the rest of the batch applies. A guarded write
@@ -611,6 +623,13 @@ Office workflows own prompt construction, review, and document effects. Drafts
 promotion and Gap analysis remain Maru workspace features.
 
 ## Verification and CI
+
+To verify the atask pairing, set `ATASK_BIN` to the release executable after
+checking its artifact checksum. From `src-tauri/`, run
+`cargo test --lib atask_lock -- --nocapture --test-threads=2`. The test
+checks the exact name and version from `atask manifest --json` and runs
+both writer orders in disposable workspaces. Without `ATASK_BIN`, it reports
+a skip for the release binary. The independent child-process tests still run.
 
 `make verify` covers:
 

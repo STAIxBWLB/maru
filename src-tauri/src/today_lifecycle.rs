@@ -18,15 +18,16 @@
 // status, drops it otherwise. A crash between 3 and 4 leaves a done note in
 // its old bucket — cosmetic, the provider op is preserved.
 
-use crate::atomic_file::{
-    with_path_transactions, write_atomic, PathTransactionLease, PathTransactionRequest,
-};
+use crate::atask_lock::{ipc_error, AtaskWorkspaceLock};
+use crate::atomic_file::{with_path_transactions, PathTransactionLease, PathTransactionRequest};
 use crate::document::revision_for;
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::ipc_error::{IpcError, TASK_CONFLICT};
+use crate::ipc_error::IpcError;
+#[cfg(test)]
+use crate::ipc_error::TASK_CONFLICT;
 use crate::tasks::{
-    bucket_from_task_path, conflict_free_path, normalize_task_frontmatter_aliases,
-    resolve_tasks_root, string_field, target_path_for_bucket, yaml_to_json, TaskBucket,
+    bucket_from_task_path, normalize_task_frontmatter_aliases, resolve_tasks_root, string_field,
+    target_path_for_bucket, yaml_to_json, TaskBucket,
 };
 use crate::today::{
     TaskSyncStatus, TaskTransitionKind, TaskTransitionOutcome, TaskTransitionRequest,
@@ -41,7 +42,8 @@ use serde_json::{json, Value as JsonValue};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-struct TransitionContext {
+struct TransitionContext<'a> {
+    workspace: &'a AtaskWorkspaceLock,
     work: PathBuf,
     tasks_root: PathBuf,
     path: PathBuf,
@@ -82,23 +84,20 @@ pub(crate) fn prepare_complete_op(
     )
 }
 
-fn load_context(
+fn load_context<'a>(
+    workspace: &'a AtaskWorkspaceLock,
     work_path: &str,
     task_path: &str,
     expected_task_hash: &str,
     date: Option<&str>,
     now_iso: Option<&str>,
-) -> Result<TransitionContext, IpcError> {
+) -> Result<TransitionContext<'a>, IpcError> {
     let work = normalize_existing_dir(work_path)?;
     let path = resolve_inside_vault(work_path, task_path)?;
-    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
-    let actual_hash = revision_for(&raw);
-    if actual_hash != expected_task_hash {
-        return Err(IpcError {
-            code: TASK_CONFLICT.to_string(),
-            message: format!("expected hash {expected_task_hash}, found {actual_hash}"),
-        });
-    }
+    workspace.ensure_workspace(&work)?;
+    let raw = workspace
+        .read_checked(&path, expected_task_hash)
+        .map_err(ipc_error)?;
     let tasks_root = resolve_tasks_root(&work, "tasks")?;
     let parts = parse_frontmatter(&raw);
     let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
@@ -109,6 +108,7 @@ fn load_context(
         .map(ToString::to_string)
         .unwrap_or_else(|| now_iso.get(..10).unwrap_or(&now_iso).to_string());
     Ok(TransitionContext {
+        workspace,
         work,
         tasks_root,
         path,
@@ -125,12 +125,15 @@ fn patch(content: &str, key: &str, value: Option<FrontmatterValue>) -> Result<St
     update_frontmatter_content(content, key, value)
 }
 
-fn move_to_bucket(tasks_root: &Path, path: &Path, target: TaskBucket) -> Result<PathBuf, String> {
+fn move_to_bucket(ctx: &TransitionContext, target: TaskBucket) -> Result<PathBuf, String> {
+    let path = &ctx.path;
+    let tasks_root = &ctx.tasks_root;
     let current = bucket_from_task_path(tasks_root, path)?;
     if current == target {
         return Ok(path.to_path_buf());
     }
-    let dest = conflict_free_path(&target_path_for_bucket(tasks_root, path, target)?);
+    let dest = target_path_for_bucket(tasks_root, path, target)?;
+    ctx.workspace.check_target(&dest)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("Cannot create task target: {err}"))?;
     }
@@ -217,7 +220,7 @@ fn run_complete(
         None => None,
     };
     // 2. Publish the checked frontmatter; unknown keys/comments are preserved.
-    write_atomic(&ctx.path, updated.as_bytes())?;
+    ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
     // 3. Prepared -> ready, BEFORE the move invalidates the recorded path;
     // until this lands, recovery owns the record.
     let sync_status = match prepared {
@@ -234,7 +237,7 @@ fn run_complete(
         None => TaskSyncStatus::Local,
     };
     // 4. Bucket move.
-    let final_path = move_to_bucket(&ctx.tasks_root, &ctx.path, TaskBucket::Archive)?;
+    let final_path = move_to_bucket(&ctx, TaskBucket::Archive)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     // 5. Event + day-snapshot reflection — best-effort: the completion and
     // its provider op are already durable, so an unwritable events dir must
@@ -301,7 +304,7 @@ fn run_reopen(
     )?;
     updated = patch(&updated, "done", None)?;
     updated = patch(&updated, "completedAt", None)?;
-    write_atomic(&ctx.path, updated.as_bytes())?;
+    ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
     let sync_status = match prepared {
         Some(mut record) => {
             today_outbox::set_record_status_in_transaction(
@@ -315,7 +318,7 @@ fn run_reopen(
         }
         None => TaskSyncStatus::Local,
     };
-    let final_path = move_to_bucket(&ctx.tasks_root, &ctx.path, TaskBucket::Active)?;
+    let final_path = move_to_bucket(&ctx, TaskBucket::Active)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     let _ = append_task_event_for(
         &ctx.work,
@@ -336,8 +339,8 @@ fn run_cancel(ctx: TransitionContext, task_id: &str) -> Result<TransitionResult,
         "status",
         Some(FrontmatterValue::String("cancelled".to_string())),
     )?;
-    write_atomic(&ctx.path, updated.as_bytes())?;
-    let final_path = move_to_bucket(&ctx.tasks_root, &ctx.path, TaskBucket::Archive)?;
+    ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
+    let final_path = move_to_bucket(&ctx, TaskBucket::Archive)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     append_task_event_for(
         &ctx.work,
@@ -385,7 +388,7 @@ fn run_defer(
             Some(FrontmatterValue::String(due.to_string())),
         )?;
     }
-    write_atomic(&ctx.path, updated.as_bytes())?;
+    ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
     let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
     append_task_event_for(
         &ctx.work,
@@ -409,8 +412,12 @@ pub fn task_transition(
     request: TaskTransitionRequest,
 ) -> Result<TaskTransitionOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
+    let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let source = resolve_inside_vault(&work_path, &request.task_path)?;
-    // Claim lock first, never inside a lease: a provider holding the claim
+    workspace
+        .check_revision(&source, &request.expected_task_hash)
+        .map_err(ipc_error)?;
+    // Claim lock follows the workspace lock, never inside a lease: a provider holding the claim
     // must finish its source check and spawn before this note can be
     // completed. Ordinary notes and non-opt-in tasks get `None`.
     let mut claim = crate::task_execution_claims::guard_task_mutation(&work, &source)?;
@@ -489,6 +496,7 @@ pub fn task_transition(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(task_transition_in_transaction(
+            &workspace,
             lease,
             work_path,
             request,
@@ -498,11 +506,12 @@ pub fn task_transition(
 }
 
 /// Borrowed entry for callers already holding the complete write set. Lock
-/// order remains claim lock -> shared admission -> Today work lock -> event
+/// order remains workspace -> claim lock -> shared admission -> Today work lock -> event
 /// append lock; outbox and day reflection helpers do not reacquire admission.
 /// `claim` is the guard the caller took before its lease — this entry must
 /// never acquire one, because the lease is already held.
 pub(crate) fn task_transition_in_transaction(
+    workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     request: TaskTransitionRequest,
@@ -568,12 +577,20 @@ pub(crate) fn task_transition_in_transaction(
         .lock()
         .map_err(|_| "today_work_lock_poisoned".to_string())?;
     let ctx = load_context(
+        workspace,
         &work_path,
         &request.task_path,
         &request.expected_task_hash,
         request.date.as_deref(),
         request.now_iso.as_deref(),
     )?;
+    // Never queue a provider operation or patch the note on an occupied move.
+    if let Some(bucket) = target {
+        let destination = target_path_for_bucket(&ctx.tasks_root, &ctx.path, bucket)?;
+        if destination != ctx.path {
+            workspace.check_target(&destination).map_err(ipc_error)?;
+        }
+    }
     let result = match request.kind {
         TaskTransitionKind::Complete => {
             assert_maru_can_write(&work_path, WorkspaceWriteAction::RenameMove)?;
@@ -600,7 +617,7 @@ pub(crate) fn task_transition_in_transaction(
         }
         TaskTransitionKind::Defer => run_defer(ctx, &request),
     };
-    let result = result.map_err(IpcError::from)?;
+    let result = result.map_err(ipc_error)?;
     // Rebind the claim to the note's post-move path; a completion moves an
     // Active claim to NeedsReview so the provider cannot adopt into it.
     if let Some(guard) = claim.as_mut() {
@@ -681,7 +698,11 @@ pub fn task_trash(
     remote_delete: Option<bool>,
 ) -> Result<TaskTrashOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
+    let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let source = resolve_inside_vault(&work_path, &task_path)?;
+    workspace
+        .check_revision(&source, &expected_task_hash)
+        .map_err(ipc_error)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -737,6 +758,7 @@ pub fn task_trash(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(task_trash_in_transaction(
+            &workspace,
             lease,
             work_path,
             task_path,
@@ -747,6 +769,7 @@ pub fn task_trash(
 }
 
 pub(crate) fn task_trash_in_transaction(
+    workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     task_path: String,
@@ -795,7 +818,14 @@ pub(crate) fn task_trash_in_transaction(
     let _guard = lock
         .lock()
         .map_err(|_| "today_work_lock_poisoned".to_string())?;
-    let ctx = load_context(&work_path, &task_path, &expected_task_hash, None, None)?;
+    let ctx = load_context(
+        workspace,
+        &work_path,
+        &task_path,
+        &expected_task_hash,
+        None,
+        None,
+    )?;
     let trash_path = unique_task_trash_path(&ctx.work, &ctx.path)?;
     if let Some(parent) = trash_path.parent() {
         fs::create_dir_all(parent)
@@ -906,6 +936,7 @@ mod tests {
 
     fn setup_task(content: &str) -> (tempfile::TempDir, String, String) {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".maru")).unwrap();
         let note = tmp.path().join("tasks/active/task.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, content).unwrap();
@@ -929,6 +960,47 @@ mod tests {
 
     fn work(tmp: &tempfile::TempDir) -> String {
         tmp.path().to_string_lossy().to_string()
+    }
+
+    #[test]
+    fn external_edit_after_prepare_is_checked_immediately_before_replacement() {
+        let (tmp, hash, rel) = setup_task("---\nstatus: active\n---\n# Body\n");
+        let note = tmp.path().join(&rel);
+        let changed = note.clone();
+        let _write = crate::atomic_file::PathTransactionTestHook::new(
+            note.clone(),
+            "task-before-replace",
+            move || {
+                fs::write(&changed, "# External edit").unwrap();
+            },
+        );
+        let err = task_transition(
+            work(&tmp),
+            request(TaskTransitionKind::Complete, &hash, &rel),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(note).unwrap(), "# External edit");
+        assert!(!tmp.path().join("tasks/archive/task.md").exists());
+        assert!(!tmp.path().join(".maru/today/events").exists());
+    }
+
+    #[test]
+    fn occupied_archive_rejects_completion_before_preparation() {
+        let body = "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n";
+        let (tmp, hash, rel) = setup_task(body);
+        let archive = tmp.path().join("tasks/archive/task.md");
+        fs::create_dir(archive.parent().unwrap()).unwrap();
+        fs::write(&archive, "occupied").unwrap();
+        let err = task_transition(
+            work(&tmp),
+            request(TaskTransitionKind::Complete, &hash, &rel),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(tmp.path().join(&rel)).unwrap(), body);
+        assert_eq!(fs::read_to_string(archive).unwrap(), "occupied");
+        assert!(!tmp.path().join(".maru/today").exists());
     }
 
     #[test]
@@ -1058,6 +1130,7 @@ mod tests {
     #[test]
     fn reopen_restores_active_and_queues_provider_op_after_synced_complete() {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
         let note = tmp.path().join("tasks/archive/task.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(
@@ -1097,6 +1170,7 @@ mod tests {
     #[test]
     fn reopen_without_prior_sync_stays_local() {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
         let note = tmp.path().join("tasks/archive/task.md");
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, "---\nstatus: done\n---\n# Body\n").unwrap();
@@ -1445,7 +1519,7 @@ mod phase08_11 {
             let held = Held::new(source.clone(), "admitted");
             let first = start(mutate(op, work.clone(), revision_for(RAW)));
             held.wait();
-            let waiting = Held::new(source.clone(), "before-admission");
+            let waiting = Held::new(root.join(".maru"), "before-atask-lock");
             let second = start(mutate(op, work, revision_for(RAW)));
             waiting.wait();
             waiting.release();
@@ -1487,7 +1561,7 @@ mod phase08_11 {
         let held = Held::new(source.clone(), "admitted");
         let first = start(mutate("transition", text(root), revision_for(RAW)));
         held.wait();
-        let waiting = Held::new(source.clone(), "before-admission");
+        let waiting = Held::new(root.join(".maru"), "before-atask-lock");
         let second = start(mutate("trash", text(root), revision_for(RAW)));
         waiting.wait();
         waiting.release();
@@ -1749,7 +1823,7 @@ mod phase08_11 {
                     let held = Held::new(source.clone(), "admitted");
                     let first = start(mutate(op, work.clone(), revision_for(RAW)));
                     held.wait();
-                    let waiting = Held::new(source, "before-admission");
+                    let waiting = Held::new(root.join(".maru"), "before-atask-lock");
                     let second = start(save);
                     waiting.wait();
                     waiting.release();
@@ -1758,14 +1832,14 @@ mod phase08_11 {
                     done(first).unwrap();
                     assert_eq!(
                         done(second).unwrap_err().code,
-                        crate::ipc_error::DOCUMENT_CONFLICT
+                        crate::ipc_error::TASK_CONFLICT
                     );
                     assert_eq!(root.join(REL).exists(), op == "transition");
                 } else {
                     let held = Held::new(source.clone(), "admitted");
                     let first = start(save);
                     held.wait();
-                    let waiting = Held::new(source.clone(), "before-admission");
+                    let waiting = Held::new(root.join(".maru"), "before-atask-lock");
                     let second = start(mutate(op, work.clone(), revision_for(RAW)));
                     waiting.wait();
                     waiting.release();
@@ -1808,9 +1882,11 @@ mod phase08_11 {
                 .unwrap()
                 .with_workspace_registry()
                 .unwrap();
+            let workspace = AtaskWorkspaceLock::acquire(root).unwrap();
             let error = with_path_transactions(admission, |lease| {
                 Ok(if op == "transition" {
                     task_transition_in_transaction(
+                        &workspace,
                         lease,
                         text(root),
                         request(TaskTransitionKind::Defer, REL, revision_for(RAW)),
@@ -1819,6 +1895,7 @@ mod phase08_11 {
                     .map(|_| ())
                 } else {
                     task_trash_in_transaction(
+                        &workspace,
                         lease,
                         text(root),
                         REL.into(),
@@ -1835,6 +1912,7 @@ mod phase08_11 {
                 error.message,
                 "Nested mutation exceeds the admitted path set"
             );
+            drop(workspace);
             run(mutate(op, text(root), revision_for(RAW))).unwrap();
         }
     }

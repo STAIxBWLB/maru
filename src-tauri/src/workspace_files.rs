@@ -359,6 +359,10 @@ pub fn rename_workspace_entry(
     validate_entry_name(&new_name)?;
     let source = resolve_inside_vault(&vault.to_string_lossy(), &source_path)?;
     let parent = source.parent().ok_or("Source path has no parent")?;
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::for_paths(
+        &vault,
+        &[source.clone(), parent.join(&new_name)],
+    )?;
     // Coordinate Markdown renames with the first opt-in identity assignment.
     // A lock-only guard leaves ordinary note content and task defaults unchanged.
     let mut claim = if source.is_file() && source.extension().is_some_and(|value| value == "md") {
@@ -465,6 +469,7 @@ pub fn duplicate_workspace_entries(
     if paths.is_empty() {
         paths.push(vault.join(".maru/duplicate-admission"));
     }
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::for_paths(&vault, &paths)?;
     let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
         .require_parent(&vault)?;
@@ -542,6 +547,7 @@ pub fn paste_workspace_entries(
     if operation == FileQueueOperation::Move {
         paths.extend([transaction_dir(&vault), vault.join(".maru/binder")]);
     }
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::for_paths(&vault, &paths)?;
     let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
         .require_parent(&vault)?;
@@ -650,6 +656,7 @@ pub fn trash_workspace_entries(
     if paths.is_empty() {
         paths.push(vault.join(".maru/trash-admission"));
     }
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::for_paths(&vault, &paths)?;
     let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
         .require_parent(&vault)?;
@@ -796,6 +803,7 @@ pub fn apply_file_queue(
     if paths.is_empty() {
         return Ok(Vec::new());
     }
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::for_paths(&vault, &paths)?;
     let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
         .require_parent(&vault)?;

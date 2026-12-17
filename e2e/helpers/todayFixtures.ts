@@ -15,6 +15,7 @@
 // below — Playwright serializes that function, so it must stay self-contained
 // (no imports, JSON-serializable seed only).
 
+import { createHash } from "node:crypto";
 import type { Page } from "@playwright/test";
 
 export const FIXTURE_DAY = "2026-07-21";
@@ -508,6 +509,12 @@ function defaultCatalogEntries() {
 
 /** Build the JSON-serializable seed for the in-page fake Today backend. */
 export function buildTodaySeed(overrides: TodaySeedOverrides = {}) {
+  const documents = overrides.documents ?? defaultDocuments();
+  const taskRows = (overrides.taskRows ?? defaultTaskRows()).map(row => {
+    if (!row || typeof row !== "object" || !("relPath" in row) || typeof row.relPath !== "string") return row;
+    const content = documents[row.relPath]?.content ?? JSON.stringify(row);
+    return { revision: createHash("sha256").update(content).digest("hex"), ...row };
+  });
   const snapshot = {
     logicalDay: FIXTURE_DAY,
     generatedAt: "2026-07-21T03:30:00+09:00",
@@ -570,7 +577,7 @@ export function buildTodaySeed(overrides: TodaySeedOverrides = {}) {
     catalogReport: overrides.catalogReport ?? defaultCatalogReport(),
     catalogEntries: overrides.catalogEntries ?? defaultCatalogEntries(),
     catalogScanFailUntilRecovery: overrides.catalogScanFailUntilRecovery ?? false,
-    taskRows: overrides.taskRows ?? defaultTaskRows(),
+    taskRows,
     workspaceProjects: overrides.workspaceProjects ?? defaultWorkspaceProjects(),
     projectActivity: overrides.projectActivity ?? defaultProjectActivity(),
     inboxEntries:
@@ -584,7 +591,7 @@ export function buildTodaySeed(overrides: TodaySeedOverrides = {}) {
           intakeMode: index % 2 === 0 ? "auto" : "manual",
         }),
       ),
-    documents: overrides.documents ?? defaultDocuments(),
+    documents,
   };
 }
 
@@ -834,6 +841,7 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
                 path: `${injected.workPath}/${relPath}`,
                 relPath,
                 fileName: relPath.split("/").pop(),
+                revision: `capture-${taskId}`,
                 bucket: "active",
                 taskId,
                 title: capture.title,
@@ -873,6 +881,7 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           path: `${injected.workPath}/${relPath}`,
           relPath,
           fileName: relPath.split("/").pop(),
+          revision: `created-${state.transitionCounter}`,
           bucket: "active",
           sizeBytes: 128,
           updatedAt: "2026-07-21T09:00:00+09:00",
@@ -959,6 +968,17 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
       today_build_plan_request: () => ({ prompt: "mock" }),
       today_apply_plan_result: () => clone(state.snapshot),
       scan_task_notes: () => clone(state.taskRows),
+      read_task_metadata: (args) => {
+        const relPath = String(args.relPath);
+        const row = state.taskRows.find(item =>
+          (item as { relPath?: string }).relPath === relPath,
+        ) as { revision: string; frontmatter: Record<string, unknown> } | undefined;
+        if (!row) return null;
+        const content = state.documents[relPath]?.content ?? "";
+        const body = content.replace(/^---[\s\S]*?---\n/, "");
+        return { relPath, revision: row.revision, frontmatter: row.frontmatter, body,
+          preview: body, lineCount: content.split("\n").length, charCount: content.length, tags: [] };
+      },
       scan_inbox_entries: () => clone(state.inboxEntries),
       list_workspace_projects: () => clone(state.workspaceProjects),
       scan_project_activity: () => ({
