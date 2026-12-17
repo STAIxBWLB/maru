@@ -147,7 +147,40 @@ fn forward_directory(dir: &Path, root: &Path, mut emit: impl FnMut(&Path)) {
     }
 }
 
-fn forward_event(event: Event, roots: &[PathBuf], vault: &Path, tx: &mpsc::Sender<InboxFileEvent>) {
+struct WatchRoot {
+    lexical: PathBuf,
+    canonical: Option<PathBuf>,
+}
+
+impl WatchRoot {
+    fn new(lexical: PathBuf) -> Self {
+        // FSEvents reports resolved paths. Resolve only the configured root at
+        // startup, since an event can refer to a file that no longer exists.
+        let canonical = lexical.canonicalize().ok().filter(|path| path != &lexical);
+        Self { lexical, canonical }
+    }
+}
+
+fn match_root(roots: &[WatchRoot], path: PathBuf) -> Option<(&Path, PathBuf)> {
+    // A resolved alias may contain another configured root. Prefer the same
+    // lexical match as before, regardless of the alias's registration order.
+    if let Some(root) = roots.iter().find(|root| path.starts_with(&root.lexical)) {
+        return Some((&root.lexical, path));
+    }
+    roots.iter().find_map(|root| {
+        let suffix = path.strip_prefix(root.canonical.as_ref()?).ok()?;
+        let mut rebased = root.lexical.clone();
+        rebased.extend(suffix.components());
+        Some((root.lexical.as_path(), rebased))
+    })
+}
+
+fn forward_event(
+    event: Event,
+    roots: &[WatchRoot],
+    vault: &Path,
+    tx: &mpsc::Sender<InboxFileEvent>,
+) {
     let kind = match event.kind {
         EventKind::Create(_) => "added",
         EventKind::Modify(_) => "modified",
@@ -155,7 +188,7 @@ fn forward_event(event: Event, roots: &[PathBuf], vault: &Path, tx: &mpsc::Sende
         _ => return,
     };
     for path in event.paths {
-        let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+        let Some((root, path)) = match_root(roots, path) else {
             continue;
         };
         let Some(rel) = watched_relative(&path, root) else {
@@ -226,7 +259,7 @@ pub fn start_inbox_watcher<R: tauri::Runtime>(
         return Err("No configured inbox drop or pending directories exist yet.".to_string());
     }
 
-    let roots_for_handler = watch_roots.clone();
+    let roots_for_handler: Vec<_> = watch_roots.iter().cloned().map(WatchRoot::new).collect();
     let (tx, rx) = mpsc::channel::<InboxFileEvent>();
     let mut watcher = recommended_watcher(move |res: Result<Event, notify::Error>| {
         if let Ok(event) = res {
@@ -691,7 +724,7 @@ mod tests {
 
     fn collect(work: &Path, root: &Path, event: Event) -> Vec<InboxFileEvent> {
         let (tx, rx) = mpsc::channel();
-        forward_event(event, &[root.to_path_buf()], work, &tx);
+        forward_event(event, &[WatchRoot::new(root.to_path_buf())], work, &tx);
         rx.try_iter().collect()
     }
 
@@ -767,6 +800,130 @@ mod tests {
             assert_eq!(events[0].kind, "added");
             assert_eq!(events[0].abs_path, item.join("report").to_string_lossy());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_events_preserve_symlinked_drop_pending_and_vault_paths() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind, RenameMode};
+        use std::os::unix::fs::symlink;
+
+        for (configured, link_vault) in [
+            ("inbox/drop/incoming", false),
+            ("inbox/items/pending", false),
+            ("inbox/drop/incoming", true),
+            ("inbox/items/pending", true),
+        ] {
+            let temp = workspace();
+            let links = tempfile::tempdir().unwrap();
+            let work = if link_vault {
+                let alias = links.path().join("vault");
+                symlink(temp.path(), &alias).unwrap();
+                alias
+            } else {
+                let root = temp.path().join(configured);
+                let backing = links.path().join("backing");
+                fs::rename(&root, &backing).unwrap();
+                symlink(backing, root).unwrap();
+                temp.path().to_path_buf()
+            };
+            let root = work.join(configured);
+            let real = root.canonicalize().unwrap();
+            assert_ne!(real, root);
+            let check = |event, expected, name: &str| {
+                let events = collect(&work, &root, event);
+                assert_eq!(
+                    events.len(),
+                    1,
+                    "{configured} vault link={link_vault} {name}"
+                );
+                let file = root.join("item").join(name);
+                assert_eq!(events[0].kind, expected);
+                assert_eq!(events[0].vault_path, work.to_string_lossy());
+                assert_eq!(events[0].abs_path, file.to_string_lossy());
+                assert_eq!(
+                    events[0].rel_path,
+                    file.strip_prefix(&work).unwrap().to_string_lossy()
+                );
+                assert_eq!(events[0].source, "item");
+            };
+
+            let stage = work.join("stage");
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join("note"), "fixture").unwrap();
+            symlink(&work, stage.join("link")).unwrap();
+            let item = real.join("item");
+            fs::rename(&stage, &item).unwrap();
+            let moved = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(stage)
+                .add_path(item.clone());
+            check(moved, "added", "note");
+            let file = item.join("file");
+            fs::write(&file, "test").unwrap();
+            let added = Event::new(EventKind::Create(CreateKind::File))
+                .add_path(item.join("link/workspace.config.yaml"))
+                .add_path(file.clone());
+            check(added, "added", "file");
+            check(
+                Event::new(EventKind::Modify(ModifyKind::Any)).add_path(file.clone()),
+                "modified",
+                "file",
+            );
+            fs::remove_file(&file).unwrap();
+            check(
+                Event::new(EventKind::Remove(RemoveKind::File)).add_path(file),
+                "removed",
+                "file",
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn canonical_removal_uses_the_root_captured_before_the_link_disappeared() {
+        let temp = workspace();
+        let work = temp.path();
+        let alias = work.join("incoming");
+        let real = work.join("inbox/drop/incoming").canonicalize().unwrap();
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+        let roots = [WatchRoot::new(alias.clone())];
+        fs::remove_file(&alias).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let removed =
+            Event::new(EventKind::Remove(notify::event::RemoveKind::Folder)).add_path(real);
+        forward_event(removed, &roots, work, &tx);
+        let event = rx.try_recv().unwrap();
+        assert_eq!(event.abs_path, alias.to_string_lossy());
+        assert_eq!(event.rel_path, "incoming");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lexical_root_wins_over_an_earlier_alias_of_its_parent() {
+        let temp = workspace();
+        let work = temp.path().canonicalize().unwrap();
+        let alias = work.join("alias");
+        std::os::unix::fs::symlink(work.join("inbox"), &alias).unwrap();
+        let root = work.join("inbox/drop/incoming");
+        let file = root.join("note");
+        let roots = [WatchRoot::new(alias), WatchRoot::new(root.clone())];
+        assert_eq!(
+            match_root(&roots, file.clone()),
+            Some((root.as_path(), file))
+        );
+    }
+
+    #[test]
+    fn unavailable_root_still_matches_lexical_removals() {
+        let temp = workspace();
+        let root = temp.path().join("gone");
+        let file = root.join("note");
+        let event =
+            Event::new(EventKind::Remove(notify::event::RemoveKind::File)).add_path(file.clone());
+        let events = collect(temp.path(), &root, event);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].abs_path, file.to_string_lossy());
+        assert_eq!(events[0].kind, "removed");
     }
 
     #[cfg(unix)]
