@@ -16,6 +16,11 @@ pub(crate) struct PathTransactionParent {
     pin: ParentPin,
 }
 impl PathTransactionParent {
+    #[cfg(unix)]
+    pub(crate) fn matches_handle(&self, file: &fs::File) -> Result<(), String> {
+        self.pin.matches(file)
+    }
+
     pub(crate) fn capture(path: &Path) -> Result<Self, String> {
         let handle = PathTransactionRequest::open_parent(path).map_err(|err| err.to_string())?;
         Ok(Self {
@@ -632,9 +637,10 @@ pub(crate) mod phase08_06 {
         }
     }
 
-    pub(crate) fn boundary<F, T>(path: PathBuf, command: &str, future: F)
+    pub(crate) fn boundary<F, T, E>(path: PathBuf, command: &str, future: F)
     where
-        F: Future<Output = Result<T, String>> + Send + 'static,
+        E: std::fmt::Display + Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
         T: Send + 'static,
     {
         let (entered_tx, mut entered_rx) = tauri::async_runtime::channel(1);
@@ -675,7 +681,7 @@ pub(crate) mod phase08_06 {
             assert_ne!(worker, caller);
             release_tx.send(()).unwrap();
             assert!(
-                matches!(future.await, Err(error) if error.starts_with(&format!("{command}_task_failed:")))
+                matches!(future.await, Err(error) if error.to_string().starts_with(&format!("{command}_task_failed:")))
             );
         });
     }

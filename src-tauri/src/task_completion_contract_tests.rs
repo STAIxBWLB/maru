@@ -85,6 +85,7 @@ impl Fixture {
         let home = Home::new();
         let work = home.root.path().join("work");
         fs::create_dir_all(work.join("tasks/active")).unwrap();
+        fs::create_dir_all(work.join(".maru")).unwrap();
         fs::write(
             work.join(TASK),
             "---\ntitle: Completion\nstatus: active\n---\n# Task\n",
@@ -298,6 +299,24 @@ fn completion_ac2_artifact_drift_requires_a_new_review() {
     let result = completion::finalize(&f.state(), &f.work, &token, &approval, &revision).unwrap();
     assert_eq!(result.task.rel_path, "tasks/archive/task.md");
 }
+#[test]
+fn newly_occupied_archive_after_confirmation_is_a_conflict_before_any_effect() {
+    let f = Fixture::new();
+    let token = f.creator("creator-request", CREATOR);
+    f.apply(CREATOR);
+    f.review(&token, "review", CliProviderKind::Claude, true);
+    let (approval, revision) = f.approve(&token);
+    let target = f.work.join("tasks/archive/task.md");
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(target, "other task").unwrap();
+    let before = files(&f.work);
+    let err = completion::finalize(&f.state(), &f.work, &token, &approval, &revision)
+        .err()
+        .unwrap();
+    assert_eq!(err.code, crate::ipc_error::TASK_CONFLICT);
+    assert_eq!(files(&f.work), before);
+}
+
 #[test]
 fn completion_ac2_source_drift_requires_a_new_review() {
     let f = Fixture::new();

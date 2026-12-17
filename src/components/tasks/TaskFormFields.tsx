@@ -7,6 +7,8 @@ import "./taskFormFields.css";
 import { RotateCcw, Save } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import { setError } from "../../lib/errorStore";
+import { isTaskConflict } from "../../lib/today";
 import type { TaskEntry, TaskPriority } from "../../lib/tasks";
 import type { TaskDetailsPatch, TaskMetadata, TaskStatus } from "../../lib/types";
 import { Button } from "../ui/Button";
@@ -18,6 +20,7 @@ interface TaskFormFieldsProps {
   loading: boolean;
   onSaveDetails: (entry: TaskEntry, fields: TaskDetailsPatch) => Promise<void>;
   onDirtyChange: (dirty: boolean) => void;
+  onRefresh: () => void;
   /** Hide done/cancelled in the status picker. The Today sheet sets this:
    *  completion/cancellation must flow through `task_transition` (hash guard,
    *  outbox, events), never through this generic details save. */
@@ -25,7 +28,9 @@ interface TaskFormFieldsProps {
 }
 
 interface TaskDetailDraft {
-  relPath: string;
+  // The original scan holds both the note hash and the destination names.
+  // Another writer can occupy a destination without changing the source bytes.
+  source: TaskEntry;
   title: string;
   status: TaskStatus;
   project: string;
@@ -43,6 +48,7 @@ export function TaskFormFields({
   loading,
   onSaveDetails,
   onDirtyChange,
+  onRefresh,
   lifecycleStatusLocked = false,
 }: TaskFormFieldsProps) {
   const { t } = useTranslation();
@@ -57,16 +63,23 @@ export function TaskFormFields({
   const [body, setBody] = useState("");
   const [pristine, setPristine] = useState<TaskDetailDraft | null>(null);
   const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  // The row supplies schedule fields and the detail read supplies the body.
+  // Never combine them into an editable draft across different revisions.
+  const detail = metadata?.relPath === entry.relPath ? metadata : null;
+  const ready = !loading && !!detail?.revision && detail.revision === entry.revision;
+  const taskKey = entry.taskId ?? entry.relPath;
 
   useEffect(() => {
-    const next = draftFromEntry(entry, metadata?.relPath === entry.relPath ? metadata : null);
+    setConflict(false);
+    const next = draftFromEntry(entry, ready ? detail : null);
     applyDraft(next);
     setPristine(next);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- the form should only reset when the user switches to a different entry (relPath change), not on every re-render of the same entry/metadata object identity
-  }, [entry?.relPath]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset only on selection changes. A rescan may find the same task in another bucket.
+  }, [taskKey]);
 
   const currentDraft = useMemo<TaskDetailDraft>(() => ({
-    relPath: entry.relPath,
+    source: entry,
     title,
     status,
     project,
@@ -76,33 +89,32 @@ export function TaskFormFields({
     calendarEnd,
     estimateMinutes,
     body,
-  }), [body, calendarEnd, calendarStart, due, entry.relPath, estimateMinutes, priority, project, status, title]);
+  }), [body, calendarEnd, calendarStart, due, entry, estimateMinutes, priority, project, status, title]);
 
   const dirty = pristine ? !draftsEqual(currentDraft, pristine) : false;
+  const sameSource = pristine?.source.relPath === entry.relPath
+    && pristine.source.revision === entry.revision;
+  const stale = conflict || (dirty && !sameSource)
+    || (!loading && !ready && (dirty || detail !== null));
+  const editable = ready && sameSource && !stale && !busy;
 
   useEffect(() => {
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
   useEffect(() => {
-    if (metadata?.relPath !== entry.relPath) return;
-    const next = draftFromEntry(entry, metadata);
-    if (!dirty) {
-      applyDraft(next);
-      setPristine(next);
-      return;
-    }
-    if (!body && metadata.body) {
-      setBody(metadata.body);
-      setPristine((current) => current ? { ...current, body: metadata.body } : next);
-    }
-  }, [body, dirty, entry, metadata]);
+    if (!ready || dirty || conflict) return;
+    const next = draftFromEntry(entry, detail);
+    applyDraft(next);
+    setPristine(next);
+  }, [ready, dirty, conflict, entry, detail]);
 
   const saveDetails = async () => {
+    if (!editable || !dirty || !pristine) return;
     setBusy(true);
     try {
       const next = normalizeDraft(currentDraft);
-      await onSaveDetails(entry, {
+      await onSaveDetails(pristine.source, {
         title: next.title,
         status: next.status,
         project: next.project || null,
@@ -115,14 +127,28 @@ export function TaskFormFields({
       });
       applyDraft(next);
       setPristine(next);
+    } catch (err) {
+      if (isTaskConflict(err)) {
+        setConflict(true);
+        onRefresh();
+        setError(t("today.execute.conflict"));
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusy(false);
     }
   };
 
   const resetDetails = () => {
-    if (!pristine) return;
-    applyDraft(pristine);
+    if (!ready) {
+      onRefresh();
+      return;
+    }
+    const next = draftFromEntry(entry, detail);
+    applyDraft(next);
+    setPristine(next);
+    setConflict(false);
   };
 
   return (
@@ -135,7 +161,7 @@ export function TaskFormFields({
               size="sm"
               variant="ghost"
               icon={<RotateCcw size={14} />}
-              disabled={busy || !dirty}
+              disabled={busy || loading || (!dirty && !stale)}
               onClick={resetDetails}
             >
               {t("tasks.actions.resetDetails")}
@@ -144,21 +170,22 @@ export function TaskFormFields({
               size="sm"
               variant="primary"
               icon={<Save size={14} />}
-              disabled={busy || loading || !dirty || !title.trim()}
+              disabled={!editable || !dirty || !title.trim()}
               onClick={() => void saveDetails()}
             >
               {t("tasks.actions.saveDetails")}
             </Button>
           </div>
         </header>
+        {stale && <p role="alert">{t("tasks.detail.conflict")}</p>}
         <label className="field">
           <span>{t("tasks.field.title")}</span>
-          <input value={title} onChange={(event) => setTitle(event.target.value)} />
+          <input readOnly={!editable} value={title} onChange={(event) => setTitle(event.target.value)} />
         </label>
         <div className="settings-grid two">
           <label className="field">
             <span>{t("tasks.field.status")}</span>
-            <select value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>
+            <select disabled={!editable} value={status} onChange={(event) => setStatus(event.target.value as TaskStatus)}>
               <option value="active">{t("tasks.status.active")}</option>
               <option value="in-progress">{t("tasks.status.inProgress")}</option>
               {!lifecycleStatusLocked || status === "done" ? (
@@ -176,13 +203,13 @@ export function TaskFormFields({
           </label>
           <label className="field">
             <span>{t("tasks.field.project")}</span>
-            <input value={project} onChange={(event) => setProject(event.target.value)} />
+            <input readOnly={!editable} value={project} onChange={(event) => setProject(event.target.value)} />
           </label>
         </div>
         <div className="settings-grid two">
           <label className="field">
             <span>{t("tasks.field.priority")}</span>
-            <select value={priority} onChange={(event) => setPriority(event.target.value as TaskPriority)}>
+            <select disabled={!editable} value={priority} onChange={(event) => setPriority(event.target.value as TaskPriority)}>
               <option value="highest">{t("tasks.priority.highest")}</option>
               <option value="high">{t("tasks.priority.high")}</option>
               <option value="medium">{t("tasks.priority.medium")}</option>
@@ -194,11 +221,12 @@ export function TaskFormFields({
         <div className="settings-grid two">
           <label className="field">
             <span>{t("tasks.field.due")}</span>
-            <input type="date" value={due} onChange={(event) => setDue(event.target.value)} />
+            <input disabled={!editable} type="date" value={due} onChange={(event) => setDue(event.target.value)} />
           </label>
           <label className="field">
             <span>{t("tasks.field.estimate")}</span>
             <input
+              disabled={!editable}
               type="number"
               min="1"
               step="1"
@@ -210,6 +238,7 @@ export function TaskFormFields({
         <label className="field">
           <span>{t("tasks.field.start")}</span>
           <input
+            disabled={!editable}
             type="datetime-local"
             value={calendarStart}
             onChange={(event) => setCalendarStart(event.target.value)}
@@ -218,6 +247,7 @@ export function TaskFormFields({
         <label className="field">
           <span>{t("tasks.field.end")}</span>
           <input
+            disabled={!editable}
             type="datetime-local"
             value={calendarEnd}
             onChange={(event) => setCalendarEnd(event.target.value)}
@@ -226,11 +256,11 @@ export function TaskFormFields({
       </section>
       <section className="task-detail-section task-body-section">
         <h3>{t("tasks.detail.body")}</h3>
-        {loading ? (
+        {loading && !dirty ? (
           <p className="muted">{t("tasks.loading")}</p>
         ) : (
           <div className="task-body-editor">
-            <MarkdownSourceEditor value={body} onChange={setBody} readOnly={busy} />
+            <MarkdownSourceEditor value={body} onChange={setBody} readOnly={!editable} />
           </div>
         )}
       </section>
@@ -252,7 +282,7 @@ export function TaskFormFields({
 
 function draftFromEntry(entry: TaskEntry, metadata: TaskMetadata | null): TaskDetailDraft {
   return {
-    relPath: entry.relPath,
+    source: entry,
     title: scalarString(metadata?.frontmatter.title) ?? entry.title,
     status: entry.status,
     project: entry.project ?? "",
@@ -279,8 +309,7 @@ function normalizeDraft(draft: TaskDetailDraft): TaskDetailDraft {
 
 function draftsEqual(left: TaskDetailDraft, right: TaskDetailDraft): boolean {
   return (
-    left.relPath === right.relPath
-    && left.title.trim() === right.title.trim()
+    left.title.trim() === right.title.trim()
     && left.status === right.status
     && left.project.trim() === right.project.trim()
     && left.priority === right.priority

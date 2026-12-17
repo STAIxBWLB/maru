@@ -35,6 +35,7 @@ describe("TasksPane interrupted completion visibility", () => {
     status: string,
     fields: Record<string, unknown> = {},
   ): TaskNoteRow => ({
+    revision: "displayed-revision",
     path: `/workspace/tasks/${bucket}/${name}.md`, relPath: `tasks/${bucket}/${name}.md`,
     fileName: `${name}.md`, displayTitle: name, bucket, sizeBytes: 100, updatedAt: null,
     frontmatter: { title: name, status, maruCompletionRequired: false, ...fields },

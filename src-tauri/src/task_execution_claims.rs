@@ -2097,6 +2097,7 @@ pub(crate) fn acquire(
     run_id: &str,
 ) -> Result<Admission, String> {
     ensure_request(request, run_id)?;
+    let _workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(work)?;
     let roots = workspace_roots(work, request.tasks_root.as_deref())?;
     ensure_claim_layout(&roots)?;
 

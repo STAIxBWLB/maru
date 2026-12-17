@@ -807,8 +807,13 @@ export interface MeetingsLogLineRecord {
 
 export type TaskBucket = "active" | "backlog" | "archive" | "calendar";
 export type TaskStatus = "active" | "in-progress" | "done" | "cancelled" | "backlog";
+/** Scan-time free basenames for collisions only. Omitted buckets could use the original name. */
+export type TaskBucketTargets = Partial<Record<TaskBucket, string>>;
 
 export interface TaskNoteRow {
+  /** SHA-256 of the complete file as read, including frontmatter and line endings. */
+  revision: string;
+  bucketTargets?: TaskBucketTargets;
   path: string;
   relPath: string;
   fileName: string;
@@ -820,6 +825,8 @@ export interface TaskNoteRow {
 }
 
 export interface TaskMetadata {
+  /** SHA-256 of the complete file as read, including frontmatter and line endings. */
+  revision: string;
   relPath: string;
   frontmatter: Record<string, unknown>;
   body: string;

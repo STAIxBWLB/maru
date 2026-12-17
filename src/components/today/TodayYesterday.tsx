@@ -19,7 +19,6 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { readDocument } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import type { TaskEntry } from "../../lib/tasks";
 import type {
@@ -27,7 +26,7 @@ import type {
   YesterdayItem,
   YesterdayResolution,
 } from "../../lib/today";
-import { sha256Hex, taskTransition } from "../../lib/today";
+import { isTaskConflict, taskTransition } from "../../lib/today";
 import { useToday } from "./todayContext";
 import { addDaysIso, humanizeTaskIdentifier, taskKeyOf } from "./todayPrepareUtils";
 
@@ -76,7 +75,7 @@ function ProgressRing({ percent }: { percent: number }) {
 
 export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
   const { t, locale } = useTranslation();
-  const { workPath, snapshot, mutate, settings } = useToday();
+  const { workPath, snapshot, mutate, settings, reload } = useToday();
   const topLaneSize = settings.topLaneSize;
   const [expanded, setExpanded] = useState<Record<YesterdayGroup, boolean>>({
     done: false,
@@ -214,7 +213,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
     });
   };
 
-  const decide = async (item: YesterdayItem, resolution: YesterdayResolution) => {
+  const decide = async (item: YesterdayItem, resolution: YesterdayResolution, bulk = false) => {
     if (!snapshot || busyTaskIds.has(item.taskId)) return;
     const topContainsItem = snapshot.plan?.top.some(
       (entry) =>
@@ -229,7 +228,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
       return;
     }
     setBusyTaskIds((current) => new Set(current).add(item.taskId));
-    setNotice(null);
+    if (!bulk) setNotice(null);
     try {
       const deferDate =
         resolution === "defer" ? addDaysIso(snapshot.logicalDay, 1) : null;
@@ -239,12 +238,12 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
             taskKeyOf(task) === item.taskId || task.relPath === item.taskId,
         );
         if (entry) {
-          const doc = await readDocument(workPath, entry.relPath);
           await taskTransition(workPath, {
             taskId: entry.taskId ?? item.taskId,
             taskPath: entry.relPath,
             kind: resolution,
-            expectedTaskHash: await sha256Hex(doc.content),
+            expectedTaskHash: entry.revision,
+            ...(resolution === "cancel" && { bucketTargets: entry.bucketTargets }),
             deferDate,
             date: snapshot.logicalDay,
             nowIso: new Date().toISOString(),
@@ -268,7 +267,13 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
       setMenuTaskId(null);
       onChanged("carryover");
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : String(err));
+      if (isTaskConflict(err)) {
+        setNotice(t("today.execute.conflict"));
+        setMenuTaskId(null);
+        void reload();
+      } else {
+        setNotice(err instanceof Error ? err.message : String(err));
+      }
     } finally {
       setBusyTaskIds((current) => {
         const next = new Set(current);
@@ -336,8 +341,10 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
   const selectedItems = filteredItems.filter((item) => selected.has(item.taskId));
   const availableTopSlots = Math.max(0, topLaneSize - (snapshot?.plan?.top.length ?? 0));
   const applyBulk = async (resolution: YesterdayResolution) => {
+    // Clear only once. A later success must not dismiss a conflict on an earlier row.
+    setNotice(null);
     for (const item of selectedItems) {
-      await decide(item, resolution);
+      await decide(item, resolution, true);
     }
   };
 

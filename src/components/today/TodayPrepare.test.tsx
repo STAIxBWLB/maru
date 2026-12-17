@@ -42,6 +42,13 @@ vi.mock("../../lib/maruDir", async (importOriginal) => {
   };
 });
 
+vi.mock("../../lib/today", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/today")>()),
+  taskTransition: vi.fn(),
+}));
+
+import { taskTransition } from "../../lib/today";
+import { IpcError } from "../../lib/ipcError";
 import { scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
 import { buildCaptureCandidates } from "../../lib/todayCapture";
@@ -619,9 +626,34 @@ describe("TodayPrepare", () => {
     });
   });
 
+  it.each(["defer", "cancel"] as const)("keeps yesterday unresolved on a %s conflict", async decision => {
+    vi.mocked(scanTaskNotes).mockResolvedValue([{
+      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
+      fileName: "task.md", bucket: "active", sizeBytes: 10, updatedAt: null,
+      revision: "displayed", bucketTargets: { archive: "task-2.md" }, frontmatter: { taskId: "y9", title: "검토" },
+    }]);
+    vi.mocked(taskTransition).mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));
+    const { container, mutate } = await renderPrepare({
+      ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
+    });
+    const row = container.querySelector<HTMLElement>(".today-yesterday-row")!;
+    await act(async () => row.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+    const choice = Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(button => button.textContent?.includes(translate("ko", `today.yesterday.decision.${decision}`)))!;
+    await act(async () => choice.click());
+    expect(taskTransition).toHaveBeenCalledExactlyOnceWith("/tmp/work",
+      expect.objectContaining({
+        expectedTaskHash: "displayed", kind: decision,
+        ...(decision === "cancel" ? { bucketTargets: { archive: "task-2.md" } } : {}),
+      }));
+    expect(container.textContent).toContain(translate("ko", "today.execute.conflict"));
+    expect(mutate).not.toHaveBeenCalledWith(expect.objectContaining({ type: "applyYesterdayDecision" }));
+  });
+
   it("resolves empty yesterday titles from the live task scan", async () => {
     vi.mocked(scanTaskNotes).mockResolvedValue([
       {
+        revision: "displayed-revision",
         path: "/tmp/work/tasks/weekly-report.md",
         relPath: "tasks/weekly-report.md",
         fileName: "weekly-report.md",

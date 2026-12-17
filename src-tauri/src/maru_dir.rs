@@ -169,6 +169,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
         "scratchpad",
         false
     ),
+    layout!("atask.lock", Workspace, Runtime, "atask_lock", false),
     layout!(
         "task-execution/locks",
         Workspace,
@@ -941,6 +942,48 @@ fn apply_changed_paths(
         }
     }
     changed
+}
+
+/// Match applyWorkspaceTasksOverrides before acquiring any path leases.
+/// read_maru_settings can initialize .maru and migrate preferences, so it
+/// cannot be used to decide whether a write needs the outer atask lock.
+pub(crate) fn configured_tasks_root(work: &Path) -> Option<String> {
+    let nonempty = |raw: &str| {
+        let root = raw.trim();
+        (!root.is_empty()).then(|| root.to_owned())
+    };
+    // As in Settings, only a loaded workspace override replaces the preference.
+    let config = crate::inbox_settings::workspace_config_path(work);
+    let yaml = if config.is_file() {
+        fs::read_to_string(config)
+            .ok()
+            .and_then(|raw| serde_yaml::from_str::<serde_yaml::Value>(&raw).ok())
+    } else {
+        None
+    };
+    let section = yaml.as_ref().and_then(|value| {
+        value
+            .get("task_management")
+            .filter(|v| v.is_mapping())
+            .or_else(|| value.get("tasks"))
+    });
+    if let Some(root) = section.and_then(|s| s.get("root").or_else(|| s.get("path"))) {
+        return nonempty(root.as_str()?);
+    }
+
+    // Before migration, legacy settings supply global preferences only if
+    // the global file is absent.
+    let global = global_settings_json_path().ok()?;
+    let path = if global.exists() {
+        global
+    } else {
+        legacy_settings_json_path(work)
+    };
+    if !path.is_file() {
+        return None;
+    }
+    let settings = read_json(&path).ok()?;
+    nonempty(settings.pointer("/tasks/root")?.as_str()?)
 }
 
 fn migrate_legacy_settings_if_needed(work: &Path, global_path: &Path) -> Result<(), String> {

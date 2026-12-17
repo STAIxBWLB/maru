@@ -27,6 +27,7 @@ const DAY = "2026-07-21";
 
 function task(overrides: Partial<TaskEntry>): TaskEntry {
   return {
+    revision: "displayed-revision",
     absPath: "/work/tasks/active/x.md",
     relPath: "tasks/active/x.md",
     fileName: "x.md",

@@ -16,6 +16,7 @@ import {
 
 const rows: TaskNoteRow[] = [
   {
+    revision: "displayed-revision",
     path: "/work/tasks/active/260514-maru-tasks.md",
     relPath: "tasks/active/260514-maru-tasks.md",
     fileName: "260514-maru-tasks.md",
@@ -32,6 +33,7 @@ const rows: TaskNoteRow[] = [
     },
   },
   {
+    revision: "displayed-revision",
     path: "/work/tasks/backlog/sync.md",
     relPath: "tasks/backlog/sync.md",
     fileName: "sync.md",
@@ -45,6 +47,7 @@ const rows: TaskNoteRow[] = [
     },
   },
   {
+    revision: "displayed-revision",
     path: "/work/tasks/archive/done.md",
     relPath: "tasks/archive/done.md",
     fileName: "done.md",
@@ -65,6 +68,7 @@ describe("task entry helpers", () => {
     const backlog = entries.find((entry) => entry.bucket === "backlog")!;
     const archive = entries.find((entry) => entry.bucket === "archive")!;
 
+    expect(first.revision).toBe(rows[0].revision);
     expect(first.status).toBe("in-progress");
     expect(first.priority).toBe("high");
     expect(first.due).toBe("2026-05-14");
@@ -73,6 +77,15 @@ describe("task entry helpers", () => {
     expect(backlog.status).toBe("backlog");
     expect(backlog.priority).toBe("medium");
     expect(archive.status).toBe("done");
+  });
+
+  it("keeps scan-time bucket collisions separate from the note revision and frontmatter", () => {
+    const bucketTargets = { archive: "sync-2.md" };
+    const [entry] = rowsToTaskEntries([{ ...rows[1], bucketTargets }]);
+    expect(entry.bucketTargets).toEqual(bucketTargets);
+    expect(entry.revision).toBe(rows[1].revision);
+    const [free] = rowsToTaskEntries([{ ...rows[1], frontmatter: { bucketTargets } }]);
+    expect(free.bucketTargets).toBeUndefined();
   });
 
   it("filters by query, status, project, priority, and due scope", () => {
@@ -109,6 +122,7 @@ describe("task entry helpers", () => {
 
   it("converts due and timed tasks to calendar events", () => {
     const timed: TaskNoteRow = {
+      revision: "displayed-revision",
       path: "/work/tasks/calendar/call.md",
       relPath: "tasks/calendar/call.md",
       fileName: "call.md",
@@ -134,6 +148,7 @@ describe("task entry helpers", () => {
 
   it("counts schedule filters with done and backlog excluded from active counts", () => {
     const timed: TaskNoteRow = {
+      revision: "displayed-revision",
       path: "/work/tasks/active/timed.md",
       relPath: "tasks/active/timed.md",
       fileName: "timed.md",
@@ -147,6 +162,7 @@ describe("task entry helpers", () => {
       },
     };
     const unscheduled: TaskNoteRow = {
+      revision: "displayed-revision",
       path: "/work/tasks/active/unscheduled.md",
       relPath: "tasks/active/unscheduled.md",
       fileName: "unscheduled.md",
@@ -199,6 +215,7 @@ describe("task normalizers", () => {
 
 describe("today task fields", () => {
   const todayRow = (frontmatter: Record<string, unknown>): TaskNoteRow => ({
+    revision: "displayed-revision",
     path: "/work/tasks/active/today.md",
     relPath: "tasks/active/today.md",
     fileName: "today.md",

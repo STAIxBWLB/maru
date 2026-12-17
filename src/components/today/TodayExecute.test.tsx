@@ -3,9 +3,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearError } from "../../lib/errorStore";
 import { LocaleContext, t as translate } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
+import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import type {
   DailyPlanItem,
   DailyPlanV1,
@@ -48,7 +50,7 @@ vi.mock("../studio/MarkdownSourceEditor", () => ({
   ),
 }));
 
-import { readDocument, readTaskMetadata, scanTaskNotes } from "../../lib/api";
+import { readDocument, readTaskMetadata, scanTaskNotes, updateTaskDetails } from "../../lib/api";
 import {
   readTaskEvents,
   readTaskIntegrations,
@@ -110,6 +112,7 @@ const SNAPSHOT: TodaySnapshot = {
 
 function taskRow(relPath: string, frontmatter: Record<string, unknown>): TaskNoteRow {
   return {
+    revision: "displayed-revision",
     path: `/tmp/work/${relPath}`,
     relPath,
     fileName: relPath.split("/").pop() ?? relPath,
@@ -126,6 +129,19 @@ const ACTIVE_ROWS: TaskNoteRow[] = [
   taskRow("tasks/active/gamma.md", { taskId: "t3", title: "감마 작업", status: "active" }),
 ];
 
+function metadataFor(row: TaskNoteRow, body = "") {
+  return {
+    relPath: row.relPath,
+    revision: row.revision,
+    frontmatter: row.frontmatter,
+    body,
+    preview: body,
+    lineCount: body ? 1 : 0,
+    charCount: body.length,
+    tags: [],
+  };
+}
+
 function doc(relPath: string, content: string, revision = "rev-d1"): DocumentPayload {
   return {
     path: `/tmp/work/${relPath}`,
@@ -139,9 +155,11 @@ function doc(relPath: string, content: string, revision = "rev-d1"): DocumentPay
   };
 }
 
+let mountedRoot: ReturnType<typeof createRoot> | undefined;
+
 interface RenderResult {
   container: HTMLElement;
-  root: ReturnType<typeof createRoot>;
+  rescan: () => void;
   mutate: ReturnType<typeof vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>>;
   reload: ReturnType<typeof vi.fn<() => Promise<void>>>;
 }
@@ -156,15 +174,7 @@ async function renderExecute(
   vi.mocked(readTaskIntegrations).mockResolvedValue([]);
   vi.mocked(sha256Hex).mockResolvedValue("hash-abc");
   vi.mocked(readDocument).mockResolvedValue(doc("tasks/active/alpha.md", "note content"));
-  vi.mocked(readTaskMetadata).mockResolvedValue({
-    relPath: "tasks/active/alpha.md",
-    frontmatter: {},
-    body: "",
-    preview: "",
-    lineCount: 0,
-    charCount: 0,
-    tags: [],
-  });
+  vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(ACTIVE_ROWS[0]));
   const mutate = vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>(
     async () => ({ ...snapshot, revision: "rev-2" }),
   );
@@ -181,18 +191,38 @@ async function renderExecute(
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
+  mountedRoot = root;
+  const render = (refreshEpoch: number) => {
     root.render(
       <LocaleContext.Provider
         value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
       >
-        <TodayContext.Provider value={contextValue}>
+        <TodayContext.Provider value={{ ...contextValue, refreshEpoch }}>
           <TodayExecute onNavigate={() => {}} />
         </TodayContext.Provider>
       </LocaleContext.Provider>,
     );
+  };
+  await act(async () => render(0));
+  return { container, rescan: () => render(1), mutate, reload };
+}
+
+async function openSheet(container: HTMLElement) {
+  const row = container.querySelector<HTMLElement>(".today-panel-top3 .today-exec-row")!;
+  await act(async () => row.click());
+  return document.querySelector<HTMLElement>(".task-sheet")!;
+}
+
+async function editSheetTitle(sheet: HTMLElement, value: string) {
+  const input = sheet.querySelector<HTMLInputElement>(".task-schedule-editor input")!;
+  expect(input.readOnly).toBe(false);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  return { container, root, mutate, reload };
+  const submit = sheet.querySelector<HTMLButtonElement>(".task-detail-save-actions button:last-child")!;
+  expect(submit.disabled).toBe(false);
+  await act(async () => submit.click());
 }
 
 function completeButtons(container: HTMLElement): HTMLButtonElement[] {
@@ -206,13 +236,18 @@ describe("TodayExecute", () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    if (mountedRoot) await unmountReactRoot(mountedRoot);
+    mountedRoot = undefined;
+    clearError();
     vi.clearAllMocks();
     document.body.innerHTML = "";
   });
 
-  it("issues taskTransition with the expected note hash on complete", async () => {
-    const { container } = await renderExecute();
+  it("completes against the displayed revision and scanned archive destination", async () => {
+    const bucketTargets = { archive: "alpha-2.md" };
+    const rows = [{ ...ACTIVE_ROWS[0], bucketTargets }, ...ACTIVE_ROWS.slice(1)];
+    const { container } = await renderExecute(SNAPSHOT, rows);
     vi.mocked(taskTransition).mockResolvedValue({
       taskId: "t1",
       newTaskHash: "hash-new",
@@ -222,12 +257,14 @@ describe("TodayExecute", () => {
     await act(async () => {
       completeButtons(container)[0].click();
     });
-    expect(readDocument).toHaveBeenCalledWith("/tmp/work", "tasks/active/alpha.md");
+    expect(readDocument).not.toHaveBeenCalled();
+    expect(sha256Hex).not.toHaveBeenCalled();
     expect(taskTransition).toHaveBeenCalledWith("/tmp/work", {
       taskId: "t1",
       taskPath: "tasks/active/alpha.md",
       kind: "complete",
-      expectedTaskHash: "hash-abc",
+      expectedTaskHash: ACTIVE_ROWS[0].revision,
+      bucketTargets,
       date: DAY,
       nowIso: expect.any(String),
       payload: { displayTitle: "알파 작업" },
@@ -262,6 +299,7 @@ describe("TodayExecute", () => {
       translate("ko", "today.execute.conflict"),
     );
     expect(reload).toHaveBeenCalled();
+    expect(taskTransition).toHaveBeenCalledTimes(1);
   });
 
   it("always renders the Done Today section, with an empty state when idle", async () => {
@@ -290,6 +328,8 @@ describe("TodayExecute", () => {
         completedAt: "2026-07-21T10:00:00+09:00",
       }),
     ];
+    const bucketTargets = { active: "done8-2.md" };
+    rows[3].bucketTargets = bucketTargets;
     const { container } = await renderExecute(SNAPSHOT, rows, events);
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("완료된 작업");
@@ -307,9 +347,72 @@ describe("TodayExecute", () => {
     });
     expect(taskTransition).toHaveBeenCalledWith(
       "/tmp/work",
-      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/done8.md" }),
+      expect.objectContaining({
+        kind: "reopen", taskPath: "tasks/archive/done8.md", expectedTaskHash: rows[3].revision, bucketTargets,
+      }),
     );
   });
+
+  it("uses the saved revision and bucket targets for a second sheet edit when the rescan fails", async () => {
+    const { container } = await renderExecute();
+    const sheet = await openSheet(container);
+    const saved = {
+      ...ACTIVE_ROWS[0],
+      revision: "saved-revision",
+      bucketTargets: { backlog: "alpha-2.md" },
+      frontmatter: { ...ACTIVE_ROWS[0].frontmatter, title: "First edit" },
+    };
+    vi.mocked(scanTaskNotes).mockRejectedValue(new Error("scan unavailable"));
+    vi.mocked(updateTaskDetails).mockResolvedValue(saved);
+    vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(saved, "saved body"));
+    await editSheetTitle(sheet, "First edit");
+    await editSheetTitle(sheet, "Second edit");
+    expect(updateTaskDetails).toHaveBeenCalledTimes(2);
+    expect(updateTaskDetails).toHaveBeenLastCalledWith(
+      "/tmp/work", saved.relPath, expect.objectContaining({ title: "Second edit", body: "saved body" }),
+      saved.revision, null, saved.bucketTargets,
+    );
+  });
+
+  it.each(["unreadable", "removed", "archived"])(
+    "keeps the rejected sheet draft visible when a rescan finds the task %s",
+    async (outcome) => {
+      const { container, reload, rescan } = await renderExecute();
+      vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(ACTIVE_ROWS[0], "draft body"));
+      const sheet = await openSheet(container);
+      vi.mocked(updateTaskDetails).mockRejectedValueOnce(
+        new IpcError({ code: "task_conflict", message: "note moved" }),
+      );
+      vi.mocked(readTaskMetadata).mockRejectedValue(new Error("note missing"));
+      if (outcome === "removed") vi.mocked(scanTaskNotes).mockResolvedValue([]);
+      if (outcome === "archived") {
+        const archived = taskRow("tasks/archive/alpha.md", { taskId: "t1", title: "Archived", status: "done" });
+        vi.mocked(scanTaskNotes).mockResolvedValue([archived]);
+        vi.mocked(readTaskMetadata).mockImplementation(async (_, relPath) => {
+          if (relPath !== archived.relPath) throw new Error("note moved");
+          return metadataFor(archived, "archived body");
+        });
+      }
+      await editSheetTitle(sheet, "Keep this draft");
+      expect(reload).toHaveBeenCalledTimes(1);
+      await act(async () => rescan());
+      expect(document.querySelector(".task-sheet")).toBe(sheet);
+      const title = sheet.querySelector<HTMLInputElement>(".task-schedule-editor input");
+      expect(title?.value).toBe("Keep this draft");
+      expect(title?.readOnly).toBe(true);
+      expect(sheet.querySelector("textarea")?.value).toBe("draft body");
+      expect(sheet.querySelector('[role="alert"]')?.textContent).toContain(translate("ko", "tasks.detail.conflict"));
+      const [reset, submit] = sheet.querySelectorAll<HTMLButtonElement>(".task-detail-save-actions button");
+      expect(submit.disabled).toBe(true);
+      if (outcome === "archived") {
+        await act(async () => reset.click());
+        expect(title?.value).toBe("Archived");
+        expect(sheet.querySelector("textarea")?.value).toBe("archived body");
+        expect(submit.disabled).toBe(true);
+      }
+      expect(updateTaskDetails).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("opens the task sheet from a plan row and closes it on Escape", async () => {
     const { container } = await renderExecute();

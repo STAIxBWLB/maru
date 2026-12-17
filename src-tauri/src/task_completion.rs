@@ -286,6 +286,20 @@ fn namespace_guard(work: &Path, path: &Path) -> Result<(), IpcError> {
     // Workspace authorization deliberately permits directory aliases. Backend
     // evidence does not: a lexical alias must not expose its physical records.
     let physical = physical_path(path)?;
+    let state = canonical.join(".maru");
+    let lock = state.join("atask.lock");
+    // A global settings directory at the home root is separate from
+    // workspace state. Keep its existing Files move and trash semantics.
+    let workspace_state = (path == state || physical == state)
+        && (crate::maru_dir::maru_home_dir().as_deref() != Ok(state.as_path())
+            || canonical.join("tasks").exists()
+            || lock.exists());
+    if workspace_state || path == lock || physical == lock {
+        return Err(refused(
+            "The workspace lock must remain at its original path",
+            "leave .maru/ and .maru/atask.lock in place",
+        ));
+    }
     let parts = physical
         .components()
         .map(|part| part.as_os_str())
@@ -572,22 +586,61 @@ fn record_known_scope(
         lease,
     )
 }
+fn task_roots(work: &Path) -> Result<Vec<PathBuf>, IpcError> {
+    let mut roots = vec![normalized_tasks_scope(work, "tasks")?];
+    for scope in known_scopes(work)? {
+        // Keep the captured identity and the current destination. The alias
+        // itself may also be inside a directory moved in Files.
+        let lexical = crate::tasks::resolve_tasks_root(work, &scope.lexical_root)?;
+        roots.push(PathBuf::from(scope.physical_root));
+        roots.push(physical_path(&lexical)?);
+        roots.push(lexical);
+    }
+    roots.sort();
+    roots.dedup();
+    Ok(roots)
+}
+
+/// Files can move an entire tree containing a task root. The workspace
+/// itself only occurs as a parent (for example a paste destination).
+pub(crate) fn touches_tasks(work: &Path, paths: &[PathBuf]) -> Result<bool, IpcError> {
+    let touches = |root: &Path, path: &Path| {
+        path != work
+            && (root.starts_with(path) || crate::tasks::bucket_from_task_path(root, path).is_ok())
+    };
+    let default = work.join("tasks");
+    if paths.iter().any(|path| touches(&default, path)) {
+        return Ok(true);
+    }
+
+    let mut roots = task_roots(work)?;
+    // A custom root is editable before any completion policy records it.
+    // Include the alias and its destination, without creating a policy scope.
+    if let Some(root) = crate::maru_dir::configured_tasks_root(work)
+        .and_then(|raw| crate::tasks::resolve_tasks_root(work, &raw).ok())
+    {
+        roots.push(physical_path(&root)?);
+        roots.push(root);
+    }
+    for path in paths {
+        let physical = physical_path(path)?;
+        if roots
+            .iter()
+            .any(|root| touches(root, path) || touches(root, &physical))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn move_affects_task_buckets(work: &Path, source: &Path, target: &Path) -> Result<bool, IpcError> {
     let source = physical_path(source)?;
     let target = physical_path(target)?;
     if source == target {
         return Ok(false);
     }
-    let mut roots = vec![normalized_tasks_scope(work, "tasks")?];
-    for scope in known_scopes(work)? {
-        // Keep the captured identity even if a deliberate alias was retargeted,
-        // while also covering its current physical destination.
-        roots.push(PathBuf::from(scope.physical_root));
-        roots.push(normalized_tasks_scope(work, &scope.lexical_root)?);
-    }
-    roots.sort();
-    roots.dedup();
-    for root in roots {
+    for root in task_roots(work)? {
         if root.starts_with(&source) {
             return Ok(true);
         }
@@ -1329,6 +1382,13 @@ fn reviewed(ctx: &Context<'_>, r: &TaskCompletionReceipt) -> Result<EvidenceBind
             "select a different backend runtime provider",
         ));
     }
+    if review.binding.source_revision != current.source_revision
+        || review.binding.task_path != current.task_path
+    {
+        return Err(crate::atask_lock::ipc_error(crate::atask_lock::conflict(
+            "Task changed after review. Review the current task again",
+        )));
+    }
     if review.binding != current {
         return Err(conflict(
             "Task, policy or artifact revision changed after review",
@@ -1459,6 +1519,7 @@ pub(crate) fn set_policy_scoped(
     tasks_root: Option<&str>,
 ) -> Result<TaskCompletionView, IpcError> {
     let work = normalize_existing_dir(&work.to_string_lossy())?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let path = resolve_inside_vault(&work.to_string_lossy(), task_path)?;
     if !crate::tasks::is_markdown(&path) {
         return Err(refused(
@@ -1467,6 +1528,9 @@ pub(crate) fn set_policy_scoped(
         ));
     }
     namespace_guard(&work, &path)?;
+    workspace
+        .check_revision(&path, expected_revision)
+        .map_err(crate::atask_lock::ipc_error)?;
     let mut guard = claims::guard_task_mutation(&work, &path)?;
     let mut paths = vec![path.clone(), root(&work), work.join(".maru/versions")];
     if let Some(g) = &guard {
@@ -1524,6 +1588,7 @@ pub(crate) fn set_policy_scoped(
                 final_check: None,
             };
             crate::document::save_document_in_transaction_with_completion_permit(
+                Some(&workspace),
                 lease,
                 work.to_string_lossy().into(),
                 task_path.into(),
@@ -1573,6 +1638,7 @@ pub(crate) fn set_policy_scoped(
     // view reacquires the task's OS claim lock. Release the mutation guard
     // after publication and before the independent readback.
     drop(guard);
+    drop(workspace);
     view(&work, task_path)
 }
 
@@ -2168,7 +2234,9 @@ fn can_resume_archive(ctx: &Context<'_>, r: &TaskCompletionReceipt) -> Result<bo
     }
     // Path::exists would miss an occupied dangling symlink.
     match fs::symlink_metadata(&target) {
-        Ok(_) => return Err(conflict("Recorded Archive target is occupied; move that entry aside before resuming the accepted completion")),
+        Ok(_) => return Err(crate::atask_lock::ipc_error(crate::atask_lock::conflict(
+            "Recorded Archive target is occupied. Move that entry aside before resuming the accepted completion",
+        ))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
         Err(error) => return Err(io_error("Cannot inspect recorded Archive target", error)),
     }
@@ -2188,6 +2256,7 @@ fn can_resume_archive(ctx: &Context<'_>, r: &TaskCompletionReceipt) -> Result<bo
     Ok(true)
 }
 fn resume_archive(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     ctx: &mut Context<'_>,
     r: &mut TaskCompletionReceipt,
     approval_id: &str,
@@ -2223,6 +2292,11 @@ fn resume_archive(
     // Done bytes are already present: this path only completes the fixed move.
     // It neither consumes another grant nor repeats a snapshot or provider run.
     crate::tasks::update_task_status_in_transaction_with_completion(
+        &crate::tasks::TaskEdit {
+            workspace,
+            expected: &permit.before,
+            bucket_targets: None,
+        },
         ctx.lease,
         ctx.work.to_string_lossy().into(),
         a.binding.task_path.clone(),
@@ -2306,10 +2380,11 @@ pub(crate) fn finalize(
     approval_id: &str,
     expected_review: &str,
 ) -> Result<FinalizeResult, IpcError> {
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(work)?;
     with_context(work, token, Some(approval_id), |ctx| {
         let mut r = ctx.require()?;
         recover_observed_terminal(ctx, &mut r)?;
-        resume_archive(ctx, &mut r, approval_id, expected_review)?;
+        resume_archive(&workspace, ctx, &mut r, approval_id, expected_review)?;
         if let Some(a) = &r.acceptance {
             if a.completed && a.approval_id == approval_id && a.review_revision == expected_review {
                 if !terminal_current(ctx, &r)? {
@@ -2346,7 +2421,15 @@ pub(crate) fn finalize(
             &ctx.path,
             &ctx.source,
         )?;
-        state.consume_fresh_bound(Some(approval_id),&binding,ctx.lease).map_err(|e|refused(e,"request a new fresh person confirmation; remembered or historical approval is not authority"))?;
+        state.consume_fresh_bound(Some(approval_id), &binding, ctx.lease).map_err(|e| {
+            if e == "approval_binding_mismatch" {
+                crate::atask_lock::ipc_error(crate::atask_lock::conflict(
+                    "The approval does not match this task and Archive destination. Confirm the current evidence again",
+                ))
+            } else {
+                refused(e, "request a new fresh person confirmation. Remembered or historical approval is not authority")
+            }
+        })?;
         if let Some(previous) = r.acceptance.take() {
             r.acceptance_history.push(previous);
         }
@@ -2396,6 +2479,11 @@ pub(crate) fn finalize(
             }),
         };
         let task = crate::tasks::update_task_status_in_transaction_with_completion(
+            &crate::tasks::TaskEdit {
+                workspace: &workspace,
+                expected: &permit.before,
+                bucket_targets: None,
+            },
             ctx.lease,
             ctx.work.to_string_lossy().into(),
             ctx.claim.task_path.clone(),

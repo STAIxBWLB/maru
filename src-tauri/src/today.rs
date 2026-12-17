@@ -557,6 +557,9 @@ pub struct TaskTransitionRequest {
     pub kind: TaskTransitionKind,
     /// sha256 of the task note content the caller based the transition on.
     pub expected_task_hash: String,
+    /// Alternate destination names observed with the source revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bucket_targets: Option<crate::tasks::BucketTargets>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer_date: Option<String>,
     /// Logical-day date (YYYY-MM-DD) written to `done` on complete and used

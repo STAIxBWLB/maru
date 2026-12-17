@@ -860,6 +860,7 @@ mod tests {
         tmp: &tempfile::TempDir,
         items: Vec<DailyPlanItem>,
     ) -> TodaySnapshot {
+        std::fs::create_dir_all(tmp.path().join(".maru")).unwrap();
         let snapshot = today_open(
             work(tmp),
             NOW.to_string(),

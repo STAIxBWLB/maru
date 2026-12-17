@@ -18,6 +18,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+use crate::atask_lock::{ipc_error, AtaskWorkspaceLock};
 use crate::atomic_file::{
     with_path_transactions, write_atomic, PathTransactionLease, PathTransactionRequest,
 };
@@ -188,6 +189,20 @@ pub(crate) fn assert_expected_revision(
     Ok(())
 }
 
+fn task_edit_lock(
+    vault: &Path,
+    path: &Path,
+    expected: Option<&str>,
+) -> Result<Option<AtaskWorkspaceLock>, IpcError> {
+    let guard = AtaskWorkspaceLock::for_paths(vault, &[path.to_path_buf()])?;
+    if let Some(workspace) = &guard {
+        workspace
+            .check_revision(path, expected.unwrap_or_default())
+            .map_err(ipc_error)?;
+    }
+    Ok(guard)
+}
+
 pub fn save_document(
     vault_path: String,
     document_path: String,
@@ -196,9 +211,10 @@ pub fn save_document(
 ) -> Result<DocumentPayload, IpcError> {
     let vault = resolve_inside_vault(&vault_path, ".")?;
     let path = resolve_inside_vault(&vault_path, &document_path)?;
-    // Lock order is claim lock, then path lease: an opted-in task's claim must
+    // Lock order is workspace, claim, then path lease: an opted-in task's claim must
     // not change between the provider's source check and this write. Ordinary
     // notes get `None` and keep their previous behaviour.
+    let workspace = task_edit_lock(&vault, &path, expected_revision.as_deref())?;
     let mut claim = crate::task_execution_claims::guard_task_mutation(&vault, &path)?;
     let mut paths = vec![path, vault.join(".maru/versions")];
     if let Some(guard) = &claim {
@@ -210,6 +226,7 @@ pub fn save_document(
     // Keep structured inner conflicts; admission failures remain display-only.
     with_path_transactions(request, |lease| {
         Ok(save_document_in_transaction(
+            workspace.as_ref(),
             lease,
             vault_path,
             document_path,
@@ -221,6 +238,7 @@ pub fn save_document(
 }
 
 pub(crate) fn save_document_in_transaction(
+    workspace: Option<&AtaskWorkspaceLock>,
     lease: &PathTransactionLease,
     vault_path: String,
     document_path: String,
@@ -229,6 +247,7 @@ pub(crate) fn save_document_in_transaction(
     claim: Option<&mut crate::task_execution_claims::TaskMutationGuard>,
 ) -> Result<DocumentPayload, IpcError> {
     save_document_in_transaction_with_completion_permit(
+        workspace,
         lease,
         vault_path,
         document_path,
@@ -239,7 +258,9 @@ pub(crate) fn save_document_in_transaction(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_document_in_transaction_with_completion_permit(
+    workspace: Option<&AtaskWorkspaceLock>,
     lease: &PathTransactionLease,
     vault_path: String,
     document_path: String,
@@ -252,6 +273,12 @@ pub(crate) fn save_document_in_transaction_with_completion_permit(
     let path = resolve_inside_vault(&vault_path, &document_path)?;
     let vault = resolve_inside_vault(&vault_path, ".")?;
     lease.ensure_covered(vec![path.clone(), vault.join(".maru/versions")])?;
+    if let Some(workspace) = workspace {
+        workspace.ensure_workspace(&vault)?;
+        workspace
+            .check_revision(&path, expected_revision.as_deref().unwrap_or_default())
+            .map_err(ipc_error)?;
+    }
     if let Some(guard) = &claim {
         guard.check(lease, &path)?;
     }
@@ -310,7 +337,7 @@ pub(crate) fn save_document_in_transaction_with_completion_permit(
     // guarantee. ponytail: shrinks the TOCTOU to the temp-file rename; the race
     // against an external deleter cannot be fully closed without OS locks it
     // does not honor.
-    if expected_revision.is_some() {
+    if workspace.is_none() && expected_revision.is_some() {
         if path.is_file() {
             let current =
                 fs::read_to_string(&path).map_err(|err| format!("Cannot read document: {err}"))?;
@@ -327,14 +354,22 @@ pub(crate) fn save_document_in_transaction_with_completion_permit(
     }
     // Recheck the completion policy against the actual bytes after a snapshot
     // operation, just as the revision check above rechecks an external writer.
-    let current = match fs::read_to_string(&path) {
-        Ok(value) => Some(value),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            return Err(format!(
+    let current = if let Some(guard) = workspace {
+        Some(
+            guard
+                .read_checked(&path, expected_revision.as_deref().unwrap_or_default())
+                .map_err(ipc_error)?,
+        )
+    } else {
+        match fs::read_to_string(&path) {
+            Ok(value) => Some(value),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(format!(
                 "Cannot read document before replacement: {error}; check file permissions and reload the document"
             )
             .into());
+            }
         }
     };
     crate::task_completion::guard_managed_task_write_with_permit(
@@ -347,6 +382,12 @@ pub(crate) fn save_document_in_transaction_with_completion_permit(
     if let Some(permit) = completion_permit {
         crate::atomic_file::write_atomic_checked(&path, content.as_bytes(), 0o644, || {
             permit.check_source(false)
+        })?;
+    } else if let Some(workspace) = workspace {
+        crate::atomic_file::write_atomic_checked(&path, content.as_bytes(), 0o644, || {
+            workspace
+                .check_revision(&path, expected_revision.as_deref().unwrap_or_default())
+                .map_err(ipc_error)
         })?;
     } else {
         write_atomic(&path, content.as_bytes())?;
@@ -372,6 +413,7 @@ pub fn update_frontmatter_field(
     let vault = resolve_inside_vault(&vault_path, ".")?;
     let path = resolve_inside_vault(&vault_path, &document_path)?;
     // Same claim-before-lease order as `save_document`.
+    let workspace = task_edit_lock(&vault, &path, expected_revision.as_deref())?;
     let mut claim = crate::task_execution_claims::guard_task_mutation(&vault, &path)?;
     let mut paths = vec![path, vault.join(".maru/versions")];
     if let Some(guard) = &claim {
@@ -383,6 +425,7 @@ pub fn update_frontmatter_field(
     // Keep structured inner conflicts; admission failures remain display-only.
     with_path_transactions(request, |lease| {
         Ok(update_frontmatter_field_in_transaction(
+            workspace.as_ref(),
             lease,
             vault_path,
             document_path,
@@ -394,7 +437,9 @@ pub fn update_frontmatter_field(
     })?
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn update_frontmatter_field_in_transaction(
+    workspace: Option<&AtaskWorkspaceLock>,
     lease: &PathTransactionLease,
     vault_path: String,
     document_path: String,
@@ -417,6 +462,12 @@ pub(crate) fn update_frontmatter_field_in_transaction(
     }
     let vault = resolve_inside_vault(&vault_path, ".")?;
     lease.ensure_covered(vec![path.clone(), vault.join(".maru/versions")])?;
+    if let Some(workspace) = workspace {
+        workspace.ensure_workspace(&vault)?;
+        workspace
+            .check_revision(&path, expected_revision.as_deref().unwrap_or_default())
+            .map_err(ipc_error)?;
+    }
     if let Some(guard) = &claim {
         guard.check(lease, &path)?;
     }
@@ -450,7 +501,13 @@ pub(crate) fn update_frontmatter_field_in_transaction(
                 "managed-write auto snapshot",
             )?;
         }
-        write_atomic(&path, updated.as_bytes())?;
+        if let Some(workspace) = workspace {
+            workspace
+                .replace(&path, &original, &updated)
+                .map_err(ipc_error)?;
+        } else {
+            write_atomic(&path, updated.as_bytes())?;
+        }
         if let Some(guard) = claim.as_mut() {
             guard.after_mutation(lease, &path)?;
         }
@@ -501,6 +558,7 @@ pub fn create_document(
         }
     };
     let path = resolve_inside_vault(&vault_path, &rel_path)?;
+    let _workspace = AtaskWorkspaceLock::for_paths(&vault, std::slice::from_ref(&path))?;
     let request = PathTransactionRequest::new(vec![path])?
         .with_workspace_registry()?
         .require_parent(&vault)?;
@@ -664,6 +722,7 @@ fn validate_target_rel_path(target: &str, fallback_ext: Option<&str>) -> Result<
 }
 
 pub fn move_document(
+    expected_revision: String,
     vault_path: String,
     document_path: String,
     target_rel_path: String,
@@ -675,15 +734,41 @@ pub fn move_document(
         source.extension().and_then(|s| s.to_str()),
     )?;
     let target = resolve_inside_vault(&vault_path, &target)?;
-    let request = PathTransactionRequest::new(vec![source, target, vault.join(".maru/binder")])?
+    let workspace = AtaskWorkspaceLock::for_paths(&vault, &[source.clone(), target.clone()])?;
+    if let Some(guard) = &workspace {
+        guard.check_revision(&source, &expected_revision)?;
+    }
+    let mut claim = crate::task_execution_claims::guard_task_mutation(&vault, &source)?;
+    let mut paths = vec![source.clone(), target.clone(), vault.join(".maru/binder")];
+    if let Some(guard) = &claim {
+        paths.extend(guard.paths());
+    }
+    let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
         .require_parent(&vault)?;
     with_path_transactions(request, |lease| {
-        move_document_in_transaction(lease, vault_path, document_path, target_rel_path)
+        if let Some(guard) = &claim {
+            guard.check(lease, &source)?;
+            guard.check_rename_target(&target)?;
+        }
+        let moved = move_document_in_transaction(
+            workspace.as_ref(),
+            &expected_revision,
+            lease,
+            vault_path,
+            document_path,
+            target_rel_path,
+        )?;
+        if let Some(guard) = &mut claim {
+            guard.after_mutation(lease, &target)?;
+        }
+        Ok(moved)
     })
 }
 
 pub(crate) fn move_document_in_transaction(
+    workspace: Option<&AtaskWorkspaceLock>,
+    expected_revision: &str,
     lease: &PathTransactionLease,
     vault_path: String,
     document_path: String,
@@ -692,7 +777,13 @@ pub(crate) fn move_document_in_transaction(
     lease.ensure_workspace_registry()?;
     let source_path = resolve_inside_vault(&vault_path, &document_path)?;
     let vault = resolve_inside_vault(&vault_path, ".")?;
-    ensure_existing_document(&source_path)?;
+    if let Some(guard) = workspace {
+        guard.ensure_workspace(&vault)?;
+        guard.check_revision(&source_path, expected_revision)?;
+    } else {
+        // Ordinary renames move the current file and return its contents from the new path.
+        ensure_existing_document(&source_path)?;
+    }
 
     let source_ext = source_path.extension().and_then(|value| value.to_str());
     let rel_path = validate_target_rel_path(&target_rel_path, source_ext)?;
@@ -708,7 +799,9 @@ pub(crate) fn move_document_in_transaction(
     if paths_match(&source_path, &target_path) {
         return read_document(vault_path, source_path.to_string_lossy().to_string());
     }
-    if target_path.exists() {
+    if let Some(guard) = workspace {
+        guard.check_target(&target_path)?;
+    } else if target_path.exists() {
         return Err("A document already exists at that path".to_string());
     }
     crate::task_completion::guard_managed_task_write(&vault, &source_path, None, None)
@@ -748,6 +841,7 @@ pub fn duplicate_document(
 ) -> Result<DocumentPayload, String> {
     let vault = resolve_inside_vault(&vault_path, ".")?;
     let source = resolve_inside_vault(&vault_path, &document_path)?;
+    let _workspace = AtaskWorkspaceLock::for_paths(&vault, std::slice::from_ref(&source))?;
     // Reserve the allocation directory plus the exact source's physical alias.
     let parent = source
         .parent()
@@ -840,6 +934,7 @@ pub fn trash_document(
     for rel in &selected_rel_paths {
         paths.push(resolve_inside_vault(&vault_path, rel)?);
     }
+    let _workspace = AtaskWorkspaceLock::for_paths(&vault, &paths)?;
     paths.extend(export_bundle_dirs(&paths));
     let request = PathTransactionRequest::new(paths)?
         .with_workspace_registry()?
@@ -1626,17 +1721,24 @@ pub mod ipc {
     }
     #[tauri::command]
     pub async fn move_document(
+        expected_revision: String,
         vault_path: String,
         document_path: String,
         target_rel_path: String,
-    ) -> Result<DocumentPayload, String> {
+    ) -> Result<DocumentPayload, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(&[PathBuf::from(&vault_path)], "worker:move_document");
-            super::move_document(vault_path, document_path, target_rel_path)
+            super::move_document(
+                expected_revision,
+                vault_path,
+                document_path,
+                target_rel_path,
+            )
         })
         .await
         .map_err(|err| format!("move_document_task_failed: {err}"))?
+        .map_err(crate::atask_lock::ipc_error)
     }
     #[tauri::command]
     pub async fn duplicate_document(
@@ -2066,6 +2168,60 @@ mod tests {
     }
 
     #[test]
+    fn move_document_preserves_newer_non_task_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let source = tmp.path().join("notes/weekly.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "# Weekly\n").unwrap();
+        let opened = read_document(root.clone(), "notes/weekly.md".into()).unwrap();
+        let latest = "# Updated externally\n";
+        fs::write(&source, latest).unwrap();
+
+        let moved = crate::atomic_file::phase08_06::run(ipc::move_document(
+            opened.revision,
+            root,
+            opened.rel_path,
+            "notes/renamed.md".into(),
+        ))
+        .unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(moved.rel_path, "notes/renamed.md");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(&moved.rel_path)).unwrap(),
+            latest
+        );
+        assert_eq!(moved.content, latest);
+        assert_eq!(moved.revision, revision_for(latest));
+    }
+
+    #[test]
+    fn move_document_refuses_stale_task_revision() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
+        let source = tmp.path().join("tasks/active/weekly.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "# Weekly\n").unwrap();
+        let opened = read_document(root.clone(), "tasks/active/weekly.md".into()).unwrap();
+        let latest = "# Updated externally\n";
+        fs::write(&source, latest).unwrap();
+
+        let err = crate::atomic_file::phase08_06::run(ipc::move_document(
+            opened.revision,
+            root,
+            opened.rel_path,
+            "tasks/active/renamed.md".into(),
+        ))
+        .unwrap_err();
+
+        assert_eq!(err.code, crate::ipc_error::TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(&source).unwrap(), latest);
+        assert!(!tmp.path().join("tasks/active/renamed.md").exists());
+    }
+
+    #[test]
     fn move_document_moves_nested_document_and_returns_payload() {
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().to_string_lossy().to_string();
@@ -2084,6 +2240,7 @@ mod tests {
         .unwrap();
 
         let payload = move_document(
+            crate::atask_lock::fixture_revision(&root, "notes/weekly.md"),
             root,
             "notes/weekly.md".to_string(),
             "archive/weekly-renamed".to_string(),
@@ -2122,6 +2279,7 @@ mod tests {
         fs::write(tmp.path().join("existing.md"), "# Existing\n").unwrap();
 
         let traversal = move_document(
+            crate::atask_lock::fixture_revision(&root, "source.md"),
             root.clone(),
             "source.md".to_string(),
             "../outside.md".to_string(),
@@ -2129,13 +2287,19 @@ mod tests {
         assert!(traversal.is_err());
 
         let invalid = move_document(
+            crate::atask_lock::fixture_revision(&root, "source.md"),
             root.clone(),
             "source.md".to_string(),
             "notes/bad:name.md".to_string(),
         );
         assert!(invalid.is_err());
 
-        let overwrite = move_document(root, "source.md".to_string(), "existing.md".to_string());
+        let overwrite = move_document(
+            crate::atask_lock::fixture_revision(&root, "source.md"),
+            root,
+            "source.md".to_string(),
+            "existing.md".to_string(),
+        );
         assert!(overwrite.is_err());
         assert!(tmp.path().join("source.md").exists());
         assert!(tmp.path().join("existing.md").exists());
@@ -2168,6 +2332,7 @@ mod tests {
 
         // Target without an extension falls back to the source extension.
         let payload = move_document(
+            crate::atask_lock::fixture_revision(&root, "notes/page.HTML"),
             root.clone(),
             "notes/page.HTML".to_string(),
             "archive/renamed".to_string(),
@@ -2178,6 +2343,7 @@ mod tests {
 
         // An explicit recognized extension is kept as given.
         let payload = move_document(
+            crate::atask_lock::fixture_revision(&root, "archive/renamed.HTML"),
             root,
             "archive/renamed.HTML".to_string(),
             "archive/final.htm".to_string(),
@@ -2351,7 +2517,7 @@ mod phase08_07 {
         boundary(
             root.into(),
             "move_document",
-            ipc::move_document(s.clone(), "note.md".into(), "next.md".into()),
+            ipc::move_document(String::new(), s.clone(), "note.md".into(), "next.md".into()),
         );
         boundary(
             root.into(),
@@ -2434,6 +2600,7 @@ mod phase08_07 {
         assert_eq!(copy.content, saved.content);
         binder(root, &copy.rel_path, "note-copy");
         let moved = run(ipc::move_document(
+            copy.revision,
             s.clone(),
             copy.rel_path,
             "nested/moved.md".into(),
@@ -2704,10 +2871,14 @@ mod phase08_07 {
                     .await
                     .map(|_| ())
                     .map_err(IpcError::from),
-                    "move" => ipc::move_document(root, "note.md".into(), "moved.md".into())
-                        .await
-                        .map(|_| ())
-                        .map_err(IpcError::from),
+                    "move" => ipc::move_document(
+                        crate::atask_lock::fixture_revision(&root, "note.md"),
+                        root,
+                        "note.md".into(),
+                        "moved.md".into(),
+                    )
+                    .await
+                    .map(|_| ()),
                     "duplicate" => ipc::duplicate_document(root, "note.md".into())
                         .await
                         .map(|_| ())
@@ -2827,12 +2998,13 @@ mod phase08_07 {
         let original = fs::read(root.join(".maru/binder/note.json")).unwrap();
         fs::write(root.join(".maru/binder/moved.json"), "collision bytes").unwrap();
         let error = run(ipc::move_document(
+            crate::atask_lock::fixture_revision(&s, "note.md"),
             s.clone(),
             "note.md".into(),
             "moved.md".into(),
         ))
         .unwrap_err();
-        assert!(error.contains("rolled back"));
+        assert!(error.message.contains("rolled back"));
         assert!(!root.join("moved.md").exists());
         assert_eq!(fs::read(root.join("note.md")).unwrap(), b"# source bytes\n");
         assert_eq!(
@@ -2844,7 +3016,13 @@ mod phase08_07 {
             b"collision bytes"
         );
         fs::remove_file(root.join(".maru/binder/moved.json")).unwrap();
-        run(ipc::move_document(s, "note.md".into(), "moved.md".into())).unwrap();
+        run(ipc::move_document(
+            crate::atask_lock::fixture_revision(&s, "note.md"),
+            s,
+            "note.md".into(),
+            "moved.md".into(),
+        ))
+        .unwrap();
         assert_binder(root, "moved.md", "moved");
         assert!(!root.join(".maru/binder/note.json").exists());
     }

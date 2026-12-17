@@ -199,7 +199,15 @@ describe("native task completion evidence", () => {
     assert.equal(await fs.readFile(file, "utf8"), requiredSource, "refused Done changed the task bytes");
     await assert.rejects(fs.stat(archive), { code: "ENOENT" }, "refused Done published an archived task");
 
+    const stale = await expectNativeRefusal("move_document", {
+      vaultPath: workspace, documentPath: relative, targetRelPath: "work-items/backlog/native-completion.md",
+      expectedRevision: createHash("sha256").update(requiredSource + "stale").digest("hex"),
+    });
+    assert.match(JSON.stringify(stale), /task_conflict/);
+    assert.equal(await fs.readFile(file, "utf8"), requiredSource);
+
     const suffix = await expectNativeRefusal("move_document", {
+      expectedRevision: createHash("sha256").update(requiredSource).digest("hex"),
       vaultPath: workspace, documentPath: relative, targetRelPath: relative.replace(/\.md$/, ".html"),
     });
     assert.match(JSON.stringify(suffix), /task_completion_refused/);

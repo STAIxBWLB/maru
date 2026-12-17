@@ -204,10 +204,12 @@ export function TaskDetailDrawer({
         </Button>
       </div>
       <TaskFormFields
+        key={entry.absPath}
         entry={entry}
         metadata={metadata}
         loading={loading}
         onSaveDetails={onSaveDetails}
+        onRefresh={onCompletionChanged}
         onDirtyChange={handleDirtyChange}
       />
       {workPath ? <TaskCompletionSection

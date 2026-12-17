@@ -120,6 +120,7 @@ import type {
   ContentSearchResult,
   CreateTaskDraft,
   TaskBucket,
+  TaskBucketTargets,
   TaskDetailsPatch,
   TaskMetadata,
   TaskNoteRow,
@@ -515,7 +516,10 @@ export async function readTaskMetadata(
   workPath: string,
   relPath: string,
 ): Promise<TaskMetadata> {
-  if (!isTauri()) return mockTaskMetadata(relPath);
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<TaskMetadata>("read_task_metadata", { workPath, relPath });
+    return override ?? mockTaskMetadata(relPath);
+  }
   return invoke<TaskMetadata>("read_task_metadata", { workPath, relPath });
 }
 
@@ -536,16 +540,34 @@ export async function createTaskNote(
   return invoke<TaskNoteRow>("create_task_note", { workPath, draft, root: root ?? null });
 }
 
+async function writeTask(
+  command: string,
+  args: { workPath: string; relPath: string; expectedRevision: string } & Record<string, unknown>,
+): Promise<TaskNoteRow> {
+  try {
+    if (!isTauri()) {
+      const override = await invokeE2EOverride<TaskNoteRow>(command, args);
+      return override ?? mockTaskNoteRows(args.workPath)[0];
+    }
+    return await invoke<TaskNoteRow>(command, args);
+  } catch (err) {
+    throw normalizeIpcError(err);
+  }
+}
+
 export async function updateTaskStatus(
   workPath: string,
   relPath: string,
   status: TaskStatus,
+  expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
-  if (!isTauri()) return mockTaskNoteRows(workPath)[0];
-  return invoke<TaskNoteRow>("update_task_status", {
+  return writeTask("update_task_status", {
     workPath,
     relPath,
+    expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     status,
     root: root ?? null,
   });
@@ -555,21 +577,27 @@ export async function updateTaskScheduleFields(
   workPath: string,
   relPath: string,
   fields: TaskSchedulePatch,
+  expectedRevision: string,
+  root?: string | null,
 ): Promise<TaskNoteRow> {
-  if (!isTauri()) return mockTaskNoteRows(workPath)[0];
-  return invoke<TaskNoteRow>("update_task_schedule_fields", { workPath, relPath, fields });
+  return writeTask("update_task_schedule_fields", {
+    workPath, relPath, fields, expectedRevision, root: root ?? null,
+  });
 }
 
 export async function updateTaskDetails(
   workPath: string,
   relPath: string,
   fields: TaskDetailsPatch,
+  expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
-  if (!isTauri()) return mockTaskNoteRows(workPath)[0];
-  return invoke<TaskNoteRow>("update_task_details", {
+  return writeTask("update_task_details", {
     workPath,
     relPath,
+    expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     fields,
     root: root ?? null,
   });
@@ -579,12 +607,15 @@ export async function moveTaskNote(
   workPath: string,
   relPath: string,
   targetBucket: TaskBucket,
+  expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
-  if (!isTauri()) return mockTaskNoteRows(workPath)[0];
-  return invoke<TaskNoteRow>("move_task_note", {
+  return writeTask("move_task_note", {
     workPath,
     relPath,
+    expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     targetBucket,
     root: root ?? null,
   });
@@ -1268,13 +1299,19 @@ export async function moveDocument(
   vaultPath: string,
   documentPath: string,
   targetRelPath: string,
+  expectedRevision: string,
 ): Promise<DocumentPayload> {
   if (!isTauri()) return mockMoveDocument(documentPath, targetRelPath);
-  return invoke<DocumentPayload>("move_document", {
-    vaultPath,
-    documentPath,
-    targetRelPath,
-  });
+  try {
+    return await invoke<DocumentPayload>("move_document", {
+      vaultPath,
+      documentPath,
+      targetRelPath,
+      expectedRevision,
+    });
+  } catch (err) {
+    throw normalizeIpcError(err);
+  }
 }
 
 export async function duplicateDocument(

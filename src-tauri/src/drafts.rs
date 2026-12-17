@@ -1205,15 +1205,17 @@ fn promote_impl(
             paths.push(crate::tasks::resolve_tasks_root(&work, "tasks")?.join("active"))
         }
     }
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let request = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
-        drafts_promote_in_transaction(lease, work_path, id, target, target_path)
+        drafts_promote_in_transaction(&workspace, lease, work_path, id, target, target_path)
     })
 }
 
 fn drafts_promote_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: &str,
     id: &str,
@@ -1281,6 +1283,7 @@ fn drafts_promote_in_transaction(
                 target_path.trim()
             };
             let row = crate::tasks::create_task_note_in_transaction(
+                workspace,
                 lease,
                 work_path.to_string(),
                 CreateTaskDraft {

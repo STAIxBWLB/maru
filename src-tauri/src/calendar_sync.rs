@@ -42,8 +42,8 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    enqueue_record, list_records, task_integrations_drain, CalendarPayload, OutboxOp, OutboxRecord,
-    OutboxRecordDraft, OutboxStatus,
+    enqueue_record_locked, list_records, task_integrations_drain, CalendarPayload, OutboxOp,
+    OutboxRecord, OutboxRecordDraft, OutboxStatus,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -474,6 +474,9 @@ pub fn calendar_sync_run(
         .map(parse_timezone)
         .transpose()?
         .unwrap_or(chrono_tz::UTC);
+    let workspace = (!dry_run)
+        .then(|| crate::atask_lock::AtaskWorkspaceLock::acquire(&work))
+        .transpose()?;
     let scan = scan_notes(&work, tz)?;
     let mut ledger = load_ledger(&work)?;
     let records = list_records(&work)?;
@@ -605,15 +608,16 @@ pub fn calendar_sync_run(
         });
     }
 
-    if dry_run {
+    let Some(workspace) = workspace else {
         return Ok(outcome);
-    }
+    };
     if ledger_dirty {
         save_ledger(&work, &ledger)?;
     }
     for draft in drafts {
-        enqueue_record(&work, draft, &now_iso)?;
+        enqueue_record_locked(&workspace, &work, draft, &now_iso)?;
     }
+    drop(workspace);
     let drain = task_integrations_drain(work_path, now_iso, gws_path)?;
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
@@ -902,6 +906,7 @@ mod tests {
 
     fn fixture() -> tempfile::TempDir {
         let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join(".maru")).unwrap();
         write(&tmp.path().join("workspace.config.yaml"), CONFIG);
         tmp
     }

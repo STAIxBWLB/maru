@@ -18,7 +18,6 @@ import {
   Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { readDocument } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import type { TaskEntry, TaskSyncStatus } from "../../lib/tasks";
 import type {
@@ -32,7 +31,6 @@ import {
   isTaskConflict,
   readTaskEvents,
   readTaskIntegrations,
-  sha256Hex,
   taskTransition,
 } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
@@ -224,13 +222,12 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     if (!workPath || !snapshot) return;
     const nowIso = new Date().toISOString();
     try {
-      const doc = await readDocument(workPath, entry.relPath);
-      const expectedTaskHash = await sha256Hex(doc.content);
       const outcome = await taskTransition(workPath, {
         taskId: entry.taskId ?? refTaskId,
         taskPath: entry.relPath,
         kind,
-        expectedTaskHash,
+        expectedTaskHash: entry.revision,
+        bucketTargets: entry.bucketTargets,
         date: snapshot.logicalDay,
         nowIso,
         payload: { displayTitle: entry.title },
@@ -604,7 +601,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       </div>
       <TaskSheet
         entry={sheetEntry}
-        open={sheetTaskId !== null && sheetEntry !== null}
+        open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
         onSaved={() => void refresh()}
       />

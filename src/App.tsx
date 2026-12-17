@@ -477,6 +477,8 @@ import { activeMeetingsMissions } from "./lib/meetings";
 import { activeTasksMissions, type TaskAttentionFilter } from "./lib/tasks";
 import {
   todayOpen,
+  isTaskConflict,
+  sha256Hex,
   type TodayRoute,
 } from "./lib/today";
 import {
@@ -909,6 +911,7 @@ export function MainApp() {
       workspacePath: string;
       visibility: WorkspaceVisibility;
       entry: VaultEntry;
+      document: DocumentPayload;
       draft: string;
     } | null
   >(null);
@@ -4313,7 +4316,8 @@ export function MainApp() {
           workspacePath: discardedEdit.workspacePath,
           visibility: discardedEdit.visibility,
           entry: discardedEdit.entry,
-          document: payload,
+          // Restore the edit against its original base if another writer changed the file.
+          document: payload.revision === discardedEdit.document.revision ? payload : discardedEdit.document,
           draftContent: discardedEdit.draft,
         };
         insertDocTab(restoredTab, { activate: true, group: "left" });
@@ -4325,6 +4329,20 @@ export function MainApp() {
       }
     } finally { releaseNavigation(); }
   }, [discardedEdit]);
+
+  const documentWriteError = useCallback((err: unknown, root: string, base: DocumentPayload) => {
+    if (!isTaskConflict(err)) return err instanceof Error ? err.message : String(err);
+    void refreshWorkspaceFiles(root);
+    void rescanWorkspaceEntries(root, scanOptions).catch(() => {});
+    // A moved note may no longer exist. Never give a dirty draft a fresh
+    // revision: it has to stay bound to the bytes it was edited against.
+    void readDocument(root, base.path).then(fresh => {
+      mapDocTabs(tab => tab.workspacePath === root && tab.document === base && tab.draftContent === base.content
+        ? { ...tab, document: fresh, draftContent: fresh.content }
+        : tab);
+    }).catch(() => {});
+    return t("tasks.document.conflict");
+  }, [refreshWorkspaceFiles, scanOptions, t]);
 
   const saveTab = useCallback(async (
     tabId: string | null,
@@ -4367,7 +4385,7 @@ export function MainApp() {
       setGitRefreshTick((n) => n + 1);
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = documentWriteError(err, target.workspacePath, target.document);
       if (onFailure) onFailure(message);
       else setError(message);
       return false;
@@ -4377,6 +4395,7 @@ export function MainApp() {
     }
   }, [
     t,
+    documentWriteError,
     flushHtmlDraft,
     refreshWorkspaceFiles,
     scanOptions,
@@ -4640,11 +4659,12 @@ export function MainApp() {
           };
         });
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(documentWriteError(err, activeDocumentWorkspacePath, document));
       }
     },
     [
       document,
+      documentWriteError,
       activeDocumentWorkspacePath,
       draftContent,
       resolvedActiveTabId,
@@ -5239,6 +5259,7 @@ export function MainApp() {
           workspacePath: closing.workspacePath,
           visibility: closing.visibility,
           entry: closing.entry,
+          document: closing.document,
           draft: closingDraft,
         });
       }
@@ -5278,6 +5299,7 @@ export function MainApp() {
           workspacePath: dirtyClosing.tab.workspacePath,
           visibility: dirtyClosing.tab.visibility,
           entry: dirtyClosing.tab.entry,
+          document: dirtyClosing.tab.document,
           draft: dirtyClosing.draft,
         });
       }
@@ -5487,17 +5509,21 @@ export function MainApp() {
       }
       const targetRelPath = `${parts.length > 0 ? `${parts.join("/")}/` : ""}${nextStem}${originalExt}`;
       try {
-        const moved = await moveDocument(tab.workspacePath, tab.document.path, targetRelPath);
+        const moved = await moveDocument(
+          tab.workspacePath, tab.document.path, targetRelPath,
+          tab.document.revision ?? await sha256Hex(tab.document.content),
+        );
         const fresh = await refreshAfterDocumentMutation(tab.workspacePath);
         const entry = entryFromPayload(moved, fresh, tab.entry);
         replaceMovedTab(tab, moved, entry);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(documentWriteError(err, tab.workspacePath, tab.document));
       }
     },
     [
       askText,
       blockTabWrite,
+      documentWriteError,
       entryFromPayload,
       refreshAfterDocumentMutation,
       replaceMovedTab,
@@ -5513,17 +5539,21 @@ export function MainApp() {
       if (input == null || !input.trim()) return;
       if (!getEditorTabsState().tabs.some((item) => item.id === tabId)) return;
       try {
-        const moved = await moveDocument(tab.workspacePath, tab.document.path, input);
+        const moved = await moveDocument(
+          tab.workspacePath, tab.document.path, input,
+          tab.document.revision ?? await sha256Hex(tab.document.content),
+        );
         const fresh = await refreshAfterDocumentMutation(tab.workspacePath);
         const entry = entryFromPayload(moved, fresh, tab.entry);
         replaceMovedTab(tab, moved, entry);
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
+        setError(documentWriteError(err, tab.workspacePath, tab.document));
       }
     },
     [
       askText,
       blockTabWrite,
+      documentWriteError,
       entryFromPayload,
       refreshAfterDocumentMutation,
       replaceMovedTab,

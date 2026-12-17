@@ -34,6 +34,7 @@ import {
   type AgentRecord,
 } from "../../lib/agents";
 import { setError } from "../../lib/errorStore";
+import { isTaskConflict } from "../../lib/today";
 import { confirmDialog } from "../../lib/confirmDialog";
 import { useTranslation } from "../../lib/i18n";
 import type { AiSettings, DocumentLabelMode, LayoutSettings, TasksSettings } from "../../lib/settings";
@@ -237,7 +238,7 @@ export function TasksPane({
     () => mergeTaskMissions(tasksMissions, localRuns),
     [tasksMissions, localRuns],
   );
-  const completionRefreshKey = `${selectedEntry?.modifiedAt ?? ""}:${processingMissions.map((mission) => `${mission.id}:${mission.status}`).join("|")}`;
+  const completionRefreshKey = `${selectedEntry?.revision ?? ""}:${processingMissions.map((mission) => `${mission.id}:${mission.status}`).join("|")}`;
   const progressCount = useMemo(
     () => mergedMissions.filter((mission) => mission.status === "running" || mission.status === "idle").length,
     [mergedMissions],
@@ -393,32 +394,36 @@ export function TasksPane({
         workPath,
         entry.relPath,
         status,
+        entry.revision,
         effectiveSettings.root,
+        entry.bucketTargets,
       );
       setRows((current) => current.map((row) => (row.relPath === entry.relPath ? updated : row)));
       setSelectedRelPath(updated.relPath);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (isTaskConflict(err)) {
+        void load();
+        setError(t("today.execute.conflict"));
+      } else {
+        setError(err instanceof Error ? err.message : String(err));
+      }
     }
   };
 
   const updateDetails = async (entry: TaskEntry, fields: TaskDetailsPatch) => {
     if (!workPath) return;
-    try {
-      const updated = await updateTaskDetails(
-        workPath,
-        entry.relPath,
-        fields,
-        effectiveSettings.root,
-      );
-      setRows((current) => replaceTaskRow(current, entry.relPath, updated));
-      setSelectedRelPath(updated.relPath);
-      setMetadata(null);
-      setDetailDirty(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      throw err;
-    }
+    const updated = await updateTaskDetails(
+      workPath,
+      entry.relPath,
+      fields,
+      entry.revision,
+      effectiveSettings.root,
+      entry.bucketTargets,
+    );
+    setRows((current) => replaceTaskRow(current, entry.relPath, updated));
+    setSelectedRelPath(updated.relPath);
+    setMetadata(null);
+    setDetailDirty(false);
   };
 
   const selectTask = useCallback(

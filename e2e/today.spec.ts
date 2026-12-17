@@ -247,6 +247,8 @@ test("execute: Top 3 completion flows through task_transition with a syncing bad
   expect(request.kind).toBe("complete");
   expect(request.taskPath).toBe(TASK_A);
   expect(request.expectedTaskHash).toMatch(/^[0-9a-f]{64}$/);
+  expect(callsOf(await readTodayCalls(page), "read_document")
+    .some(call => call.args.documentPath === TASK_A)).toBe(false);
   expect(request.date).toBe(FIXTURE_DAY);
 
   const doneRowA = donePanel.locator(".today-exec-row", { hasText: TASK_A_TITLE });
