@@ -2222,7 +2222,7 @@
     },
     {
       "path": "src-tauri/src/agent_host/structured_loop.rs",
-      "sha256": "6f8d8203332c6156723d9eddc1e9449f3bf5acd195fbaf8fa1aa1737379568fa"
+      "sha256": "749b756b8dbf900845204e6e451271a5ad605e43a20aac26b2e85bcbda4e0554"
     },
     {
       "path": "src-tauri/src/agents.rs",
@@ -2230,7 +2230,7 @@
     },
     {
       "path": "src-tauri/src/ai_router.rs",
-      "sha256": "e714b3d991a3e241605762da9f776934cc4596f48aa4f086fcf5dbaf0e07f42d"
+      "sha256": "a4843b828aecec041ee1684f19b52306c56de5b3e7c427d4e59dc10ea9348a6e"
     },
     {
       "path": "src-tauri/src/approval.rs",
@@ -2442,11 +2442,11 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "f9dc1387503ea2f626b472bf61683f07be15f9794b820aa500447580fb1b74cb"
+      "sha256": "08886c8488da98145049208e6751987ddde06f1d021708abb40de1eae6214837"
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "60dd264914dff8728bba09d8d91d78c2cca968cc7f6dafb56afbb0181946b5b6"
+      "sha256": "e2b90c643a13fee4d9ae2d83efb4af2f4f828e2a3592bed60fb0bfcc4399f103"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2537,5 +2537,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "3da921c8098bf9b1fac6f8a5ac9013a71636d508"
+  "sourceCommit": "eea6590c9720e77d9d4c4e113fac47c0255affc4"
 }
