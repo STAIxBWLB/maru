@@ -154,6 +154,7 @@ pub(crate) struct PreparedCaptureTask {
         )
     )]
     workspace_parent: PathTransactionParent,
+    tasks_root: PathBuf,
     path: PathBuf,
     pub rel_path: String,
     bucket: TaskBucket,
@@ -246,7 +247,16 @@ pub fn scan_task_notes(
             if !entry.file_type().is_file() || !is_markdown(entry.path()) {
                 continue;
             }
-            rows.push(task_row_for_path(&work, &scan_root, entry.path(), bucket)?);
+            // The scan is lock-free. A task can disappear after enumeration,
+            // and unreadable bytes cannot supply a real editor revision.
+            #[cfg(test)]
+            PathTransactionLease::test_stage(
+                &[entry.path().to_path_buf()],
+                "scan-task-before-read",
+            );
+            if let Ok(row) = task_row_for_path(&work, &scan_root, entry.path(), bucket) {
+                rows.push(row);
+            }
         }
     }
     rows.sort_by(|a, b| {
@@ -433,6 +443,7 @@ pub(crate) fn prepare_capture_task_materialization(
     Ok(PreparedCaptureTask {
         parent,
         workspace_parent,
+        tasks_root,
         path,
         rel_path,
         bucket: draft.bucket,
@@ -479,7 +490,7 @@ pub(crate) fn materialize_capture_task_in_transaction(
     lease.before_effect()?;
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Create)?;
     if prepared.path.exists() {
-        let row = task_row_for_path(work, &work.join("tasks"), &prepared.path, prepared.bucket)?;
+        let row = task_row_for_path(work, &prepared.tasks_root, &prepared.path, prepared.bucket)?;
         let stored_capture = row
             .frontmatter
             .get("maruCaptureId")
@@ -497,7 +508,7 @@ pub(crate) fn materialize_capture_task_in_transaction(
         .map_err(|e| e.message)?;
     crate::atomic_file::write_atomic_create(&prepared.path, prepared.content.as_bytes())
         .map_err(|err| format!("Cannot write capture task note: {err}"))?;
-    let row = task_row_for_path(work, &work.join("tasks"), &prepared.path, prepared.bucket)?;
+    let row = task_row_for_path(work, &prepared.tasks_root, &prepared.path, prepared.bucket)?;
     Ok(MaterializedTaskWrite { row, created: true })
 }
 
@@ -799,12 +810,13 @@ pub fn update_task_schedule_fields(
     work_path: String,
     rel_path: String,
     fields: UpdateTaskScheduleFields,
+    root: Option<String>,
 ) -> Result<TaskNoteRow, String> {
     with_task_edit(
         &work_path,
         &rel_path,
         &expected_revision,
-        None,
+        root.as_deref(),
         None,
         |edit, lease| {
             update_task_schedule_fields_in_transaction(
@@ -813,6 +825,7 @@ pub fn update_task_schedule_fields(
                 work_path.clone(),
                 rel_path.clone(),
                 fields,
+                root.as_deref(),
             )
         },
     )
@@ -824,6 +837,7 @@ pub(crate) fn update_task_schedule_fields_in_transaction(
     work_path: String,
     rel_path: String,
     fields: UpdateTaskScheduleFields,
+    root: Option<&str>,
 ) -> Result<TaskNoteRow, String> {
     let paths = vec![resolve_inside_vault(&work_path, &rel_path)?];
     lease.ensure_covered(paths)?;
@@ -839,6 +853,7 @@ pub(crate) fn update_task_schedule_fields_in_transaction(
     crate::task_completion::guard_managed_task_write(&work, &path, None, None)
         .map_err(|error| error.to_string())?;
     edit.workspace.ensure_workspace(&work)?;
+    let (tasks_root, bucket) = schedule_task_scope(&work, &path, root)?;
     let original = edit.workspace.read_checked(&path, edit.expected)?;
     let mut updated = original.clone();
     updated = patch_optional_string_field(updated, "project", fields.project)?;
@@ -857,8 +872,7 @@ pub(crate) fn update_task_schedule_fields_in_transaction(
         .map_err(|error| error.to_string())?;
         edit.workspace.replace(&path, &original, &updated)?;
     }
-    let bucket = bucket_from_rel_path(&rel_path).unwrap_or(TaskBucket::Active);
-    task_row_for_path(&work, &work.join("tasks"), &path, bucket)
+    task_row_for_path(&work, &tasks_root, &path, bucket)
 }
 
 pub fn update_task_details(
@@ -1477,11 +1491,28 @@ pub(crate) fn bucket_from_task_path(tasks_root: &Path, path: &Path) -> Result<Ta
         .ok_or_else(|| "task_bucket_not_found".to_string())
 }
 
-fn bucket_from_rel_path(rel_path: &str) -> Option<TaskBucket> {
-    rel_path
-        .replace('\\', "/")
-        .split('/')
-        .find_map(TaskBucket::parse)
+fn schedule_task_scope(
+    work: &Path,
+    path: &Path,
+    root: Option<&str>,
+) -> Result<(PathBuf, TaskBucket), String> {
+    if let Some(root) = root {
+        let tasks_root = resolve_tasks_root(work, root)?;
+        let bucket = bucket_from_task_path(&tasks_root, path)?;
+        return Ok((tasks_root, bucket));
+    }
+    // Older schedule callers supply only the note path. Keep the first
+    // bucket convention and retain the prefix that led to that bucket.
+    let mut prefix = work.to_path_buf();
+    if let Ok(relative) = path.strip_prefix(work) {
+        for part in relative {
+            if let Some(bucket) = part.to_str().and_then(TaskBucket::parse) {
+                return Ok((prefix, bucket));
+            }
+            prefix.push(part);
+        }
+    }
+    Ok((work.join("tasks"), TaskBucket::Active))
 }
 
 pub(crate) fn bucket_targets(tasks_root: &Path, source: &Path) -> BucketTargets {
@@ -1661,6 +1692,119 @@ mod tests {
     }
 
     #[test]
+    fn scan_task_notes_skips_invalid_utf8_but_keeps_the_readable_revision() {
+        let tmp = tempdir().unwrap();
+        let active = tmp.path().join("tasks/active");
+        fs::create_dir_all(&active).unwrap();
+        let body = "---\nstatus: active\n---\n# Keep me\n";
+        fs::write(active.join("unreadable.md"), [u8::MAX]).unwrap();
+        fs::write(active.join("readable.md"), body).unwrap();
+        let work = tmp.path().to_string_lossy().into_owned();
+
+        let rows = scan_task_notes(work.clone(), None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rel_path, "tasks/active/readable.md");
+        assert_eq!(rows[0].revision, revision_for(body));
+        assert!(read_task_metadata(work, "tasks/active/unreadable.md".into()).is_err());
+    }
+
+    #[test]
+    fn scan_task_notes_skips_a_note_removed_after_enumeration() {
+        let tmp = tempdir().unwrap();
+        let active = tmp.path().join("tasks/active");
+        fs::create_dir_all(&active).unwrap();
+        let removed = active.join("removed.md");
+        fs::write(&removed, "# Removed").unwrap();
+        fs::write(active.join("keep.md"), "# Keep").unwrap();
+        let to_remove = removed.clone();
+        let _hook = crate::atomic_file::PathTransactionTestHook::new(
+            removed.clone(),
+            "scan-task-before-read",
+            move || fs::remove_file(&to_remove).unwrap(),
+        );
+        let rows = scan_task_notes(tmp.path().to_string_lossy().into_owned(), None).unwrap();
+        assert!(!removed.exists());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].rel_path, "tasks/active/keep.md");
+        assert_eq!(rows[0].revision, revision_for("# Keep"));
+    }
+
+    #[test]
+    fn schedule_row_keeps_the_scanned_root_for_a_later_move() {
+        let tmp = tempdir().unwrap();
+        let work = tmp.path().to_string_lossy().into_owned();
+        let root = Some("project".to_owned());
+        let active = tmp.path().join("project/active/subdir");
+        let archive = tmp.path().join("project/archive/subdir");
+        fs::create_dir_all(&active).unwrap();
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(
+            active.join("note.md"),
+            "---\nstatus: active\n---\n# Current",
+        )
+        .unwrap();
+        fs::write(archive.join("note.md"), "# Past").unwrap();
+        let row = scan_task_notes(work.clone(), root.clone())
+            .unwrap()
+            .into_iter()
+            .find(|r| r.bucket == TaskBucket::Active)
+            .unwrap();
+        assert_eq!(row.bucket_targets["archive"], "note-2.md");
+        let scheduled = update_task_schedule_fields(
+            row.revision,
+            work.clone(),
+            row.rel_path,
+            serde_json::from_value(json!({"due":"2026-12-18"})).unwrap(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(scheduled.bucket_targets, row.bucket_targets);
+        let moved = move_task_note(
+            scheduled.revision,
+            work,
+            scheduled.rel_path,
+            TaskBucket::Archive,
+            root,
+            Some(scheduled.bucket_targets),
+        )
+        .unwrap();
+        assert_eq!(moved.rel_path, "project/archive/subdir/note-2.md");
+        assert_eq!(
+            fs::read_to_string(archive.join("note.md")).unwrap(),
+            "# Past"
+        );
+    }
+
+    #[test]
+    fn schedule_uses_explicit_root_even_when_it_contains_a_bucket_name() {
+        let tmp = tempdir().unwrap();
+        let work = tmp.path().to_string_lossy().into_owned();
+        let root = "active/project";
+        let rel = "active/project/backlog/task.md";
+        let source = tmp.path().join(rel);
+        let dest = tmp.path().join("active/project/archive/task.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&source, "# Current").unwrap();
+        fs::write(&dest, "# Archived").unwrap();
+        let row = crate::atomic_file::phase08_06::run(ipc::update_task_schedule_fields(
+            revision_for("# Current"),
+            work,
+            rel.into(),
+            serde_json::from_value(json!({"due":"2026-12-18"})).unwrap(),
+            Some(root.into()),
+        ))
+        .unwrap();
+        assert_eq!(row.bucket, TaskBucket::Backlog);
+        assert_eq!(row.bucket_targets["archive"], "task-2.md");
+        assert_eq!(
+            row.revision,
+            revision_for(&fs::read_to_string(source).unwrap())
+        );
+        assert_eq!(fs::read_to_string(dest).unwrap(), "# Archived");
+    }
+
+    #[test]
     fn scan_task_notes_excludes_daily_journals() {
         let tmp = tempdir().unwrap();
         let active = tmp.path().join("tasks/active");
@@ -1793,6 +1937,7 @@ mod tests {
                 calendar_end: Some(Some("2026-05-15T10:00".to_string())),
                 estimate_minutes: Some(Some(60.0)),
             },
+            None,
         )
         .unwrap();
 
@@ -1825,6 +1970,7 @@ mod tests {
                 calendar_end: None,
                 estimate_minutes: None,
             },
+            None,
         )
         .unwrap_err();
 
@@ -1854,6 +2000,7 @@ mod tests {
                 calendar_end: None,
                 estimate_minutes: Some(None),
             },
+            None,
         )
         .unwrap();
 
@@ -2383,6 +2530,7 @@ pub mod ipc {
         work_path: String,
         rel_path: String,
         fields: UpdateTaskScheduleFields,
+        root: Option<String>,
     ) -> Result<TaskNoteRow, crate::ipc_error::IpcError> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -2390,7 +2538,7 @@ pub mod ipc {
                 &[PathBuf::from(&work_path)],
                 "worker:update_task_schedule_fields",
             );
-            super::update_task_schedule_fields(expected_revision, work_path, rel_path, fields)
+            super::update_task_schedule_fields(expected_revision, work_path, rel_path, fields, root)
         })
         .await
         .map_err(|err| format!("update_task_schedule_fields_task_failed: {err}"))?
@@ -2569,6 +2717,7 @@ mod phase08_09 {
                 work,
                 "tasks/active/task.md".into(),
                 schedule(),
+                None,
             )
             .await
             .map(|_| ())
@@ -2653,6 +2802,7 @@ mod phase08_09 {
                 w.clone(),
                 "tasks/active/task.md".into(),
                 schedule(),
+                None,
             ),
         );
         boundary(
@@ -3117,11 +3267,25 @@ mod phase08_09 {
         let prepared =
             prepare_capture_task_materialization(&root, "2026-09-05", "capture-id", draft())
                 .unwrap();
+        let archive = prepared.tasks_root.join("archive");
+        fs::create_dir_all(&archive).unwrap();
+        let existing = archive.join(prepared.path.file_name().unwrap());
+        fs::write(&existing, "# Earlier").unwrap();
         let first = materialize_capture_task(&root, &prepared).unwrap();
         assert!(first.created);
+        assert_eq!(
+            first.row.bucket_targets["archive"],
+            conflict_free_path(&existing)
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+        );
         let second = materialize_capture_task(&root, &prepared).unwrap();
         assert!(!second.created);
         assert_eq!(first.row.rel_path, second.row.rel_path);
+        assert_eq!(first.row.bucket_targets, second.row.bucket_targets);
+        assert_eq!(fs::read_to_string(existing).unwrap(), "# Earlier");
     }
 }
 
@@ -3175,6 +3339,7 @@ mod completion_schedule_review_tests {
             work.to_string_lossy().into(),
             "tasks/active/task.md".into(),
             fields(),
+            None,
         )
         .unwrap();
         let raw = fs::read_to_string(path).unwrap();
@@ -3201,6 +3366,7 @@ mod completion_schedule_review_tests {
             work.to_string_lossy().into(),
             relative.into(),
             fields(),
+            None,
         );
         assert!(
             result.is_err(),

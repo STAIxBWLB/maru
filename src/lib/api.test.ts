@@ -139,7 +139,11 @@ describe("task writer revisions", () => {
     expect(invoke).toHaveBeenLastCalledWith("update_task_status",
       { ...common, status: "done", root: "notes" });
     await updateTaskScheduleFields(workPath, relPath, fields, expectedRevision);
-    expect(invoke).toHaveBeenLastCalledWith("update_task_schedule_fields", { ...common, fields });
+    expect(invoke).toHaveBeenLastCalledWith("update_task_schedule_fields", { ...common, fields, root: null });
+    await updateTaskScheduleFields(workPath, "notes/active/a.md", fields, expectedRevision, "notes");
+    expect(invoke).toHaveBeenLastCalledWith("update_task_schedule_fields", {
+      workPath, relPath: "notes/active/a.md", fields, expectedRevision, root: "notes",
+    });
     await updateTaskDetails(workPath, relPath, fields, expectedRevision);
     expect(invoke).toHaveBeenLastCalledWith("update_task_details", { ...common, fields, root: null });
     await moveTaskNote(workPath, relPath, "backlog", expectedRevision);

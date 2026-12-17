@@ -578,8 +578,11 @@ export async function updateTaskScheduleFields(
   relPath: string,
   fields: TaskSchedulePatch,
   expectedRevision: string,
+  root?: string | null,
 ): Promise<TaskNoteRow> {
-  return writeTask("update_task_schedule_fields", { workPath, relPath, fields, expectedRevision });
+  return writeTask("update_task_schedule_fields", {
+    workPath, relPath, fields, expectedRevision, root: root ?? null,
+  });
 }
 
 export async function updateTaskDetails(

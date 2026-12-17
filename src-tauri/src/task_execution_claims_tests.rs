@@ -684,6 +684,7 @@ fn ordinary_modify_only_schedule_edits_create_no_claim_infrastructure() {
             calendar_end: None,
             estimate_minutes: None,
         },
+        None,
     )
     .unwrap();
     assert_eq!(row.frontmatter["project"], "Fixture project");
