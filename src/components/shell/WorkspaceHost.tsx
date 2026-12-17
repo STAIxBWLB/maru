@@ -1,5 +1,5 @@
 import { memo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { CalendarCheck, Command, FileText, Globe, Inbox, ListTodo, PanelRightClose, PanelRightOpen, Route, Settings2, Waypoints, Workflow } from "lucide-react";
+import { CalendarCheck, FileText, Globe, Inbox, ListTodo, PanelRightClose, PanelRightOpen, Route, Search, Settings2, Waypoints, Workflow } from "lucide-react";
 import { useTranslation } from "../../lib/i18n";
 import { alternateClickModifier } from "../../lib/platform";
 import type { MaruAppMode, MaruSettings, RightWorkbenchMode } from "../../lib/settings";
@@ -116,6 +116,11 @@ export const ActivityRail = memo(function ActivityRail({
 
   return (
     <nav className="activity-rail" aria-label={t("activity.label")}>
+      <button type="button" className="activity-button" onClick={onOpenCommandPalette}
+        title={t("sidebar.commandPalette")} aria-label={t("sidebar.commandPalette")} aria-haspopup="dialog">
+        <Search size={19} aria-hidden="true" />
+      </button>
+      <span className="activity-divider" aria-hidden="true" />
       {WORKSPACES.filter(({ id }) => id !== "hub").map(renderWorkspace)}
       {e2eFlowEnabled && <div className={rightWorkbenchMode === "e2e" ? "activity-item secondary-active" : "activity-item"}>
         <button type="button" data-mode-id="e2e" aria-label={t("mode.e2e")} title={t("mode.e2e")}
@@ -124,9 +129,7 @@ export const ActivityRail = memo(function ActivityRail({
         <button type="button" className="activity-open-right" aria-label={openRightLabel("e2e")}
           title={openRightLabel("e2e")} onClick={() => onOpenRight("e2e")}><PanelRightOpen size={11} /></button>
       </div>}
-      <button type="button" className="activity-button" onClick={onOpenCommandPalette} title={t("sidebar.commandPalette")} aria-label={t("sidebar.commandPalette")}>
-        <Command size={19} />
-      </button>
+      {(visibleAppMode === "pkm" || visibleAppMode === "inbox") && <span className="activity-divider" aria-hidden="true" />}
       {visibleAppMode === "pkm" || visibleAppMode === "inbox" ? (
         <button type="button" className={outlineOpen ? "activity-button active" : "activity-button"} onClick={onToggleOutline} title={outlineOpen ? t("layout.hideRightPane") : t("layout.showRightPane")} aria-label={outlineOpen ? t("layout.hideRightPane") : t("layout.showRightPane")}>
           {outlineOpen ? <PanelRightClose size={19} /> : <PanelRightOpen size={19} />}
@@ -138,6 +141,7 @@ export const ActivityRail = memo(function ActivityRail({
         </button>
       ) : null}
       <span className="activity-spacer" />
+      <span className="activity-divider" aria-hidden="true" />
       {settingsWorkPath ? (
         <button type="button" className="activity-button" onClick={onOpenPreferences} title={t("mode.system")} aria-label={t("mode.system")}>
           <Settings2 size={20} />

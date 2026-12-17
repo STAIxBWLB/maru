@@ -2,7 +2,8 @@
 // sidebar nav and hosts the (still legacy-styled) tab bodies from
 // SettingsTabBody.tsx until the per-tab rewrite lands.
 
-import { useEffect, useRef, useState } from "react";
+import { ChevronRight, X } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   closeSettings,
   setSettingsTab,
@@ -14,7 +15,7 @@ import type { InboxRuntimeConfig } from "../../lib/types";
 import { SettingsTabBody } from "./SettingsTabBody";
 import type { ApprovalInput } from "../../approval/ApprovalDialog";
 import { SettingsNavSidebar } from "./SettingsNavSidebar";
-import { resolveSettingsTabId, type SettingsTabId } from "./settingsNav";
+import { SETTINGS_NAV, resolveSettingsTabId } from "./settingsNav";
 import "./settings.css";
 
 interface SettingsSurfaceProps {
@@ -39,17 +40,29 @@ export default function SettingsSurface({
   // overlay is only mounted while open, so `tab` is always readable here.
   const settingsOverlay = useSettingsOverlay();
   const tab = settingsOverlay?.tab ?? null;
-  const activeTab: SettingsTabId = resolveSettingsTabId(tab);
+  const activeTab = resolveSettingsTabId(tab);
+  const entry = SETTINGS_NAV.find((item) => item.id === activeTab)!;
+  const group = t(`system.group.${entry.group}`);
+  const title = t(entry.labelKey);
+  const overlayRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const opener = document.activeElement;
+    const overlay = overlayRef.current;
     const frame = requestAnimationFrame(() => {
       searchInputRef.current?.focus({ preventScroll: true });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      if (opener instanceof HTMLElement && opener.isConnected && overlay?.contains(document.activeElement)) {
+        opener.focus({ preventScroll: true });
+      }
+    };
   }, []);
 
   return (
     <div
+      ref={overlayRef}
       className="settings-overlay"
       role="dialog"
       aria-modal="true"
@@ -72,7 +85,24 @@ export default function SettingsSurface({
         searchInputRef={searchInputRef}
         onClose={closeSettings}
       />
-      <div className="settings-content" role="tabpanel">
+      <div className="settings-content" role="tabpanel" aria-label={title}>
+        <header className="settings-toolbar" data-tauri-drag-region>
+          <div className="settings-breadcrumb">
+            <span>{t("mode.system")}</span>
+            {group !== title && (
+              <>
+                <ChevronRight size={14} aria-hidden="true" />
+                <span>{group}</span>
+              </>
+            )}
+            <ChevronRight size={14} aria-hidden="true" />
+            <strong>{title}</strong>
+          </div>
+          <button type="button" className="icon-button settings-close" onClick={closeSettings}
+            title={t("app.close")} aria-label={t("app.close")}>
+            <X size={17} aria-hidden="true" />
+          </button>
+        </header>
         <SettingsTabBody
           workPath={workPath}
           settings={settings}
