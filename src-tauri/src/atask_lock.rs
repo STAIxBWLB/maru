@@ -517,6 +517,7 @@ pub(crate) mod tests {
             NOTE.into(),
             TaskStatus::Done,
             None,
+            None,
         ))
         .unwrap_err();
         assert_eq!(err.code, TASK_CONFLICT);
@@ -533,6 +534,7 @@ pub(crate) mod tests {
             NOTE.into(),
             TaskBucket::Backlog,
             None,
+            None,
         ))
         .unwrap_err();
         assert_eq!(err.code, TASK_CONFLICT);
@@ -541,6 +543,7 @@ pub(crate) mod tests {
             work,
             NOTE.into(),
             TaskStatus::Backlog,
+            None,
             None,
         ))
         .unwrap_err();

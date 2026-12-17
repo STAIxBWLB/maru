@@ -630,7 +630,7 @@ describe("TodayPrepare", () => {
     vi.mocked(scanTaskNotes).mockResolvedValue([{
       path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
       fileName: "task.md", bucket: "active", sizeBytes: 10, updatedAt: null,
-      revision: "displayed", frontmatter: { taskId: "y9", title: "검토" },
+      revision: "displayed", bucketTargets: { archive: "task-2.md" }, frontmatter: { taskId: "y9", title: "검토" },
     }]);
     vi.mocked(taskTransition).mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));
     const { container, mutate } = await renderPrepare({
@@ -642,7 +642,10 @@ describe("TodayPrepare", () => {
       .find(button => button.textContent?.includes(translate("ko", `today.yesterday.decision.${decision}`)))!;
     await act(async () => choice.click());
     expect(taskTransition).toHaveBeenCalledExactlyOnceWith("/tmp/work",
-      expect.objectContaining({ expectedTaskHash: "displayed", kind: decision }));
+      expect.objectContaining({
+        expectedTaskHash: "displayed", kind: decision,
+        ...(decision === "cancel" ? { bucketTargets: { archive: "task-2.md" } } : {}),
+      }));
     expect(container.textContent).toContain(translate("ko", "today.execute.conflict"));
     expect(mutate).not.toHaveBeenCalledWith(expect.objectContaining({ type: "applyYesterdayDecision" }));
   });

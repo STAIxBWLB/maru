@@ -323,8 +323,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   workspace with a real state directory and a filesystem that supports local
   locks. Synced copies on different machines do not share a lock.
   Writers compare the displayed note's whole-file SHA-256 under the lock.
-  A changed, moved or deleted note or an occupied move destination returns
-  `task_conflict`. Refresh Tasks, check the current note and make a new edit.
+  When another task already uses a bucket filename, the row records the
+  next free name, such as `task-2.md`. A changed, moved or deleted note
+  or a destination that changed after the scan returns `task_conflict`.
+  Refresh Tasks, check the current note and make a new edit.
   A pending edit never acquires a newer revision automatically.
   Provider calls run outside the lock. Write-back takes it again and checks
   the record, path and note before attaching provider IDs. Maru alone handles

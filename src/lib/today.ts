@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { invokeE2EOverride } from "./e2eInvoke";
 import { IpcError, normalizeIpcError } from "./ipcError";
+import type { TaskBucketTargets } from "./types";
 
 /** Single invoke funnel for every Today command. In a plain browser (dev /
  *  Playwright) commands resolve through per-command e2e fixtures when
@@ -217,6 +218,7 @@ export interface TaskTransitionRequest {
   kind: TaskTransitionKind;
   /** sha256 of the task note content the caller based the transition on. */
   expectedTaskHash: string;
+  bucketTargets?: TaskBucketTargets;
   deferDate?: string | null;
   /** Logical-day date (YYYY-MM-DD) written to `done` on complete and used
    *  for the event log month. Keeps the transition clock-free. */

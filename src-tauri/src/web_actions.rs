@@ -879,6 +879,7 @@ fn apply_receipt(
                     task_path: receipt.task_path.clone(),
                     kind: TaskTransitionKind::Complete,
                     expected_task_hash: revision_for(&raw),
+                    bucket_targets: Some(crate::tasks::bucket_targets(&work.join("tasks"), &note)),
                     defer_date: None,
                     date: Some(done),
                     now_iso: Some(completed_at),

@@ -243,6 +243,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
             taskPath: entry.relPath,
             kind: resolution,
             expectedTaskHash: entry.revision,
+            ...(resolution === "cancel" && { bucketTargets: entry.bucketTargets }),
             deferDate,
             date: snapshot.logicalDay,
             nowIso: new Date().toISOString(),

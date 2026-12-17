@@ -150,6 +150,21 @@ describe("task writer revisions", () => {
       { vaultPath: workPath, documentPath: relPath, targetRelPath: "renamed.md", expectedRevision });
   });
 
+  it("passes the scanned collision targets unchanged to each bucket-changing command", async () => {
+    const workPath = "/workspace";
+    const relPath = "tasks/active/note.md";
+    const expectedRevision = "displayed";
+    const bucketTargets = { archive: "note-2.md", backlog: "note-4.md" };
+    const common = { workPath, relPath, expectedRevision, bucketTargets, root: "tasks" };
+    await updateTaskStatus(workPath, relPath, "done", expectedRevision, "tasks", bucketTargets);
+    expect(invoke).toHaveBeenLastCalledWith("update_task_status", { ...common, status: "done" });
+    const fields = { status: "cancelled" } as const;
+    await updateTaskDetails(workPath, relPath, fields, expectedRevision, "tasks", bucketTargets);
+    expect(invoke).toHaveBeenLastCalledWith("update_task_details", { ...common, fields });
+    await moveTaskNote(workPath, relPath, "backlog", expectedRevision, "tasks", bucketTargets);
+    expect(invoke).toHaveBeenLastCalledWith("move_task_note", { ...common, targetBucket: "backlog" });
+  });
+
   it("normalizes a task conflict without rereading or retrying", async () => {
     vi.mocked(invoke).mockRejectedValueOnce({ code: "task_conflict", message: "changed" });
     await expect(updateTaskDetails("/work", "tasks/active/a.md", {}, "old"))

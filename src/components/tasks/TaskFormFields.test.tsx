@@ -32,9 +32,9 @@ describe("task form revision", () => {
     vi.unstubAllGlobals();
   });
 
-  async function render(rowRevision: string, detailRevision = rowRevision) {
+  async function render(rowRevision: string, detailRevision = rowRevision, bucketTargets?: typeof entry.bucketTargets) {
     await act(async () => {
-      root.render(<TaskFormFields entry={{ ...entry, revision: rowRevision }}
+      root.render(<TaskFormFields entry={{ ...entry, revision: rowRevision, bucketTargets }}
         metadata={{ ...metadata, revision: detailRevision, body: detailRevision }}
         loading={false} onSaveDetails={save} onDirtyChange={() => {}} onRefresh={refresh} />);
     });
@@ -65,6 +65,35 @@ describe("task form revision", () => {
     expect(submit.disabled).toBe(true);
     expect(save).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, { archive: "task-2.md" }])(
+    "retains the original destination %j until reset even when only collisions change",
+    async original => {
+      const newer = { archive: "task-3.md" };
+      save.mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "destination changed" }));
+      const { title, submit, reset } = await render("same", "same", original);
+      const status = container.querySelector<HTMLSelectElement>("select")!;
+      await act(async () => {
+        status.value = "done";
+        status.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await render("same", "same", newer);
+      await act(async () => submit.click());
+      expect(save).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ revision: "same", bucketTargets: original }),
+        expect.objectContaining({ status: "done" }),
+      );
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(submit.disabled).toBe(true);
+      await act(async () => reset.click());
+      await edit(title, "new edit");
+      await act(async () => submit.click());
+      expect(save).toHaveBeenLastCalledWith(
+        expect.objectContaining({ revision: "same", bucketTargets: newer }),
+        expect.objectContaining({ title: "new edit" }),
+      );
+    },
+  );
 
   it("keeps a rejected draft until reset and requires a new edit against the refreshed revision", async () => {
     save.mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));

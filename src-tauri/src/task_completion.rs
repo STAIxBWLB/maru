@@ -2282,6 +2282,7 @@ fn resume_archive(
         &crate::tasks::TaskEdit {
             workspace,
             expected: &permit.before,
+            bucket_targets: None,
         },
         ctx.lease,
         ctx.work.to_string_lossy().into(),
@@ -2468,6 +2469,7 @@ pub(crate) fn finalize(
             &crate::tasks::TaskEdit {
                 workspace: &workspace,
                 expected: &permit.before,
+                bucket_targets: None,
             },
             ctx.lease,
             ctx.work.to_string_lossy().into(),

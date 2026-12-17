@@ -28,8 +28,9 @@ interface TaskFormFieldsProps {
 }
 
 interface TaskDetailDraft {
-  relPath: string;
-  revision: string;
+  // The original scan holds both the note hash and the destination names.
+  // Another writer can occupy a destination without changing the source bytes.
+  source: TaskEntry;
   title: string;
   status: TaskStatus;
   project: string;
@@ -77,8 +78,7 @@ export function TaskFormFields({
   }, [entry?.relPath]);
 
   const currentDraft = useMemo<TaskDetailDraft>(() => ({
-    relPath: entry.relPath,
-    revision: entry.revision,
+    source: entry,
     title,
     status,
     project,
@@ -88,13 +88,13 @@ export function TaskFormFields({
     calendarEnd,
     estimateMinutes,
     body,
-  }), [body, calendarEnd, calendarStart, due, entry.relPath, entry.revision, estimateMinutes, priority, project, status, title]);
+  }), [body, calendarEnd, calendarStart, due, entry, estimateMinutes, priority, project, status, title]);
 
   const dirty = pristine ? !draftsEqual(currentDraft, pristine) : false;
-  const stale = conflict || (dirty && pristine?.revision !== entry.revision)
+  const stale = conflict || (dirty && pristine?.source.revision !== entry.revision)
     || (!loading && detail !== null && !ready);
-  const editable = ready && !stale && !busy && pristine?.relPath === entry.relPath
-    && pristine.revision === entry.revision;
+  const editable = ready && !stale && !busy && pristine?.source.relPath === entry.relPath
+    && pristine.source.revision === entry.revision;
 
   useEffect(() => {
     onDirtyChange(dirty);
@@ -108,11 +108,11 @@ export function TaskFormFields({
   }, [ready, dirty, conflict, entry, detail]);
 
   const saveDetails = async () => {
-    if (!editable || !dirty) return;
+    if (!editable || !dirty || !pristine) return;
     setBusy(true);
     try {
       const next = normalizeDraft(currentDraft);
-      await onSaveDetails(entry, {
+      await onSaveDetails(pristine.source, {
         title: next.title,
         status: next.status,
         project: next.project || null,
@@ -281,8 +281,7 @@ export function TaskFormFields({
 
 function draftFromEntry(entry: TaskEntry, metadata: TaskMetadata | null): TaskDetailDraft {
   return {
-    relPath: entry.relPath,
-    revision: metadata?.revision ?? entry.revision,
+    source: entry,
     title: scalarString(metadata?.frontmatter.title) ?? entry.title,
     status: entry.status,
     project: entry.project ?? "",
@@ -309,7 +308,7 @@ function normalizeDraft(draft: TaskDetailDraft): TaskDetailDraft {
 
 function draftsEqual(left: TaskDetailDraft, right: TaskDetailDraft): boolean {
   return (
-    left.relPath === right.relPath
+    left.source.relPath === right.source.relPath
     && left.title.trim() === right.title.trim()
     && left.status === right.status
     && left.project.trim() === right.project.trim()

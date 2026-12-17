@@ -79,6 +79,15 @@ describe("task entry helpers", () => {
     expect(archive.status).toBe("done");
   });
 
+  it("keeps scan-time bucket collisions separate from the note revision and frontmatter", () => {
+    const bucketTargets = { archive: "sync-2.md" };
+    const [entry] = rowsToTaskEntries([{ ...rows[1], bucketTargets }]);
+    expect(entry.bucketTargets).toEqual(bucketTargets);
+    expect(entry.revision).toBe(rows[1].revision);
+    const [free] = rowsToTaskEntries([{ ...rows[1], frontmatter: { bucketTargets } }]);
+    expect(free.bucketTargets).toBeUndefined();
+  });
+
   it("filters by query, status, project, priority, and due scope", () => {
     const entries = rowsToTaskEntries(rows);
 

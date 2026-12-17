@@ -227,6 +227,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         taskPath: entry.relPath,
         kind,
         expectedTaskHash: entry.revision,
+        bucketTargets: entry.bucketTargets,
         date: snapshot.logicalDay,
         nowIso,
         payload: { displayTitle: entry.title },

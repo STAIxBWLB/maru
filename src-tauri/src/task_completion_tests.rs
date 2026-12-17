@@ -81,6 +81,7 @@ fn complete_today(
             task_path: TASK_PATH.into(),
             kind: crate::today::TaskTransitionKind::Complete,
             expected_task_hash: crate::document::revision_for(&fixture.original),
+            bucket_targets: None,
             defer_date: None,
             date: Some("2026-11-14".into()),
             now_iso: Some("2026-11-14T10:00:00+09:00".into()),
@@ -186,6 +187,7 @@ fn completion_required_status_done_without_evidence_is_refused_before_effects() 
         TASK_PATH.into(),
         TaskStatus::Done,
         None,
+        None,
     );
 
     assert!(
@@ -205,6 +207,7 @@ fn completion_required_details_done_without_evidence_is_refused_before_effects()
         fixture.work_path(),
         TASK_PATH.into(),
         done_details(),
+        None,
         None,
     );
 
@@ -244,6 +247,7 @@ fn completion_manual_status_done_keeps_existing_archive_behavior() {
             TASK_PATH.into(),
             TaskStatus::Done,
             None,
+            None,
         )
         .unwrap();
 
@@ -268,6 +272,7 @@ fn completion_manual_details_done_keeps_edits_and_existing_archive_behavior() {
             fixture.work_path(),
             TASK_PATH.into(),
             done_details(),
+            None,
             None,
         )
         .unwrap();
@@ -317,6 +322,7 @@ fn completion_guard_cancelled_archive_cannot_default_to_done_after_status_edit()
             fixture.work_path(),
             TASK_PATH.into(),
             TaskStatus::Cancelled,
+            None,
             None,
         )
         .unwrap();
@@ -410,6 +416,7 @@ fn completion_guard_nested_archive_name_does_not_change_the_source_bucket() {
         source.into(),
         TaskBucket::Archive,
         None,
+        None,
     );
     assert!(
         result.is_err(),
@@ -436,6 +443,7 @@ fn completion_guard_uppercase_markdown_matches_the_task_scanner() {
         fixture.work_path(),
         source.into(),
         TaskBucket::Archive,
+        None,
         None,
     );
     assert!(
@@ -494,6 +502,7 @@ fn completion_guard_nonopted_creation_and_cancelled_metadata_edits_stay_ordinary
         opted.work_path(),
         TASK_PATH.into(),
         TaskStatus::Cancelled,
+        None,
         None,
     )
     .unwrap();
@@ -556,7 +565,8 @@ fn completion_guard_custom_scope_is_recorded_and_omitted_updates_keep_it() {
         fixture.work_path(),
         task.clone(),
         TaskBucket::Archive,
-        Some(custom.into())
+        Some(custom.into()),
+        None,
     )
     .is_err());
     assert_eq!(
@@ -657,7 +667,8 @@ fn completion_guard_scope_root_alias_keeps_authorization_and_physical_identity()
         fixture.work_path(),
         TASK_PATH.into(),
         TaskBucket::Archive,
-        None
+        None,
+        None,
     )
     .is_err());
 }

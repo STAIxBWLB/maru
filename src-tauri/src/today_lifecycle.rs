@@ -47,6 +47,7 @@ struct TransitionContext<'a> {
     work: PathBuf,
     tasks_root: PathBuf,
     path: PathBuf,
+    destination: PathBuf,
     rel_path: String,
     raw: String,
     now_iso: String,
@@ -111,6 +112,7 @@ fn load_context<'a>(
         workspace,
         work,
         tasks_root,
+        destination: path.clone(),
         path,
         rel_path: task_path.to_string(),
         raw,
@@ -125,20 +127,17 @@ fn patch(content: &str, key: &str, value: Option<FrontmatterValue>) -> Result<St
     update_frontmatter_content(content, key, value)
 }
 
-fn move_to_bucket(ctx: &TransitionContext, target: TaskBucket) -> Result<PathBuf, String> {
-    let path = &ctx.path;
-    let tasks_root = &ctx.tasks_root;
-    let current = bucket_from_task_path(tasks_root, path)?;
-    if current == target {
-        return Ok(path.to_path_buf());
+fn move_to_bucket(ctx: &TransitionContext) -> Result<PathBuf, String> {
+    let dest = &ctx.destination;
+    if dest == &ctx.path {
+        return Ok(dest.clone());
     }
-    let dest = target_path_for_bucket(tasks_root, path, target)?;
-    ctx.workspace.check_target(&dest)?;
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("Cannot create task target: {err}"))?;
     }
-    fs::rename(path, &dest).map_err(|err| format!("Cannot move task note: {err}"))?;
-    Ok(dest)
+    ctx.workspace.check_target(dest)?;
+    fs::rename(&ctx.path, dest).map_err(|err| format!("Cannot move task note: {err}"))?;
+    Ok(dest.clone())
 }
 
 fn rel_path_for(work: &Path, path: &Path) -> String {
@@ -237,7 +236,7 @@ fn run_complete(
         None => TaskSyncStatus::Local,
     };
     // 4. Bucket move.
-    let final_path = move_to_bucket(&ctx, TaskBucket::Archive)?;
+    let final_path = move_to_bucket(&ctx)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     // 5. Event + day-snapshot reflection — best-effort: the completion and
     // its provider op are already durable, so an unwritable events dir must
@@ -318,7 +317,7 @@ fn run_reopen(
         }
         None => TaskSyncStatus::Local,
     };
-    let final_path = move_to_bucket(&ctx, TaskBucket::Active)?;
+    let final_path = move_to_bucket(&ctx)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     let _ = append_task_event_for(
         &ctx.work,
@@ -340,7 +339,7 @@ fn run_cancel(ctx: TransitionContext, task_id: &str) -> Result<TransitionResult,
         Some(FrontmatterValue::String("cancelled".to_string())),
     )?;
     ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
-    let final_path = move_to_bucket(&ctx, TaskBucket::Archive)?;
+    let final_path = move_to_bucket(&ctx)?;
     let final_rel = rel_path_for(&ctx.work, &final_path);
     append_task_event_for(
         &ctx.work,
@@ -576,7 +575,7 @@ pub(crate) fn task_transition_in_transaction(
     let _guard = lock
         .lock()
         .map_err(|_| "today_work_lock_poisoned".to_string())?;
-    let ctx = load_context(
+    let mut ctx = load_context(
         workspace,
         &work_path,
         &request.task_path,
@@ -586,10 +585,14 @@ pub(crate) fn task_transition_in_transaction(
     )?;
     // Never queue a provider operation or patch the note on an occupied move.
     if let Some(bucket) = target {
-        let destination = target_path_for_bucket(&ctx.tasks_root, &ctx.path, bucket)?;
-        if destination != ctx.path {
-            workspace.check_target(&destination).map_err(ipc_error)?;
-        }
+        ctx.destination = crate::tasks::checked_bucket_target(
+            workspace,
+            &ctx.tasks_root,
+            &ctx.path,
+            bucket,
+            request.bucket_targets.as_ref(),
+        )
+        .map_err(ipc_error)?;
     }
     let result = match request.kind {
         TaskTransitionKind::Complete => {
@@ -603,8 +606,11 @@ pub(crate) fn task_transition_in_transaction(
                 Some(&ctx.raw),
                 Some(&updated),
             )?;
-            let archive = target_path_for_bucket(&ctx.tasks_root, &ctx.path, TaskBucket::Archive)?;
-            crate::task_completion::guard_managed_task_move(&ctx.work, &ctx.path, &archive)?;
+            crate::task_completion::guard_managed_task_move(
+                &ctx.work,
+                &ctx.path,
+                &ctx.destination,
+            )?;
             run_complete(lease, ctx, &request, updated)
         }
         TaskTransitionKind::Reopen => {
@@ -950,6 +956,7 @@ mod tests {
             task_path: rel.to_string(),
             kind,
             expected_task_hash: hash.to_string(),
+            bucket_targets: None,
             defer_date: None,
             date: Some(DAY.to_string()),
             now_iso: Some(NOW.to_string()),
@@ -983,6 +990,101 @@ mod tests {
         assert_eq!(fs::read_to_string(note).unwrap(), "# External edit");
         assert!(!tmp.path().join("tasks/archive/task.md").exists());
         assert!(!tmp.path().join(".maru/today/events").exists());
+    }
+
+    #[test]
+    fn complete_preserves_an_existing_archived_task_with_the_same_name() {
+        let (tmp, hash, rel) = setup_task("---\nstatus: active\n---\n# New task\n");
+        let archive = tmp.path().join("tasks/archive/task.md");
+        fs::create_dir_all(archive.parent().unwrap()).unwrap();
+        fs::write(&archive, "# Earlier task").unwrap();
+        let row = crate::tasks::scan_task_notes(work(&tmp), None)
+            .unwrap()
+            .into_iter()
+            .find(|row| row.rel_path == rel)
+            .unwrap();
+        let mut transition =
+            serde_json::to_value(request(TaskTransitionKind::Complete, &hash, &rel)).unwrap();
+        transition["bucketTargets"] = serde_json::to_value(&row).unwrap()["bucketTargets"].clone();
+        task_transition(work(&tmp), serde_json::from_value(transition).unwrap()).unwrap();
+        assert_eq!(fs::read_to_string(archive).unwrap(), "# Earlier task");
+        assert!(
+            fs::read_to_string(tmp.path().join("tasks/archive/task-2.md"))
+                .unwrap()
+                .contains("# New task")
+        );
+        assert!(!tmp.path().join(rel).exists());
+    }
+
+    #[test]
+    fn cancel_and_reopen_keep_both_notes_when_a_name_was_taken_at_scan() {
+        let (tmp, hash, rel) = setup_task("---\nstatus: active\n---\n# Current\n");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("tasks/archive")).unwrap();
+        let previous = root.join("tasks/archive/task.md");
+        fs::write(&previous, "# Past").unwrap();
+        let row = |path: &str| {
+            crate::tasks::scan_task_notes(work(&tmp), None)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.rel_path == path)
+                .unwrap()
+        };
+        let mut cancel = request(TaskTransitionKind::Cancel, &hash, &rel);
+        cancel.bucket_targets = Some(row(&rel).bucket_targets);
+        task_transition(work(&tmp), cancel).unwrap();
+        assert_eq!(fs::read_to_string(previous).unwrap(), "# Past");
+        let cancelled = "tasks/archive/task-2.md";
+        let active = root.join("tasks/active/task-2.md");
+        fs::write(&active, "# Other").unwrap();
+        let scanned = row(cancelled);
+        let mut reopen = request(TaskTransitionKind::Reopen, &scanned.revision, cancelled);
+        reopen.bucket_targets = Some(scanned.bucket_targets);
+        task_transition(work(&tmp), reopen).unwrap();
+        assert_eq!(fs::read_to_string(active).unwrap(), "# Other");
+        assert!(fs::read_to_string(root.join("tasks/active/task-2-2.md"))
+            .unwrap()
+            .contains("# Current"));
+        assert!(!root.join(cancelled).exists());
+    }
+
+    #[test]
+    fn newly_occupied_alternate_rejects_before_outbox_and_refresh_picks_next_name() {
+        let body = "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Current\n";
+        let (tmp, hash, rel) = setup_task(body);
+        let root = tmp.path();
+        let archive = root.join("tasks/archive");
+        fs::create_dir_all(&archive).unwrap();
+        fs::write(archive.join("task.md"), "# Earlier").unwrap();
+        let scan = || {
+            crate::tasks::scan_task_notes(work(&tmp), None)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.rel_path == rel)
+                .unwrap()
+        };
+        let mut complete = request(TaskTransitionKind::Complete, &hash, &rel);
+        complete.bucket_targets = Some(scan().bucket_targets);
+        fs::write(archive.join("task-2.md"), "# Concurrent").unwrap();
+        let err = task_transition(work(&tmp), complete.clone()).unwrap_err();
+        assert_eq!(err.code, TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(root.join(&rel)).unwrap(), body);
+        assert!(!root.join(".maru/today").exists());
+        assert!(!archive.join("task-3.md").exists());
+        complete.bucket_targets = Some(scan().bucket_targets);
+        task_transition(work(&tmp), complete).unwrap();
+        assert_eq!(
+            fs::read_to_string(archive.join("task.md")).unwrap(),
+            "# Earlier"
+        );
+        assert_eq!(
+            fs::read_to_string(archive.join("task-2.md")).unwrap(),
+            "# Concurrent"
+        );
+        assert!(fs::read_to_string(archive.join("task-3.md"))
+            .unwrap()
+            .contains("# Current"));
+        assert_eq!(list_records(root).unwrap().len(), 1);
     }
 
     #[test]
@@ -1345,6 +1447,7 @@ mod phase08_11 {
             task_path: task_path.into(),
             kind,
             expected_task_hash: hash,
+            bucket_targets: None,
             defer_date: Some("2026-09-06".into()),
             date: Some(DAY.into()),
             now_iso: Some("2026-09-05T09:00:00+09:00".into()),

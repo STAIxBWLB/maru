@@ -62,7 +62,7 @@ export function TaskSheet({ entry, open, onClose, onSaved }: TaskSheetProps) {
 
   const saveDetails = async (target: TaskEntry, fields: TaskDetailsPatch) => {
     if (!workPath) return;
-    await updateTaskDetails(workPath, target.relPath, fields, target.revision);
+    await updateTaskDetails(workPath, target.relPath, fields, target.revision, null, target.bucketTargets);
     onSaved?.();
   };
 

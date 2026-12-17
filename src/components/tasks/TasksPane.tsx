@@ -396,6 +396,7 @@ export function TasksPane({
         status,
         entry.revision,
         effectiveSettings.root,
+        entry.bucketTargets,
       );
       setRows((current) => current.map((row) => (row.relPath === entry.relPath ? updated : row)));
       setSelectedRelPath(updated.relPath);
@@ -417,6 +418,7 @@ export function TasksPane({
       fields,
       entry.revision,
       effectiveSettings.root,
+      entry.bucketTargets,
     );
     setRows((current) => replaceTaskRow(current, entry.relPath, updated));
     setSelectedRelPath(updated.relPath);

@@ -213,8 +213,10 @@ describe("TodayExecute", () => {
     document.body.innerHTML = "";
   });
 
-  it("completes against the displayed revision without substituting a newer on-disk hash", async () => {
-    const { container } = await renderExecute();
+  it("completes against the displayed revision and scanned archive destination", async () => {
+    const bucketTargets = { archive: "alpha-2.md" };
+    const rows = [{ ...ACTIVE_ROWS[0], bucketTargets }, ...ACTIVE_ROWS.slice(1)];
+    const { container } = await renderExecute(SNAPSHOT, rows);
     vi.mocked(taskTransition).mockResolvedValue({
       taskId: "t1",
       newTaskHash: "hash-new",
@@ -231,6 +233,7 @@ describe("TodayExecute", () => {
       taskPath: "tasks/active/alpha.md",
       kind: "complete",
       expectedTaskHash: ACTIVE_ROWS[0].revision,
+      bucketTargets,
       date: DAY,
       nowIso: expect.any(String),
       payload: { displayTitle: "알파 작업" },
@@ -294,6 +297,8 @@ describe("TodayExecute", () => {
         completedAt: "2026-07-21T10:00:00+09:00",
       }),
     ];
+    const bucketTargets = { active: "done8-2.md" };
+    rows[3].bucketTargets = bucketTargets;
     const { container } = await renderExecute(SNAPSHOT, rows, events);
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("완료된 작업");
@@ -311,7 +316,9 @@ describe("TodayExecute", () => {
     });
     expect(taskTransition).toHaveBeenCalledWith(
       "/tmp/work",
-      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/done8.md", expectedTaskHash: rows[3].revision }),
+      expect.objectContaining({
+        kind: "reopen", taskPath: "tasks/archive/done8.md", expectedTaskHash: rows[3].revision, bucketTargets,
+      }),
     );
   });
 

@@ -120,6 +120,7 @@ import type {
   ContentSearchResult,
   CreateTaskDraft,
   TaskBucket,
+  TaskBucketTargets,
   TaskDetailsPatch,
   TaskMetadata,
   TaskNoteRow,
@@ -560,11 +561,13 @@ export async function updateTaskStatus(
   status: TaskStatus,
   expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
   return writeTask("update_task_status", {
     workPath,
     relPath,
     expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     status,
     root: root ?? null,
   });
@@ -585,11 +588,13 @@ export async function updateTaskDetails(
   fields: TaskDetailsPatch,
   expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
   return writeTask("update_task_details", {
     workPath,
     relPath,
     expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     fields,
     root: root ?? null,
   });
@@ -601,11 +606,13 @@ export async function moveTaskNote(
   targetBucket: TaskBucket,
   expectedRevision: string,
   root?: string | null,
+  bucketTargets?: TaskBucketTargets,
 ): Promise<TaskNoteRow> {
   return writeTask("move_task_note", {
     workPath,
     relPath,
     expectedRevision,
+    ...(bucketTargets && { bucketTargets }),
     targetBucket,
     root: root ?? null,
   });

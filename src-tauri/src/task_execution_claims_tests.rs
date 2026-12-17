@@ -325,6 +325,7 @@ fn identity_survives_managed_bucket_move_and_workspace_rename() {
         "tasks/active/task.md".into(),
         crate::tasks::TaskBucket::Backlog,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -497,6 +498,7 @@ fn today_completion_preserves_identity_and_revision_fences_refuse_stale_adoption
             task_path: "tasks/active/task.md".into(),
             kind: crate::today::TaskTransitionKind::Complete,
             expected_task_hash: crate::document::revision_for(&bound),
+            bucket_targets: None,
             defer_date: None,
             date: Some("2026-11-08".into()),
             now_iso: Some("2026-11-08T09:00:00+09:00".into()),
@@ -557,6 +559,7 @@ fn exact_finished_request_replays_after_archive_and_edit_without_any_write() {
             task_path: request.task_path.clone(),
             kind: crate::today::TaskTransitionKind::Complete,
             expected_task_hash: crate::document::revision_for(&bound),
+            bucket_targets: None,
             defer_date: None,
             date: Some("2026-11-08".into()),
             now_iso: Some("2026-11-08T09:00:00+09:00".into()),
@@ -965,6 +968,7 @@ fn writer_contender() {
                 task_path: "tasks/active/task.md".into(),
                 kind: crate::today::TaskTransitionKind::Complete,
                 expected_task_hash: crate::document::revision_for(&raw),
+                bucket_targets: None,
                 defer_date: None,
                 date: Some("2026-11-08".into()),
                 now_iso: Some("2026-11-08T09:00:00+09:00".into()),
@@ -1198,6 +1202,7 @@ fn unclaimed_notes_and_tasks_keep_unlocked_writes_and_create_no_claim() {
             task_path: "tasks/active/plain.md".into(),
             kind: crate::today::TaskTransitionKind::Complete,
             expected_task_hash: crate::document::revision_for(&raw),
+            bucket_targets: None,
             defer_date: None,
             date: Some("2026-11-08".into()),
             now_iso: Some("2026-11-08T09:00:00+09:00".into()),
@@ -1299,6 +1304,7 @@ fn claim_today_work_lock_and_lease_never_invert_between_writers() {
                 task_path: "tasks/active/task.md".into(),
                 kind: crate::today::TaskTransitionKind::Complete,
                 expected_task_hash: crate::document::revision_for(&bound),
+                bucket_targets: None,
                 defer_date: None,
                 date: Some("2026-11-08".into()),
                 now_iso: Some("2026-11-08T09:00:00+09:00".into()),

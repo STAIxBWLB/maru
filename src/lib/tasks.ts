@@ -2,6 +2,7 @@ import type {
   MissionRecord,
   ProjectPickerEntry,
   TaskBucket,
+  TaskBucketTargets,
   TaskNoteRow,
   TaskStatus,
 } from "./types";
@@ -14,6 +15,7 @@ export type TaskSyncStatus = "local" | "syncing" | "synced" | "retryNeeded" | "a
 
 export interface TaskEntry {
   revision: string;
+  bucketTargets?: TaskBucketTargets;
   absPath: string;
   relPath: string;
   fileName: string;
@@ -101,6 +103,7 @@ export function rowToTaskEntry(row: TaskNoteRow): TaskEntry {
   return {
     absPath: row.path,
     revision: row.revision,
+    bucketTargets: row.bucketTargets,
     relPath: row.relPath,
     fileName: row.fileName,
     bucket: row.bucket,
