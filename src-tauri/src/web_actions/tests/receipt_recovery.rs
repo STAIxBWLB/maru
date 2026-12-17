@@ -29,7 +29,8 @@ fn assert_held(tmp: &tempfile::TempDir, path: &Path) {
         (0, 0, 1),
         "{outcome:?}"
     );
-    assert!(outcome.items[0].reason.is_some());
+    let reason = outcome.items[0].reason.as_deref().unwrap();
+    assert!(reason.contains(ID) && reason.contains("Review"), "{reason}");
     assert!(path.is_file());
 }
 
@@ -267,12 +268,127 @@ fn legacy_row(work: &Path, op: &str, status: &str) -> PathBuf {
 }
 
 #[test]
+fn interruption_between_removals_converges_through_legacy_replay() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path().canonicalize().unwrap();
+    {
+        let _failure = crate::atomic_file::AtomicWriteTestFailure::new(work.join(NOTE), "rename");
+        assert_held(&tmp, &pending);
+    }
+    let before = list_records(&work).unwrap();
+    interrupt(&tmp, "discard-intent");
+    assert_eq!(list_records(&work).unwrap(), before);
+    assert!(!applied_ledger_path(&work)
+        .with_file_name(format!("{ID}.json"))
+        .exists());
+    assert_reapplied_once(&tmp, &pending, &before[0].id);
+}
+
+#[test]
+fn changed_prepared_row_never_authorizes_cleanup_or_retry() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path().canonicalize().unwrap();
+    {
+        let _failure = crate::atomic_file::AtomicWriteTestFailure::new(work.join(NOTE), "rename");
+        assert_held(&tmp, &pending);
+    }
+    let intent = applied_ledger_path(&work).with_file_name(format!("{ID}.json"));
+    let original = fs::read(&intent).unwrap();
+    let mut row = list_records(&work).unwrap().pop().unwrap();
+    row.google_task_id = "different".into();
+    write_record(&work, &row).unwrap();
+    let before = list_records(&work).unwrap();
+    assert_held(&tmp, &pending);
+    assert_eq!(fs::read(&intent).unwrap(), original);
+    assert_eq!(list_records(&work).unwrap(), before);
+    assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), LINKED);
+    assert!(!applied_ledger_path(&work).exists());
+}
+
+#[test]
+fn linked_revision_change_before_publication_never_creates_a_prepared_row() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path();
+    let note = work.join(NOTE);
+    let changed = note.clone();
+    let intent = applied_ledger_path(work).with_file_name(format!("{ID}.json"));
+    let _hook = crate::atomic_file::PathTransactionTestHook::new(
+        intent.clone(),
+        "web-action:prepared",
+        move || fs::write(&changed, "edited").unwrap(),
+    );
+    assert_held(&tmp, &pending);
+    assert_eq!(fs::read_to_string(&note).unwrap(), "edited");
+    assert!(list_records(work).unwrap().is_empty());
+    assert!(!intent.exists() && !applied_ledger_path(work).exists());
+}
+
+#[test]
+fn damaged_ledger_identifies_the_receipt_and_line_without_discarding_the_row() {
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, LINKED);
+    let work = tmp.path();
+    let row = legacy_row(work, "complete", "prepared");
+    let saved = fs::read(&row).unwrap();
+    let ledger = applied_ledger_path(work);
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    fs::write(&ledger, "\n{").unwrap();
+    let result = apply(&tmp);
+    let reason = result.items[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains(ID) && reason.contains("applied.jsonl line 2") && reason.contains("Review"),
+        "{reason}"
+    );
+    assert!(pending.exists());
+    assert_eq!(fs::read(&row).unwrap(), saved);
+    assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), LINKED);
+}
+
+#[test]
 fn legacy_unsent_completion_restarts_only_on_the_original_note() {
     let _home = Home::new();
     for status in ["prepared", "ready"] {
         let (tmp, pending) = setup("complete", NOTE, LINKED);
         legacy_row(tmp.path(), "complete", status);
         assert_reapplied_once(&tmp, &pending, "legacy");
+    }
+}
+
+#[test]
+fn legacy_completed_move_requires_the_exact_archived_blob_and_provider_link() {
+    let _home = Home::new();
+    let done = format!("---\nstatus: done\ngoogleTaskId: fake\ndone: 2026-08-16\ncompletedAt: {NOW}\n---\n# Done\n");
+    for fault in ["none", "archive", "provider", "missing"] {
+        let (tmp, pending) = setup("complete", NOTE, &done);
+        let work = tmp.path();
+        let record = legacy_row(work, "complete", "ready");
+        fs::create_dir_all(work.join("tasks/archive")).unwrap();
+        fs::rename(work.join(NOTE), work.join(ARCHIVE)).unwrap();
+        match fault {
+            "archive" => fs::write(work.join(ARCHIVE), "another task").unwrap(),
+            "provider" => {
+                let mut row = list_records(work).unwrap().pop().unwrap();
+                row.google_task_id = "different".into();
+                write_record(work, &row).unwrap();
+            }
+            "missing" => fs::remove_file(work.join(ARCHIVE)).unwrap(),
+            _ => (),
+        }
+        let before = fs::read(&record).unwrap();
+        if fault == "none" {
+            let result = apply(&tmp);
+            assert_eq!((result.applied, result.skipped), (0, 1), "{result:?}");
+            assert!(!pending.exists() && applied_ledger_path(work).is_file());
+            assert_eq!(fs::read_to_string(work.join(ARCHIVE)).unwrap(), done);
+        } else {
+            assert_held(&tmp, &pending);
+            assert!(!applied_ledger_path(work).exists());
+        }
+        assert_eq!(fs::read(&record).unwrap(), before);
+        assert_eq!(list_records(work).unwrap().len(), 1);
     }
 }
 
@@ -473,6 +589,14 @@ fn ready_record_without_acknowledgement_cannot_drain_even_if_intent_was_lost() {
     let before = list_records(work).unwrap();
     // Neither the drain alone nor an explicit apply against changed bytes
     // can acknowledge this row.
+    let held = crate::today_outbox::task_integrations_drain(
+        work_path(&tmp),
+        NOW.into(),
+        Some(work.join("no-provider").to_string_lossy().into_owned()),
+    )
+    .unwrap();
+    assert_eq!((held.blocked, held.drained), (1, 0));
+    assert!(held.blocked_reasons[&before[0].id].contains(ID));
     fs::write(work.join(NOTE), "Changed after the intent disappeared").unwrap();
     assert_held(&tmp, &pending);
     let result = crate::today_outbox::task_integrations_drain(

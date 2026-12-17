@@ -507,6 +507,45 @@ pub(crate) fn web_action_record(work: &Path, id: &str) -> Result<Option<OutboxRe
     Ok(found)
 }
 
+/// Only a freshly queued row with no evidence of a provider attempt may
+/// be replaced. The caller also proves the original task and provider IDs.
+pub(crate) fn unsent_web_record(record: &OutboxRecord) -> bool {
+    record.web_action_id.is_some()
+        && matches!(record.status, OutboxStatus::Prepared | OutboxStatus::Ready)
+        && record.attempts == 0
+        && record.last_error.is_none()
+        && record.next_retry_at.is_none()
+        && record.created_at == record.updated_at
+        && DateTime::parse_from_rfc3339(&record.created_at).is_ok()
+}
+
+pub(crate) fn discard_unsent_web_record(
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &OutboxRecord,
+    clear_intent: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    validate_record_id(&record.id)?;
+    let path = record_path(work, &record.id);
+    lease.ensure_covered([path.clone()])?;
+    lease.ensure_workspace_registry()?;
+    lease.before_effect()?;
+    assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+    let id = record
+        .web_action_id
+        .as_deref()
+        .ok_or("Missing web action ID. Review the outbox record")?;
+    if !unsent_web_record(record) || web_action_record(work, id)?.as_ref() != Some(record) {
+        return Err(
+            "The unsent outbox record changed. Review the web receipt before retrying".into(),
+        );
+    }
+    clear_intent()?;
+    fs::remove_file(path).map_err(|e| {
+        format!("Cannot remove the unsent outbox record: {e}. Check outbox permissions and retry")
+    })
+}
+
 // --- Recovery ----------------------------------------------------------------
 
 /// Reconcile crash-interrupted records. Tolerant by design: callers (e.g.
@@ -1398,10 +1437,20 @@ pub fn task_integrations_drain(
         // Leave its exact bytes alone and never call a provider while held.
         match crate::web_actions::receipt_intent::pending(&work, &record) {
             Ok(false) => due.push(record),
-            Ok(true) => outcome.blocked += 1,
+            Ok(true) => {
+                outcome.blocked += 1;
+                if let Some(id) = &record.web_action_id {
+                    outcome.blocked_reasons.insert(record.id, format!(
+                        "Receipt {id}: missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again."
+                    ));
+                }
+            }
             Err(reason) => {
                 outcome.blocked += 1;
-                outcome.blocked_reasons.insert(record.id, reason);
+                let id = record.web_action_id.as_deref().unwrap_or_default();
+                outcome
+                    .blocked_reasons
+                    .insert(record.id, format!("Receipt {id}: {reason}"));
             }
         }
     }

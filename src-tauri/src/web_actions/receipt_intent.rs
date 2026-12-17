@@ -1,8 +1,11 @@
 // A receipt is workspace-local. Its only writer holds the atask lock and
 // the web batch lease. This module never schedules work or calls a provider.
 use super::*;
+use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{write_atomic_private, PathTransactionParent};
-use crate::today_outbox::{web_action_record, OutboxRecord};
+use crate::today_outbox::{
+    discard_unsent_web_record, unsent_web_record, web_action_record, OutboxRecord,
+};
 
 pub(super) fn applied_ledger_path(work: &Path) -> PathBuf {
     crate::today_store::today_dir(work).join("web-actions/applied.jsonl")
@@ -86,21 +89,29 @@ struct LedgerEntry {
 // A bare legacy ID prevents replay but cannot by itself prove a content match.
 fn ledger_entry(work: &Path, target: &str) -> Result<Option<LedgerEntry>, String> {
     check_state_dirs(work)?;
-    let Some(raw) = read_optional(&applied_ledger_path(work))? else {
+    let Some(raw) =
+        read_optional(&applied_ledger_path(work)).map_err(|e| format!("applied.jsonl: {e}"))?
+    else {
         return Ok(None);
     };
     let mut found = None;
-    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
-        let row: LedgerEntry = serde_json::from_str(line).map_err(hold)?;
-        let id = uuid::Uuid::parse_str(&row.id).map_err(hold)?.to_string();
-        DateTime::parse_from_rfc3339(&row.applied_at).map_err(hold)?;
-        validate_task_path(&row.task_path).map_err(hold)?;
+    for (index, line) in raw.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let invalid = |cause: String| hold(format!("applied.jsonl line {}: {cause}", index + 1));
+        let row: LedgerEntry = serde_json::from_str(line).map_err(|e| invalid(e.to_string()))?;
+        let id = uuid::Uuid::parse_str(&row.id)
+            .map_err(|e| invalid(e.to_string()))?
+            .to_string();
+        DateTime::parse_from_rfc3339(&row.applied_at).map_err(|e| invalid(e.to_string()))?;
+        validate_task_path(&row.task_path).map_err(invalid)?;
         if row
             .receipt_digest
             .as_ref()
             .is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()))
         {
-            return Err(hold("damaged ledger digest"));
+            return Err(invalid("damaged ledger digest".into()));
         }
         if id == target && found.replace(row).is_some() {
             return Err(hold("conflicting ledger entries for this ID"));
@@ -178,10 +189,14 @@ pub(super) fn ledger_append(work: &Path, receipt: &Receipt, now: &str) -> Result
     write_atomic_private(&path, raw.as_bytes()).map_err(hold)?;
     #[cfg(test)]
     interruption("ledger")?;
-    fs::remove_file(intent_path(work, &receipt.id)).map_err(hold)
+    // An older receipt can have a proven result without an intent file.
+    match fs::remove_file(intent_path(work, &receipt.id)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result.map_err(hold),
+    }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReceiptIntent {
     receipt_digest: String,
@@ -227,7 +242,39 @@ pub(crate) fn first_write(
     })
 }
 
-impl Receipt {
+// Defer cleanup until normal claim, approval and destination checks have
+// succeeded. The writer still owns the same workspace lock and path lease.
+pub(crate) struct Attempt<'a> {
+    pub(super) receipt: &'a Receipt,
+    workspace: &'a AtaskWorkspaceLock,
+    lease: &'a PathTransactionLease,
+    retry: Option<Retry>,
+}
+
+struct Retry {
+    row: OutboxRecord,
+    intent: Option<ReceiptIntent>,
+}
+
+fn read_intent(path: &Path, receipt: &Receipt) -> Result<Option<ReceiptIntent>, String> {
+    let Some(raw) = read_optional(path).map_err(|e| format!("Receipt intent: {e}"))? else {
+        return Ok(None);
+    };
+    let (intent, check): (ReceiptIntent, String) = serde_json::from_str(&raw)
+        .map_err(|e| hold(format!("cannot parse the receipt intent: {e}")))?;
+    if digest(&intent)? != check || intent.receipt_digest != digest(receipt)? {
+        return Err(hold("damaged intent or reused receipt ID"));
+    }
+    Ok(Some(intent))
+}
+
+fn ready_revision(record: &OutboxRecord) -> String {
+    let mut ready = record.clone();
+    ready.status = OutboxStatus::Ready;
+    record_revision(&ready)
+}
+
+impl Attempt<'_> {
     pub(crate) fn prepare(
         &self,
         work: &Path,
@@ -237,23 +284,69 @@ impl Receipt {
         record: Option<&OutboxRecord>,
         claimed: bool,
     ) -> Result<PreparedIntent, String> {
-        let ready_record = record.map(|record| {
-            let mut ready = record.clone();
-            ready.status = OutboxStatus::Ready;
-            record_revision(&ready)
-        });
         let intent = ReceiptIntent {
-            receipt_digest: digest(self)?,
+            receipt_digest: digest(self.receipt)?,
             before: revision_for(raw),
             destination: rel_path_for(work, destination),
             after: revision_for(updated),
-            ready_record,
+            ready_record: record.map(ready_revision),
             claimed,
         };
         validate_task_path(&intent.destination).map_err(hold)?;
-        let path = intent_path(work, &self.id);
-        if read_optional(&path)?.is_some() {
-            return Err(hold("an earlier attempt still needs review"));
+        let path = intent_path(work, &self.receipt.id);
+        let previous = read_intent(&path, self.receipt)?;
+        if previous.as_ref() != self.retry.as_ref().and_then(|old| old.intent.as_ref()) {
+            return Err(hold("the previous intent changed before publication"));
+        }
+        if let Some(retry) = &self.retry {
+            let row = &retry.row;
+            let mut expected = record
+                .ok_or_else(|| hold("the note no longer has the outbox provider link"))?
+                .clone();
+            // Only the new allocation ID and the upsert's enqueue time vary.
+            expected.id.clone_from(&row.id);
+            if expected.op == OutboxOp::Upsert {
+                expected.created_at.clone_from(&row.created_at);
+                expected.updated_at.clone_from(&row.updated_at);
+            }
+            let expected_hash = ready_revision(&expected);
+            if expected_hash != ready_revision(row) {
+                return Err(hold(
+                    "outbox provider, payload or timestamp disagrees with the original note",
+                ));
+            }
+            // Compare the newly derived effect with all the saved fields,
+            // normalizing only the outbox allocation identity.
+            if let Some(mut old) = previous {
+                old.ready_record = intent.ready_record.clone();
+                if old != intent {
+                    return Err(hold(
+                        "the note, destination or claim no longer matches the prepared intent",
+                    ));
+                }
+            }
+            let source = work.join(&self.receipt.task_path);
+            self.workspace.ensure_workspace(work)?;
+            self.workspace.check_revision(&source, &intent.before)?;
+            if source != destination {
+                self.workspace.check_target(destination)?;
+            }
+            discard_unsent_web_record(self.lease, work, row, || {
+                if ledger_has(work, self.receipt)?
+                    || read_intent(&path, self.receipt)? != retry.intent
+                {
+                    return Err(hold("ledger or intent changed before retry"));
+                }
+                // Interruption here leaves the legacy unsent row, still
+                // blocked from draining until explicit acknowledgement.
+                if retry.intent.is_some() {
+                    self.lease.ensure_covered([path.clone()])?;
+                    fs::remove_file(&path).map_err(hold)?;
+                    #[cfg(test)]
+                    interruption("discard-intent")?;
+                }
+                Ok(())
+            })?;
         }
         let bytes = serde_json::to_vec(&(&intent, digest(&intent)?)).map_err(hold)?;
         let directory = path
@@ -274,13 +367,117 @@ impl Receipt {
     }
 }
 
-/// None means there is no history and the caller may attempt a new action.
-/// Neither a prepared outbox row nor a task's status alone proves completion.
-pub(super) fn replay(
+/// The pre-intent writer committed an upsert by publishing the exact Ready
+/// payload. Completion additionally requires the archived note. A local
+/// timestamp or a "done" flag alone cannot prove either operation.
+fn legacy_applied(
     work: &Path,
     receipt: &Receipt,
+    row: &OutboxRecord,
+    default_list: Option<&str>,
+) -> Result<bool, String> {
+    let unsent = unsent_web_record(row);
+    let synced = row.status == OutboxStatus::Synced
+        && !row.google_task_id.trim().is_empty()
+        && row.attempts == 0
+        && row.last_error.is_none()
+        && row.next_retry_at.is_none()
+        && DateTime::parse_from_rfc3339(&row.created_at).is_ok()
+        && DateTime::parse_from_rfc3339(&row.updated_at).is_ok();
+    if !unsent && !synced {
+        return Err(hold(
+            "outbox status or retry history leaves the provider outcome uncertain",
+        ));
+    }
+    if row.calendar.is_some() || row.calendar_id.is_some() {
+        return Err(hold("unexpected calendar fields in the task outbox row"));
+    }
+    let source = work.join(&receipt.task_path);
+    let original = read_optional(&source)?;
+    match receipt.operation {
+        WebActionOperation::Upsert => {
+            let raw = original.ok_or_else(|| hold("the original upsert note is missing"))?;
+            if hash_blob(&source, raw.as_bytes())? != receipt.expected_task_blob_sha {
+                return Err(hold("the upsert note no longer matches the receipt blob"));
+            }
+            let expected = upsert_draft(&raw, receipt, default_list);
+            if row.payload != expected.payload
+                || row.google_task_id != expected.google_task_id
+                || row.google_task_list_id != expected.google_task_list_id
+            {
+                return Err(hold(
+                    "outbox payload or provider link differs from the receipt note",
+                ));
+            }
+            Ok(row.status != OutboxStatus::Prepared)
+        }
+        WebActionOperation::Complete => {
+            let archive = crate::tasks::target_path_for_bucket(
+                &work.join("tasks"),
+                &source,
+                TaskBucket::Archive,
+            )?;
+            if source == archive {
+                return Err(hold(
+                    "the legacy completion has indistinguishable source and archive paths",
+                ));
+            }
+            let archived = read_optional(&archive)?;
+            if original.is_some() {
+                if archived.is_some() || !unsent {
+                    return Err(hold("the source note remains alongside an occupied archive or a sent outbox row"));
+                }
+                // The normal apply path must still prove the receipt blob,
+                // destination and exact provider record before discarding it.
+                return Ok(false);
+            }
+            let raw = archived
+                .ok_or_else(|| hold("the source and expected archived note are missing"))?;
+            if row.status == OutboxStatus::Prepared
+                || row.payload.is_some()
+                || hash_blob(&archive, raw.as_bytes())? != receipt.expected_task_blob_sha
+                || has_task_claim(work, &archive)?
+            {
+                return Err(hold(
+                    "the archived note and outbox do not prove a completed move",
+                ));
+            }
+            let fields =
+                normalize_task_frontmatter_aliases(yaml_to_json(&parse_frontmatter(&raw).meta));
+            if string_field(&fields, "status").as_deref() != Some("done")
+                || string_field(&fields, "done").is_none()
+                || string_field(&fields, "completedAt").as_deref() != Some(&row.created_at)
+                || row.google_task_id.is_empty()
+                || string_field(&fields, "googleTaskId").as_deref() != Some(&row.google_task_id)
+                || string_field(&fields, "googleTaskListId") != row.google_task_list_id
+            {
+                return Err(hold(
+                    "archived note completion fields or provider link disagree with the outbox",
+                ));
+            }
+            Ok(true)
+        }
+    }
+}
+
+/// None means the receipt is acknowledged. A retry retains its old evidence
+/// until the fresh action passes all normal preconditions in prepare().
+pub(super) fn replay<'a>(
+    workspace: &'a AtaskWorkspaceLock,
+    lease: &'a PathTransactionLease,
+    work: &Path,
+    receipt: &'a Receipt,
+    default_list: Option<&str>,
     now: &str,
-) -> Result<Option<WebActionState>, String> {
+) -> Result<Option<Attempt<'a>>, String> {
+    let attempt = |retry| {
+        Some(Attempt {
+            receipt,
+            workspace,
+            lease,
+            retry,
+        })
+    };
     let acknowledged = ledger_has(work, receipt)?;
     let record = web_action_record(work, &receipt.id).map_err(hold)?;
     if record
@@ -290,51 +487,65 @@ pub(super) fn replay(
         return Err(hold("outbox operation or task disagrees with this receipt"));
     }
     let path = intent_path(work, &receipt.id);
-    let intent = read_optional(&path)?
-        .map(|raw| {
-            let (intent, check): (ReceiptIntent, String) =
-                serde_json::from_str(&raw).map_err(hold)?;
-            if digest(&intent)? != check || intent.receipt_digest != digest(receipt)? {
-                return Err(hold("damaged intent or reused receipt ID"));
-            }
-            Ok(intent)
-        })
-        .transpose()?;
+    let intent = read_intent(&path, receipt)?;
     if acknowledged {
         if intent.is_some() {
             fs::remove_file(path).map_err(hold)?;
         }
-        return Ok(Some(WebActionState::Skipped));
+        return Ok(None);
     }
     let Some(intent) = intent else {
-        if record.is_some() || archived_match(work, receipt)? {
-            return Err(hold(
-                "existing outbox or archive lacks a matching acknowledgement",
-            ));
+        if archived_match(work, receipt)? {
+            return Err(hold("archived receipt lacks a matching acknowledgement"));
         }
-        return Ok(None);
+        let Some(row) = record else {
+            return Ok(attempt(None));
+        };
+        if legacy_applied(work, receipt, &row, default_list)? {
+            ledger_append(work, receipt, now)?;
+            return Ok(None);
+        }
+        return Ok(attempt(Some(Retry { row, intent: None })));
     };
     validate_task_path(&intent.destination).map_err(hold)?;
     let source = work.join(&receipt.task_path);
     let destination =
         resolve_inside_vault(&work.to_string_lossy(), &intent.destination).map_err(hold)?;
     let current = read_optional(&destination)?.map(|text| revision_for(&text));
-    if intent.claimed {
-        return Err(hold(
-            "an interrupted completion also requires claim verification",
-        ));
-    }
     if receipt.operation == WebActionOperation::Complete && source != destination {
         if let Some(text) = read_optional(&source)? {
-            return Err(hold(if revision_for(&text) == intent.before {
-                "completion was prepared but the original note is still present"
-            } else {
-                "completion was interrupted before archive or the source changed"
-            }));
+            if revision_for(&text) != intent.before || current.is_some() {
+                return Err(hold(
+                    "the completion note changed or its archive destination is occupied",
+                ));
+            }
+            let row = record
+                .ok_or_else(|| hold("no outbox row proves the prepared completion was unsent"))?;
+            if !unsent_web_record(&row)
+                || intent.ready_record.as_deref() != Some(&ready_revision(&row))
+            {
+                return Err(hold(
+                    "outbox contents or delivery history differ from the unsent intent",
+                ));
+            }
+            if archived_match(work, receipt)? {
+                return Err(hold(
+                    "a receipt was already archived without acknowledgement",
+                ));
+            }
+            return Ok(attempt(Some(Retry {
+                row,
+                intent: Some(intent),
+            })));
         }
     } else if intent.ready_record.is_none() && intent.before == intent.after {
         return Err(hold(
             "the pre- and post-action evidence is indistinguishable",
+        ));
+    }
+    if intent.claimed {
+        return Err(hold(
+            "an interrupted completion also requires claim verification",
         ));
     }
     if current.as_deref() != Some(&intent.after)
@@ -343,7 +554,7 @@ pub(super) fn replay(
         return Err(hold("task or outbox does not match the recorded result"));
     }
     ledger_append(work, receipt, now)?;
-    Ok(Some(WebActionState::Skipped))
+    Ok(None)
 }
 
 #[cfg(test)]

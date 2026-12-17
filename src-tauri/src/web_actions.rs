@@ -693,20 +693,14 @@ fn provider_due(value: &str) -> Option<String> {
         .map(|date| format!("{date}T00:00:00.000Z"))
 }
 
-/// Queue the provider create-or-update for a web `upsert`. The payload is
-/// snapshotted here, so the drain never re-reads the note, and the list id is
-/// resolved once: note frontmatter, then the caller's configured default,
-/// then the outbox's `@default` fallback.
-fn queue_upsert(
-    workspace: &crate::atask_lock::AtaskWorkspaceLock,
-    lease: &PathTransactionLease,
-    work: &Path,
+/// Derive the same payload and provider binding for a new request and for
+/// verification of a pre-intent outbox record.
+fn upsert_draft(
     raw: &str,
     receipt: &Receipt,
     default_task_list_id: Option<&str>,
-    now_iso: &str,
-) -> Result<(), String> {
-    let note = work.join(&receipt.task_path);
+) -> OutboxRecordDraft {
+    let note = Path::new(&receipt.task_path);
     let parts = parse_frontmatter(raw);
     let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
     let file_name = note
@@ -726,26 +720,39 @@ fn queue_upsert(
             .filter(|value| !value.is_empty())
             .map(ToString::to_string)
     });
+    OutboxRecordDraft {
+        op: OutboxOp::Upsert,
+        task_path: receipt.task_path.clone(),
+        // Empty on first sight of the task: the drain inserts, then
+        // writes the returned id back into the note.
+        google_task_id: string_field(&frontmatter, "googleTaskId").unwrap_or_default(),
+        google_task_list_id: list_id,
+        payload: Some(payload),
+        // Ready, not Prepared: the web already committed the note, so
+        // there is no local mutation for recovery to reconcile against.
+        status: OutboxStatus::Ready,
+        web_action_id: Some(receipt.id.clone()),
+        calendar_id: None,
+        calendar: None,
+    }
+}
+
+fn queue_upsert(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    raw: &str,
+    attempt: &receipt_intent::Attempt<'_>,
+    default_task_list_id: Option<&str>,
+    now_iso: &str,
+) -> Result<(), String> {
+    let note = work.join(&attempt.receipt.task_path);
     let record = new_record(
-        OutboxRecordDraft {
-            op: OutboxOp::Upsert,
-            task_path: receipt.task_path.clone(),
-            // Empty on first sight of the task: the drain inserts, then
-            // writes the returned id back into the note.
-            google_task_id: string_field(&frontmatter, "googleTaskId").unwrap_or_default(),
-            google_task_list_id: list_id,
-            payload: Some(payload),
-            // Ready, not Prepared: the web already committed the note, so
-            // there is no local mutation for recovery to reconcile against.
-            status: OutboxStatus::Ready,
-            web_action_id: Some(receipt.id.clone()),
-            calendar_id: None,
-            calendar: None,
-        },
+        upsert_draft(raw, attempt.receipt, default_task_list_id),
         now_iso,
     );
     workspace.check_revision(&note, &revision_for(raw))?;
-    let intent = receipt.prepare(work, raw, &note, raw, Some(&record), false)?;
+    let intent = attempt.prepare(work, raw, &note, raw, Some(&record), false)?;
     receipt_intent::first_write(Some(intent), || {
         workspace.check_revision(&note, &revision_for(raw))?;
         write_record_in_transaction(lease, work, &record)
@@ -806,9 +813,17 @@ fn apply_receipt(
     locks: &mut BatchClaimLocks,
 ) -> Result<WebActionState, String> {
     workspace.ensure_workspace(work)?;
-    if let Some(state) = receipt_intent::replay(work, receipt, now_iso)? {
-        return Ok(state);
-    }
+    let Some(attempt) = receipt_intent::replay(
+        workspace,
+        lease,
+        work,
+        receipt,
+        default_task_list_id,
+        now_iso,
+    )?
+    else {
+        return Ok(WebActionState::Skipped);
+    };
     let note = resolve_inside_vault(work_path, &receipt.task_path)?;
     if !note.is_file() {
         return Err("task note is missing".to_string());
@@ -857,7 +872,7 @@ fn apply_receipt(
                     payload: serde_json::json!({}),
                 },
                 claim,
-                Some(receipt),
+                Some(&attempt),
             )
             .map_err(|e| e.to_string())?;
             #[cfg(test)]
@@ -869,7 +884,7 @@ fn apply_receipt(
                 lease,
                 work,
                 &raw,
-                receipt,
+                &attempt,
                 default_task_list_id,
                 now_iso,
             )?;
@@ -1314,10 +1329,12 @@ fn batch_claim_sources(work_path: &str, work: &Path) -> Vec<PathBuf> {
         if !matches!(ledger_has(work, &receipt), Ok(false)) {
             continue;
         }
-        // A replay, or a replay check that cannot answer, holds no claim: the
-        // loop reports the latter against the receipt itself.
-        if !matches!(web_action_record(work, &receipt.id), Ok(None)) {
-            continue;
+        // An interrupted completion with an unsent row may need the same
+        // claim guard as a fresh one. Never acquire it inside the lease.
+        match web_action_record(work, &receipt.id) {
+            Ok(None) => (),
+            Ok(Some(row)) if crate::today_outbox::unsent_web_record(&row) => (),
+            _ => continue,
         }
         let Ok(note) = resolve_inside_vault(work_path, &receipt.task_path) else {
             continue;
@@ -1424,6 +1441,14 @@ pub(crate) fn web_actions_apply_in_transaction(
             }
             Err(reason) => {
                 mark_retry_needed(&path)?;
+                let reason = if reason.starts_with("Web action held:") {
+                    format!("Receipt {}: {reason}", receipt.id)
+                } else {
+                    format!(
+                        "Receipt {}: {reason}. Review the note and receipt before retrying.",
+                        receipt.id
+                    )
+                };
                 outcome.stale += 1;
                 outcome.items.push(summary_for(
                     &work,
@@ -2526,9 +2551,10 @@ mod tests {
         fs::remove_file(tmp.path().join("tasks/active/task.md")).unwrap();
         let outcome = apply(&tmp);
         assert_eq!(outcome.stale, 1);
-        assert_eq!(
-            outcome.items[0].reason.as_deref(),
-            Some("task note is missing")
+        let reason = outcome.items[0].reason.as_deref().unwrap();
+        assert!(
+            reason.contains(ID) && reason.contains("task note is missing"),
+            "{reason}"
         );
     }
 

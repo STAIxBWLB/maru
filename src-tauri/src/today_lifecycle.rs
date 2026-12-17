@@ -198,7 +198,7 @@ fn run_complete(
     ctx: TransitionContext,
     request: &TaskTransitionRequest,
     updated: String,
-    web: Option<&crate::web_actions::Receipt>,
+    web: Option<&crate::web_actions::receipt_intent::Attempt<'_>>,
     claimed: bool,
 ) -> Result<TransitionResult, String> {
     // Reserve the provider record identity without publishing it.
@@ -234,6 +234,10 @@ fn run_complete(
     let write_note = || ctx.workspace.replace(&ctx.path, &ctx.raw, &updated);
     if let Some(record) = &prepared {
         crate::web_actions::receipt_intent::first_write(intent, || {
+            if web.is_some() {
+                ctx.workspace
+                    .check_revision(&ctx.path, &revision_for(&ctx.raw))?;
+            }
             today_outbox::write_record_in_transaction(lease, &ctx.work, record)
         })?;
         // The prepared outbox row is durable even if the note write fails.
@@ -541,7 +545,7 @@ pub(crate) fn task_transition_in_transaction(
     work_path: String,
     request: TaskTransitionRequest,
     mut claim: Option<&mut crate::task_execution_claims::TaskMutationGuard>,
-    web: Option<&crate::web_actions::Receipt>,
+    web: Option<&crate::web_actions::receipt_intent::Attempt<'_>>,
 ) -> Result<TaskTransitionOutcome, IpcError> {
     if web.is_none() && request.web_action_id.is_some() {
         return Err("Only a validated web receipt may supply a web action ID. Apply the pending receipt instead".to_string().into());
