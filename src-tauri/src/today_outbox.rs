@@ -1829,6 +1829,49 @@ mod tests {
     }
 
     #[test]
+    fn upsert_write_back_preserves_unrelated_edits_and_rejects_rebinding() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let home = Home::new();
+        for binding in ["", "googleTaskId: other\n", "googleTaskListId: other\n"] {
+            let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+            let root = tmp.path();
+            let record = upsert_record(root, "");
+            let note = root.join(&record.task_path);
+            let edit =
+                format!("---\nstatus: active\nowner: New\n{binding}---\n# Ship it\nNew text\n");
+            let (changed, content) = (note.clone(), edit.clone());
+            let _hook = PathTransactionTestHook::new(
+                root.to_path_buf(),
+                "provider-return:task_integrations_drain",
+                move || fs::write(&changed, &content).unwrap(),
+            );
+            let fake = write_fake_gws(
+                root,
+                "fixture-gws",
+                "#!/bin/sh\necho '{\"id\":\"created-once\"}'\n",
+            );
+            let result = task_integrations_drain(
+                root.to_string_lossy().into_owned(),
+                NOW.into(),
+                Some(fake.to_string_lossy().into_owned()),
+            );
+            let stored = read_record(root, &record.id).unwrap();
+            let actual = fs::read_to_string(&note).unwrap();
+            assert_eq!(stored.google_task_id, "created-once");
+            if binding.is_empty() {
+                assert_eq!(result.unwrap().drained, 1);
+                assert_eq!(stored.status, OutboxStatus::Synced);
+                assert!(actual.contains("owner: New") && actual.contains("New text"));
+                assert!(actual.contains("created-once") && actual.contains("list-7"));
+            } else {
+                assert!(result.unwrap_err().contains("task_conflict:"));
+                assert_eq!(stored.status, OutboxStatus::AuthBlocked);
+                assert_eq!(actual, edit);
+            }
+        }
+    }
+
+    #[test]
     fn upsert_args_insert_without_an_id_and_patch_with_one() {
         let tmp = tempfile::tempdir().unwrap();
         let mut record = upsert_record(tmp.path(), "");

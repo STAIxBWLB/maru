@@ -2655,6 +2655,53 @@ mod tests {
     }
 
     #[test]
+    fn receipt_id_reuse_with_other_contents_stays_pending() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, path) = setup("upsert", "tasks/active/task.md", "# Original\n");
+        let original = fs::read_to_string(&path).unwrap();
+        assert_eq!(apply(&tmp).applied, 1);
+        let ledger = fs::read(applied_ledger_path(tmp.path())).unwrap();
+        for changed in [
+            original.replace("web:owner", "web:other"),
+            original.replace("upsert", "complete"),
+            original.replace("expectedTaskBlobSha: ", "expectedTaskBlobSha: dead"),
+        ] {
+            fs::write(&path, changed).unwrap();
+            let outcome = apply(&tmp);
+            assert_eq!((outcome.applied, outcome.skipped, outcome.stale), (0, 0, 1));
+            assert!(outcome.items[0].reason.is_some());
+            assert!(path.is_file());
+            assert_eq!(fs::read(applied_ledger_path(tmp.path())).unwrap(), ledger);
+            assert_eq!(list_records(tmp.path()).unwrap().len(), 1);
+            assert_eq!(
+                fs::read_to_string(applied_path_for(tmp.path(), &path).unwrap()).unwrap(),
+                original
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_ledger_or_outbox_cannot_authorize_an_effect() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        for ledger in [true, false] {
+            let (tmp, path) = setup("upsert", "tasks/active/task.md", "# Test\n");
+            let evidence = if ledger {
+                applied_ledger_path(tmp.path())
+            } else {
+                tmp.path().join(".maru/today/outbox/broken.json")
+            };
+            fs::create_dir_all(evidence.parent().unwrap()).unwrap();
+            fs::write(&evidence, "{").unwrap();
+            let outcome = apply(&tmp);
+            assert_eq!((outcome.applied, outcome.skipped, outcome.stale), (0, 0, 1));
+            assert!(outcome.items[0].reason.is_some());
+            assert!(path.is_file());
+            assert_eq!(fs::read(&evidence).unwrap(), b"{");
+            assert!(list_records(tmp.path()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn a_completed_receipt_with_no_provider_id_is_still_acknowledged_durably() {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
