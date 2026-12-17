@@ -9,7 +9,6 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-#[cfg(test)]
 const ATASK_VERSION: &str = "0.2.0";
 
 pub(crate) struct AtaskWorkspaceLock {
@@ -136,7 +135,7 @@ impl AtaskWorkspaceLock {
             std::slice::from_ref(&dir),
             "before-atask-lock",
         );
-        file.lock().map_err(|e| format!("Cannot lock the task workspace: {e}. Check .maru/ permissions and filesystem lock support"))?;
+        file.lock().map_err(|e| format!("Cannot lock the task workspace for atask {ATASK_VERSION}: {e}. Check .maru/ permissions and filesystem lock support"))?;
         #[cfg(unix)]
         state.matches_handle(&file)?;
         check_state(&dir)?;
@@ -404,6 +403,148 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(root.join(MOVED)).unwrap(), BASE);
         assert!(!root.join(NOTE).exists());
         assert_unrelated(root);
+    }
+
+    fn nested_fixture(home: &Home) -> tempfile::TempDir {
+        let tmp = fixture(home);
+        let work = tmp.path();
+        fs::create_dir(work.join("project")).unwrap();
+        fs::rename(work.join("tasks"), work.join("project/work-items")).unwrap();
+        tmp
+    }
+
+    #[test]
+    fn files_lock_before_moving_or_trashing_a_task_root_ancestor() {
+        use crate::atomic_file::PathTransactionTestHook;
+        use crate::workspace_files::{
+            paste_workspace_entries, phase08_06::TrashFixture, rename_workspace_entry,
+            trash_workspace_entries, FileQueueOperation, WorkspaceMutationStatus,
+        };
+        let home = Home::new();
+        for action in ["rename", "move", "trash"] {
+            let tmp = nested_fixture(&home);
+            let work = tmp.path().canonicalize().unwrap();
+            let tasks = work.join("project/work-items");
+            let index = work.join(".maru/task-completion");
+            fs::create_dir(&index).unwrap();
+            fs::write(
+                index.join("known-scopes.json"),
+                serde_json::json!({
+                    "schemaVersion": "maru_task_completion_scopes_v1",
+                    "scopes": [{"lexicalRoot": tasks, "physicalRoot": tasks}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            fs::create_dir(work.join("dest")).unwrap();
+            let source = work.join("project");
+            let _trash = TrashFixture::new(source.clone(), work.join("mock-trash"));
+            let peer = peer_handle(&work);
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _hook = PathTransactionTestHook::new(source, "admitted", move || {
+                tx.send(matches!(peer.try_lock(), Err(fs::TryLockError::WouldBlock)))
+                    .unwrap();
+            });
+            let vault = work.to_string_lossy().into_owned();
+            let result = match action {
+                "rename" => {
+                    rename_workspace_entry(vault, "project".into(), "renamed".into()).unwrap()
+                }
+                "move" => paste_workspace_entries(
+                    vault,
+                    vec!["project".into()],
+                    "dest".into(),
+                    FileQueueOperation::Move,
+                )
+                .unwrap()
+                .remove(0),
+                "trash" => trash_workspace_entries(vault, vec!["project".into()])
+                    .unwrap()
+                    .remove(0),
+                _ => unreachable!(),
+            };
+            assert_eq!(result.status, WorkspaceMutationStatus::Done, "{result:?}");
+            assert_eq!(rx.try_recv(), Ok(true), "{action}");
+        }
+    }
+
+    #[test]
+    fn configured_root_checks_document_revisions_before_any_completion_scope() {
+        use crate::document::{move_document, update_frontmatter_field, FieldInput};
+        let home = Home::new();
+        let tmp = nested_fixture(&home);
+        let work = tmp.path();
+        fs::write(
+            work.join("workspace.config.yaml"),
+            "version: 1\npaths: {}\ntask_management:\n  root: project/work-items\n",
+        )
+        .unwrap();
+        let vault = work.to_string_lossy().into_owned();
+        let rel = "project/work-items/active/task.md";
+        let stale = revision_for("older");
+        let save = save_document(vault.clone(), rel.into(), "new".into(), Some(stale.clone()))
+            .unwrap_err();
+        assert_eq!(save.code, TASK_CONFLICT);
+        let edit = update_frontmatter_field(
+            vault.clone(),
+            rel.into(),
+            "title".into(),
+            Some(FieldInput::Str("new".into())),
+            Some(stale.clone()),
+        )
+        .unwrap_err();
+        assert_eq!(edit.code, TASK_CONFLICT);
+        let target = "project/work-items/active/renamed.md";
+        let err = move_document(stale, vault, rel.into(), target.into()).unwrap_err();
+        assert_eq!(ipc_error(err).code, TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(work.join(rel)).unwrap(), BASE);
+        assert!(!work.join(target).exists());
+        assert!(!work.join(".maru/task-completion").exists());
+    }
+
+    #[test]
+    fn lock_discovery_respects_settings_precedence_without_migration() {
+        let home = Home::new();
+        let tmp = nested_fixture(&home);
+        let work = tmp.path();
+        let locked = |rel: &str| {
+            AtaskWorkspaceLock::for_paths(work, &[work.join(rel)])
+                .unwrap()
+                .is_some()
+        };
+        let global = home.root.path().join(".maru/settings.json");
+        let legacy = work.join(".maru/settings.json");
+        fs::write(&legacy, r#"{"tasks":{"root":"old"}}"#).unwrap();
+        assert!(locked("old/active/task.md"));
+        assert!(!global.exists());
+        assert!(!work.join(".maru/workspace-state.json").exists());
+
+        fs::create_dir_all(global.parent().unwrap()).unwrap();
+        fs::write(&global, r#"{"tasks":{"root":"project/work-items"}}"#).unwrap();
+        assert!(locked("project/work-items/active/task.md"));
+        assert!(locked("project"));
+        assert!(!locked("old/active/task.md"));
+        assert!(!locked("project/notes/active/task.md"));
+        assert!(!locked(""));
+
+        fs::write(
+            work.join("workspace.config.yaml"),
+            "tasks:\n  path: local\n",
+        )
+        .unwrap();
+        assert!(locked("local/archive/task.md"));
+        assert!(!locked("project/work-items/active/task.md"));
+        assert!(locked("tasks/active/task.md"));
+        assert!(!work.join(".maru/task-completion").exists());
+    }
+
+    #[test]
+    fn documented_atask_version_matches_the_lock_contract() {
+        let (version, _) = include_str!("../../README.md")
+            .split_once("**atask ")
+            .and_then(|(_, tail)| tail.split_once("**"))
+            .expect("Document the paired atask release in README.md");
+        assert_eq!(version, ATASK_VERSION);
     }
 
     #[test]

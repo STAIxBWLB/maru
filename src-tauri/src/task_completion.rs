@@ -589,32 +589,45 @@ fn record_known_scope(
 fn task_roots(work: &Path) -> Result<Vec<PathBuf>, IpcError> {
     let mut roots = vec![normalized_tasks_scope(work, "tasks")?];
     for scope in known_scopes(work)? {
-        // Keep the captured identity even if a deliberate alias was retargeted,
-        // while also covering its current physical destination.
+        // Keep the captured identity and the current destination. The alias
+        // itself may also be inside a directory moved in Files.
+        let lexical = crate::tasks::resolve_tasks_root(work, &scope.lexical_root)?;
         roots.push(PathBuf::from(scope.physical_root));
-        roots.push(normalized_tasks_scope(work, &scope.lexical_root)?);
+        roots.push(physical_path(&lexical)?);
+        roots.push(lexical);
     }
     roots.sort();
     roots.dedup();
     Ok(roots)
 }
 
-/// Scope generic document edits to actual task buckets. Daily journals and
-/// unrelated documents keep their existing document revision contract.
+/// Files can move an entire tree containing a task root. The workspace
+/// itself only occurs as a parent (for example a paste destination).
 pub(crate) fn touches_tasks(work: &Path, paths: &[PathBuf]) -> Result<bool, IpcError> {
+    let touches = |root: &Path, path: &Path| {
+        path != work
+            && (root.starts_with(path) || crate::tasks::bucket_from_task_path(root, path).is_ok())
+    };
     let default = work.join("tasks");
-    if paths
-        .iter()
-        .any(|p| *p == default || crate::tasks::bucket_from_task_path(&default, p).is_ok())
-    {
+    if paths.iter().any(|path| touches(&default, path)) {
         return Ok(true);
     }
-    let roots = task_roots(work)?;
+
+    let mut roots = task_roots(work)?;
+    // A custom root is editable before any completion policy records it.
+    // Include the alias and its destination, without creating a policy scope.
+    if let Some(root) = crate::maru_dir::configured_tasks_root(work)
+        .and_then(|raw| crate::tasks::resolve_tasks_root(work, &raw).ok())
+    {
+        roots.push(physical_path(&root)?);
+        roots.push(root);
+    }
     for path in paths {
         let physical = physical_path(path)?;
-        if roots.iter().any(|root| {
-            physical == *root || crate::tasks::bucket_from_task_path(root, &physical).is_ok()
-        }) {
+        if roots
+            .iter()
+            .any(|root| touches(root, path) || touches(root, &physical))
+        {
             return Ok(true);
         }
     }

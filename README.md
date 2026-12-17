@@ -322,6 +322,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   for reading and writing without truncating or replacing it. Use an initialized
   workspace with a real state directory and a filesystem that supports local
   locks. Synced copies on different machines do not share a lock.
+  The lock covers the default and configured Tasks roots even before any
+  completion policy is recorded. Renaming, moving or trashing a folder
+  that contains a task root in Files also takes the lock.
   Writers compare the displayed note's whole-file SHA-256 under the lock.
   When another task already uses a bucket filename, the row records the
   next free name, such as `task-2.md`. A changed, moved or deleted note
@@ -626,8 +629,10 @@ promotion and Gap analysis remain Maru workspace features.
 
 ## Verification and CI
 
-To verify the atask pairing, set `ATASK_BIN` to the release executable after
-checking its artifact checksum. From `src-tauri/`, run
+`make verify` checks that the documented atask release matches the lock
+implementation even without a binary. To also test the real CLI, set
+`ATASK_BIN` to the release executable after checking its artifact checksum.
+From `src-tauri/`, run
 `cargo test --lib atask_lock -- --nocapture --test-threads=2`. The test
 checks the exact name and version from `atask manifest --json` and runs
 both writer orders in disposable workspaces. Without `ATASK_BIN`, it reports
