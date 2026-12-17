@@ -48,6 +48,7 @@ export function SettingsNavSidebar({
         <Search size={14} className="settings-search-icon" aria-hidden="true" />
         <input
           ref={searchInputRef}
+          aria-label={t("system.nav.searchPlaceholder")}
           value={query}
           onChange={(event) => onQueryChange(event.target.value)}
           placeholder={t("system.nav.searchPlaceholder")}

@@ -24,9 +24,9 @@
   gap: var(--space-1);
   align-items: stretch;
   overflow-x: auto;
-  padding-inline: var(--space-2);
+  padding: var(--space-1) var(--space-3);
   border-bottom: 1px solid var(--line-soft);
-  background: var(--panel);
+  background: var(--panel-2);
 }
 
 .workspace-host-label {
@@ -34,9 +34,9 @@
   align-items: center;
   flex: none;
   align-self: stretch;
-  margin-block: var(--space-2);
-  padding-inline: var(--space-3);
-  border-inline-end: 1px solid var(--line-soft);
+  margin-block: var(--space-1);
+  padding-inline: var(--space-3) var(--space-4);
+  border-inline-end: 1px solid var(--line);
   color: var(--ink);
   font-size: var(--type-label-size);
   font-weight: 700;
@@ -45,27 +45,84 @@
 
 .workspace-host-tabs button {
   flex: none;
-  min-block-size: calc(var(--space-7) + var(--space-4));
-  padding: var(--space-2) var(--space-4);
-  border-bottom: 2px solid transparent;
+  min-block-size: var(--space-7);
+  padding: var(--space-1) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   color: var(--muted);
   font-size: var(--type-label-size);
+  line-height: var(--type-label-leading);
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.workspace-host-tabs button:hover,
-.workspace-host-tabs button[aria-selected="true"] {
-  color: var(--text);
+.workspace-host-tabs button:hover {
+  color: var(--ink);
+  background: var(--bg);
 }
 
 .workspace-host-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--rail-indicator);
-  background: var(--panel-2);
+  border-color: var(--line);
+  background: var(--active-surface);
+  color: var(--ink);
   font-weight: 650;
 }
 
 .workspace-host-tabs button:focus-visible {
   outline-offset: -2px;
+}
+
+/* Keep the shell grid and the right-pane picker's hit area unchanged. */
+.app-shell .activity-rail {
+  gap: var(--space-1);
+}
+
+.activity-divider {
+  inline-size: var(--space-7);
+  block-size: 1px;
+  flex: none;
+  margin-block: var(--space-1);
+  background: var(--rail-active);
+}
+
+@media (max-width: 759px) {
+  .activity-divider {
+    display: none;
+  }
+}
+
+/* The existing usage bar already owns workspace counts and sync status. */
+.app-shell .agent-usage-bar {
+  gap: var(--space-3);
+  padding-inline: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-usage-bar :is(.agent-usage-chips, .agent-usage-status) {
+  gap: var(--space-1);
+}
+
+.agent-usage-bar :is(.agent-usage-chip, .agent-usage-stat, .agent-usage-skills) {
+  flex: none;
+  gap: var(--space-1);
+  padding-inline: var(--space-2);
+  background: transparent;
+  border-color: transparent;
+  border-radius: var(--radius-xs);
+}
+
+.agent-usage-bar :is(.agent-usage-chip, .agent-usage-stat, .agent-usage-skills):hover {
+  background: var(--panel-2);
+  border-color: var(--line-soft);
+}
+
+.agent-usage-bar .agent-usage-stat-value {
+  color: var(--muted);
+}
+
+.agent-usage-bar .agent-usage-status {
+  border-inline-start: 1px solid var(--line);
+  padding-inline-start: var(--space-1);
 }
 
 /* Active layout controls keep their button state without a workspace marker. */

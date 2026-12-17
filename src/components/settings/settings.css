@@ -13,34 +13,33 @@
 /* Sidebar */
 
 .settings-sidebar {
-  width: 264px;
+  width: clamp(236px, 21vw, 252px);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 0 12px 16px;
-  border-right: 1px solid var(--line);
-  background: var(--panel);
-  overflow-y: auto;
+  gap: var(--space-3);
+  padding: 0 var(--space-4);
+  border-inline-end: 1px solid var(--line);
+  background: var(--panel-2);
 }
 
 .settings-sidebar-drag {
-  height: 40px;
+  height: 28px;
   flex-shrink: 0;
-  margin: 0 -12px;
+  margin-inline: calc(-1 * var(--space-4));
 }
 
 .settings-back {
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--type-body-size);
   cursor: pointer;
   text-align: left;
 }
@@ -52,12 +51,13 @@
 
 .settings-search {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
-  background: var(--bg);
+  background: var(--panel);
   color: var(--muted);
 }
 
@@ -90,38 +90,41 @@
 }
 
 .settings-nav {
+  min-block-size: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--space-4);
+  padding-block: var(--space-3) var(--space-5);
 }
 
 .settings-nav-group {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  flex: none;
 }
 
 .settings-nav-group-label {
   margin: 0;
-  padding: 0 8px 4px;
-  font-size: 11px;
+  padding: 0 var(--space-3) var(--space-1);
+  font-size: var(--type-meta-size);
   font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 
 .settings-nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
+  gap: var(--space-3);
+  min-block-size: 30px;
+  padding: var(--space-1) var(--space-3);
   border: none;
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   background: none;
   color: var(--text);
   font: inherit;
-  font-size: 13px;
+  font-size: var(--type-body-size);
   cursor: pointer;
   text-align: left;
 }
@@ -136,8 +139,18 @@
 }
 
 .settings-nav-item.active {
-  background: var(--accent-soft, var(--bg));
+  background: var(--active-surface);
+  color: var(--ink);
   font-weight: 600;
+}
+
+.settings-nav-label {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.settings-nav-item:focus-visible {
+  outline-offset: -2px;
 }
 
 .settings-nav-item.active svg {
@@ -146,8 +159,8 @@
 
 .settings-nav-empty {
   margin: 0;
-  padding: 4px 8px;
-  font-size: 12px;
+  padding: var(--space-1) var(--space-3);
+  font-size: var(--type-label-size);
   color: var(--muted);
 }
 
@@ -159,22 +172,60 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 40px 32px 48px;
+  background: var(--panel);
+}
+
+.settings-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  min-block-size: var(--shell-topbar-height);
+  gap: var(--space-3);
+  padding-inline: var(--space-6) var(--space-4);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.settings-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  color: var(--muted);
+  font-size: var(--type-label-size);
+  pointer-events: none;
+}
+
+.settings-breadcrumb strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.settings-close {
+  flex: none;
 }
 
 /* The legacy tab bodies keep .system-body as their scroll container. */
 .settings-content .system-body {
   flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--space-7) clamp(16px, 4vw, 64px) calc(2 * var(--space-7));
 }
 
 /* Tab bodies (PR 2 conversions) */
 
 .settings-tab {
-  max-width: 880px;
+  min-width: 0;
+  width: 100%;
+  max-width: 820px;
+  margin-inline: auto;
 }
 
-.settings-tab.wide {
+/* The scroll container already supplies the inset for full-width forms. */
+.settings-content .system-body > .settings-tab.wide {
+  width: 100%;
   max-width: none;
+  margin: 0;
 }
 
 .intake-settings-tab > .mode-header {
@@ -200,7 +251,19 @@
 }
 
 .settings-tab .mode-header {
-  margin-bottom: 20px;
+  min-block-size: 0;
+  padding: 0 0 var(--space-5);
+  border: 0;
+  margin-bottom: var(--space-4);
+}
+
+.settings-tab .mode-header-copy {
+  gap: var(--space-1);
+}
+
+.settings-tab .mode-header-title {
+  font-size: var(--type-display-size);
+  font-weight: 650;
 }
 
 /* Sub-tab bars inside a tab (agents) must not touch the first card. */
@@ -208,41 +271,40 @@
   margin-bottom: 16px;
 }
 
-/* Section card + row primitives */
+/* Related rows share one divider rhythm and one trailing control edge. */
 
 .settings-section {
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  margin-bottom: 20px;
+  margin-bottom: calc(var(--space-7) + var(--space-3));
+  min-inline-size: 0;
 }
 
 .settings-section-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 16px;
-  padding: 14px 16px;
+  gap: var(--space-5);
+  padding-block: var(--space-3);
+  flex-wrap: wrap;
   border-bottom: 1px solid var(--line);
 }
 
 .settings-section-title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-heading-size);
   font-weight: 600;
 }
 
 .settings-section-description {
-  margin: 4px 0 0;
-  font-size: 12px;
+  margin: var(--space-1) 0 0;
+  font-size: var(--type-label-size);
   color: var(--muted);
 }
 
 .settings-section-actions {
-  flex-shrink: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: var(--space-3);
 }
 
 .settings-section-body {
@@ -250,51 +312,60 @@
   flex-direction: column;
 }
 
-/* Custom (non-row) content: grids, lists, tables, editors. Keeps child
-   borders off the card edge so lines never double up. */
+/* Custom content such as grids, lists and editors. */
 .settings-section-body.padded {
-  padding: 14px 16px;
-  gap: 12px;
+  padding-block: var(--space-4);
+  gap: var(--space-4);
 }
 
 .settings-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) fit-content(60%);
   align-items: center;
-  gap: 24px;
-  padding: 12px 16px;
+  gap: var(--space-6);
+  padding-block: var(--space-4);
 }
 
 .settings-row + .settings-row {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--line-soft);
 }
 
 .settings-row.wide {
   grid-template-columns: minmax(0, 1fr);
-  gap: 8px;
+  gap: var(--space-3);
 }
 
 .settings-row-copy {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .settings-row-label {
   display: block;
-  font-size: 13px;
+  font-size: var(--type-body-size);
   font-weight: 500;
 }
 
 .settings-row-description {
   margin: 3px 0 0;
-  font-size: 12px;
+  font-size: var(--type-label-size);
   color: var(--muted);
 }
 
 .settings-row-control {
-  flex-shrink: 0;
+  min-inline-size: 0;
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.settings-row:not(.wide) > .settings-row-control {
+  justify-content: flex-end;
+}
+
+.settings-row-control > * {
+  max-inline-size: 100%;
 }
 
 /* Native text fields in row slots use the same chrome as TextInput and TextArea. */
@@ -370,9 +441,22 @@
 }
 
 @media (max-width: 720px) {
+  .settings-sidebar {
+    width: min(36vw, 200px);
+    padding-inline: var(--space-2);
+  }
+
+  .settings-search .kbd {
+    display: none;
+  }
+
   .settings-row {
     grid-template-columns: minmax(0, 1fr);
-    gap: 8px;
+    gap: var(--space-3);
+  }
+
+  .settings-row:not(.wide) > .settings-row-control {
+    justify-content: flex-start;
   }
 }
 
