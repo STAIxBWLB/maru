@@ -1,1012 +1,323 @@
-import { openMode, workspaceButton, workspaceTab } from "./helpers/workspace";
 import { expect, test, type Page } from "@playwright/test";
+import { openMode, openModeRight, workspaceButton, workspaceTab } from "./helpers/workspace";
 
-// Graph mode e2e (V5) — real-Sigma edition. Interactions are driven against
-// the actual WebGL renderer via the dev-only window.__maruGraph bridge
-// (localStorage "maru:e2e:graph-bridge" = "1", see graphBridge.ts): viewport
-// points for mouse interactions, screen state for visual assertions, and
-// freezeLayout() for determinism. Runs in web mode (isTauri=false →
-// mockEntries fixture: 2 markdown notes + 1 unresolved frontmatter wikilink).
+const settingsKey = "maru:settings:fallback:v1:mock://maru-sample-workspace";
+const cacheKey = "maru:graph-layout:mock://maru-sample-workspace";
+const inspector = (page: Page) => page.getByRole("region", { name: "Graph inspector" });
+const controls = (page: Page) => page.getByRole("toolbar", { name: "Graph controls" });
+const canvas = (page: Page) => page.getByRole("application", { name: /Graph canvas/ });
 
-// The real WebGL renderer retains a residual flake after the camera-settle and
-// GPU-overlay fixes: 5 failures before and 4 after over 102 local runs, at one
-// worker as well as two. Retry only this spec on CI so unrelated E2E regressions
-// remain hard failures; Playwright still reports a retried Graph pass as flaky.
-//
-// The drag test had its own cause on top of that residual — it was the one
-// pointer interaction here that skipped the picking-buffer warm-up — and that
-// is fixed. A drag failure is now a real signal rather than the known residual.
 test.describe.configure({ retries: process.env.CI ? 2 : 0 });
 
 test.beforeEach(async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
   await page.addInitScript(() => {
-    if (window.sessionStorage.getItem("maru:graph-e2e:storage-cleared") === "true") return;
-    window.localStorage.clear();
-    window.localStorage.setItem("maru:e2e:graph-bridge", "1");
-    // readMaruSettings namespaces the web-mode fallback key by workPath
-    // (mock://maru-sample-workspace in web mode — see fixtures.MOCK_WORKSPACE_PATH).
-    window.localStorage.setItem(
-      "maru:settings:fallback:v1:mock://maru-sample-workspace",
-      // minVisibleNeighbors 0: the mock glossary note has no links, and the
-      // default threshold of 1 would hide it, shifting every count below.
-      JSON.stringify({
-        graph: {
-          schemaVersion: 2,
-          source: "workspace",
-          profiles: { workspace: { minVisibleNeighbors: 0 } },
-        },
-      }),
-    );
-    window.sessionStorage.setItem("maru:graph-e2e:storage-cleared", "true");
+    if (sessionStorage.getItem("graph-e2e")) return;
+    localStorage.clear();
+    sessionStorage.setItem("graph-e2e", "1");
   });
 });
 
-function watchForbiddenRequests(page: Page): string[] {
-  const forbidden: string[] = [];
-  page.on("request", (request) => {
+const forbidden = new WeakMap<Page, string[]>();
+test.beforeEach(async ({ page }) => {
+  const urls: string[] = [];
+  forbidden.set(page, urls);
+  page.on("request", request => {
     const url = request.url();
-    if (
-      url.includes("localhost:5500")
-      || url.includes("fonts.googleapis.com")
-      || url.includes("fonts.gstatic.com")
-    ) {
-      forbidden.push(url);
-    }
+    if (["localhost:5500", "fonts.googleapis.com", "fonts.gstatic.com"].some(host => url.includes(host))) urls.push(url);
   });
-  return forbidden;
-}
+});
+test.afterEach(async ({ page }) => {
+  expect(forbidden.get(page)).toEqual([]);
+});
 
-interface Bridge {
-  state(): string;
-  containerSize(): { width: number; height: number };
-  containerRect(): { x: number; y: number; width: number; height: number };
-  frames(): number;
-  camera(): { x: number; y: number; ratio: number };
-  cameraAnimating(): boolean;
-  nodeViewportPoint(id: string): { x: number; y: number } | null;
-  nodeScreenState(id: string): {
-    visible: boolean;
-    size: number | null;
-    color: string | null;
-    borderColor: string | null;
-    favorite: boolean;
-  };
-  hoveredId(): string | null;
-  nodePinned(id: string): boolean;
-  nodeClickReady(id: string): boolean;
-  layoutRunning(): boolean;
-  freezeLayout(): void;
-  resumeLayout(): void;
-  fitView(): void;
-  simulateContextLost(): void;
-  requestRender(): void;
-  graphStats(): { nodes: number; edges: number; visibleNodes: number; visibleEdges: number };
-}
-
-// NOTE: page.evaluate serializes its return value — the bridge's methods do
-// not survive the trip. Every helper must invoke bridge methods INSIDE
-// evaluate; never return the bridge object itself.
-const stats = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.graphStats());
-const cameraState = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.camera());
-const containerRect = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.containerRect());
-const hoveredId = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.hoveredId());
-const nodePinned = (page: Page, id: string) =>
-  page.evaluate((nodeId) => (window as unknown as { __maruGraph: Bridge }).__maruGraph.nodePinned(nodeId), id);
-const nodeClickReady = (page: Page, id: string) =>
-  page.evaluate((nodeId) => (window as unknown as { __maruGraph: Bridge }).__maruGraph.nodeClickReady(nodeId), id);
-
-/** Enter graph mode at the wide tier, wait for the real renderer's first
- * frame, then freeze FA2 for determinism. Panels are canvas-first and open
- * only when a test needs them. */
 async function enterGraph(page: Page) {
-  await page.setViewportSize({ width: 1600, height: 900 });
   await page.goto("/");
   await openMode(page, "그래프");
-  await expect(page.getByTestId("graph-mode")).toBeVisible();
-  await page.waitForFunction(
-    () => {
-      const bridge = (window as unknown as { __maruGraph?: Bridge }).__maruGraph;
-      return bridge != null && bridge.frames() > 0;
-    },
-    undefined,
-    { timeout: 15_000 },
-  );
-  await page.evaluate(() => {
-    const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-    // Freeze before FA2 scatters the seed positions, then re-fit the camera
-    // to the now-static graph so viewport points are onscreen and stable.
-    bridge.freezeLayout();
-    bridge.fitView();
-  });
+  await expect(canvas(page).locator("canvas").first()).toBeVisible();
 }
 
-async function openFilters(page: Page) {
-  const panel = page.getByTestId("graph-filter-panel");
-  if (!(await panel.isVisible())) {
-    await page.getByTestId("graph-toggle-filters").click();
-  }
-  await expect(panel).toBeVisible();
-  return panel;
+async function focus(page: Page, title = "Maru 용어집") {
+  await page.getByTestId("graph-search-toggle").click();
+  await page.getByTestId("graph-search").fill(title);
+  await page.locator(".graph-host-search").getByRole("button", { name: title }).click();
+  await expect(inspector(page)).toContainText(title);
 }
 
-async function openSearch(page: Page) {
-  const input = page.getByTestId("graph-search");
-  if (!(await input.isVisible())) {
-    await page.getByTestId("graph-search-toggle").click();
-  }
-  await expect(input).toBeVisible();
-  return input;
-}
-
-async function openMore(page: Page) {
-  const toggle = page.getByTestId("graph-more-menu");
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-    await toggle.click();
-  }
-}
-
-async function openViewMenu(page: Page) {
-  const toggle = page.getByTestId("graph-view-menu");
-  if ((await toggle.getAttribute("aria-expanded")) !== "true") {
-    await toggle.click();
-  }
-}
-
-async function openSelectionDetails(page: Page) {
-  const shelf = page.getByTestId("graph-selection-shelf");
-  await expect(shelf).toBeVisible();
-  await shelf.getByRole("button", { name: "선택", exact: true }).click();
-  await expect(activeInspector(page)).toBeVisible();
-}
-
-async function openSelectedNode(page: Page, id: string) {
-  await clickNode(page, id);
-  const shelf = page.getByTestId("graph-selection-shelf");
-  await expect(shelf).toBeVisible();
-  await shelf.getByRole("button", { name: /열기/ }).click();
-}
-
-async function nodePoint(page: Page, id: string): Promise<{ x: number; y: number }> {
-  // A viewport point is only usable while the graph is still. enterGraph()
-  // freezes the layout, but that freeze does not stick: switching to the chain
-  // view and back, toggling a filter, or unpinning all restart FA2 through
-  // GraphCanvas's layoutEpoch/unpin effects. A running layout was measured
-  // moving maru-project 11px (974.4,80.0 -> 965.0,86.0) between two reads in
-  // one helper call — far enough for the click that follows to miss the node.
-  // Re-freeze and read in the same evaluate so nothing can drift in between.
-  const point = await page.evaluate((nodeId) => {
-    const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-    if (bridge.layoutRunning()) {
-      bridge.freezeLayout();
-      bridge.requestRender();
-    }
-    return bridge.nodeViewportPoint(nodeId);
-  }, id);
-  if (!point) throw new Error(`node "${id}" has no viewport point (missing or hidden)`);
-  return point;
-}
-
-async function nodeCenterDistance(page: Page, id: string): Promise<number> {
-  const [point, rect] = await Promise.all([nodePoint(page, id), containerRect(page)]);
-  return Math.max(
-    Math.abs(point.x - (rect.x + rect.width / 2)) / rect.width,
-    Math.abs(point.y - (rect.y + rect.height / 2)) / rect.height,
-  );
-}
-
-async function ensureNodeInViewport(page: Page, id: string) {
-  const inset = 8;
-  const readPosition = async () => {
-    const [point, rect] = await Promise.all([nodePoint(page, id), containerRect(page)]);
-    if (rect.width <= 0 || rect.height <= 0) {
-      throw new Error(`graph canvas has no hittable bounds (${rect.width}x${rect.height})`);
-    }
-    return { point, rect };
-  };
-  const inside = (point: { x: number; y: number }, rect: { x: number; y: number; width: number; height: number }) =>
-    point.x >= rect.x + inset
-    && point.x <= rect.x + rect.width - inset
-    && point.y >= rect.y + inset
-    && point.y <= rect.y + rect.height - inset;
-
-  let position = await readPosition();
-  if (inside(position.point, position.rect)) return;
-
-  await page.evaluate(() => {
-    (window as unknown as { __maruGraph: Bridge }).__maruGraph.fitView();
-  });
-  await waitForCameraSettled(page);
-  const frame = await page.evaluate(() => {
-    const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-    const current = bridge.frames();
-    bridge.requestRender();
-    return current;
-  });
-  await page.waitForFunction(
-    (previousFrame) => (window as unknown as { __maruGraph: Bridge }).__maruGraph.frames() > previousFrame,
-    frame,
-  );
-  position = await readPosition();
-  if (!inside(position.point, position.rect)) {
-    throw new Error(`node "${id}" remains outside the graph canvas after fit`);
-  }
-}
-
-async function clickNode(page: Page, id: string, options?: { button?: "left" | "right"; modifiers?: ("Alt" | "Shift")[] }) {
-  // Warm Sigma's GPU picking buffer through the same real pointer path users
-  // take before clicking. Resolve the coordinate again after hover so the
-  // click uses a fresh point even when a render updated the viewport.
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await hoverNode(page, id);
-  const point = await nodePoint(page, id);
-  if (options?.modifiers) {
-    for (const modifier of options.modifiers) await page.keyboard.down(modifier);
-  }
-  await page.mouse.click(point.x, point.y, { button: options?.button ?? "left" });
-  if (options?.modifiers) {
-    for (const modifier of options.modifiers) await page.keyboard.up(modifier);
-  }
-}
-
-async function waitForCameraSettled(page: Page) {
-  await page.waitForFunction(
-    () => !(window as unknown as { __maruGraph: Bridge }).__maruGraph.cameraAnimating(),
-  );
-}
-
-async function waitForLayoutSettled(page: Page) {
-  await page.waitForFunction(
-    () => !(window as unknown as { __maruGraph: Bridge }).__maruGraph.layoutRunning(),
-  );
-}
-
-async function dblclickNode(page: Page, id: string, options?: { fit?: boolean }) {
-  // Wait for the current camera transition and its render before resolving a
-  // pixel coordinate. Only fit when the caller revealed a potentially
-  // offscreen node; otherwise preserve the interaction being tested.
-  // Freeze a running layout before fitting (as ensureNodeInViewport does):
-  // switching back from the chain view remounts GraphCanvas and restarts FA2,
-  // and a fit taken mid-layout let the node drift to the canvas edge
-  // afterwards, half under the topbar, where the pointer never hovers it (#347).
-  const cameraStart = await page.evaluate((fit) => {
-    const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-    if (fit && bridge.layoutRunning()) bridge.freezeLayout();
-    const frame = bridge.frames();
-    if (fit) bridge.fitView();
-    return { frame, animated: fit || bridge.cameraAnimating() };
-  }, options?.fit === true);
-  if (cameraStart.animated) await waitForCameraSettled(page);
-  // Sigma resolves hover through a GPU picking buffer that only updates on
-  // render. Force exactly one fresh frame at the settled camera before
-  // hovering: capture the frame count FIRST, then request the render, so the
-  // wait can neither race an already-landed frame (the old frames() > frame
-  // hang under host load) nor hover against a stale picking buffer (CI miss).
-  const settled = await page.evaluate(() => {
-    const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-    const frame = bridge.frames();
-    bridge.requestRender();
-    return frame;
-  });
-  await page.waitForFunction(
-    (frame) => (window as unknown as { __maruGraph: Bridge }).__maruGraph.frames() > frame,
-    settled,
-  );
-  // Real users move the pointer onto a node before double-clicking. Warming
-  // Sigma's picking pass avoids Playwright's instantaneous pointer teleport
-  // racing the hover/hit buffer. Hover only updates on mousemove: a move that
-  // lands on a stale picking buffer never registers no matter how long the
-  // poll waits, because a repeat move to the same pixel emits no event. Retry
-  // with a 1px jiggle over a freshly requested frame instead (CI's software
-  // GL can leave the first post-settle buffer stale).
-  let point = await nodePoint(page, id);
-  for (let attempt = 0; ; attempt += 1) {
-    await page.mouse.move(point.x + (attempt % 2), point.y, { steps: 3 });
-    try {
-      await expect.poll(() => hoveredId(page), { timeout: 2_000 }).toBe(id);
-      break;
-    } catch (error) {
-      if (attempt >= 3) throw error;
-      await page.evaluate(() => {
-        (window as unknown as { __maruGraph: Bridge }).__maruGraph.requestRender();
-      });
-      point = await nodePoint(page, id);
-    }
-  }
-  await page.mouse.dblclick(point.x, point.y);
-}
-
-async function hoverNode(page: Page, id: string) {
-  await ensureNodeInViewport(page, id);
-  // Sigma resolves hover against its most recent GPU picking buffer. Filters
-  // can change visible nodes before that buffer has caught up. Refresh it,
-  // then sweep a few CSS pixels around the reported center: software WebGL
-  // quantizes the color-picking buffer differently from viewport coordinates
-  // after several contexts have been created in the same browser process.
-  const offsets = [
-    [0, 0],
-    [-1, 0],
-    [1, 0],
-    [0, -1],
-    [0, 1],
-    [-2, 0],
-    [2, 0],
-    [0, -2],
-    [0, 2],
-    [-3, -1],
-    [3, 1],
-    [-1, 3],
-    [1, -3],
-  ] as const;
-  for (let attempt = 0; ; attempt += 1) {
-    const frame = await page.evaluate(() => {
-      const bridge = (window as unknown as { __maruGraph: Bridge }).__maruGraph;
-      const current = bridge.frames();
-      bridge.requestRender();
-      return current;
-    });
-    await page.waitForFunction(
-      (previousFrame) =>
-        (window as unknown as { __maruGraph: Bridge }).__maruGraph.frames() >
-        previousFrame,
-      frame,
-    );
-    const point = await nodePoint(page, id);
-    await page.mouse.move(Math.round(point.x - 8), Math.round(point.y), {
-      steps: 2,
-    });
-    for (const [dx, dy] of offsets) {
-      await page.mouse.move(Math.round(point.x + dx), Math.round(point.y + dy));
-      await page.waitForTimeout(32);
-      if ((await hoveredId(page)) === id) return;
-    }
-    if (attempt >= 3) break;
-  }
-  await expect.poll(() => hoveredId(page), { timeout: 500 }).toBe(id);
-}
-
-const screenState = (page: Page, id: string) =>
-  page.evaluate(
-    (nodeId) => (window as unknown as { __maruGraph: Bridge }).__maruGraph.nodeScreenState(nodeId),
-    id,
-  );
-
-// Radix Tabs forceMount keeps BOTH workbench panels in the DOM — visibility
-// assertions must scope to the non-hidden tab content.
-const activeInspector = (page: Page) =>
-  page.locator('.graph-right-content:not([hidden]) [data-testid="graph-inspector"]');
-
-test("enters graph mode, shows degraded hint, and renders the live graph", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("offline vault and workspace show local links, report communities and no link action", async ({ page }) => {
+  await page.addInitScript(key => {
+    localStorage.setItem("maru:e2e:graph-overlay", "1");
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({
+      graph: { schemaVersion: 3, source: "vault", profiles: {
+        vault: { types: ["decision"] }, workspace: { domains: ["projects"] },
+      } },
+    }));
+  }, settingsKey);
   await enterGraph(page);
-
-  // Web mode has no vault-graph.json → degraded hint, no communities badge.
-  await expect(page.getByTestId("graph-degraded-hint")).toBeVisible();
-  await expect(page.getByTestId("graph-canvas")).toBeVisible();
-
-  // 2 resolved mock notes are visible; the unresolved "[[Maru Project]]"
-  // ghost is hidden by default.
-  expect((await stats(page)).visibleNodes).toBe(2);
-  await expect.poll(() => screenState(page, "maru-glossary").then((s) => s.visible)).toBe(true);
-  expect(await screenState(page, "maru-project")).toMatchObject({ visible: false });
-
-  // Show ghosts → the unresolved target appears.
-  await openFilters(page);
-  await page.getByLabel("미해소 링크 표시").check();
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(3);
-  // Close the overlay before pointer interaction. The fitted meeting node can
-  // legitimately sit beneath the right-side filter controls while they are
-  // open, where a real pointer cannot reach the canvas.
-  const filtersToggle = page.getByTestId("graph-toggle-filters");
-  await filtersToggle.click();
-  await expect(filtersToggle).toHaveAttribute("aria-pressed", "false");
-  await expect(page.getByTestId("graph-filter-panel")).toBeHidden();
-  await expect.poll(() => screenState(page, "maru-project").then((s) => s.visible)).toBe(true);
-
-  expect(forbidden).toEqual([]);
+  for (const source of ["vault", "workspace"]) {
+    await page.getByTestId("graph-source-" + source).click();
+    await expect(page.getByTestId("graph-source-" + source)).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("graph-read-only")).toBeVisible();
+    await expect(controls(page)).toContainText(/3 notes · [1-9]/);
+    await expect(controls(page)).toContainText("Layout: worker");
+    await focus(page);
+    await expect(inspector(page)).toContainText("references/maru-glossary.md");
+    await expect(page.getByRole("button", { name: "Propose link" })).toHaveCount(0);
+    const communities = controls(page).getByRole("button", { name: "Communities" });
+    if (await communities.getAttribute("aria-pressed") !== "true") await communities.click();
+    await expect(page.getByRole("list", { name: "Community colours" })).toContainText("Community 1");
+  }
+  // Wait for the settings saver, then prove neither persisted profile was clobbered.
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "{}").graph, settingsKey))
+    .toMatchObject({ source: "workspace", profiles: {
+      vault: { types: ["decision"] }, workspace: { domains: ["projects"] },
+    } });
+  await page.reload();
+  await openMode(page, "그래프");
+  await expect(page.getByTestId("graph-source-workspace")).toHaveAttribute("aria-pressed", "true");
 });
 
-test("type filter narrows nodes; click selects, double-click opens the note", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("host focus reveals a filtered note and updates accessible favorites, pin and warm start", async ({ page }) => {
   await enterGraph(page);
-  expect((await stats(page)).visibleNodes).toBe(2);
-
-  // Type chip filter (mock notes: meeting + reference).
-  const panel = await openFilters(page);
-  await panel.getByRole("button", { name: "reference", exact: true }).click();
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(1);
-  await panel.getByRole("button", { name: "reference", exact: true }).click();
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(2);
-
-  // Search combobox lists the match; Enter selects + centers it.
-  await (await openSearch(page)).fill("용어집");
-  const results = page.getByTestId("graph-search-results");
-  await expect(results).toBeVisible();
-  await expect(results.getByRole("option")).toHaveCount(1);
-  await page.getByTestId("graph-search").press("Enter");
-  await openSelectionDetails(page);
-  await expect(activeInspector(page)).toContainText("Maru 용어집");
-  // Centered: settle the camera first, then poll. The wait alone is not a
-  // guarantee - it can run before the animation has started and report idle -
-  // so the poll still does the asserting.
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await expect
-    .poll(async () => {
-      const [point, rect] = await Promise.all([nodePoint(page, "maru-glossary"), containerRect(page)]);
-      return Math.max(
-        Math.abs(point.x - (rect.x + rect.width / 2)) / rect.width,
-        Math.abs(point.y - (rect.y + rect.height / 2)) / rect.height,
-      );
-    })
-    .toBeLessThan(0.25);
-
-  // Double click opens the note in pkm.
-  await dblclickNode(page, "maru-glossary");
-  await expect(page.getByTestId("graph-mode")).toHaveCount(0);
-  await expect(page.getByText("Maru 용어집").first()).toBeVisible();
-
-  expect(forbidden).toEqual([]);
+  await page.getByLabel("Search notes", { exact: true }).fill("용어집");
+  await expect(controls(page)).toContainText("1 notes");
+  await page.getByRole("list", { name: "Graph search results" }).getByRole("button").first().click();
+  await expect(inspector(page)).toContainText("Maru 용어집");
+  await focus(page, "Maru 사업 주간 점검 회의");
+  await expect(page.getByLabel("Search notes", { exact: true })).toHaveValue("");
+  await focus(page);
+  const favorite = page.getByTestId("graph-favorite");
+  await favorite.click();
+  await expect(favorite).toHaveAttribute("aria-pressed", "true");
+  await expect(inspector(page).locator(".vmem-graph-mark")).toContainText("★");
+  const pin = controls(page).getByRole("button", { name: "Pin", exact: true });
+  await pin.click();
+  await expect(pin).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? "null"), cacheKey))
+    .toMatchObject({ version: 2, pinnedIds: ["maru-glossary"], positions: { "maru-glossary": [expect.any(Number), expect.any(Number)] } });
+  await page.reload();
+  await openMode(page, "그래프");
+  await focus(page);
+  await expect(pin).toHaveAttribute("aria-pressed", "true");
+  await expect(favorite).toHaveAttribute("aria-pressed", "true");
+  await pin.click();
+  await expect(pin).toHaveAttribute("aria-pressed", "false");
 });
 
-test("centering during layout settles once; re-layout does not replay the old center", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  // Centering can be requested while FA2 is still moving the graph. The
-  // camera must follow the settled coordinates, not the request-time frame.
-  await page.evaluate(() => {
-    (window as unknown as { __maruGraph: Bridge }).__maruGraph.resumeLayout();
-  });
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.layoutRunning()))
-    .toBe(true);
-  await (await openSearch(page)).fill("용어집");
-  await expect(page.getByTestId("graph-search-results")).toBeVisible();
-  await page.getByTestId("graph-search").press("Enter");
-  await openSelectionDetails(page);
-  await expect(activeInspector(page)).toContainText("Maru 용어집");
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await expect
-    .poll(async () => {
-      const [point, rect] = await Promise.all([nodePoint(page, "maru-glossary"), containerRect(page)]);
-      return Math.max(
-        Math.abs(point.x - (rect.x + rect.width / 2)) / rect.width,
-        Math.abs(point.y - (rect.y + rect.height / 2)) / rect.height,
-      );
-    })
-    .toBeLessThan(0.25);
-
-  // A later explicit re-layout is a new user action. It resets the camera to
-  // the whole-graph view and must not replay the already-consumed search center.
-  await openMore(page);
-  await page.getByTestId("graph-relayout").click();
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  const camera = await cameraState(page);
-  expect(camera.x).toBeCloseTo(0.5, 2);
-  expect(camera.y).toBeCloseTo(0.5, 2);
-  expect(camera.ratio).toBeCloseTo(1, 2);
-  await expect
-    .poll(async () => {
-      const [point, rect] = await Promise.all([nodePoint(page, "maru-glossary"), containerRect(page)]);
-      return Math.max(
-        Math.abs(point.x - (rect.x + rect.width / 2)) / rect.width,
-        Math.abs(point.y - (rect.y + rect.height / 2)) / rect.height,
-      );
-    })
-    .toBeGreaterThan(0.25);
-
-  expect(forbidden).toEqual([]);
+test("primary Graph takes focus on entry before any canvas interaction", async ({ page }) => {
+  await page.goto("/");
+  // openMode would click the already active tab after entering Knowledge.
+  await workspaceButton(page, "knowledge").click();
+  await expect(canvas(page)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.getAttribute("data-testid"))).toBe("graph-mode");
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(page.getByTestId("graph-search")).toBeFocused();
 });
 
-test("manual camera intent supersedes a stale center across renderer rebuild", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("Graph owns Cmd/Ctrl+F only when focused and can refocus an open search", async ({ page }) => {
   await enterGraph(page);
-
-  await page.evaluate(() => {
-    (window as unknown as { __maruGraph: Bridge }).__maruGraph.resumeLayout();
-  });
-  await expect
-    .poll(() => page.evaluate(() => (window as unknown as { __maruGraph: Bridge }).__maruGraph.layoutRunning()))
-    .toBe(true);
-  await (await openSearch(page)).fill("용어집");
-  await expect(page.getByTestId("graph-search-results")).toBeVisible();
-  await page.getByTestId("graph-search").press("Enter");
-
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await expect.poll(() => nodeCenterDistance(page, "maru-glossary")).toBeLessThan(0.25);
-  const centered = await cameraState(page);
-  const canvas = page.getByTestId("graph-canvas");
-  await canvas.focus();
-  await canvas.press("ArrowRight");
-  await waitForCameraSettled(page);
-  const panned = await cameraState(page);
-  expect(Math.hypot(panned.x - centered.x, panned.y - centered.y)).toBeGreaterThan(0.01);
-  await openSelectionDetails(page);
-  await expect(activeInspector(page)).toContainText("Maru 용어집");
-  await page.getByRole("button", { name: "포커스 해제", exact: true }).click();
-  await page.getByRole("button", { name: "확대", exact: true }).click();
-  await waitForCameraSettled(page);
-  const manual = await cameraState(page);
-  expect(manual.ratio).toBeLessThan(panned.ratio);
-
-  await page.evaluate(() => {
-    const w = window as unknown as {
-      __maruGraph: Bridge;
-      __maruGraphBeforeRebuild?: Bridge;
-    };
-    w.__maruGraphBeforeRebuild = w.__maruGraph;
-    const root = document.documentElement;
-    root.setAttribute("data-theme", root.getAttribute("data-theme") === "dark" ? "light" : "dark");
-  });
-  await page.waitForFunction(() => {
-    const w = window as unknown as {
-      __maruGraph?: Bridge;
-      __maruGraphBeforeRebuild?: Bridge;
-    };
-    return w.__maruGraph != null && w.__maruGraph !== w.__maruGraphBeforeRebuild;
-  });
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await expect.poll(() => nodeCenterDistance(page, "maru-glossary")).toBeGreaterThan(0.25);
-
-  const search = await openSearch(page);
-  await search.fill("");
-  await search.fill("용어집");
-  await expect(page.getByTestId("graph-search-results")).toBeVisible();
-  await search.press("Enter");
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await expect.poll(() => nodeCenterDistance(page, "maru-glossary")).toBeLessThan(0.25);
-
-  expect(forbidden).toEqual([]);
+  const search = page.getByTestId("graph-search");
+  for (const key of ["Control+f", "Meta+f"]) {
+    await canvas(page).focus();
+    await page.keyboard.press(key);
+    await expect(search).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(page.getByTestId("graph-mode")).toBeFocused();
+  await page.keyboard.press("/");
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await workspaceTab(page, "graph").focus();
+  await page.keyboard.press("ControlOrMeta+f");
+  await expect(search).toHaveCount(0);
 });
 
-test("ghost node click seeds the note-creation dialog (F3b) and chain view toggles (F3c)", async ({
-  page,
-}) => {
-  const forbidden = watchForbiddenRequests(page);
+test("keyboard traversal, local view, chains, insights, filters and offline HTML export", async ({ page }) => {
   await enterGraph(page);
+  await canvas(page).press("ArrowRight");
+  await expect(inspector(page)).toContainText("Path");
+  await canvas(page).press("l");
+  await expect(controls(page).getByRole("button", { name: "Local view" })).toHaveAttribute("aria-pressed", "true");
+  await canvas(page).press("Escape");
+  await expect(controls(page).getByRole("button", { name: "Global view" })).toHaveAttribute("aria-pressed", "true");
+  await controls(page).getByRole("button", { name: "Decision chains" }).click();
+  await expect(page.getByRole("region", { name: "Decision chains" })).toBeVisible();
+  await controls(page).getByRole("button", { name: "Global view" }).click();
+  await page.getByRole("button", { name: "Show insights" }).click();
+  await expect(page.getByRole("region", { name: "Graph insights" })).toContainText("Orphan notes");
+  await page.getByRole("group", { name: "Types" }).getByRole("checkbox", { name: /meeting/ }).check();
+  await expect(controls(page)).toContainText("1 notes");
+  const download = page.waitForEvent("download");
+  await controls(page).getByRole("button", { name: "Export filtered graph HTML" }).click();
+  expect((await download).suggestedFilename()).toMatch(/[.]html$/);
+});
 
-  // Decision-chain view — mock vault has no decisions → empty lanes message.
-  await openViewMenu(page);
-  await page.getByTestId("graph-chain-toggle").click();
-  await expect(page.getByTestId("decision-chains")).toBeVisible();
-  await expect(page.getByText("supersedes 연결이 있는 결정이 없습니다")).toBeVisible();
-  await openViewMenu(page);
-  await page.getByTestId("graph-view-graph").click();
-
-  // Ghost double-click → NewDocumentDialog opens seeded with the unresolved target.
-  await openFilters(page);
-  await page.getByLabel("미해소 링크 표시").check();
-  await expect.poll(() => screenState(page, "maru-project").then((s) => s.visible)).toBe(true);
-  await dblclickNode(page, "maru-project", { fit: true });
+test("unresolved links offer note creation without a file action", async ({ page }) => {
+  await enterGraph(page);
+  await focus(page, "Maru Project");
+  await expect(inspector(page)).toContainText("Unresolved");
+  await expect(inspector(page).getByRole("button", { name: "Open note" })).toHaveCount(0);
+  await inspector(page).locator(".vmem-graph-host-actions button").click();
   const dialog = page.locator(".dialog-content", { hasText: "새 Maru 문서" });
   await expect(dialog).toBeVisible();
-  // Seeded with the unresolved wikilink target as the title prefill.
   await expect(dialog.getByRole("textbox").first()).toHaveValue(/Maru Project/i);
-
-  expect(forbidden).toEqual([]);
 });
 
-test("hover highlights the 1-hop neighborhood and dims the rest", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("double-clicking blank stage never opens a selected note", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await enterGraph(page);
-
-  // The only edge in the mock vault runs meeting → ghost, so show ghosts to
-  // give the meeting note a visible neighbor to highlight.
-  await openFilters(page);
-  await page.getByLabel("미해소 링크 표시").check();
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(3);
-  const filtersToggle = page.getByTestId("graph-toggle-filters");
-  await filtersToggle.click();
-  await expect(page.getByTestId("graph-filter-panel")).toBeHidden();
-
-  const glossaryBefore = await screenState(page, "maru-glossary");
-  const ghostBefore = await screenState(page, "maru-project");
-
-  // Hover the meeting node: the unrelated glossary dims, the ghost neighbor
-  // keeps its color.
-  await hoverNode(page, "maru-weekly-meeting");
-  await expect
-    .poll(() => hoveredId(page))
-    .toBe("maru-weekly-meeting");
-  const glossaryDimmed = await screenState(page, "maru-glossary");
-  expect(glossaryDimmed.color).toBeTruthy();
-  expect(glossaryDimmed.color).not.toBe(glossaryBefore.color);
-  const ghostNeighbor = await screenState(page, "maru-project");
-  expect(ghostNeighbor.color).toBe(ghostBefore.color);
-
-  // Leaving the canvas clears the highlight.
-  await filtersToggle.hover();
-  await expect.poll(() => hoveredId(page)).toBe(null);
-  const glossaryRestored = await screenState(page, "maru-glossary");
-  expect(glossaryRestored.color).toBe(glossaryBefore.color);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("dragging a node moves it (pin) without selecting; alt-click unpins", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  // Warm Sigma's GPU picking buffer the same way clickNode does. enterGraph
-  // ends on a 1ms camera animation and does not wait for the frame after it,
-  // so nodeViewportPoint can report the fitted coordinate while the picking
-  // buffer still holds the pre-fit frame. mouse.down() in that window resolves
-  // to no node: Sigma emits downStage instead of downNode, the drag handler
-  // never arms, and the moves pan the camera instead. Every assertion below
-  // except the pin still passes in that case, which is why this test used to
-  // fail on CI with nothing but "Expected: true, Received: false".
-  await waitForLayoutSettled(page);
-  await waitForCameraSettled(page);
-  await hoverNode(page, "maru-glossary");
-
-  const cameraBefore = await cameraState(page);
-  const before = await nodePoint(page, "maru-glossary");
-  await page.mouse.move(before.x, before.y);
-  await page.mouse.down();
-  // Keep the dragged node inside the canvas so the follow-up real-picking
-  // Alt-click remains a valid pointer interaction near the lower edge.
-  await page.mouse.move(before.x + 90, before.y + 20, { steps: 6 });
-  await page.mouse.up();
-
-  // The node moved and the camera did not. Either half alone is satisfied by a
-  // camera pan, which is what a missed pick degrades into and what this test
-  // could not previously tell apart from a real drag.
-  const after = await nodePoint(page, "maru-glossary");
-  expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeGreaterThan(20);
-  expect(await cameraState(page)).toMatchObject({
-    x: cameraBefore.x,
-    y: cameraBefore.y,
-    ratio: cameraBefore.ratio,
-  });
-  await expect(activeInspector(page)).toHaveCount(0);
-  await expect.poll(() => nodePinned(page, "maru-glossary")).toBe(true);
-  await expect.poll(() => nodeClickReady(page, "maru-glossary")).toBe(true);
-
-  // Alt-click unpins (releases the fixed flag) — smoke: no crash, no select.
-  await clickNode(page, "maru-glossary", { modifiers: ["Alt"] });
-  await expect.poll(() => nodePinned(page, "maru-glossary")).toBe(false);
-  await expect(activeInspector(page)).toHaveCount(0);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("search-as-filter narrows the graph to matches", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-  expect((await stats(page)).visibleNodes).toBe(2);
-
-  // Off: search only highlights, count unchanged.
-  await (await openSearch(page)).fill("용어집");
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(2);
-
-  // On: the graph narrows to the match (glossary is an orphan, so no neighbors).
-  await openMore(page);
-  await page.getByTestId("graph-search-filter-toggle").click();
-  await expect(page.getByTestId("graph-search-filter-toggle")).toHaveAttribute("aria-checked", "true");
-  await expect.poll(async () => (await stats(page)).visibleNodes).toBe(1);
-  await expect.poll(() => screenState(page, "maru-glossary").then((s) => s.visible)).toBe(true);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("graph view/filter settings persist across a mode switch", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  await openMore(page);
-  await page.getByTestId("graph-search-filter-toggle").click();
-  await openFilters(page);
-  await page.getByLabel("미해소 링크 표시").check();
-
-  // Leave graph (open a note), then return via the activity rail.
-  await openSelectedNode(page, "maru-glossary");
-  await expect(page.getByTestId("graph-mode")).toHaveCount(0);
-  await openMode(page, "그래프");
+  await expect(page.locator(".vmem-graph-status")).toContainText("Layout settled");
+  await focus(page);
+  const stage = canvas(page);
+  const activeTabs = page.locator(".document-tab.active");
+  const before = await activeTabs.allTextContents();
+  await stage.dblclick({ position: { x: 8, y: 8 } });
+  await expect(inspector(page)).toContainText("Select a note");
   await expect(page.getByTestId("graph-mode")).toBeVisible();
-
-  // Both settings survived (seeded from persisted MaruSettings).
-  await openMore(page);
-  await expect(page.getByTestId("graph-search-filter-toggle")).toHaveAttribute("aria-checked", "true");
-  await page.getByTestId("graph-more-menu").click();
-  await openFilters(page);
-  await expect(page.getByLabel("미해소 링크 표시")).toBeChecked();
-
-  expect(forbidden).toEqual([]);
+  await expect(activeTabs).toHaveText(before);
 });
 
-test("keeps filter profiles isolated when switching graph sources", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("an unmatched second click on blank stage cannot reuse a search selection", async ({ page }) => {
   await enterGraph(page);
-
-  const filters = await openFilters(page);
-  await filters.getByLabel("미해소 링크 표시").check();
-
-  await openViewMenu(page);
-  await page.getByRole("menuitemradio", { name: "지식", exact: true }).click();
-  await expect(page.getByTestId("graph-view-menu")).toContainText("지식");
-  await expect((await openFilters(page)).getByLabel("미해소 링크 표시")).not.toBeChecked();
-
-  await openViewMenu(page);
-  await page.getByRole("menuitemradio", { name: "Workspace", exact: true }).click();
-  await expect(page.getByTestId("graph-view-menu")).toContainText("Workspace");
-  await expect((await openFilters(page)).getByLabel("미해소 링크 표시")).toBeChecked();
-
-  await openViewMenu(page);
-  await page.getByRole("menuitemradio", { name: "지식", exact: true }).click();
-  await expect((await openFilters(page)).getByLabel("미해소 링크 표시")).not.toBeChecked();
-
-  expect(forbidden).toEqual([]);
+  await focus(page);
+  // Only the second click reached the graph. Keep it inside the blank corner.
+  const point = await canvas(page).evaluate(el => {
+    const { left, top } = el.getBoundingClientRect();
+    return { clientX: left + 8, clientY: top + 8 };
+  });
+  await canvas(page).locator("canvas").last().dispatchEvent("click", { detail: 2, ...point });
+  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await expect(page.locator(".document-tab.active", { hasText: "Maru 용어집" })).toHaveCount(0);
 });
 
-test("saved views restore the current profile and can be deleted", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("double-click leaves the centered node in Graph until explicitly opened", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await enterGraph(page);
-
-  await openFilters(page);
-  await page.getByLabel("미해소 링크 표시").check();
-  await expect.poll(async () => (await stats(page)).visibleEdges).toBe(1);
-
-  await openViewMenu(page);
-  await page.getByLabel("보기 이름").fill("Ghost review");
-  await page.getByTitle("현재 보기 저장").click();
-  await expect(page.getByText("Ghost review", { exact: true })).toBeVisible();
-  await page.getByTestId("graph-view-menu").click();
-
-  await page.getByLabel("미해소 링크 표시").uncheck();
-  await expect.poll(async () => (await stats(page)).visibleEdges).toBe(0);
-
-  await openViewMenu(page);
-  await page.getByText("Ghost review", { exact: true }).click();
-  await expect(page.getByLabel("미해소 링크 표시")).toBeChecked();
-  await expect.poll(async () => (await stats(page)).visibleEdges).toBe(1);
-
-  await openViewMenu(page);
-  await page.getByLabel("저장된 보기 삭제").click();
-  await expect(page.getByText("저장된 보기가 없습니다")).toBeVisible();
-
-  expect(forbidden).toEqual([]);
+  await expect(page.locator(".vmem-graph-status")).toContainText("Layout settled");
+  await focus(page);
+  await canvas(page).press("Escape");
+  await expect(inspector(page)).toContainText("Select a note");
+  await canvas(page).hover();
+  await canvas(page).dblclick();
+  await expect(inspector(page)).toContainText("Maru 용어집");
+  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await inspector(page).getByRole("button", { name: "Open note" }).click();
+  await expect(page.locator(".document-tab.active")).toContainText("Maru 용어집");
 });
 
-test("Neighborhood opens the exact note as a Local graph target", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
+test("Enter opens the primary selection and Neighborhood targets the same note", async ({ page }) => {
   await enterGraph(page);
-
-  await openSelectedNode(page, "maru-glossary");
+  await focus(page);
+  await canvas(page).press("Enter");
   await expect(page.getByTestId("graph-mode")).toHaveCount(0);
+  await expect(page.locator(".document-tab.active")).toContainText("Maru 용어집");
   await openMode(page, "다이어그램");
   await expect(workspaceTab(page, "diagram")).toHaveAttribute("aria-selected", "true");
   await openMode(page, "문서");
   const showOutline = page.getByRole("button", { name: "오른쪽 패널 보이기" });
   if (await showOutline.count()) await showOutline.click();
   await page.getByRole("tab", { name: "개요", exact: true }).click();
-  const openLocal = page.getByRole("button", { name: "그래프에서 보기" });
-  await expect(openLocal).toBeVisible();
-  await openLocal.click();
-
-  await expect(page.getByTestId("graph-mode")).toBeVisible();
+  await page.getByRole("button", { name: "그래프에서 보기" }).click();
   await expect(page.getByTestId("graph-focus-bar")).toContainText("Maru 용어집");
-  await openViewMenu(page);
-  await expect(page.getByTestId("graph-view-local")).toHaveAttribute("aria-checked", "true");
-
+  await expect(inspector(page)).toContainText("references/maru-glossary.md");
+  await page.evaluate(() => localStorage.setItem("maru:e2e:graph-overlay", "1"));
+  await page.getByRole("button", { name: "그래프 새로고침" }).click();
+  await expect(controls(page).getByRole("button", { name: "Communities", exact: true })).toBeVisible();
+  await expect(inspector(page)).toContainText("references/maru-glossary.md");
+  await canvas(page).press("Escape");
+  await expect(page.getByTestId("graph-focus-bar")).toHaveCount(0);
   await workspaceButton(page, "today").click();
   await workspaceButton(page, "knowledge").click();
   await expect(workspaceTab(page, "graph")).toHaveAttribute("aria-selected", "true");
-
-  expect(forbidden).toEqual([]);
 });
 
-test("right-click opens the node context menu; Escape closes it", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  await clickNode(page, "maru-glossary", { button: "right" });
-  const menu = page.getByTestId("graph-node-context-menu");
-  await expect(menu).toBeVisible();
-  await expect(menu).toContainText("Maru 용어집");
-
-  await page.keyboard.press("Escape");
-  await expect(menu).toHaveCount(0);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("favoriting a node from the inspector marks it on the canvas", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  await clickNode(page, "maru-glossary");
-  await openSelectionDetails(page);
-  expect((await screenState(page, "maru-glossary")).favorite).toBe(false);
-
-  // Favorite → the nodeReducer flags the node. The bridge-observable cue is
-  // stable even though selection emphasis owns the visible border.
-  await page.getByTestId("graph-inspector-favorite").click();
-  await expect
-    .poll(() => screenState(page, "maru-glossary").then((s) => s.favorite))
-    .toBe(true);
-
-  await page.getByTestId("graph-inspector-favorite").click();
-  await expect
-    .poll(() => screenState(page, "maru-glossary").then((s) => s.favorite))
-    .toBe(false);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("exports the current graph view as an SVG download", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-  await expect(page.getByTestId("graph-canvas")).toBeVisible();
-
-  // Web mode → chooseSaveFile returns null → direct blob download. The export
-  // action lives in the More menu since V5.
-  const downloadPromise = page.waitForEvent("download");
-  await page.getByTestId("graph-more-menu").click();
-  await page.getByTestId("graph-export-svg").click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/^graph-\d{4}-\d{2}-\d{2}\.svg$/);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("GPU loss falls back to an interactive, exportable static graph", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  // Observe the transient overlay from inside the page: a MutationObserver
-  // cannot miss a state that exists for only one render, unlike a poll.
-  await page.evaluate(() => {
-    const w = window as unknown as { __maruSawRecovery?: boolean };
-    w.__maruSawRecovery = false;
-    const seen = () =>
-      document.querySelector('[data-testid="graph-gpu-recovery"]') !== null;
-    const observer = new MutationObserver(() => {
-      if (seen()) w.__maruSawRecovery = true;
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    (window as unknown as { __maruGraph: Bridge }).__maruGraph.simulateContextLost();
-    if (seen()) w.__maruSawRecovery = true;
+for (const placement of ["split", "bottom", "right"]) {
+  test("opens in the left editor while retaining Graph in " + placement, async ({ page }) => {
+    await page.goto("/");
+    await openMode(page, "문서");
+    if (placement === "split") await openModeRight(page, "그래프");
+    else {
+      await page.getByLabel("패널에서 그래프 열기").click();
+      if (placement === "right") {
+        await page.locator(".topbar-command-action").click();
+        await page.locator(".cmdk-input input").fill("패널을 오른쪽에 배치");
+        await page.locator(".cmdk-item", { hasText: "패널을 오른쪽에 배치" }).click();
+      }
+      await expect(page.locator(".app-shell")).toHaveClass(new RegExp("terminal-dock-" + placement));
+    }
+    await page.getByTestId("graph-source-workspace").click();
+    await expect(canvas(page).locator("canvas").first()).toBeVisible();
+    await focus(page);
+    await inspector(page).getByRole("button", { name: "Open note" }).click();
+    await expect(page.locator(".editor-pane .document-tab.active")).toContainText("Maru 용어집");
+    await expect(canvas(page)).toBeVisible();
   });
-  // The recovery overlay is a ~1s transient before the fallback swap, so
-  // asserting it with a polling matcher races the transition. Assert the end
-  // state, and prove the overlay actually rendered by catching it as it
-  // appears rather than by sampling afterwards.
-  await expect(page.locator("svg.graph-static-fallback")).toBeVisible({ timeout: 5_000 });
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __maruSawRecovery?: boolean }).__maruSawRecovery,
-    ),
-  ).toBe(true);
+}
 
-  const downloadPromise = page.waitForEvent("download");
-  await page.getByTestId("graph-more-menu").click();
-  await page.getByTestId("graph-export-svg").click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toMatch(/^graph-\d{4}-\d{2}-\d{2}\.svg$/);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("enriched overlay renders the communities badge, legend, and color groups", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  // Opt into the mock community overlay (web mode has no vault-graph.json).
-  // Registered after the beforeEach localStorage clear, so the flag survives.
+test("a registered vault previews, re-previews stale changes and only applies the fresh confirmation", async ({ page }) => {
   await page.addInitScript(() => {
-    window.localStorage.setItem("maru:e2e:graph-overlay", "1");
+    const calls: unknown[] = [];
+    window.__MARU_E2E_INVOKE__ = {
+      vmem_graph_snapshot: ({ request }) => {
+        const linked = calls.length === 3;
+        const common = {
+          schema: 1, revision: linked ? "v2" : "v1", vault: "sample", offset: 0,
+          totals: { nodes: 2, edges: linked ? 1 : 0, placeholders: 0, placeholdersOmitted: 0 },
+        };
+        if ((request as { page?: string }).page === "edges") return {
+          ...common, kind: "edges", count: 1, next: null,
+          columns: { source: [0], target: [1], relations: ["supports"], relation: [0],
+            field: ["supports"], rel: [null], confidence_tag: "EXTRACTED" },
+        };
+        return {
+          ...common, kind: "nodes", count: 2, next: linked ? "edges" : null,
+          columns: {
+            id: ["glossary", "meeting"], label: ["Maru 용어집", "Meeting"], type: ["reference", "meeting"],
+            source_file: ["references/maru-glossary.md", "maru-weekly-meeting.md"],
+            domain: [null, null], community: [null, null], updated: [null, null], date: [null, null],
+            placeholder: [false, false],
+          },
+        };
+      },
+      vmem_graph_link: ({ request }) => {
+        calls.push(request);
+        sessionStorage.setItem("graph-links", JSON.stringify(calls));
+        if (calls.length === 3) return { ok: true, applied: true };
+        return { ok: true, needsConfirm: true, stale: calls.length === 2, fingerprint: "p" + calls.length,
+          verb: "link", changes: [{ op: "link", target: "maru-weekly-meeting.md" }] };
+      },
+    };
   });
   await enterGraph(page);
-
-  // The mock workspace has no vault, so origin coloring (the default) finds a
-  // single class and keeps the canvas free of a meaningless color legend.
-  await expect(page.getByTestId("graph-legend")).toHaveCount(0);
-  await expect(page.getByTestId("graph-degraded-hint")).toHaveCount(0);
-
-  // Opt into community colors and confirm the legend expands to the two mock
-  // communities.
-  const filters = await openFilters(page);
-  await filters.getByTestId("graph-display-color-mode").selectOption("community");
-  const legend = page.getByTestId("graph-legend");
-  await expect(legend).toBeVisible();
-  await expect(legend.locator(".graph-legend-item")).toHaveCount(2);
-
-  // Communities are color groups: the two mock notes sit in different
-  // communities and must render with different node fills.
-  const meeting = await screenState(page, "maru-weekly-meeting");
-  const glossary = await screenState(page, "maru-glossary");
-  expect(meeting.color).toBeTruthy();
-  expect(glossary.color).toBeTruthy();
-  expect(meeting.color).not.toBe(glossary.color);
-
-  // Origin coloring paints both notes with the same workspace color, and that
-  // color is not the neutral grey.
-  await filters.getByTestId("graph-display-color-mode").selectOption("neutral");
-  const neutral = await screenState(page, "maru-weekly-meeting");
-  await filters.getByTestId("graph-display-color-mode").selectOption("origin");
-  await expect
-    .poll(() => screenState(page, "maru-weekly-meeting").then((s) => s.color))
-    .not.toBe(neutral.color);
-  const originGlossary = await screenState(page, "maru-glossary");
-  const originMeeting = await screenState(page, "maru-weekly-meeting");
-  expect(originGlossary.color).toBe(originMeeting.color);
-
-  expect(forbidden).toEqual([]);
-});
-
-test("toolbar, insights panel, and inspector surfaces render and respond", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await enterGraph(page);
-
-  await expect(page.getByTestId("graph-toolbar")).toBeVisible();
-
-  // The global search layer must not cover graph status/focus guidance.
-  await openSearch(page);
-  const searchBox = await page.locator(".graph-search-popover").boundingBox();
-  const statusBox = await page.getByTestId("graph-degraded-hint").boundingBox();
-  expect(searchBox).not.toBeNull();
-  expect(statusBox).not.toBeNull();
-  if (searchBox && statusBox) {
-    expect(searchBox.y + searchBox.height).toBeLessThanOrEqual(statusBox.y);
-  }
-
-  // Insights are lazy and open only on demand.
-  await page.getByTestId("graph-toggle-workbench").click();
-  await expect(page.getByTestId("graph-insights")).toBeVisible();
-  await expect(page.getByTestId("graph-insight-connect")).toHaveCount(0);
-
-  // Selecting a node keeps the canvas primary and offers an explicit Details
-  // action in the selection shelf.
-  await clickNode(page, "maru-glossary");
-  await openSelectionDetails(page);
-  await expect(activeInspector(page)).toContainText("Maru 용어집");
-
-  // Switch back to insights (Radix tabs keep role=tab).
-  await page.getByRole("tab", { name: "인사이트" }).click();
-  await expect(page.getByTestId("graph-insights")).toBeVisible();
-
-  // Floating zoom cluster (zoom-in decreases the camera ratio).
-  await page.getByTestId("graph-toggle-workbench").click();
-  const ratioBefore = (await cameraState(page)).ratio;
-  await page.getByRole("button", { name: "확대" }).click();
-  await expect.poll(async () => (await cameraState(page)).ratio).toBeLessThan(ratioBefore);
-
-  expect(forbidden).toEqual([]);
+  await expect(page.getByTestId("graph-read-only")).toHaveCount(0);
+  await focus(page);
+  await inspector(page).getByLabel("Link to", { exact: true }).selectOption("meeting");
+  await inspector(page).getByLabel("Relation", { exact: true }).selectOption("supports");
+  await inspector(page).getByLabel("Both directions").uncheck();
+  await inspector(page).getByRole("button", { name: "Propose link" }).click();
+  const confirm = page.getByRole("button", { name: "Confirm", exact: true });
+  await expect(page.getByText(/maru-glossary.md → maru-weekly-meeting.md/)).toBeVisible();
+  await confirm.click();
+  await expect(page.getByText(/preview changed/)).toBeVisible();
+  await confirm.click();
+  await expect(page.getByText("Done", { exact: true })).toBeVisible();
+  await expect(controls(page)).toContainText("2 notes · 1 links");
+  await expect(inspector(page)).toContainText("references/maru-glossary.md");
+  const link = { vault: "mock://maru-sample-workspace", action: "link", from: "references/maru-glossary.md",
+    to: "maru-weekly-meeting.md", relation: "supports", bidirectional: false };
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("graph-links")!))).toEqual([
+    link, { ...link, confirmed: true, fingerprint: "p1" }, { ...link, confirmed: true, fingerprint: "p2" },
+  ]);
 });
 
 test("dense vault (1,200 nodes) reaches first meaningful render within budget", async ({ page }) => {
-  const forbidden = watchForbiddenRequests(page);
-  await page.addInitScript(() => {
-    window.localStorage.setItem("maru:e2e:graph-dense", "1");
-  });
-  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.addInitScript(() => localStorage.setItem("maru:e2e:graph-dense", "1"));
   await page.goto("/");
   const startedAt = Date.now();
   await openMode(page, "그래프");
-  await expect(page.getByTestId("graph-mode")).toBeVisible();
-  await page.waitForFunction(
-    () => {
-      const bridge = (window as unknown as { __maruGraph?: Bridge }).__maruGraph;
-      return bridge != null && bridge.frames() > 0 && bridge.graphStats().visibleNodes > 0;
-    },
-    undefined,
-    { timeout: 15_000 },
-  );
-  const elapsed = Date.now() - startedAt;
-  const dense = await stats(page);
-  expect(dense.nodes).toBe(1_200);
-  expect(dense.visibleNodes).toBeGreaterThan(0);
-  // Budget: 5s CI tolerance (SwiftShader software GL on shared runners; a
-  // hardware-accelerated dev machine does this in ~1.5s).
-  expect(elapsed).toBeLessThan(5_000);
-
-  expect(forbidden).toEqual([]);
+  await expect(controls(page)).toContainText("1200 notes");
+  await expect(canvas(page).locator("canvas").first()).toBeVisible();
+  await expect(controls(page).getByRole("button", { name: "Export filtered graph HTML" })).toBeEnabled();
+  expect(Date.now() - startedAt).toBeLessThan(5000);
 });

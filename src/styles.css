@@ -262,15 +262,13 @@ select {
   color: inherit;
 }
 
-/* Selects were left fully native: every pane re-derived its own chrome, and
-   two of them reserved room for a chevron they never drew. One base style so
-   they all share a shape. Scoped rules must use `background-color`, not the
-   `background` shorthand, or they reset this image away.
-   ponytail: one mid-gray chevron reads acceptably on both themes; make it a
-   themed token if the contrast ever matters. */
+/* Scoped select rules should use background-color. A background shorthand
+   clears the arrow and leaves the padding. Use --select-chevron to restore
+   it on third-party controls. */
 select {
   appearance: none;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%238a8479' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%238a8479' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-image: var(--select-chevron);
   background-repeat: no-repeat;
   background-position: right 9px center;
   background-size: 12px 12px;

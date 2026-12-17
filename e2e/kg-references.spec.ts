@@ -362,27 +362,7 @@ test("source mode mark click focuses the graph", async ({ page }) => {
   await expect(page.getByTestId("graph-focus-bar")).toContainText("Maru 용어집");
 });
 
-// --- Feature A: the converge animation actually moves nodes ------------------
-// This exists because the animation shipped as a visual no-op: the tick called
-// renderer.refresh() with no arguments, which takes sigma's full-refresh path
-// and re-reads x/y from the graphology attributes, discarding the reducer's
-// animated coordinates. Nothing on screen moved while the loop paid for ~90 full
-// re-index passes. Asserting on nodeViewportPoint would NOT have caught it
-// either — that projects the graphology attributes, which the animation
-// deliberately never touches. Only the rendered display data can prove motion.
-
-interface KgBridge {
-  frames(): number;
-  layoutRunning(): boolean;
-  nodeScreenState(id: string): { x: number | null; y: number | null };
-}
-
-/** Two refs that resolve to REAL graph nodes. The centroid is computed from the
- *  referenced set, so a single resolved node sits on its own centroid and cannot
- *  move by construction — the default SEEDED_REFS (one ghost, one real) can never
- *  show motion. The web-mode fixtures expose exactly two markdown documents
- *  (src/lib/fixtures.ts mockDocuments; the html ones need ?mockHtml), so both of
- *  them have to be referenced to get a centroid the nodes can travel toward. */
+// Both references resolve to actual documents in the sample workspace.
 const TWO_REAL_REFS = [
   {
     nodePath: "references/maru-glossary.md",
@@ -397,89 +377,6 @@ const TWO_REAL_REFS = [
     spans: [spanFor("예산", 1)],
   },
 ];
-
-/** Separation between the two referenced nodes in rendered space. Camera panning
- *  moves both equally, so a distance is immune to the 320ms camera framing that
- *  runs alongside the converge animation. */
-const separation = (page: Page) =>
-  page.evaluate(() => {
-    const bridge = (window as unknown as { __maruGraph: KgBridge }).__maruGraph;
-    const a = bridge.nodeScreenState("maru-glossary");
-    const b = bridge.nodeScreenState("maru-weekly-meeting");
-    if (a.x == null || a.y == null || b.x == null || b.y == null) return null;
-    return Math.hypot(a.x - b.x, a.y - b.y);
-  });
-
-test("reference-focus converge animation moves the referenced nodes", async ({ page }) => {
-  await page.addInitScript((seededRefs) => {
-    window.localStorage.setItem("maru:e2e:graph-bridge", "1");
-    const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
-      kg_document_refs: (args) => ({
-        docPath: args.docPath,
-        docHash: "e2e-hash",
-        vaultStamp: "e2e-stamp",
-        refs: seededRefs,
-        computedAt: "2026-07-30T00:00:00Z",
-      }),
-      kg_refs_clear: () => 0,
-    };
-    (window as unknown as { __MARU_E2E_INVOKE__: typeof handlers }).__MARU_E2E_INVOKE__ =
-      handlers;
-  }, TWO_REAL_REFS);
-
-  await page.setViewportSize({ width: 1600, height: 900 });
-  await openMeetingDoc(page);
-  await page.getByTestId("kg-visualize-refs").click();
-  await expect(page.getByTestId("panel-graph-surface")).toBeVisible();
-  await expect(page.getByTestId("graph-ref-focus-bar")).toContainText("2개");
-
-  await page.waitForFunction(
-    () => {
-      const bridge = (window as unknown as { __maruGraph?: KgBridge }).__maruGraph;
-      return bridge != null && bridge.frames() > 0;
-    },
-    undefined,
-    { timeout: 15_000 },
-  );
-
-  // Opening the reference-focus split rescans the workspace, which rebuilds the
-  // renderer and restarts FA2 — node positions drift until it settles. The
-  // animation deliberately waits for a ready renderer, so sampling only after
-  // layout stops isolates it from that drift: from here the ONLY thing that can
-  // move a node is the converge animation.
-  await page.waitForFunction(
-    () => {
-      const bridge = (window as unknown as { __maruGraph?: KgBridge }).__maruGraph;
-      return bridge != null && !bridge.layoutRunning();
-    },
-    undefined,
-    { timeout: 20_000 },
-  );
-
-  // Sampled from the Node side, one evaluate per read: headless chromium throttles
-  // in-page timers hard (a 25ms setInterval fired twice in 1.9s; rAF ~8 times in
-  // 1.8s), so an in-page sampling loop misses the peak entirely.
-  const samples: number[] = [];
-  const deadline = Date.now() + 5_000;
-  while (Date.now() < deadline) {
-    const value = await separation(page);
-    if (value != null) samples.push(value);
-  }
-  expect(samples.length).toBeGreaterThan(50);
-
-  // The baseline is the TAIL of the window, not the maximum: layoutRunning() can
-  // read false in the gap before FA2 starts, when seed positions are still wild
-  // (an 18x outlier was observed), and the animation ends back on the layout
-  // positions anyway. A flat tail also proves the run actually finished.
-  const tail = samples.slice(Math.floor(samples.length * 0.8));
-  const rest = tail[tail.length - 1];
-  expect(Math.max(...tail) - Math.min(...tail)).toBeLessThan(rest * 0.02);
-
-  // Converge pulls each node 35% of the way to the shared centroid, so the
-  // separation bottoms out at 0.65x the layout separation. Before the fix nothing
-  // moved once layout had settled, so the minimum equals the resting value.
-  expect(Math.min(...samples)).toBeLessThan(rest * 0.8);
-});
 
 /** Same two real nodes, but cited from DIFFERENT paragraphs, so the reference
  *  walk has two legs. TWO_REAL_REFS above puts both in paragraph 1, which is a
@@ -503,7 +400,6 @@ const REFS_IN_TWO_PARAGRAPHS = [
 
 async function seedRefs(page: Page, refs: unknown) {
   await page.addInitScript((seededRefs) => {
-    window.localStorage.setItem("maru:e2e:graph-bridge", "1");
     const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       kg_document_refs: (args) => ({
         docPath: args.docPath,
@@ -518,6 +414,41 @@ async function seedRefs(page: Page, refs: unknown) {
       handlers;
   }, refs);
 }
+
+test("a paused reference walk refocuses the same paragraph on a rebuilt graph", async ({ page }) => {
+  await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openMeetingDoc(page);
+  await page.getByTestId("kg-visualize-refs").click();
+  const label = page.getByTestId("graph-ref-walk-label");
+  const inspector = page.getByRole("region", { name: "Graph inspector" });
+  await expect(label).toHaveText("문단 2/2", { timeout: 20_000 });
+  await page.getByTestId("graph-ref-walk-prev").click();
+  await expect(label).toHaveText("문단 1/2");
+  await expect(inspector).toContainText("maru-weekly-meeting.md");
+
+  // A community-only change rebuilds the client without changing the IDs,
+  // the reference request or the paused step. Wait for the new graph first.
+  const communities = page.getByRole("button", { name: "Communities", exact: true });
+  await expect(communities).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("maru:e2e:graph-overlay", "1"));
+  await page.getByRole("button", { name: "그래프 새로고침" }).click();
+  await expect(communities).toBeVisible();
+  await expect(inspector).toContainText("maru-weekly-meeting.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+  await expect(label).toHaveText("문단 1/2");
+  await expect(page.getByTestId("graph-ref-walk-play")).toHaveText("문단 순회 재생");
+});
+
+test("canvas Escape exits reference focus and stops the walk", async ({ page }) => {
+  await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
+  await openMeetingDoc(page);
+  await page.getByTestId("kg-visualize-refs").click();
+  await expect(page.getByTestId("graph-ref-walk")).toBeVisible();
+  await page.getByRole("application", { name: /Graph canvas/ }).press("Escape");
+  await expect(page.getByTestId("graph-ref-focus-bar")).toHaveCount(0);
+  await expect(page.getByTestId("graph-ref-walk")).toHaveCount(0);
+});
 
 test("reference walk steps through the citing paragraphs", async ({ page }) => {
   await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
@@ -535,15 +466,39 @@ test("reference walk steps through the citing paragraphs", async ({ page }) => {
 
   // The walk parks at the end paused, so it can be stepped through by hand.
   await expect(page.getByTestId("graph-ref-walk-next")).toBeDisabled();
+  const inspector = page.getByRole("region", { name: "Graph inspector" });
+  const pickFromSearch = async () => {
+    await page.getByTestId("graph-search-toggle").click();
+    await page.getByTestId("graph-search").fill("Maru Project");
+    await page.locator(".graph-host-search").getByRole("button", { name: "Maru Project" }).click();
+    await expect(inspector).toContainText("Unresolved");
+  };
+  // A search selection belongs to the current leg only.
+  await pickFromSearch();
   await page.getByTestId("graph-ref-walk-prev").click();
   await expect(label).toHaveText("문단 1/2");
+  await expect(inspector).toContainText("maru-weekly-meeting.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
   await expect(page.getByTestId("graph-ref-walk-prev")).toBeDisabled();
+
+  // Resuming the timer after a second search must also focus the new leg.
+  await pickFromSearch();
+  await page.getByTestId("graph-ref-walk-play").click();
+  await expect(label).toHaveText("문단 2/2", { timeout: 20_000 });
+  await expect(inspector).toContainText("references/maru-glossary.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+
+  await page.getByTestId("graph-ref-walk-prev").click();
   await page.getByTestId("graph-ref-walk-next").click();
   await expect(label).toHaveText("문단 2/2");
 
-  // Exiting reference focus takes the controls with it.
+  await expect(inspector).toContainText("references/maru-glossary.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+
+  // Exiting reference focus takes the controls and marks with it.
   await page.getByTestId("graph-ref-focus-exit").click();
   await expect(page.getByTestId("graph-ref-walk")).toHaveCount(0);
+  await expect(inspector.locator(".vmem-graph-mark")).toHaveCount(0);
 });
 
 test("reference walk highlights the citing paragraph in source and preview", async ({ page }) => {
@@ -620,7 +575,16 @@ test("a document citing everything from one paragraph shows no walk controls", a
   await openMeetingDoc(page);
   await page.getByTestId("kg-visualize-refs").click();
   await expect(page.getByTestId("graph-ref-focus-bar")).toContainText("2개");
-  // One leg is the old single-burst animation; a "1/1" control bar would be noise.
+  // A single paragraph marks both notes without a redundant "1/1" control.
+  const inspector = page.getByRole("region", { name: "Graph inspector" });
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+  for (const title of ["Maru 용어집", "Maru 사업 주간 점검 회의"]) {
+    await page.getByTestId("graph-search-toggle").click();
+    await page.getByTestId("graph-search").fill(title);
+    await page.locator(".graph-host-search").getByRole("button", { name: title }).click();
+    await expect(inspector).toContainText(title);
+    await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+  }
   await expect(page.getByTestId("graph-ref-walk")).toHaveCount(0);
 });
 

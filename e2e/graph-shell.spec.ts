@@ -10,7 +10,6 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     if (window.sessionStorage.getItem("maru:graph-shell-e2e:cleared") === "true") return;
     window.localStorage.clear();
-    window.localStorage.setItem("maru:e2e:graph-bridge", "1");
     window.sessionStorage.setItem("maru:graph-shell-e2e:cleared", "true");
   });
 });
@@ -30,7 +29,7 @@ async function expectShellGeometry(page: Page) {
   expect(viewBox.height).toBeGreaterThan(0);
 
   // The sigma container (or the static fallback svg) fills the view.
-  const canvasBox = await page.getByTestId("graph-canvas").boundingBox();
+  const canvasBox = await page.locator(".vmem-graph-canvas").boundingBox();
   expect(canvasBox).not.toBeNull();
   if (canvasBox) {
     expect(canvasBox.width).toBeGreaterThan(0);
@@ -55,9 +54,9 @@ async function expectShellGeometry(page: Page) {
   );
   expect(toolbarOverflow).toBe(false);
 
-  // Legend (expanded or icon form, depending on tier) stays contained too.
-  const legend = page.getByTestId("graph-legend");
-  if (await legend.count()) {
+  // The side-by-side inspector stays inside the graph. Compact panels stack.
+  const legend = page.locator(".vmem-graph-sidebar");
+  if (viewBox.width > 780 && viewBox.height > 460) {
     const legendBox = await legend.boundingBox();
     if (legendBox) {
       expect(legendBox.x).toBeGreaterThanOrEqual(viewBox.x - 1);
@@ -119,17 +118,11 @@ test("right-docked terminal keeps the graph canvas alive (original bug)", async 
   expect(viewBox.width).toBeGreaterThanOrEqual(420);
   await expectShellGeometry(page);
 
-  // Real renderer (when the bridge is up): container reports nonzero size.
-  const bridgeSize = await page.evaluate(() => {
-    const bridge = (window as unknown as {
-      __maruGraph?: { containerSize(): { width: number; height: number } };
-    }).__maruGraph;
-    return bridge ? bridge.containerSize() : null;
-  });
-  if (bridgeSize) {
-    expect(bridgeSize.width).toBeGreaterThan(0);
-    expect(bridgeSize.height).toBeGreaterThan(0);
-  }
+  const canvas = page.locator(".vmem-graph-canvas canvas").first();
+  await expect(canvas).toBeVisible();
+  const size = await canvas.boundingBox();
+  expect(size?.width).toBeGreaterThan(0);
+  expect(size?.height).toBeGreaterThan(0);
 });
 
 test("right-docked terminal resize keeps the graph canvas minimum", async ({ page }) => {
@@ -181,8 +174,8 @@ test("terminal maximize hides and restore revives the graph canvas", async ({ pa
 // terminal surface stops layout at once and releases the canvas after the
 // grace period while GraphView state stays mounted.
 
-async function graphBridgeUp(page: Page): Promise<boolean> {
-  return page.evaluate(() => Boolean((window as unknown as { __maruGraph?: unknown }).__maruGraph));
+async function canvasMounted(page: Page): Promise<boolean> {
+  return (await page.locator(".vmem-graph-canvas canvas").count()) > 0;
 }
 
 test("closing the panel while Graph is selected releases the graph node and reopening revives it", async ({ page }) => {
@@ -193,19 +186,73 @@ test("closing the panel while Graph is selected releases the graph node and reop
   await expect(surface).toBeVisible();
   await expect(page.getByTestId("panel-graph-tab")).toHaveAttribute("aria-selected", "true");
   await expect(surface.locator(".graph-view")).toHaveCount(1);
-  await expect.poll(() => graphBridgeUp(page)).toBe(true);
+  await expect.poll(() => canvasMounted(page)).toBe(true);
 
   // Close while Graph stays the selected tab (the exact transition that leaked).
   await page.locator(".terminal-panel").getByRole("button", { name: "패널 접기" }).click();
   await expect(page.locator(".terminal-panel")).toHaveClass(/collapsed/);
   await expect(page.locator(".tool-panel-graph .graph-view")).toHaveCount(0);
-  await expect.poll(() => graphBridgeUp(page)).toBe(false);
+  await expect.poll(() => canvasMounted(page)).toBe(false);
 
   // Reopen: the graph reconstructs from authoritative data.
   await page.locator(".terminal-panel").getByRole("button", { name: "패널 열기" }).click();
   await expect(surface).toBeVisible();
   await expect(surface.locator(".graph-view")).toHaveCount(1);
-  await expect.poll(() => graphBridgeUp(page)).toBe(true);
+  await expect.poll(() => canvasMounted(page)).toBe(true);
+});
+
+test("hidden graph pauses the live layout in place and preserves a manual pause", async ({ page }) => {
+  // The small sample settles in a single batch. Publish one iteration per
+  // batch and keep it moving long enough to toggle the panel. Both the
+  // client and the worker still run the actual graph package.
+  await page.addInitScript(() => {
+    const messages: string[] = [];
+    Object.assign(window, { __MARU_LAYOUT_MESSAGES__: messages });
+    const layouts = new WeakSet<Worker>();
+    Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+      apply(send, worker, args) {
+        const message = args[0];
+        if (message?.type === "init" && message.graph?.positions instanceof Float32Array) {
+          layouts.add(worker);
+          args[0] = { ...message, batchMs: 0, convergedMovement: -1, maxIterations: 30_000 };
+        }
+        if (layouts.has(worker)) messages.push(message.type);
+        return Reflect.apply(send, worker, args);
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.goto("/");
+  await page.getByLabel("패널에서 그래프 열기").click();
+  const surface = page.getByTestId("panel-graph-surface");
+  const terminal = page.locator(".terminal-panel").getByRole("tab", { name: "터미널" });
+  const graph = page.getByTestId("panel-graph-tab");
+  const status = surface.locator(".vmem-graph-status");
+  await expect(status).toContainText("Laying out");
+  // Check the installed client's markup and literal labels independently of
+  // the host adapter, so a package upgrade points directly to a broken control.
+  const controls = surface.locator(".vmem-graph-bar > button");
+  await expect(controls.filter({ hasText: /^Pause layout$/ }), "Expected the live layout pause control").toHaveCount(1);
+  const canvas = await surface.locator(".vmem-graph-canvas canvas").first().evaluateHandle(node => node);
+  const messages = () => page.evaluate(() =>
+    (window as unknown as { __MARU_LAYOUT_MESSAGES__: string[] }).__MARU_LAYOUT_MESSAGES__);
+  const beforeHide = (await messages()).length;
+
+  await terminal.click();
+  await expect(surface).toBeHidden();
+  await expect(controls.filter({ hasText: /^Resume layout$/ }), "Expected the hidden layout resume control").toHaveCount(1);
+  await expect(status).toContainText("Layout paused");
+  await graph.click();
+  await expect(status).toContainText("Laying out");
+  expect(await canvas.evaluate(node => node.isConnected)).toBe(true);
+
+  await surface.getByRole("button", { name: "Pause layout" }).click();
+  await expect(status).toContainText("Layout paused");
+  await terminal.click();
+  await graph.click();
+  await expect(surface.getByRole("button", { name: "Resume layout" })).toBeVisible();
+  await expect(status).toContainText("Layout paused");
+  expect((await messages()).slice(beforeHide)).toEqual(["pause", "resume", "pause"]);
 });
 
 test("hidden graph surface suspends its canvas after the grace period and restores on reveal", async ({ page }) => {
@@ -217,7 +264,7 @@ test("hidden graph surface suspends its canvas after the grace period and restor
   await page.getByLabel("패널에서 그래프 열기").click();
   const surface = page.getByTestId("panel-graph-surface");
   await expect(surface).toBeVisible();
-  await expect.poll(() => graphBridgeUp(page)).toBe(true);
+  await expect.poll(() => canvasMounted(page)).toBe(true);
 
   await page.locator(".terminal-panel").getByRole("tab", { name: "터미널" }).click();
   await expect(surface).toBeHidden();
@@ -225,11 +272,11 @@ test("hidden graph surface suspends its canvas after the grace period and restor
   await expect(surface.locator(".graph-view")).toHaveCount(1);
   // ...while the canvas is released after the (overridden) grace period.
   await expect(surface.getByTestId("graph-canvas-suspended")).toHaveCount(1);
-  await expect.poll(() => graphBridgeUp(page)).toBe(false);
+  await expect.poll(() => canvasMounted(page)).toBe(false);
 
   await page.getByTestId("panel-graph-tab").click();
   await expect(surface).toBeVisible();
   await expect(surface.getByTestId("graph-canvas-suspended")).toHaveCount(0);
-  await expect(surface.getByTestId("graph-canvas")).toBeVisible();
-  await expect.poll(() => graphBridgeUp(page)).toBe(true);
+  await expect(surface.locator(".vmem-graph-canvas")).toBeVisible();
+  await expect.poll(() => canvasMounted(page)).toBe(true);
 });

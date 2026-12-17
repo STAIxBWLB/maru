@@ -208,8 +208,9 @@ brew upgrade maru-cli
 - Diagram documents live at `diagrams/*.cmd.json`; report assets live under
   `attachments/diagrams/<docId>/`; pattern presets live in
   `.maru/diagram-patterns/`.
-- Graph uses a multi-directed Graphology model, Sigma WebGL, an off-thread
-  ForceAtlas2 worker, visibility reducers, saved views, and schema-gated writes.
+- Graph uses the shared vault-mem-ui client. Registered vaults load paged
+  vmem snapshots and confirm links through the vmem worker. Workspace and
+  offline graphs use read-only scanner projections. See [Graph](docs/graph.md).
 
 ### Sites and Local Agent Console
 
@@ -627,7 +628,7 @@ promotion and Gap analysis remain Maru workspace features.
   registered production command carries final justified worker-boundary,
   mutation-admission and processing-caller evidence against the 361-command
   inventory (`node scripts/check-command-isolation.mjs --all --expected-count 361`).
-  The current source manifest records 351 app handlers
+  The current source manifest records 353 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.

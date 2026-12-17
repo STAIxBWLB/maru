@@ -28,25 +28,15 @@ vi.mock("../../lib/maruDir", async (original) => ({
   writeRecoveryCopy: vi.fn(),
 }));
 
-let capturedOnLayoutSettled: ((positions: Float64Array, pinnedIds: string[]) => void) | null = null;
-let capturedNodeCount = 0;
+type ClientProps = import("@staix/vault-mem-ui/graph-client").VaultGraphSurfaceProps;
+let client: ClientProps | null;
 
-vi.mock("./GraphCanvas", () => ({
-  GraphCanvas: (props: { nodes: unknown[]; onLayoutSettled: (p: Float64Array, ids: string[]) => void }) => {
-    capturedOnLayoutSettled = props.onLayoutSettled;
-    capturedNodeCount = props.nodes.length;
+vi.mock("@staix/vault-mem-ui/graph-client", () => ({
+  VaultGraphSurface: (props: ClientProps) => {
+    client = props;
     return null;
   },
 }));
-vi.mock("./GraphFilterPanel", async (original) => ({
-  ...(await original<typeof import("./GraphFilterPanel")>()),
-  GraphFilterPanel: () => null,
-}));
-vi.mock("./GraphInspector", () => ({ GraphInspector: () => null }));
-vi.mock("./GraphInsightsPanel", () => ({ GraphInsightsPanel: () => null }));
-vi.mock("./GraphLegend", () => ({ GraphLegend: () => null }));
-vi.mock("./DecisionChainLanes", () => ({ DecisionChainLanes: () => null }));
-vi.mock("./GraphToolbar", () => ({ GraphToolbar: () => null, GraphZoomCluster: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -89,7 +79,7 @@ async function settle(): Promise<void> {
   });
 }
 
-describe("GraphView teardown flush (REL-02, D3)", () => {
+describe("GraphView mount and teardown (REL-02, D3)", () => {
   let host: HTMLDivElement;
   let root: Root | null;
 
@@ -107,15 +97,12 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
       removeListener: () => {},
       dispatchEvent: () => false,
     }) as unknown as MediaQueryList);
-    (globalThis as { ResizeObserver?: unknown }).ResizeObserver =
-      (globalThis as { ResizeObserver?: unknown }).ResizeObserver ??
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      };
-    capturedOnLayoutSettled = null;
-    capturedNodeCount = 0;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 640, height: 400 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+    });
+    client = null;
     host = document.createElement("div");
     document.body.appendChild(host);
     root = createRoot(host);
@@ -130,10 +117,11 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
       await act(async () => root!.unmount());
     }
     host.remove();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
-  it("flushes a pending layout write made inside the 1500ms debounce window when GraphView unmounts", async () => {
+  async function mountGraph() {
     const entries = [entry()];
 
     await act(async () => {
@@ -155,18 +143,25 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
       );
     });
     await settle();
+  }
 
-    expect(capturedOnLayoutSettled).toBeTruthy();
-    expect(capturedNodeCount).toBeGreaterThan(0);
+  it("preserves focus in an active editor when Graph mounts beside it", async () => {
+    const editor = document.createElement("textarea");
+    host.before(editor);
+    try {
+      editor.focus();
+      await mountGraph();
+      expect(document.activeElement).toBe(editor);
+    } finally {
+      editor.remove();
+    }
+  });
 
-    // Simulate the layout worker settling positions for every node.
+  it("flushes a pending layout write made inside the 1500ms debounce window when GraphView unmounts", async () => {
+    await mountGraph();
+    expect(client?.initialLayout).toEqual({ positions: {}, pinnedIds: [] });
     await act(async () => {
-      const positions = new Float64Array(capturedNodeCount * 2);
-      for (let i = 0; i < capturedNodeCount; i++) {
-        positions[i * 2] = i * 10;
-        positions[i * 2 + 1] = i * 10 + 1;
-      }
-      capturedOnLayoutSettled?.(positions, []);
+      client?.onLayoutSave?.({ positions: { note: [0, 1] }, pinnedIds: ["note"] });
     });
     await settle();
 
@@ -185,6 +180,7 @@ describe("GraphView teardown flush (REL-02, D3)", () => {
       "/work",
       expect.objectContaining({
         version: 2,
+        pinnedIds: ["note"],
         positions: expect.objectContaining({ note: [0, 1] }),
       }),
     );
