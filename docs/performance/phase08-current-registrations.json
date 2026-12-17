@@ -2366,7 +2366,7 @@
     },
     {
       "path": "src-tauri/src/maru_dir.rs",
-      "sha256": "b0fd4ca27ed78169c55980ba72268a028f0557d5eabd35ecfac4f2fa56146597"
+      "sha256": "c08159616998ab4fa80c75d4900f2d3b95e987a92c7b8a4852f47650f235b848"
     },
     {
       "path": "src-tauri/src/meeting_sources.rs",
@@ -2442,7 +2442,7 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "f31e50a30672ea5d15aca82cb65d3d367c08122edbd74095c1b745b932f57f33"
+      "sha256": "17ebd8fbe151007420cf2c13b1d773e3c51d1e4434f1491642425fb7d580f1bb"
     },
     {
       "path": "src-tauri/src/tasks.rs",
@@ -2537,5 +2537,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "9d270ee893c68c313151af6c0b7d6cff2e1e4587"
+  "sourceCommit": "8a04db871cd035a0bda1658a4085b3c5a0624b35"
 }
