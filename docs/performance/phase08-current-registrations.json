@@ -2442,11 +2442,11 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "08886c8488da98145049208e6751987ddde06f1d021708abb40de1eae6214837"
+      "sha256": "f31e50a30672ea5d15aca82cb65d3d367c08122edbd74095c1b745b932f57f33"
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "e2b90c643a13fee4d9ae2d83efb4af2f4f828e2a3592bed60fb0bfcc4399f103"
+      "sha256": "9b40ad61dacf3b033559be5400847b740b5e7c58f1863838e742b4a2429b4ee2"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2470,7 +2470,7 @@
     },
     {
       "path": "src-tauri/src/today.rs",
-      "sha256": "73995b88e89ce4285b7c9f97b236f231db47b6ea36a7c43e85283efe03b822eb"
+      "sha256": "b5fd9797c9bffd18f3af1fdb57a7d453763eb8c22496ba19e84e949c8778c504"
     },
     {
       "path": "src-tauri/src/today_ai.rs",
@@ -2482,7 +2482,7 @@
     },
     {
       "path": "src-tauri/src/today_lifecycle.rs",
-      "sha256": "88f2c8eb284e0e3c7c28b99e047b2897341429e5f9c3bd35ac3abc5c3a66801a"
+      "sha256": "26ee161b72f6c66670bfe8d77965d709ce72531cbc44b47dc0e9a696290c090f"
     },
     {
       "path": "src-tauri/src/today_notify.rs",
@@ -2522,7 +2522,7 @@
     },
     {
       "path": "src-tauri/src/web_actions.rs",
-      "sha256": "fbfa9c33f977d5e25a06db26892924bfc95406859f53b50859b7af67588b28df"
+      "sha256": "7cee62688bc10e178a4c24e006942d37f45674f2679b15c49b926efd3af60795"
     },
     {
       "path": "src-tauri/src/workspace.rs",
@@ -2537,5 +2537,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "eea6590c9720e77d9d4c4e113fac47c0255affc4"
+  "sourceCommit": "ef8b7128c079038f880e9cd951d0dc7e5c5ab679"
 }
