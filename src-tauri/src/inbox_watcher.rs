@@ -105,11 +105,11 @@ fn watched_relative<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
     Some(rel)
 }
 
-// A backend may report a descendant directly. Check each component before
-// descending so a symlink cannot turn that event into a walk outside the root.
+// Follow the configured root just as start_inbox_watcher does. Check every
+// component below it without following links, even on direct notifications.
 fn watched_type(root: &Path, relative: &Path) -> Option<std::fs::FileType> {
     let mut path = root.to_path_buf();
-    let mut kind = path.symlink_metadata().ok()?.file_type();
+    let mut kind = root.metadata().ok()?.file_type();
     for component in relative.components() {
         if !kind.is_dir() {
             return None;
@@ -725,6 +725,48 @@ mod tests {
         );
         assert_eq!(events[0].source, "bundle");
         assert_eq!(events[0].kind, "added");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_watch_root_accepts_file_events_and_directory_moves() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        use std::os::unix::fs::symlink;
+
+        for configured in ["inbox/drop/incoming", "inbox/items/pending"] {
+            let temp = workspace();
+            let work = temp.path();
+            let root = work.join(configured);
+            let backing = work.join("backing");
+            fs::rename(&root, &backing).unwrap();
+            symlink(&backing, &root).unwrap();
+
+            let file = root.join("note.txt");
+            fs::write(&file, "note").unwrap();
+            for (kind, expected) in [
+                (EventKind::Create(CreateKind::File), "added"),
+                (EventKind::Modify(ModifyKind::Any), "modified"),
+            ] {
+                let events = collect(work, &root, Event::new(kind).add_path(file.clone()));
+                assert_eq!(events.len(), 1, "{configured} {expected}");
+                assert_eq!(events[0].kind, expected);
+                assert_eq!(events[0].abs_path, file.to_string_lossy());
+            }
+
+            let stage = work.join("stage");
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join("report"), "item").unwrap();
+            symlink(&file, stage.join("alias")).unwrap();
+            let item = root.join("bundle");
+            fs::rename(&stage, &item).unwrap();
+            let event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(stage)
+                .add_path(item.clone());
+            let events = collect(work, &root, event);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, "added");
+            assert_eq!(events[0].abs_path, item.join("report").to_string_lossy());
+        }
     }
 
     #[cfg(unix)]
