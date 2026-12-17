@@ -62,6 +62,7 @@ use crate::win_process::NoWindow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -178,6 +179,10 @@ pub struct DrainOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// Receipt evidence errors by outbox ID. Persisting these in last_error
+    /// would change the exact record that a later replay must verify.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blocked_reasons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -369,6 +374,14 @@ pub(crate) fn enqueue_record_in_transaction(
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+    let record = new_record(draft, now_iso);
+    write_record_in_transaction(lease, work, &record)?;
+    Ok(record)
+}
+
+// Allocate the exact record before writing it so a web action can journal
+// its expected identity and payload before the first durable effect.
+pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecord {
     let OutboxRecordDraft {
         op,
         task_path,
@@ -382,7 +395,7 @@ pub(crate) fn enqueue_record_in_transaction(
     } = draft;
     let stamp = now_iso.replace(|c: char| !c.is_ascii_alphanumeric(), "");
     let unique = &uuid::Uuid::new_v4().simple().to_string()[..8];
-    let record = OutboxRecord {
+    OutboxRecord {
         id: format!("{stamp}-{unique}"),
         op,
         task_path,
@@ -399,9 +412,7 @@ pub(crate) fn enqueue_record_in_transaction(
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
-    };
-    write_record_in_transaction(lease, work, &record)?;
-    Ok(record)
+    }
 }
 
 pub(crate) fn write_record_in_transaction(
@@ -457,13 +468,43 @@ pub(crate) fn has_synced_complete(work: &Path, google_task_id: &str) -> Result<b
     }))
 }
 
-/// True when a record for this web-action receipt id already exists — the
-/// receipt's provider op was queued on an earlier apply, so replaying it must
-/// not queue a second one.
-pub(crate) fn has_web_action(work: &Path, web_action_id: &str) -> Result<bool, String> {
-    Ok(list_records(work)?
-        .iter()
-        .any(|record| record.web_action_id.as_deref() == Some(web_action_id)))
+/// A best-effort UI listing cannot establish that no prior effect exists.
+pub(crate) fn web_action_record(work: &Path, id: &str) -> Result<Option<OutboxRecord>, String> {
+    let files = match fs::read_dir(outbox_dir_for(work)) {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(format!(
+                "Cannot list the outbox: {e}. Check its permissions"
+            ))
+        }
+    };
+    let mut found = None;
+    for entry in files {
+        let file =
+            entry.map_err(|e| format!("Cannot read an outbox entry: {e}. Inspect the outbox"))?;
+        let path = file.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+            return Err("Expected a regular outbox file. Inspect the outbox".into());
+        }
+        let key = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("Invalid outbox filename. Inspect the outbox")?;
+        let record = read_record(work, key)?;
+        let matches = record.web_action_id.as_deref().is_some_and(|saved| {
+            saved == id || uuid::Uuid::parse_str(saved).is_ok_and(|parsed| parsed.to_string() == id)
+        });
+        if matches && found.replace(record).is_some() {
+            return Err(
+                "Multiple outbox records use this receipt ID. Review them before retrying".into(),
+            );
+        }
+    }
+    Ok(found)
 }
 
 // --- Recovery ----------------------------------------------------------------
@@ -524,6 +565,9 @@ pub(crate) fn recover_outbox_in_transaction(
                 set_record_status_in_transaction(lease, work, &mut record, recovered_status, &now)?;
                 outcome.recovered += 1;
             }
+            // A web note may already say done before desktop acceptance.
+            // Only explicit web apply can evaluate the receipt's full intent.
+            OutboxStatus::Prepared if record.web_action_id.is_some() => continue,
             OutboxStatus::Prepared => {
                 if local_mutation_landed(work, &record) {
                     set_record_status_in_transaction(
@@ -760,7 +804,11 @@ fn task_id_from_stdout(stdout: &[u8]) -> Option<String> {
 /// different task is a conflict a human has to settle, so it errors rather
 /// than picking a winner, and the record stays visible in the sync panel. A
 /// patch that owes nothing leaves the file byte-identical.
-fn write_back_provider_ids(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+fn write_back_provider_ids(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
     if record.op.is_calendar() {
         return crate::calendar_sync::write_back_event_id(work, record);
     }
@@ -788,6 +836,13 @@ fn write_back_provider_ids(work: &Path, record: &OutboxRecord) -> Result<(), Str
         )?;
     }
     if let Some(list) = &record.google_task_list_id {
+        if crate::tasks::string_field(&frontmatter, "googleTaskListId")
+            .is_some_and(|current| current != *list)
+        {
+            return Err(
+                "note_relinked: task list changed. Review the current note and sync record".into(),
+            );
+        }
         if crate::tasks::string_field(&frontmatter, "googleTaskListId").is_none() {
             updated = update_frontmatter_content(
                 &updated,
@@ -799,7 +854,7 @@ fn write_back_provider_ids(work: &Path, record: &OutboxRecord) -> Result<(), Str
     if updated == raw {
         return Ok(());
     }
-    write_atomic(&path, updated.as_bytes())
+    workspace.replace(&path, &raw, &updated)
 }
 
 /// True when a terminal provider failure should recreate the task rather than
@@ -868,6 +923,7 @@ enum WriteBackRevision {
     NoWrite,
     Missing,
     Directory,
+    Binding(serde_json::Value),
     Note(String),
 }
 
@@ -879,7 +935,28 @@ fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRe
         return Ok(WriteBackRevision::Directory);
     }
     match fs::read_to_string(path) {
-        Ok(raw) => Ok(WriteBackRevision::Note(crate::document::revision_for(&raw))),
+        Ok(raw) => {
+            // Compare identity, lifecycle and the relevant linkage. Re-read
+            // and patch the latest bytes under the workspace lock. When the
+            // header is malformed we cannot infer an unchanged binding.
+            let parts = parse_frontmatter(&raw);
+            if parts.meta.is_empty() && raw.starts_with("---") {
+                return Ok(WriteBackRevision::Note(crate::document::revision_for(&raw)));
+            }
+            let meta = crate::tasks::yaml_to_json(&parts.meta);
+            let linkage: &[&str] = if record.op == OutboxOp::Upsert {
+                &["googleTaskId", "googleTaskListId"]
+            } else {
+                &["calendarEventId", "calendarId", "calendar_event_id", "calendar_id"]
+            };
+            let mut binding = serde_json::Map::new();
+            for key in ["id", "taskId", "createdAt", "status"].into_iter().chain(linkage.iter().copied()) {
+                if let Some(value) = meta.get(key) {
+                    binding.insert(key.to_string(), value.clone());
+                }
+            }
+            Ok(WriteBackRevision::Binding(serde_json::Value::Object(binding)))
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(WriteBackRevision::Missing),
         Err(e) => Err(format!("Cannot verify task before provider write-back: {e}. Check note permissions and review the sync record")),
     }
@@ -1044,7 +1121,7 @@ fn drain_record(
         Some(record.google_task_id.clone())
     };
     let commit = || {
-        let _workspace = AtaskWorkspaceLock::acquire(work)?;
+        let workspace = AtaskWorkspaceLock::acquire(work)?;
         let mut request = outbox_transaction_request(work)?;
         for snapshot in &originals {
             request = request.require_parent_snapshot(snapshot)?;
@@ -1125,7 +1202,7 @@ fn drain_record(
                         // Staying recoverable is what stops a note that never received
                         // its googleTaskId from being upserted again later as a new
                         // task; the retry patches, so it cannot duplicate.
-                        if let Err(err) = write_back_provider_ids(work, &record) {
+                        if let Err(err) = write_back_provider_ids(&workspace, work, &record) {
                             back_off(&mut record, format!("write_back_failed: {err}"))?;
                             return Ok(OutboxStatus::RetryNeeded);
                         }
@@ -1302,6 +1379,7 @@ pub fn task_integrations_drain(
         drained: 0,
         failed: 0,
         blocked: 0,
+        blocked_reasons: BTreeMap::new(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
@@ -1311,10 +1389,22 @@ pub fn task_integrations_drain(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
         |lease| recover_outbox_in_transaction(&workspace, lease, &work),
     )?;
-    let due: Vec<OutboxRecord> = list_records(&work)?
+    let mut due = Vec::new();
+    for record in list_records(&work)?
         .into_iter()
         .filter(|record| record_due(record, now))
-        .collect();
+    {
+        // A local Ready row is evidence for recovery until acknowledgement.
+        // Leave its exact bytes alone and never call a provider while held.
+        match crate::web_actions::receipt_intent::pending(&work, &record) {
+            Ok(false) => due.push(record),
+            Ok(true) => outcome.blocked += 1,
+            Err(reason) => {
+                outcome.blocked += 1;
+                outcome.blocked_reasons.insert(record.id, reason);
+            }
+        }
+    }
     drop(workspace);
     if due.is_empty() {
         return Ok(outcome);
@@ -1523,6 +1613,58 @@ mod tests {
         assert!(
             gws_args(&record).contains(&r#"{"task":"gtask-1","tasklist":"list-9"}"#.to_string())
         );
+    }
+
+    #[test]
+    fn damaged_web_ledger_blocks_only_the_web_record() {
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+        let work = tmp.path();
+        let mut web = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+        let id = uuid::Uuid::new_v4().to_string();
+        web.web_action_id = Some(id.clone());
+        web.google_task_id = "web-only".into();
+        write_record(work, &web).unwrap();
+        let original = fs::read(record_path(work, &web.id)).unwrap();
+        let local = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+        let ledger = today_dir(work).join("web-actions/applied.jsonl");
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let ack = json!({"id":id,"operation":"complete","taskPath":web.task_path,"appliedAt":NOW});
+        fs::write(&ledger, format!("{ack}\n{{\"id\":\"broken\"}}\n")).unwrap();
+        let log = work.join("called");
+        let fake = write_fake_gws(
+            work,
+            "fake-gws",
+            "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/called\"\n",
+        );
+        let drain = || {
+            task_integrations_drain(
+                work.to_string_lossy().into_owned(),
+                NOW.into(),
+                Some(fake.to_string_lossy().into_owned()),
+            )
+            .unwrap()
+        };
+        let outcome = drain();
+        assert_eq!(
+            (outcome.drained, outcome.blocked, outcome.failed),
+            (1, 1, 0)
+        );
+        assert_eq!(fs::read(record_path(work, &web.id)).unwrap(), original);
+        assert_eq!(outcome.blocked_reasons.len(), 1);
+        assert!(outcome.blocked_reasons[&web.id].contains("Web action held"));
+        assert_eq!(
+            read_record(work, &local.id).unwrap().status,
+            OutboxStatus::Synced
+        );
+        let calls = fs::read_to_string(&log).unwrap();
+        assert_eq!(calls.lines().count(), 1);
+        assert!(calls.contains("gtask-1") && !calls.contains("web-only"));
+        fs::write(ledger, format!("{ack}\n")).unwrap();
+        let resumed = drain();
+        assert_eq!((resumed.drained, resumed.blocked), (1, 0));
+        assert!(resumed.blocked_reasons.is_empty());
+        assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
     }
 
     #[test]
@@ -1826,6 +1968,115 @@ mod tests {
             NOW,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn upsert_write_back_preserves_unrelated_edits_and_rejects_rebinding() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let home = Home::new();
+        for binding in ["", "googleTaskId: other\n", "googleTaskListId: other\n"] {
+            let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+            let root = tmp.path();
+            let record = upsert_record(root, "");
+            let note = root.join(&record.task_path);
+            let edit =
+                format!("---\nstatus: active\nowner: New\n{binding}---\n# Ship it\nNew text\n");
+            let (changed, content) = (note.clone(), edit.clone());
+            let _hook = PathTransactionTestHook::new(
+                root.to_path_buf(),
+                "provider-return:task_integrations_drain",
+                move || fs::write(&changed, &content).unwrap(),
+            );
+            let fake = write_fake_gws(
+                root,
+                "fixture-gws",
+                "#!/bin/sh\necho '{\"id\":\"created-once\"}'\n",
+            );
+            let result = task_integrations_drain(
+                root.to_string_lossy().into_owned(),
+                NOW.into(),
+                Some(fake.to_string_lossy().into_owned()),
+            );
+            let stored = read_record(root, &record.id).unwrap();
+            let actual = fs::read_to_string(&note).unwrap();
+            assert_eq!(stored.google_task_id, "created-once");
+            if binding.is_empty() {
+                assert_eq!(result.unwrap().drained, 1);
+                assert_eq!(stored.status, OutboxStatus::Synced);
+                assert!(actual.contains("owner: New") && actual.contains("New text"));
+                assert!(actual.contains("created-once") && actual.contains("list-7"));
+            } else {
+                assert!(result.unwrap_err().contains("task_conflict:"));
+                assert_eq!(stored.status, OutboxStatus::AuthBlocked);
+                assert_eq!(actual, edit);
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_write_back_preserves_unrelated_edits_and_rejects_rebinding() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let home = Home::new();
+        for (delete, rebind) in [(false, false), (true, false), (false, true), (true, true)] {
+            let tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+            let root = tmp.path();
+            let mut record = upsert_record(root, if delete { "event-A" } else { "" });
+            record.op = if delete {
+                OutboxOp::CalendarDelete
+            } else {
+                OutboxOp::CalendarUpsert
+            };
+            record.web_action_id = None;
+            record.google_task_list_id = None;
+            record.payload = None;
+            record.calendar_id = Some("primary".into());
+            record.calendar = (!delete).then(|| CalendarPayload {
+                summary: "Test event".into(),
+                start_iso: NOW.into(),
+                end_iso: "2026-07-21T10:00:00+09:00".into(),
+                time_zone: "Asia/Seoul".into(),
+            });
+            write_record(root, &record).unwrap();
+            let note = root.join(&record.task_path);
+            let event = if delete {
+                "calendarEventId: event-A\n"
+            } else {
+                ""
+            };
+            let initial =
+                format!("---\nstatus: active\ncalendarId: primary\n{event}---\nOld text\n");
+            fs::write(&note, &initial).unwrap();
+            let mut edit = initial.replace("Old text", "New text");
+            if rebind {
+                edit = edit.replace("primary", "other");
+            }
+            let (changed, content) = (note.clone(), edit.clone());
+            let _hook = PathTransactionTestHook::new(
+                root.to_path_buf(),
+                "provider-return:task_integrations_drain",
+                move || fs::write(&changed, &content).unwrap(),
+            );
+            let fake = write_fake_gws(
+                root,
+                "fixture-gws",
+                "#!/bin/sh\necho '{\"id\":\"event-A\"}'\n",
+            );
+            let result = task_integrations_drain(
+                root.to_string_lossy().into_owned(),
+                NOW.into(),
+                Some(fake.to_string_lossy().into_owned()),
+            );
+            let actual = fs::read_to_string(&note).unwrap();
+            if rebind {
+                assert!(result.unwrap_err().contains("task_conflict:"));
+                assert_eq!(actual, edit);
+            } else {
+                assert_eq!(result.unwrap().drained, 1);
+                assert!(actual.contains("New text"));
+                assert_eq!(actual.contains("calendarEventId: event-A"), !delete);
+                assert_eq!(actual.contains("calendarId: primary"), !delete);
+            }
+        }
     }
 
     #[test]
