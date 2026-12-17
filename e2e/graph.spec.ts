@@ -221,6 +221,12 @@ test("Enter opens the primary selection and Neighborhood targets the same note",
   await page.getByRole("button", { name: "그래프에서 보기" }).click();
   await expect(page.getByTestId("graph-focus-bar")).toContainText("Maru 용어집");
   await expect(inspector(page)).toContainText("references/maru-glossary.md");
+  await page.evaluate(() => localStorage.setItem("maru:e2e:graph-overlay", "1"));
+  await page.getByRole("button", { name: "그래프 새로고침" }).click();
+  await expect(controls(page).getByRole("button", { name: "Communities", exact: true })).toBeVisible();
+  await expect(inspector(page)).toContainText("references/maru-glossary.md");
+  await canvas(page).press("Escape");
+  await expect(page.getByTestId("graph-focus-bar")).toHaveCount(0);
   await workspaceButton(page, "today").click();
   await workspaceButton(page, "knowledge").click();
   await expect(workspaceTab(page, "graph")).toHaveAttribute("aria-selected", "true");
@@ -253,16 +259,27 @@ test("a registered vault previews, re-previews stale changes and only applies th
   await page.addInitScript(() => {
     const calls: unknown[] = [];
     window.__MARU_E2E_INVOKE__ = {
-      vmem_graph_snapshot: () => ({
-        schema: 1, revision: "v1", vault: "sample", kind: "nodes", offset: 0, count: 2, next: null,
-        totals: { nodes: 2, edges: 0, placeholders: 0, placeholdersOmitted: 0 },
-        columns: {
-          id: ["glossary", "meeting"], label: ["Maru 용어집", "Meeting"], type: ["reference", "meeting"],
-          source_file: ["references/maru-glossary.md", "maru-weekly-meeting.md"],
-          domain: [null, null], community: [null, null], updated: [null, null], date: [null, null],
-          placeholder: [false, false],
-        },
-      }),
+      vmem_graph_snapshot: ({ request }) => {
+        const linked = calls.length === 3;
+        const common = {
+          schema: 1, revision: linked ? "v2" : "v1", vault: "sample", offset: 0,
+          totals: { nodes: 2, edges: linked ? 1 : 0, placeholders: 0, placeholdersOmitted: 0 },
+        };
+        if ((request as { page?: string }).page === "edges") return {
+          ...common, kind: "edges", count: 1, next: null,
+          columns: { source: [0], target: [1], relations: ["supports"], relation: [0],
+            field: ["supports"], rel: [null], confidence_tag: "EXTRACTED" },
+        };
+        return {
+          ...common, kind: "nodes", count: 2, next: linked ? "edges" : null,
+          columns: {
+            id: ["glossary", "meeting"], label: ["Maru 용어집", "Meeting"], type: ["reference", "meeting"],
+            source_file: ["references/maru-glossary.md", "maru-weekly-meeting.md"],
+            domain: [null, null], community: [null, null], updated: [null, null], date: [null, null],
+            placeholder: [false, false],
+          },
+        };
+      },
       vmem_graph_link: ({ request }) => {
         calls.push(request);
         sessionStorage.setItem("graph-links", JSON.stringify(calls));
@@ -285,6 +302,8 @@ test("a registered vault previews, re-previews stale changes and only applies th
   await expect(page.getByText(/preview changed/)).toBeVisible();
   await confirm.click();
   await expect(page.getByText("Done", { exact: true })).toBeVisible();
+  await expect(controls(page)).toContainText("2 notes · 1 links");
+  await expect(inspector(page)).toContainText("references/maru-glossary.md");
   const link = { vault: "mock://maru-sample-workspace", action: "link", from: "references/maru-glossary.md",
     to: "maru-weekly-meeting.md", relation: "supports", bidirectional: false };
   expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem("graph-links")!))).toEqual([

@@ -38,6 +38,44 @@ beforeEach(() => {
 });
 
 describe("Maru graph host", () => {
+  it("changes the focus version only after completing a different vault revision", async () => {
+    const host = await loadVault();
+    const before = onStatus.mock.lastCall![0].graphVersion;
+    expect(before).toBeDefined();
+    const readRevision = async (revision: string) => {
+      vi.mocked(vmemGraphSnapshot).mockResolvedValueOnce({ ...first, revision })
+        .mockResolvedValueOnce({ ...edges, revision });
+      onStatus.mockClear();
+      await host.snapshot(read);
+      expect(onStatus).not.toHaveBeenCalled();
+      await host.snapshot({ ...read, page: first.next });
+      return onStatus.mock.lastCall![0].graphVersion;
+    };
+    expect(await readRevision("r1")).toBe(before);
+    const changed = await readRevision("r2");
+    expect(changed).not.toBe(before);
+    expect(await readRevision("r2")).toBe(changed);
+  });
+
+  it("keeps local focus across cursor changes and re-arms it after an overlay change", async () => {
+    const host = setup("workspace");
+    const load = async () => {
+      onStatus.mockClear();
+      const nodes = await host.snapshot(read);
+      expect(onStatus).not.toHaveBeenCalled();
+      await host.snapshot({ ...read, page: nodes.next });
+      return onStatus.mock.lastCall![0];
+    };
+    const before = await load();
+    expect(await load()).toBe(before);
+    vi.mocked(vaultGraphRead).mockResolvedValueOnce({ nodes: [{ id: "note-0", community: 0 }], edges: [] });
+    const changed = await load();
+    expect(changed.notes).toEqual(before.notes);
+    expect(changed.graphVersion).not.toBe(before.graphVersion);
+    // Returning to the first graph is another rebuild, not a duplicate.
+    expect((await load()).graphVersion).toBeGreaterThan(changed.graphVersion);
+  });
+
   it("reads opaque pages and semantic options against the resolved root", async () => {
     const host = await loadVault();
     expect(onStatus.mock.lastCall?.[0].notes).toHaveLength(first.totals.nodes);

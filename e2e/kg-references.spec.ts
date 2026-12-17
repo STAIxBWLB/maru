@@ -415,6 +415,41 @@ async function seedRefs(page: Page, refs: unknown) {
   }, refs);
 }
 
+test("a paused reference walk refocuses the same paragraph on a rebuilt graph", async ({ page }) => {
+  await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openMeetingDoc(page);
+  await page.getByTestId("kg-visualize-refs").click();
+  const label = page.getByTestId("graph-ref-walk-label");
+  const inspector = page.getByRole("region", { name: "Graph inspector" });
+  await expect(label).toHaveText("문단 2/2", { timeout: 20_000 });
+  await page.getByTestId("graph-ref-walk-prev").click();
+  await expect(label).toHaveText("문단 1/2");
+  await expect(inspector).toContainText("maru-weekly-meeting.md");
+
+  // A community-only change rebuilds the client without changing the IDs,
+  // the reference request or the paused step. Wait for the new graph first.
+  const communities = page.getByRole("button", { name: "Communities", exact: true });
+  await expect(communities).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("maru:e2e:graph-overlay", "1"));
+  await page.getByRole("button", { name: "그래프 새로고침" }).click();
+  await expect(communities).toBeVisible();
+  await expect(inspector).toContainText("maru-weekly-meeting.md");
+  await expect(inspector.locator(".vmem-graph-mark")).toContainText("◆");
+  await expect(label).toHaveText("문단 1/2");
+  await expect(page.getByTestId("graph-ref-walk-play")).toHaveText("문단 순회 재생");
+});
+
+test("canvas Escape exits reference focus and stops the walk", async ({ page }) => {
+  await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
+  await openMeetingDoc(page);
+  await page.getByTestId("kg-visualize-refs").click();
+  await expect(page.getByTestId("graph-ref-walk")).toBeVisible();
+  await page.getByRole("application", { name: /Graph canvas/ }).press("Escape");
+  await expect(page.getByTestId("graph-ref-focus-bar")).toHaveCount(0);
+  await expect(page.getByTestId("graph-ref-walk")).toHaveCount(0);
+});
+
 test("reference walk steps through the citing paragraphs", async ({ page }) => {
   await seedRefs(page, REFS_IN_TWO_PARAGRAPHS);
   await page.setViewportSize({ width: 1600, height: 900 });

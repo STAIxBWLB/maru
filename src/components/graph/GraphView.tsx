@@ -72,6 +72,7 @@ export function GraphView(props: GraphViewProps) {
   const searchInput = useRef<HTMLInputElement>(null);
   const [mount, setMount] = useState<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<GraphStatus | null>(null);
+  const [selectionVersion, setSelectionVersion] = useState<number | null>(null);
   const [layout, setLayout] = useState<GraphClientLayout>();
   const [sized, setSized] = useState(false);
   const visible = useGraphSurfaceVisible();
@@ -196,9 +197,15 @@ export function GraphView(props: GraphViewProps) {
     };
   }, [leg, step, total, paused, goToStep]);
   const reference = highlighted && notes.find(n => highlighted.has(n.id));
-  const focus = picked ?? (reference
-    ? { target: reference, key: `ref:${referenceFocus?.nonce}:${step}` }
-    : focused ? { target: focused, key: `local:${request.key}:${focused.id}` } : null);
+  // The last page can arrive before the client replaces its canvas. Keep the
+  // old selection's key until the client reports its reset, or the outgoing
+  // canvas consumes the new key. Clearing within one graph keeps the same key.
+  const version = selectionVersion ?? status?.graphVersion;
+  const pick = picked && notes.find(n => picked.target.path
+    ? n.path === picked.target.path : !n.path && n.id === picked.target.id);
+  const focus = pick ? { target: pick, key: `pick:${version}:${picked.key}` }
+    : reference ? { target: reference, key: `ref:${version}:${referenceFocus?.nonce}:${step}:${reference.id}` }
+    : focused ? { target: focused, key: `local:${version}:${request.key}:${focused.id}` } : null;
   const marks = useMemo(() => {
     const result = new Map<string, GraphNodeMark>();
     for (const note of notes) {
@@ -224,16 +231,10 @@ export function GraphView(props: GraphViewProps) {
   return (
     <div className="graph-view" ref={root} tabIndex={-1} data-testid="graph-mode" data-graph-theme={display.theme}
       onKeyDown={event => {
-        if (event.defaultPrevented || event.nativeEvent.isComposing) return;
-        if (matchesShortcut(event.nativeEvent, { key: "f", mod: true, shift: false, alt: false }) ||
-            (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !isInEditable(event.target))) {
-          event.preventDefault();
-          event.stopPropagation();
-          setSearch(true);
-          searchInput.current?.focus();
-          return;
-        }
-        if (event.key === "Escape") {
+        if (event.nativeEvent.isComposing) return;
+        // The client clears its own canvas selection and prevents default
+        // on Escape. The enclosing focus bar and walk still need to exit.
+        if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) {
           if (search) {
             event.preventDefault();
             event.stopPropagation();
@@ -241,8 +242,18 @@ export function GraphView(props: GraphViewProps) {
             root.current?.focus({ preventScroll: true });
             return;
           }
+          setPicked(null);
           if (referenceFocus) props.onExitReferenceFocus?.();
           if (local) props.onFocusTargetChange(null);
+          return;
+        }
+        if (event.defaultPrevented) return;
+        if (matchesShortcut(event.nativeEvent, { key: "f", mod: true, shift: false, alt: false }) ||
+            (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && !isInEditable(event.target))) {
+          event.preventDefault();
+          event.stopPropagation();
+          setSearch(true);
+          searchInput.current?.focus();
         }
       }}>
       <div className="graph-host-bar" data-testid="graph-toolbar">
@@ -297,6 +308,7 @@ export function GraphView(props: GraphViewProps) {
               saver?.schedule({ ...next, positions: sanitizePositions(next.positions), version: 2 });
             }}
             onOpenNote={open}
+            onSelectionChange={target => setSelectionVersion(target ? status?.graphVersion ?? null : null)}
             focus={focus}
             marks={marks}
             inspectorActions={target => {

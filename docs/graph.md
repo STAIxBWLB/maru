@@ -75,7 +75,10 @@ validation and snapshots. Vault note deletion stays MCP-only.
   [vault-mem-ui #73](https://github.com/STAIxBWLB/vault-mem-ui/issues/73).
   The reference walk still follows each citing paragraph and focuses a
   marked note in that paragraph. A search selection lasts until the next
-  manual or automatic step.
+  manual or automatic step. When a refresh rebuilds the graph, Maru restores
+  the active note after the client clears its old selection. A paused walk
+  stays on its paragraph. Escape on the canvas exits the walk or the
+  Neighborhood focus opened from the document.
 - Maru waits for a nonzero container before mounting the client. Hiding the
   graph pauses layout immediately and releases the client and its worker
   after 30 seconds. An earlier return resumes only a layout Maru paused.

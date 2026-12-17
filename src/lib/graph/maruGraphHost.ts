@@ -14,6 +14,8 @@ const expired = { error: "Graph changed. Restart from the first page." };
 export type GraphNote = GraphNoteTarget & { label: string };
 export interface GraphStatus {
   mode: "workspace" | "fallback" | "vault";
+  /** Identifies the displayed graph, stable across identical refreshes. */
+  graphVersion: number;
   notes: GraphNote[];
   overlayFailed?: boolean;
 }
@@ -50,6 +52,8 @@ export function createMaruGraphHost(options: MaruGraphHostOptions): MaruGraphHos
   let publish: ((reply: SnapshotReply) => void) | undefined;
   let notifyTheme: ((theme: Theme) => void) | undefined;
   let generation = 0;
+  let displayed: GraphStatus | undefined;
+  let identity: string | undefined;
   let projection: ReturnType<typeof projectGraph> | undefined;
   let vault: string | undefined;
   let revision: string | undefined;
@@ -57,17 +61,39 @@ export function createMaruGraphHost(options: MaruGraphHostOptions): MaruGraphHos
   let writable = false;
   let paths = new Set<string>();
 
+  // A new read invalidates old page cursors, but should not replay focus
+  // unless the graph itself changed. Publish only on the final page.
+  function complete(key: string, status: Omit<GraphStatus, "graphVersion">) {
+    if (!displayed || key !== identity) {
+      identity = key;
+      displayed = { ...status, graphVersion: generation };
+    } else if (displayed.overlayFailed !== status.overlayFailed) {
+      displayed = { ...displayed, overlayFailed: status.overlayFailed };
+    }
+    onStatus(displayed);
+  }
+
   async function local(current: number) {
     let overlayFailed = false;
     const overlay = await vaultGraphRead(root, source).catch(() => { overlayFailed = true; return null; });
     if (current !== generation) return expired;
     const live = buildVaultGraph(entries, undefined, knowledgeRootFor(source));
     const model = overlay ? enrichGraph(live, overlay) : live;
-    projection = projectGraph(model, source, `local-${current}`);
-    onStatus({
-      mode: source === "workspace" ? "workspace" : "fallback", overlayFailed,
-      notes: model.nodes.map(node => ({ id: node.id, path: node.relPath ?? "", label: node.label })),
-    });
+    const project = projectGraph(model, source, `local-${current}`);
+    projection = token => {
+      const page = project(token);
+      if (page?.next === null) {
+        // Release the full scanner model once only the projected pages are needed.
+        projection = project;
+        // Scanner projections have no content revision. Exclude the scan
+        // timestamp and the per-read cursor, but include edges and communities.
+        complete(JSON.stringify([model.nodes, model.edges]), {
+          mode: source === "workspace" ? "workspace" : "fallback", overlayFailed,
+          notes: model.nodes.map(node => ({ id: node.id, path: node.relPath ?? "", label: node.label })),
+        });
+      }
+      return page;
+    };
     return { ...projection(), capabilities: { actions: [] } };
   }
 
@@ -126,7 +152,7 @@ export function createMaruGraphHost(options: MaruGraphHostOptions): MaruGraphHos
     if (reply.next === null && notes.length === reply.totals?.nodes) {
       paths = new Set(notes.map(n => n.path).filter(Boolean));
       writable = true;
-      onStatus({ mode: "vault", notes });
+      complete(JSON.stringify([reply.vault, reply.revision]), { mode: "vault", notes });
     }
     return { ...reply, capabilities: { actions: ["link"] } };
   }
