@@ -2446,7 +2446,7 @@
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "9b40ad61dacf3b033559be5400847b740b5e7c58f1863838e742b4a2429b4ee2"
+      "sha256": "b30566866acef99bbce4523c41338620a11069bc65e00e75ef230426b71c9bcd"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2537,5 +2537,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "ef8b7128c079038f880e9cd951d0dc7e5c5ab679"
+  "sourceCommit": "0897348a60a9990b453d3d182d0f310094e13ef3"
 }
