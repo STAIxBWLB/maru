@@ -781,9 +781,8 @@ pub(crate) fn move_document_in_transaction(
         guard.ensure_workspace(&vault)?;
         guard.check_revision(&source_path, expected_revision)?;
     } else {
+        // Ordinary renames move the current file and return its contents from the new path.
         ensure_existing_document(&source_path)?;
-        let raw = fs::read_to_string(&source_path).map_err(|e| format!("Cannot verify document before moving: {e}. Reload the document and check permissions"))?;
-        assert_expected_revision(&raw, Some(expected_revision)).map_err(|e| e.message)?;
     }
 
     let source_ext = source_path.extension().and_then(|value| value.to_str());
@@ -2166,6 +2165,60 @@ mod tests {
         assert!(!content.contains("template_id:"));
         assert!(!content.contains("template_slug:"));
         assert!(!content.contains("guideline_ids:"));
+    }
+
+    #[test]
+    fn move_document_preserves_newer_non_task_bytes() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        let source = tmp.path().join("notes/weekly.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "# Weekly\n").unwrap();
+        let opened = read_document(root.clone(), "notes/weekly.md".into()).unwrap();
+        let latest = "# Updated externally\n";
+        fs::write(&source, latest).unwrap();
+
+        let moved = crate::atomic_file::phase08_06::run(ipc::move_document(
+            opened.revision,
+            root,
+            opened.rel_path,
+            "notes/renamed.md".into(),
+        ))
+        .unwrap();
+
+        assert!(!source.exists());
+        assert_eq!(moved.rel_path, "notes/renamed.md");
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(&moved.rel_path)).unwrap(),
+            latest
+        );
+        assert_eq!(moved.content, latest);
+        assert_eq!(moved.revision, revision_for(latest));
+    }
+
+    #[test]
+    fn move_document_refuses_stale_task_revision() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().to_string_lossy().into_owned();
+        fs::create_dir(tmp.path().join(".maru")).unwrap();
+        let source = tmp.path().join("tasks/active/weekly.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "# Weekly\n").unwrap();
+        let opened = read_document(root.clone(), "tasks/active/weekly.md".into()).unwrap();
+        let latest = "# Updated externally\n";
+        fs::write(&source, latest).unwrap();
+
+        let err = crate::atomic_file::phase08_06::run(ipc::move_document(
+            opened.revision,
+            root,
+            opened.rel_path,
+            "tasks/active/renamed.md".into(),
+        ))
+        .unwrap_err();
+
+        assert_eq!(err.code, crate::ipc_error::TASK_CONFLICT);
+        assert_eq!(fs::read_to_string(&source).unwrap(), latest);
+        assert!(!tmp.path().join("tasks/active/renamed.md").exists());
     }
 
     #[test]
