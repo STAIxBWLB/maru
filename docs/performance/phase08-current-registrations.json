@@ -2334,7 +2334,7 @@
     },
     {
       "path": "src-tauri/src/inbox_watcher.rs",
-      "sha256": "ca893781f588aa6a5f5509baf94e49333528c2f9c5e04a7d6dae39e45c2ede31"
+      "sha256": "3bfc6a0176eaea003e36ef77683b95b176834465f0935002630641a202ff8247"
     },
     {
       "path": "src-tauri/src/jobs.rs",
@@ -2537,5 +2537,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "8a04db871cd035a0bda1658a4085b3c5a0624b35"
+  "sourceCommit": "2cddc4637e40bfab022c8f9b4a75cd374d93b8c1"
 }

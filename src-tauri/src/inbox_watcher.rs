@@ -9,7 +9,7 @@
 // handle is dropped, which `notify` interprets as unsubscribe, and the
 // drain thread exits when the disconnected channel reports it.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,6 +27,12 @@ pub struct InboxWatcherState(pub Arc<Mutex<Option<RecommendedWatcher>>>);
 /// produces one `inbox://file_events` emit per window instead of N emits
 /// (and therefore N frontend re-scans).
 const DEBOUNCE_MS: u64 = 150;
+
+// One event triggers a frontend rescan. Bound callback work even for trees
+// containing only empty directories, ignored names or unreadable entries.
+const MAX_DIRECTORY_DEPTH: usize = 8;
+const MAX_DIRECTORY_FILES: usize = 256;
+const MAX_DIRECTORY_ENTRIES: usize = 1024;
 
 /// One filesystem change inside an `inbox://file_events` batch. `kind` is
 /// one of `added` / `modified` / `removed`. The current frontend re-runs
@@ -87,6 +93,111 @@ fn emit_batch<R: tauri::Runtime>(
     );
 }
 
+// Keep the prune relative to the matched root (PERF-04, WR-01). A configured
+// drop directory may itself be named "build" or "dist".
+fn watched_relative<'a>(path: &'a Path, root: &Path) -> Option<&'a Path> {
+    let rel = path.strip_prefix(root).ok()?;
+    if rel.components().any(|part| part == Component::ParentDir)
+        || crate::paths::is_under_generated_dir(rel)
+    {
+        return None;
+    }
+    Some(rel)
+}
+
+// Follow the configured root just as start_inbox_watcher does. Check every
+// component below it without following links, even on direct notifications.
+fn watched_type(root: &Path, relative: &Path) -> Option<std::fs::FileType> {
+    let mut path = root.to_path_buf();
+    let mut kind = root.metadata().ok()?.file_type();
+    for component in relative.components() {
+        if !kind.is_dir() {
+            return None;
+        }
+        path.push(component);
+        kind = path.symlink_metadata().ok()?.file_type();
+    }
+    Some(kind)
+}
+
+fn forward_directory(dir: &Path, root: &Path, mut emit: impl FnMut(&Path)) {
+    let mut walk = walkdir::WalkDir::new(dir)
+        .follow_root_links(false)
+        .follow_links(false)
+        .min_depth(1)
+        .max_depth(MAX_DIRECTORY_DEPTH)
+        .into_iter();
+    let mut files = 0;
+    for _ in 0..MAX_DIRECTORY_ENTRIES {
+        let Some(entry) = walk.next() else { break };
+        let Ok(entry) = entry else { continue };
+        if watched_relative(entry.path(), root).is_none() {
+            if entry.file_type().is_dir() {
+                walk.skip_current_dir();
+            }
+            continue;
+        }
+        if entry.file_type().is_file() {
+            emit(entry.path());
+            files += 1;
+            if files == MAX_DIRECTORY_FILES {
+                break;
+            }
+        }
+    }
+}
+
+fn forward_event(event: Event, roots: &[PathBuf], vault: &Path, tx: &mpsc::Sender<InboxFileEvent>) {
+    let kind = match event.kind {
+        EventKind::Create(_) => "added",
+        EventKind::Modify(_) => "modified",
+        EventKind::Remove(_) => "removed",
+        _ => return,
+    };
+    for path in event.paths {
+        let Some(root) = roots.iter().find(|root| path.starts_with(root)) else {
+            continue;
+        };
+        let Some(rel) = watched_relative(&path, root) else {
+            continue;
+        };
+        // Every descendant shares the directory's first root-relative component.
+        let source = rel
+            .components()
+            .next()
+            .and_then(|c| c.as_os_str().to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("downloads");
+        let send = |file: &Path, kind: &str| {
+            let _ = tx.send(InboxFileEvent {
+                vault_path: vault.to_string_lossy().into_owned(),
+                abs_path: file.to_string_lossy().into_owned(),
+                rel_path: file
+                    .strip_prefix(vault)
+                    .unwrap_or(file)
+                    .to_string_lossy()
+                    .into_owned(),
+                source: source.to_string(),
+                kind: kind.to_string(),
+            });
+        };
+        if kind == "removed" {
+            send(&path, kind);
+        } else if !rel.as_os_str().is_empty() {
+            // A rename into a watched directory can be the only notification
+            // for a complete item. Never expand the watched root itself.
+            let Some(file_type) = watched_type(root, rel) else {
+                continue;
+            };
+            if file_type.is_file() {
+                send(&path, kind);
+            } else if file_type.is_dir() {
+                forward_directory(&path, root, |file| send(file, "added"));
+            }
+        }
+    }
+}
+
 pub fn start_inbox_watcher<R: tauri::Runtime>(
     app: AppHandle<R>,
     state: &InboxWatcherState,
@@ -116,58 +227,10 @@ pub fn start_inbox_watcher<R: tauri::Runtime>(
     }
 
     let roots_for_handler = watch_roots.clone();
-    let vault_for_handler = vault.clone();
-    let vault_string = vault_path.clone();
     let (tx, rx) = mpsc::channel::<InboxFileEvent>();
-
     let mut watcher = recommended_watcher(move |res: Result<Event, notify::Error>| {
-        let Ok(event) = res else { return };
-        let kind_label = match event.kind {
-            EventKind::Create(_) => "added",
-            EventKind::Modify(_) => "modified",
-            EventKind::Remove(_) => "removed",
-            _ => return,
-        };
-        for path in event.paths {
-            if kind_label != "removed" && !path.is_file() {
-                continue;
-            }
-            let matched_root = roots_for_handler
-                .iter()
-                .find(|root| path.starts_with(root.as_path()));
-            let Some(matched_root) = matched_root else {
-                continue;
-            };
-            let rel_to_downloads = match path.strip_prefix(matched_root) {
-                Ok(rel) => rel,
-                Err(_) => continue,
-            };
-            // PERF-04 prune runs on the root-relative path (WR-01): an inbox
-            // drop dir itself named like a generated dir (dist, build, ...)
-            // must not prune 100% of its own events.
-            if crate::paths::is_under_generated_dir(rel_to_downloads) {
-                continue;
-            }
-            let source = rel_to_downloads
-                .components()
-                .next()
-                .and_then(|c| c.as_os_str().to_str())
-                .filter(|value| !value.is_empty())
-                .unwrap_or("downloads")
-                .to_string();
-            let rel_path = path
-                .strip_prefix(&vault_for_handler)
-                .unwrap_or(path.as_path())
-                .to_string_lossy()
-                .to_string();
-            let payload = InboxFileEvent {
-                vault_path: vault_string.clone(),
-                abs_path: path.to_string_lossy().to_string(),
-                rel_path,
-                source,
-                kind: kind_label.to_string(),
-            };
-            let _ = tx.send(payload);
+        if let Ok(event) = res {
+            forward_event(event, &roots_for_handler, &vault, &tx);
         }
     })
     .map_err(|err| format!("watcher creation failed: {err}"))?;
@@ -179,10 +242,10 @@ pub fn start_inbox_watcher<R: tauri::Runtime>(
     }
 
     // Drain thread (same shape as the scratchpad watcher): wait for the
-    // first event, keep draining until a DEBOUNCE_MS quiet window passes,
+    // first event, keep draining for the fixed DEBOUNCE_MS window,
     // then emit one batch. Exits when the watcher — and with it the
     // channel — is dropped on stop/restart.
-    let vault_for_thread = vault_path.clone();
+    let vault_for_thread = vault_path;
     std::thread::spawn(move || {
         while let Ok(first) = rx.recv() {
             let deadline = Instant::now() + Duration::from_millis(DEBOUNCE_MS);
@@ -508,6 +571,278 @@ mod phase08_19 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use tauri::Listener;
+
+    fn workspace() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join("workspace.config.yaml"),
+            r#"inbox:
+  root: inbox
+  schema_version: 1
+  channels:
+    incoming:
+      provider: local
+      kind: file
+      drop_paths: [drop/incoming]
+      dedupe: sha256
+"#,
+        )
+        .unwrap();
+        fs::create_dir_all(temp.path().join("inbox/items/pending")).unwrap();
+        fs::create_dir_all(temp.path().join("inbox/drop/incoming")).unwrap();
+        temp
+    }
+
+    // Listen before publishing. Both files must arrive in the first debounce
+    // batch. The timeout also allows for delivery by the OS watcher.
+    fn published_batch(work: &Path, publish: impl FnOnce()) -> serde_json::Value {
+        let app = tauri::test::mock_app();
+        let state = InboxWatcherState::default();
+        let (tx, rx) = mpsc::channel();
+        app.listen("inbox://file_events", move |event| {
+            let _ = tx.send(event.payload().to_string());
+        });
+        let vault = work.to_string_lossy().into_owned();
+        start_inbox_watcher(app.handle().clone(), &state, vault.clone()).unwrap();
+        publish();
+        let first = rx.recv_timeout(Duration::from_secs(5));
+        stop_inbox_watcher(&state).unwrap();
+        let batch: serde_json::Value =
+            serde_json::from_str(&first.expect("missing inbox batch")).unwrap();
+        assert_eq!(batch["vaultPath"], vault);
+        batch
+    }
+
+    fn assert_item_batch(work: &Path, item: &Path, batch: &serde_json::Value) {
+        let events = batch["events"].as_array().unwrap();
+        for file in ["manifest.yaml", "raw/note.txt"] {
+            let path = item.join(file);
+            assert!(
+                events.iter().any(|event| {
+                    event["kind"] == "added"
+                        && event["absPath"] == path.to_string_lossy().as_ref()
+                        && event["relPath"]
+                            == path.strip_prefix(work).unwrap().to_string_lossy().as_ref()
+                        && event["source"] == item.file_name().unwrap().to_str().unwrap()
+                }),
+                "missing {file} in {events:?}"
+            );
+        }
+    }
+
+    fn assert_directory_publish(root: &str) {
+        let temp = workspace();
+        let work = temp.path().canonicalize().unwrap();
+        let staged = work.join("staging");
+        fs::create_dir_all(staged.join("raw")).unwrap();
+        fs::write(staged.join("manifest.yaml"), "fixture").unwrap();
+        fs::write(staged.join("raw/note.txt"), "note").unwrap();
+        let item = work.join(root).join("item");
+        let batch = published_batch(&work, || fs::rename(staged, &item).unwrap());
+        assert_item_batch(&work, &item, &batch);
+    }
+
+    #[test]
+    fn rename_into_pending_emits_one_batch_for_the_item_files() {
+        assert_directory_publish("inbox/items/pending");
+    }
+
+    #[test]
+    fn rename_into_drop_emits_one_batch_for_the_item_files() {
+        assert_directory_publish("inbox/drop/incoming");
+    }
+
+    #[test]
+    #[ignore = "requires ACHAN_BIN pointing to the released achan CLI"]
+    fn achan_import_emits_pending_batch() {
+        let temp = workspace();
+        let work = temp.path().canonicalize().unwrap();
+        let input = work.join("note.txt");
+        fs::write(&input, "synthetic inbox import").unwrap();
+        let batch = published_batch(&work, || {
+            let result =
+                std::process::Command::new(std::env::var_os("ACHAN_BIN").expect("set ACHAN_BIN"))
+                    .current_dir(&work)
+                    .arg("--workspace")
+                    .arg(&work)
+                    .args(["drop", "import"])
+                    .arg(&input)
+                    .args(["--channel", "incoming", "--json"])
+                    .output()
+                    .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(report["outcome"], "imported");
+        });
+        let pending = work.join("inbox/items/pending");
+        let items: Vec<_> = fs::read_dir(pending)
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .collect();
+        assert_eq!(items.len(), 1);
+        assert_item_batch(&work, &items[0], &batch);
+    }
+
+    fn collect(work: &Path, root: &Path, event: Event) -> Vec<InboxFileEvent> {
+        let (tx, rx) = mpsc::channel();
+        forward_event(event, &[root.to_path_buf()], work, &tx);
+        rx.try_iter().collect()
+    }
+
+    #[test]
+    fn moved_drop_prunes_generated_subtrees_and_stays_under_the_matched_root() {
+        use notify::event::{ModifyKind, RenameMode};
+        let temp = workspace();
+        let work = temp.path();
+        // The configured root itself is allowed to have a generated name.
+        let root = work.join("inbox/drop/build");
+        fs::create_dir(&root).unwrap();
+        let stage = work.join("outside");
+        fs::create_dir_all(stage.join("nested/dist")).unwrap();
+        fs::write(stage.join("nested/dist/ignored"), "").unwrap();
+        fs::write(stage.join("nested/report"), "").unwrap();
+        let item = root.join("bundle");
+        fs::rename(&stage, &item).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("external"), "").unwrap();
+        let event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(stage)
+            .add_path(item.clone())
+            .add_path(root.join("../../../outside"))
+            .add_path(item.join("nested/dist"))
+            .add_path(root.clone());
+        let events = collect(work, &root, event);
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].abs_path,
+            item.join("nested/report").to_string_lossy()
+        );
+        assert_eq!(events[0].source, "bundle");
+        assert_eq!(events[0].kind, "added");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_watch_root_accepts_file_events_and_directory_moves() {
+        use notify::event::{CreateKind, ModifyKind, RenameMode};
+        use std::os::unix::fs::symlink;
+
+        for configured in ["inbox/drop/incoming", "inbox/items/pending"] {
+            let temp = workspace();
+            let work = temp.path();
+            let root = work.join(configured);
+            let backing = work.join("backing");
+            fs::rename(&root, &backing).unwrap();
+            symlink(&backing, &root).unwrap();
+
+            let file = root.join("note.txt");
+            fs::write(&file, "note").unwrap();
+            for (kind, expected) in [
+                (EventKind::Create(CreateKind::File), "added"),
+                (EventKind::Modify(ModifyKind::Any), "modified"),
+            ] {
+                let events = collect(work, &root, Event::new(kind).add_path(file.clone()));
+                assert_eq!(events.len(), 1, "{configured} {expected}");
+                assert_eq!(events[0].kind, expected);
+                assert_eq!(events[0].abs_path, file.to_string_lossy());
+            }
+
+            let stage = work.join("stage");
+            fs::create_dir(&stage).unwrap();
+            fs::write(stage.join("report"), "item").unwrap();
+            symlink(&file, stage.join("alias")).unwrap();
+            let item = root.join("bundle");
+            fs::rename(&stage, &item).unwrap();
+            let event = Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(stage)
+                .add_path(item.clone());
+            let events = collect(work, &root, event);
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, "added");
+            assert_eq!(events[0].abs_path, item.join("report").to_string_lossy());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_events_do_not_follow_symlinks_even_on_direct_notifications() {
+        use std::os::unix::fs::symlink;
+        let temp = workspace();
+        let work = temp.path();
+        let root = work.join("inbox/drop/incoming");
+        let stage = work.join("stage");
+        let outside = work.join("outside");
+        fs::create_dir(&stage).unwrap();
+        fs::create_dir_all(outside.join("folder")).unwrap();
+        fs::write(outside.join("folder/secret"), "").unwrap();
+        fs::write(stage.join("report"), "").unwrap();
+        symlink(&outside, stage.join("link")).unwrap();
+        symlink(outside.join("folder/secret"), stage.join("alias")).unwrap();
+        let item = root.join("bundle");
+        fs::rename(stage, &item).unwrap();
+        let event = Event::new(EventKind::Create(notify::event::CreateKind::Folder))
+            .add_path(item.clone())
+            .add_path(item.join("link"))
+            .add_path(item.join("link/folder"))
+            .add_path(item.join("link/folder/secret"))
+            .add_path(item.join("alias"));
+        let events = collect(work, &root, event);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].abs_path, item.join("report").to_string_lossy());
+    }
+
+    #[test]
+    fn directory_walk_limits_depth_and_file_count() {
+        let temp = workspace();
+        let work = temp.path();
+        let root = work.join("inbox/drop/incoming");
+        let dir = root.join("item");
+        let mut nested = dir.clone();
+        for _ in 1..MAX_DIRECTORY_DEPTH {
+            nested.push("d");
+        }
+        fs::create_dir_all(nested.join("deeper")).unwrap();
+        fs::write(nested.join("visible"), "").unwrap();
+        fs::write(nested.join("deeper/ignored"), "").unwrap();
+        let added =
+            Event::new(EventKind::Create(notify::event::CreateKind::Folder)).add_path(dir.clone());
+        let events = collect(work, &root, added.clone());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].abs_path, nested.join("visible").to_string_lossy());
+        for i in 0..=MAX_DIRECTORY_FILES {
+            fs::write(dir.join(i.to_string()), "").unwrap();
+        }
+        assert_eq!(collect(work, &root, added).len(), MAX_DIRECTORY_FILES);
+    }
+
+    #[test]
+    fn regular_files_keep_their_kind_and_removals_need_no_metadata() {
+        use notify::event::{CreateKind, ModifyKind, RemoveKind};
+        let temp = workspace();
+        let work = temp.path();
+        let root = work.join("inbox/drop/incoming");
+        let file = root.join("note.txt");
+        fs::write(&file, "note").unwrap();
+        for (kind, expected) in [
+            (EventKind::Create(CreateKind::File), "added"),
+            (EventKind::Modify(ModifyKind::Any), "modified"),
+            (EventKind::Remove(RemoveKind::File), "removed"),
+        ] {
+            if expected == "removed" {
+                fs::remove_file(&file).unwrap();
+            }
+            let events = collect(work, &root, Event::new(kind).add_path(file.clone()));
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, expected);
+            assert_eq!(events[0].source, "note.txt");
+        }
+    }
 
     fn event(abs_path: &str, kind: &str) -> InboxFileEvent {
         InboxFileEvent {
@@ -581,10 +916,7 @@ mod tests {
 
     #[test]
     fn callback_prunes_generated_dir_paths_via_shared_predicate() {
-        // The per-path prune lives inside the notify callback closure, which
-        // is not unit-testable without a refactor (out of scope); pin the
-        // wiring with a source assertion instead. Split needles keep the
-        // test's own text from matching the count.
+        // Both direct notifications and directory walks share one root-relative check.
         let source = include_str!("inbox_watcher.rs");
         let needle = concat!("is_under_generated_", "dir");
         assert_eq!(
