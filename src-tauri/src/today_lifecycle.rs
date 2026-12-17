@@ -219,21 +219,28 @@ fn run_complete(
         )),
         None => None,
     };
-    if let Some(receipt) = web {
-        receipt.prepare(
-            &ctx.work,
-            &ctx.raw,
-            &ctx.destination,
-            &updated,
-            prepared.as_ref(),
-            claimed,
-        )?;
-    }
+    let intent = web
+        .map(|receipt| {
+            receipt.prepare(
+                &ctx.work,
+                &ctx.raw,
+                &ctx.destination,
+                &updated,
+                prepared.as_ref(),
+                claimed,
+            )
+        })
+        .transpose()?;
+    let write_note = || ctx.workspace.replace(&ctx.path, &ctx.raw, &updated);
     if let Some(record) = &prepared {
-        today_outbox::write_record_in_transaction(lease, &ctx.work, record)?;
+        crate::web_actions::receipt_intent::first_write(intent, || {
+            today_outbox::write_record_in_transaction(lease, &ctx.work, record)
+        })?;
+        // The prepared outbox row is durable even if the note write fails.
+        write_note()?;
+    } else {
+        crate::web_actions::receipt_intent::first_write(intent, write_note)?;
     }
-    // 2. Publish the checked frontmatter; unknown keys/comments are preserved.
-    ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
     #[cfg(test)]
     if web.is_some() {
         crate::web_actions::receipt_intent::interruption("note")?;

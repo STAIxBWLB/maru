@@ -62,6 +62,7 @@ use crate::win_process::NoWindow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -178,6 +179,10 @@ pub struct DrainOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// Receipt evidence errors by outbox ID. Persisting these in last_error
+    /// would change the exact record that a later replay must verify.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub blocked_reasons: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1374,6 +1379,7 @@ pub fn task_integrations_drain(
         drained: 0,
         failed: 0,
         blocked: 0,
+        blocked_reasons: BTreeMap::new(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
@@ -1390,11 +1396,14 @@ pub fn task_integrations_drain(
     {
         // A local Ready row is evidence for recovery until acknowledgement.
         // Leave its exact bytes alone and never call a provider while held.
-        if crate::web_actions::receipt_intent::pending(&work, &record)? {
-            outcome.blocked += 1;
-            continue;
+        match crate::web_actions::receipt_intent::pending(&work, &record) {
+            Ok(false) => due.push(record),
+            Ok(true) => outcome.blocked += 1,
+            Err(reason) => {
+                outcome.blocked += 1;
+                outcome.blocked_reasons.insert(record.id, reason);
+            }
         }
-        due.push(record);
     }
     drop(workspace);
     if due.is_empty() {
@@ -1642,6 +1651,8 @@ mod tests {
             (1, 1, 0)
         );
         assert_eq!(fs::read(record_path(work, &web.id)).unwrap(), original);
+        assert_eq!(outcome.blocked_reasons.len(), 1);
+        assert!(outcome.blocked_reasons[&web.id].contains("Web action held"));
         assert_eq!(
             read_record(work, &local.id).unwrap().status,
             OutboxStatus::Synced
@@ -1652,6 +1663,7 @@ mod tests {
         fs::write(ledger, format!("{ack}\n")).unwrap();
         let resumed = drain();
         assert_eq!((resumed.drained, resumed.blocked), (1, 0));
+        assert!(resumed.blocked_reasons.is_empty());
         assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
     }
 

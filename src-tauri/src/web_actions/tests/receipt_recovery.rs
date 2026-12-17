@@ -155,6 +155,31 @@ fn returned_error_before_first_write_allows_exactly_one_retry() {
 }
 
 #[test]
+fn failed_first_write_never_deletes_replaced_evidence() {
+    use crate::atomic_file::{AtomicWriteTestFailure, PathTransactionTestHook};
+    let _home = Home::new();
+    let (tmp, pending) = setup("complete", NOTE, CONTENT);
+    let work = tmp.path().canonicalize().unwrap();
+    let intent = applied_ledger_path(&work).with_file_name(format!("{ID}.json"));
+    let replaced = intent.clone();
+    let _hook = PathTransactionTestHook::new(intent.clone(), "web-action:prepared", move || {
+        fs::write(&replaced, "changed evidence").unwrap()
+    });
+    let _failure = AtomicWriteTestFailure::new(work.join(NOTE), "rename");
+    let outcome = apply(&tmp);
+    assert_eq!(outcome.stale, 1);
+    let reason = outcome.items[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("Injected atomic rename failure"),
+        "{reason}"
+    );
+    assert!(reason.contains("intent changed"), "{reason}");
+    assert_eq!(fs::read_to_string(intent).unwrap(), "changed evidence");
+    assert_held(&tmp, &pending);
+    assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), CONTENT);
+}
+
+#[test]
 fn failed_note_write_after_prepared_outbox_keeps_the_evidence() {
     let _home = Home::new();
     let (tmp, pending) = setup("complete", NOTE, LINKED);

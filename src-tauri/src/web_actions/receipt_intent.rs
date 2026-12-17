@@ -1,7 +1,7 @@
 // A receipt is workspace-local. Its only writer holds the atask lock and
 // the web batch lease. This module never schedules work or calls a provider.
 use super::*;
-use crate::atomic_file::write_atomic_private;
+use crate::atomic_file::{write_atomic_private, PathTransactionParent};
 use crate::today_outbox::{web_action_record, OutboxRecord};
 
 pub(super) fn applied_ledger_path(work: &Path) -> PathBuf {
@@ -192,6 +192,41 @@ struct ReceiptIntent {
     claimed: bool,
 }
 
+/// Only the submitting call can undo its own intent on a returned error.
+/// A crash, unwind or failure after publication leaves the evidence intact.
+pub(crate) struct PreparedIntent {
+    parent: PathTransactionParent,
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+
+impl PreparedIntent {
+    fn discard(self) -> Result<(), String> {
+        self.parent.revalidate().map_err(hold)?;
+        match read_optional(&self.path)? {
+            None => Ok(()),
+            Some(raw) if raw.as_bytes() == self.bytes => fs::remove_file(self.path).map_err(hold),
+            Some(_) => Err(hold("the prepared intent changed before cleanup")),
+        }
+    }
+}
+
+/// Wrap only the first atomic write and its preconditions. Both note and
+/// outbox writers return errors before publishing their staged file.
+pub(crate) fn first_write(
+    intent: Option<PreparedIntent>,
+    publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    publish().map_err(|error| {
+        if let Some(intent) = intent {
+            if let Err(cleanup) = intent.discard() {
+                return format!("{error}. Could not clear the unused intent. {cleanup}");
+            }
+        }
+        error
+    })
+}
+
 impl Receipt {
     pub(crate) fn prepare(
         &self,
@@ -201,7 +236,7 @@ impl Receipt {
         updated: &str,
         record: Option<&OutboxRecord>,
         claimed: bool,
-    ) -> Result<(), String> {
+    ) -> Result<PreparedIntent, String> {
         let ready_record = record.map(|record| {
             let mut ready = record.clone();
             ready.status = OutboxStatus::Ready;
@@ -221,12 +256,21 @@ impl Receipt {
             return Err(hold("an earlier attempt still needs review"));
         }
         let bytes = serde_json::to_vec(&(&intent, digest(&intent)?)).map_err(hold)?;
+        let directory = path
+            .parent()
+            .ok_or_else(|| hold("missing intent directory"))?;
+        fs::create_dir_all(directory).map_err(hold)?;
+        let parent = PathTransactionParent::capture(directory).map_err(hold)?;
         write_atomic_private(&path, &bytes).map_err(hold)?;
         #[cfg(test)]
         interruption("prepare")?;
         #[cfg(test)]
-        PathTransactionLease::test_stage(&[path], "web-action:prepared");
-        Ok(())
+        PathTransactionLease::test_stage(std::slice::from_ref(&path), "web-action:prepared");
+        Ok(PreparedIntent {
+            parent,
+            path,
+            bytes,
+        })
     }
 }
 

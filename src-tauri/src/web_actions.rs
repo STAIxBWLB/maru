@@ -745,9 +745,11 @@ fn queue_upsert(
         now_iso,
     );
     workspace.check_revision(&note, &revision_for(raw))?;
-    receipt.prepare(work, raw, &note, raw, Some(&record), false)?;
-    workspace.check_revision(&note, &revision_for(raw))?;
-    write_record_in_transaction(lease, work, &record)?;
+    let intent = receipt.prepare(work, raw, &note, raw, Some(&record), false)?;
+    receipt_intent::first_write(Some(intent), || {
+        workspace.check_revision(&note, &revision_for(raw))?;
+        write_record_in_transaction(lease, work, &record)
+    })?;
     #[cfg(test)]
     receipt_intent::interruption("upsert")?;
     Ok(())
