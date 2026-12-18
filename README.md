@@ -342,20 +342,33 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   destination and outbox fingerprint under `.maru/today/web-actions/`. A matching
   result can finish acknowledgement in `applied.jsonl` without repeating the
   effect. If the first atomic write fails, Maru clears its unchanged intent
-  so the receipt can be retried. Once a note or outbox record has been written,
-  Maru retains the intent until acknowledgement. The outbox leaves these
-  operations untouched while the intent is pending. A ledger read error blocks
-  only operations that depend on it. The drain reports the reason by outbox ID
-  in `blockedReasons` and continues syncing unrelated operations.
+  so the receipt can be retried. The outbox cannot send a web operation until
+  it is acknowledged. A ledger read error blocks only dependent operations.
+  The drain reports the reason by outbox ID in `blockedReasons`.
   An older ledger row needs its matching archived receipt to prove a
   replay. For each new receipt, Maru scans every archived receipt under
   `shared/web/task-actions/applied/` while holding the workspace lock. Larger
   archives can make CLI writers wait longer. One unreadable archived receipt
   holds all subsequent new web actions in that workspace, even for unrelated
   IDs. Restore or repair the damaged receipt before retrying.
-  On a hold, inspect the pending and applied receipts, the note and the
-  local evidence together. Keep ambiguous evidence for desktop review. Never
-  change the receipt's expected blob to make it match a newer note.
+  - After a failed note save, use **Today > Sync status > Apply web changes**
+    again. If the original note is unchanged, the destination is clear and
+    the matching outbox row is provably unsent, Maru replaces the unfinished
+    attempt under the workspace lock. Normal desktop approval still applies.
+    This also handles older pending receipts without an intent. An exact
+    queued upsert or a proven archived completion needs only acknowledgement.
+    Recovery works from local evidence. The button also runs the usual sync
+    for eligible records after applying web changes.
+  - For a remaining hold, find the receipt ID and blocking evidence in the
+    apply result. Compare `shared/web/task-actions/pending/` and `applied/`
+    with the source note, archive destination, `.maru/today/outbox/` and
+    `.maru/today/web-actions/`. Preserve a copy of any newer work. Restore
+    missing or damaged evidence from a verified backup or Git history only
+    after confirming it belongs to that receipt, then apply again. Resolve
+    outstanding task claims and approvals through the desktop. If delivery
+    or the correct version is still uncertain, keep the hold and ask the
+    workspace owner to reconcile it. Never delete a row or intent, clear the
+    ledger or change the expected blob to force a retry.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
   `taskExecution: {requestId, taskPath, sourceRevision, tasksRoot?}`. The revision is
   the task document revision read before admission; `tasksRoot` defaults to `tasks`.
