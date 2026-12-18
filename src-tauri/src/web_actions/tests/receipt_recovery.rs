@@ -258,7 +258,7 @@ fn legacy_row(work: &Path, op: &str, status: &str) -> PathBuf {
     let mut row = serde_json::json!({
         "id":"legacy", "webActionId":ID, "taskPath":NOTE, "op":op,
         "status":status, "attempts":0, "createdAt":NOW, "updatedAt":NOW,
-        "googleTaskId": if op == "complete" { "fake" } else { "" },
+        "googleTaskId": if op == "complete" || status == "synced" { "fake" } else { "" },
     });
     if op == "upsert" {
         row["payload"] = serde_json::json!({"title":"Test","notes":format!("File: {NOTE}")});
@@ -327,6 +327,37 @@ fn linked_revision_change_before_publication_never_creates_a_prepared_row() {
 }
 
 #[test]
+fn unreadable_intent_and_ledger_keep_one_hold_and_one_next_step() {
+    let _home = Home::new();
+    for label in ["Receipt intent", "applied.jsonl"] {
+        let (tmp, pending) = setup("upsert", NOTE, CONTENT);
+        let work = tmp.path();
+        let ledger = applied_ledger_path(work);
+        let evidence = if label == "Receipt intent" {
+            ledger.with_file_name(format!("{ID}.json"))
+        } else {
+            ledger
+        };
+        fs::create_dir_all(evidence.parent().unwrap()).unwrap();
+        fs::write(&evidence, [u8::MAX]).unwrap();
+
+        let result = apply(&tmp);
+        assert_eq!((result.applied, result.skipped, result.stale), (0, 0, 1));
+        let reason = result.items[0].reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with(&format!("Receipt {ID}: Web action held: {label}: ")),
+            "{reason}"
+        );
+        assert_eq!(reason.matches("Web action held:").count(), 1, "{reason}");
+        assert_eq!(reason.matches("Review ").count(), 1, "{reason}");
+        assert!(reason.contains("Review the pending receipt"), "{reason}");
+        assert!(pending.is_file());
+        assert_eq!(fs::read(evidence).unwrap(), [u8::MAX]);
+        assert!(list_records(work).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn damaged_ledger_identifies_the_receipt_and_line_without_discarding_the_row() {
     let _home = Home::new();
     let (tmp, pending) = setup("complete", NOTE, LINKED);
@@ -357,10 +388,14 @@ fn legacy_unsent_completion_restarts_only_on_the_original_note() {
     }
 }
 
+fn legacy_done_note() -> String {
+    format!("---\nstatus: done\ngoogleTaskId: fake\ndone: 2026-08-16\ncompletedAt: {NOW}\n---\n# Done\n")
+}
+
 #[test]
 fn legacy_completed_move_requires_the_exact_archived_blob_and_provider_link() {
     let _home = Home::new();
-    let done = format!("---\nstatus: done\ngoogleTaskId: fake\ndone: 2026-08-16\ncompletedAt: {NOW}\n---\n# Done\n");
+    let done = legacy_done_note();
     for fault in ["none", "archive", "provider", "missing"] {
         let (tmp, pending) = setup("complete", NOTE, &done);
         let work = tmp.path();
@@ -389,6 +424,79 @@ fn legacy_completed_move_requires_the_exact_archived_blob_and_provider_link() {
         }
         assert_eq!(fs::read(&record).unwrap(), before);
         assert_eq!(list_records(work).unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn legacy_synced_effects_are_acknowledged_once_without_requeuing() {
+    let _home = Home::new();
+    let done = legacy_done_note();
+    for (op, content, destination) in [
+        ("complete", done.as_str(), ARCHIVE),
+        ("upsert", LINKED, NOTE),
+    ] {
+        let (tmp, pending) = setup(op, NOTE, content);
+        let work = tmp.path();
+        let receipt = fs::read(&pending).unwrap();
+        let applied = applied_path_for(work, &pending).unwrap();
+        let file = legacy_row(work, op, "synced");
+        if op == "complete" {
+            fs::create_dir_all(work.join("tasks/archive")).unwrap();
+            fs::rename(work.join(NOTE), work.join(ARCHIVE)).unwrap();
+        }
+        let saved = fs::read(&file).unwrap();
+        for redelivery in [false, true] {
+            if redelivery {
+                fs::write(&pending, &receipt).unwrap();
+            }
+            let result = apply(&tmp);
+            assert_eq!(
+                (result.applied, result.skipped, result.stale),
+                (0, 1, 0),
+                "{op}: {result:?}"
+            );
+            assert!(!pending.exists());
+            assert_eq!(fs::read(&applied).unwrap(), receipt);
+            assert_eq!(fs::read_to_string(work.join(destination)).unwrap(), content);
+            assert_eq!(list_records(work).unwrap().len(), 1);
+            assert_eq!(fs::read(&file).unwrap(), saved);
+            let ledger = fs::read_to_string(applied_ledger_path(work)).unwrap();
+            assert_eq!(ledger.lines().count(), 1);
+            assert!(ledger.contains(ID));
+        }
+    }
+}
+
+#[test]
+fn legacy_synced_near_misses_stay_pending_without_acknowledgement() {
+    let _home = Home::new();
+    for (field, value) in [
+        ("googleTaskId", serde_json::json!("")),
+        ("googleTaskId", serde_json::json!("other")),
+        ("attempts", serde_json::json!(1)),
+        ("lastError", serde_json::json!("uncertain")),
+        ("nextRetryAt", serde_json::json!(NOW)),
+        ("createdAt", serde_json::json!("invalid")),
+        ("updatedAt", serde_json::json!("invalid")),
+        ("status", serde_json::json!("syncing")),
+    ] {
+        // A missing ID must fail even if it matches the original unlinked note.
+        let content = if value == "" { CONTENT } else { LINKED };
+        let (tmp, pending) = setup("upsert", NOTE, content);
+        let work = tmp.path();
+        let file = legacy_row(work, "upsert", "synced");
+        let mut row: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        row[field] = value;
+        fs::write(&file, row.to_string()).unwrap();
+        let saved = fs::read(&file).unwrap();
+        assert_held(&tmp, &pending);
+        assert!(!applied_ledger_path(work).exists(), "{field}: {row}");
+        assert!(
+            !applied_path_for(work, &pending).unwrap().exists(),
+            "{field}: {row}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), saved, "{field}: {row}");
+        assert_eq!(fs::read_to_string(work.join(NOTE)).unwrap(), content);
     }
 }
 

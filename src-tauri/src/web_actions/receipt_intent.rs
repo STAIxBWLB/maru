@@ -30,7 +30,7 @@ pub(crate) fn pending(work: &Path, record: &OutboxRecord) -> Result<bool, String
         return Ok(true);
     };
     Ok(!describes(record, row.operation, &row.task_path)
-        || read_optional(&intent_path(work, &id))?.is_some())
+        || read_optional(&intent_path(work, &id), "Receipt intent")?.is_some())
 }
 
 fn describes(record: &OutboxRecord, operation: WebActionOperation, task: &str) -> bool {
@@ -46,12 +46,15 @@ fn hold(reason: impl std::fmt::Display) -> String {
     format!("Web action held: {reason}. Review the pending receipt, task and local web-actions records before retrying")
 }
 
-fn read_optional(path: &Path) -> Result<Option<String>, String> {
+fn read_optional(path: &Path, label: &str) -> Result<Option<String>, String> {
+    // The apply loop recognizes a hold by its leading prefix. Keep the file
+    // context inside the cause so it does not append a second recovery step.
+    let read_error = |e: std::io::Error| hold(format!("{label}: {e}"));
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some).map_err(hold),
-        Ok(_) => Err(hold("expected a regular evidence file")),
-        Err(e) => Err(hold(e)),
+        Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some).map_err(read_error),
+        Ok(_) => Err(hold(format!("{label}: expected a regular evidence file"))),
+        Err(e) => Err(read_error(e)),
     }
 }
 
@@ -89,9 +92,7 @@ struct LedgerEntry {
 // A bare legacy ID prevents replay but cannot by itself prove a content match.
 fn ledger_entry(work: &Path, target: &str) -> Result<Option<LedgerEntry>, String> {
     check_state_dirs(work)?;
-    let Some(raw) =
-        read_optional(&applied_ledger_path(work)).map_err(|e| format!("applied.jsonl: {e}"))?
-    else {
+    let Some(raw) = read_optional(&applied_ledger_path(work), "applied.jsonl")? else {
         return Ok(None);
     };
     let mut found = None;
@@ -173,7 +174,7 @@ pub(super) fn ledger_append(work: &Path, receipt: &Receipt, now: &str) -> Result
         return Ok(());
     }
     let path = applied_ledger_path(work);
-    let mut raw = read_optional(&path)?.unwrap_or_default();
+    let mut raw = read_optional(&path, "applied.jsonl")?.unwrap_or_default();
     if !raw.is_empty() && !raw.ends_with('\n') {
         raw.push('\n');
     }
@@ -218,7 +219,7 @@ pub(crate) struct PreparedIntent {
 impl PreparedIntent {
     fn discard(self) -> Result<(), String> {
         self.parent.revalidate().map_err(hold)?;
-        match read_optional(&self.path)? {
+        match read_optional(&self.path, "Receipt intent")? {
             None => Ok(()),
             Some(raw) if raw.as_bytes() == self.bytes => fs::remove_file(self.path).map_err(hold),
             Some(_) => Err(hold("the prepared intent changed before cleanup")),
@@ -257,7 +258,7 @@ struct Retry {
 }
 
 fn read_intent(path: &Path, receipt: &Receipt) -> Result<Option<ReceiptIntent>, String> {
-    let Some(raw) = read_optional(path).map_err(|e| format!("Receipt intent: {e}"))? else {
+    let Some(raw) = read_optional(path, "Receipt intent")? else {
         return Ok(None);
     };
     let (intent, check): (ReceiptIntent, String) = serde_json::from_str(&raw)
@@ -393,7 +394,7 @@ fn legacy_applied(
         return Err(hold("unexpected calendar fields in the task outbox row"));
     }
     let source = work.join(&receipt.task_path);
-    let original = read_optional(&source)?;
+    let original = read_optional(&source, "Original task note")?;
     match receipt.operation {
         WebActionOperation::Upsert => {
             let raw = original.ok_or_else(|| hold("the original upsert note is missing"))?;
@@ -422,7 +423,7 @@ fn legacy_applied(
                     "the legacy completion has indistinguishable source and archive paths",
                 ));
             }
-            let archived = read_optional(&archive)?;
+            let archived = read_optional(&archive, "Archived task note")?;
             if original.is_some() {
                 if archived.is_some() || !unsent {
                     return Err(hold("the source note remains alongside an occupied archive or a sent outbox row"));
@@ -511,9 +512,10 @@ pub(super) fn replay<'a>(
     let source = work.join(&receipt.task_path);
     let destination =
         resolve_inside_vault(&work.to_string_lossy(), &intent.destination).map_err(hold)?;
-    let current = read_optional(&destination)?.map(|text| revision_for(&text));
+    let current =
+        read_optional(&destination, "Destination task note")?.map(|text| revision_for(&text));
     if receipt.operation == WebActionOperation::Complete && source != destination {
-        if let Some(text) = read_optional(&source)? {
+        if let Some(text) = read_optional(&source, "Original task note")? {
             if revision_for(&text) != intent.before || current.is_some() {
                 return Err(hold(
                     "the completion note changed or its archive destination is occupied",
