@@ -43,8 +43,10 @@ validated launch arguments and fixed executables.
 
 - AGENTS fan-out, global instruction targets, native tool settings, and
   shell and policy integration.
-- Versioned tool installation and updates, selected agent and add-on
-  orchestration, and read-only skill inventory diagnostics.
+- Versioned tool installation and updates, selected agent orchestration, and
+  read-only skill inventory diagnostics.
+- Add-ons stay installer-owned. Dot manages none: ripwire, Open Code Review,
+  and GSD belong to their own installers.
 
 Dot checks `askill capabilities --json` before delegating selected skill
 deployment through `askill setup <host> --skills <csv>`. Missing capabilities
