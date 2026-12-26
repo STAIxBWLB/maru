@@ -2240,7 +2240,7 @@
     },
     {
       "path": "src-tauri/src/ajob.rs",
-      "sha256": "8922de0cb256687ce19eb740c49b0ad9a6fe49571bdea92ba3a03dbc58c00940"
+      "sha256": "d5ab2685a64e79f73990c994db22e532442f90b300f0020a1872f901305840b1"
     },
     {
       "path": "src-tauri/src/approval.rs",
@@ -2300,7 +2300,7 @@
     },
     {
       "path": "src-tauri/src/family_tools.rs",
-      "sha256": "c073e7de22c7bcb822fbe38a7d5e420ab6d004dfcfb912175d281f22606c07f4"
+      "sha256": "24ee0b60cb9107a87f2dec1d8e94daa83613210d5be851f95d4c37430378966b"
     },
     {
       "path": "src-tauri/src/file_manager.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "11f1cbde8fa5513cc62a5cf5b6830b7716db0425"
+  "sourceCommit": "2b92d89c8a73793e069fee056da3541d0a25db51"
 }
