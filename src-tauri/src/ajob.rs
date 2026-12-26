@@ -16,7 +16,8 @@ use crate::{family_tools, site_launcher};
 
 // The queue shows one fixed line per code. Tool output and paths stay out.
 const MISSING: &str = "ajob_missing: run `asuite install ajob`, then refresh the review queue";
-const TOO_OLD: &str = "ajob_too_old: run `asuite update ajob`, then refresh the review queue";
+const TOO_OLD: &str =
+    "ajob_too_old: update ajob, with `asuite update ajob` or the way it was installed, then refresh the review queue";
 const FAILED: &str =
     "ajob_failed: run `ajob --workspace . doctor` in this workspace, with the --live and --scheduler options of the installation, then refresh the review queue";
 
@@ -37,6 +38,8 @@ struct Report {
 struct ReportedJob {
     id: String,
     inventory: Inventory,
+    // The key is required. A missing one must not read as a success.
+    #[serde(deserialize_with = "Option::deserialize")]
     failure: Option<AjobFailure>,
 }
 
@@ -207,7 +210,13 @@ mod tests {
         }
         fs::write(
             console.join("plugins/ajob.json"),
-            r#"{"api":1,"tool":"ajob"}"#,
+            serde_json::json!({
+                "api": 1,
+                "tool": "ajob",
+                "module": home.root.path().join("plugin.ts"),
+                "sha256": "a".repeat(64),
+            })
+            .to_string(),
         )
         .unwrap();
         let shown = console.join("workspaces/ajob.json");
@@ -278,6 +287,10 @@ mod tests {
                 r#"echo '{"api":1,"jobs":[{"id":"a","inventory":"aligned","failure":{"outcome":"private text","exitCode":1,"finishedAt":1}}]}'"#,
                 FAILED,
             ),
+            (
+                r#"echo '{"api":1,"jobs":[{"id":"a","inventory":"aligned"}]}'"#,
+                FAILED,
+            ),
             ("kill -9 $$", FAILED),
         ] {
             install(&home, body);
@@ -311,7 +324,11 @@ mod tests {
         fs::remove_file(&shown).unwrap();
         write_console(&home, &workspace);
         assert_eq!(panel().as_ref(), Some(&digest));
-        fs::remove_file(home.root.path().join(".agenthub/console/plugins/ajob.json")).unwrap();
+        // The console loads no registration without a module and its digest.
+        let plugin = home.root.path().join(".agenthub/console/plugins/ajob.json");
+        fs::write(&plugin, r#"{"api":1,"tool":"ajob"}"#).unwrap();
+        assert_eq!(panel(), None);
+        fs::remove_file(plugin).unwrap();
         assert_eq!(panel(), None);
     }
 

@@ -276,7 +276,7 @@ export const en: Record<string, string> = {
   "reviewQueue.ajobNext": "Review the job in the ajob panel of App Hub. If the panel does not open, restart the console.",
   "reviewQueue.ajobPanelOff": "The ajob panel does not show this workspace. Run `asuite sync --tools ajob` to see how to add it.",
   "reviewQueue.ajobMissing": "ajob was not found, so its jobs in this workspace are not listed. Run `asuite install ajob`.",
-  "reviewQueue.ajobTooOld": "The installed ajob cannot list its jobs. Run `asuite update ajob`.",
+  "reviewQueue.ajobTooOld": "The installed ajob cannot list its jobs. Update it with `asuite update ajob` or, without Agent Suite, the way you installed it.",
   "reviewQueue.ajobFailed": "The ajob job list could not be read. Run `ajob --workspace . doctor` in this workspace, with the `--live` and `--scheduler` options of the installation.",
   "reviewQueue.runNext": "Open Skill Runs to inspect the failure.",
   "reviewQueue.logError": "Could not read the log: {error}. Check the log in its owning view.",

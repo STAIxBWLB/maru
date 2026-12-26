@@ -308,7 +308,11 @@ fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool
         if tool.can_launch {
             let panels = ["inbox".to_string(), "space".to_string()]
                 .into_iter()
-                .chain(discover_console_plugins(hub_home, home))
+                .chain(
+                    discover_console_plugins(hub_home, home)
+                        .into_iter()
+                        .map(|plugin| plugin.tool),
+                )
                 .collect::<std::collections::BTreeSet<_>>();
             tool.ui_candidates = panels
                 .into_iter()
@@ -354,7 +358,35 @@ fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool
 
 const PLUGIN_MANIFEST_LIMIT: u64 = 16 * 1024;
 
-fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<String> {
+#[derive(serde::Deserialize)]
+struct ConsolePlugin {
+    api: u32,
+    tool: String,
+    module: Option<PathBuf>,
+    sha256: Option<String>,
+}
+
+impl ConsolePlugin {
+    /// Whether the console can load it: without these it lists the plugin as
+    /// invalid.
+    fn is_loadable(&self) -> bool {
+        let module = self.module.as_deref().is_some_and(|module| {
+            module.is_absolute()
+                && module
+                    .extension()
+                    .is_some_and(|kind| ["ts", "js", "mjs"].iter().any(|known| kind == *known))
+        });
+        module
+            && self.sha256.as_deref().is_some_and(|digest| {
+                digest.len() == 64
+                    && digest
+                        .bytes()
+                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            })
+    }
+}
+
+fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<ConsolePlugin> {
     let console = hub_home.join("console");
     let plugins = console.join("plugins");
     if ![hub_home, &console, &plugins]
@@ -369,7 +401,7 @@ fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<String> {
     entries
         .take(4096)
         .filter_map(Result::ok)
-        .filter_map(|entry| read_plugin_tool(&entry.path(), home))
+        .filter_map(|entry| read_console_plugin(&entry.path(), home))
         .collect()
 }
 
@@ -448,7 +480,7 @@ pub(crate) fn console_shows(home: &Path, tool: &str, workspace: &Path) -> bool {
     if !safe_console_dir(&dir, &home)
         || !discover_console_plugins(&hub_home, &home)
             .iter()
-            .any(|name| name == tool)
+            .any(|plugin| plugin.tool == tool && plugin.is_loadable())
     {
         return false;
     }
@@ -464,25 +496,20 @@ pub(crate) fn console_shows(home: &Path, tool: &str, workspace: &Path) -> bool {
         })
 }
 
-fn read_plugin_tool(path: &Path, home: &Path) -> Option<String> {
-    #[derive(serde::Deserialize)]
-    struct Manifest {
-        api: u32,
-        tool: String,
-    }
+fn read_console_plugin(path: &Path, home: &Path) -> Option<ConsolePlugin> {
     let filename = path.file_name()?.to_str()?.strip_suffix(".json")?;
     let declared_name = filename.split('@').next()?;
     let bytes = read_console_file(path, home)?;
-    let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
-    let tool = manifest.tool;
-    (manifest.api == 1
+    let plugin: ConsolePlugin = serde_json::from_slice(&bytes).ok()?;
+    let tool = &plugin.tool;
+    let valid = plugin.api == 1
         && tool == declared_name
         && (2..=16).contains(&tool.len())
         && tool.as_bytes()[0].is_ascii_lowercase()
         && tool
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
-    .then_some(tool)
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    valid.then_some(plugin)
 }
 
 fn hub_home(canonical_home: &Path) -> PathBuf {
@@ -614,7 +641,8 @@ mod tests {
         let outside = home.join("askill.json");
         std::fs::write(&outside, r#"{"api":1,"tool":"askill"}"#).unwrap();
         symlink(&outside, plugins.join("askill.json")).unwrap();
-        assert_eq!(discover_console_plugins(&hub, &home), ["ahub", "ahub"]);
+        let found = discover_console_plugins(&hub, &home);
+        assert!(found.iter().map(|plugin| &plugin.tool).eq(["ahub", "ahub"]));
 
         let moved = plugins.with_file_name("plugins-real");
         std::fs::rename(&plugins, &moved).unwrap();
