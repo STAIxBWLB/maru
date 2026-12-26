@@ -3,18 +3,16 @@ import { useEffect, useSyncExternalStore } from "react";
 import { isTauri } from "./api";
 import { listen } from "@tauri-apps/api/event";
 import type { MissionRecord } from "./types";
-import { loadReviewSources, reviewSources, type ReviewSource, type ReviewSourceResult } from "./reviewQueue";
+import { loadReviewSources, reviewSources, type ReviewResults, type ReviewSource } from "./reviewQueue";
 
-type Results = Partial<Record<ReviewSource, ReviewSourceResult>>;
-
-const EMPTY: Results = {};
+const EMPTY: ReviewResults = {};
 const listeners = new Set<() => void>();
-let snapshot: { workPath: string; results: Results } | null = null;
+let snapshot: { workPath: string; results: ReviewResults } | null = null;
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => { listeners.delete(listener); };
 }
-export function useReviewQueueResults(workPath: string | null): Results {
+export function useReviewQueueResults(workPath: string | null): ReviewResults {
   return useSyncExternalStore(subscribe, () => snapshot?.workPath === workPath ? snapshot.results : EMPTY);
 }
 
@@ -50,6 +48,7 @@ export function ReviewQueueLifecycle({ workPath, mode, draftsWorkPath }: {
       load("jobs");
       load("meetings");
       load("vaultProposal");
+      load("ajob");
     }, 30_000) : undefined;
     window.addEventListener("focus", refresh);
     const unlistenClears = subscribeClearedSkillRuns((key) => {

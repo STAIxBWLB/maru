@@ -240,6 +240,13 @@
       "reason": "The read-only Today proposal source reads pending summaries through the trusted vmem worker."
     },
     {
+      "name": "ajob_job_list",
+      "owner": "08-13",
+      "module": "src-tauri/src/ajob.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "The read-only Today job source reads the jobs of the active workspace through the trusted ajob worker."
+    },
+    {
       "name": "hwped_paper_inspect",
       "owner": "08-21",
       "module": "src-tauri/src/hwped.rs",

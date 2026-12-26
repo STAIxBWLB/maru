@@ -109,3 +109,56 @@ test("opens a screened vault proposal in the App Hub proposals panel", async ({ 
   await expect(page.locator(".sites-url input"))
     .toHaveValue(/#\/local\/vmem\/proposals\?vault=fixture&id=f0e7c14f-8a73-4a02-87b4-c22440de293d/);
 });
+
+for (const panel of [true, false]) {
+  test(`shows a failed ajob job ${panel ? "with a link to its panel" : "without a link when no panel shows the workspace"}`, async ({ page }) => {
+    await page.addInitScript((panel) => {
+      window.__MARU_E2E_INVOKE__ = {
+        // Maru's receipts of a job that was moved to ajob.
+        jobs_list: () => [{
+          id: "nightly-backup", title: "Old Maru entry", description: "",
+          installed: false, loaded: false, enabled: false, plistPath: "", label: "",
+          schedule: { hour: 9, minute: 0, recoveryIntervalSeconds: 0, recoveryMode: "repeat", runAtLoad: false },
+          lastExitCode: 23, lastRunAt: "2026-12-01T03:00:00Z",
+        }],
+        ajob_job_list: () => ({ panel, jobs: [{
+          id: "nightly-backup", registered: true,
+          failure: { outcome: "failed", exitCode: 7, finishedAt: 1_766_700_000 },
+        }] }),
+      };
+    }, panel);
+    await page.goto("/");
+    await workspaceButton(page, "today").click();
+    await workspaceTab(page, "review").click();
+    const queue = page.locator(".review-queue");
+    const item = queue.getByRole("button", { name: /nightly-backup/ });
+    await expect(item).toBeVisible();
+    await expect(queue.locator("[data-review-item]")).toHaveCount(1);
+    await expect(queue).toContainText("failed · 종료 코드 7");
+    await expect(workspaceButton(page, "today")).toContainText("1");
+    if (panel) {
+      await item.click();
+      await expect(page.locator(".sites-url input")).toHaveValue(/#\/local\/ajob\/jobs\?id=nightly-backup$/);
+    } else {
+      await expect(item).toHaveAttribute("aria-disabled", "true");
+      await expect(queue).toContainText("asuite sync --tools ajob");
+      await item.press("Enter");
+      await expect(item).toBeVisible();
+    }
+  });
+}
+
+test("reports an ajob fault in one fixed line and keeps the other sources", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__MARU_E2E_INVOKE__ = {
+      ajob_job_list: () => { throw new Error("private detail at /Users/fixture"); },
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+  const queue = page.locator(".review-queue");
+  await expect(queue).toContainText("ajob 작업 목록을 읽지 못했습니다.");
+  await expect(queue).not.toContainText("private detail");
+  await expect(queue.locator(".empty-state")).toBeVisible();
+});

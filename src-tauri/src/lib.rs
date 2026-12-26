@@ -2,6 +2,7 @@ pub mod agent_host;
 mod agent_runtime_env;
 mod agents;
 mod ai_router;
+mod ajob;
 mod app_menu;
 mod approval;
 mod artifact_checks;
@@ -299,6 +300,7 @@ pub fn run() {
             vault_graph::ipc::vmem_graph_snapshot,
             vault_graph::ipc::vmem_graph_link,
             vault_graph::ipc::vmem_proposal_list,
+            ajob::ipc::ajob_job_list,
             vault_graph::ipc::vault_graph_layout_read,
             vault_graph::ipc::vault_graph_layout_save,
             vault_guard::ipc::vault_validate_note,

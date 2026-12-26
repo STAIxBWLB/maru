@@ -2913,7 +2913,7 @@ independently; node sublabels and semantic accents retain their own tokens.
 
 The PNG, outlined SVG and render-store commands are production-registered by
 `tauri-plugin-maru-diagram`, with a capability for the main webview only.
-Production has 392 commands: 385 application handlers and seven plugin
+Production has 393 commands: 386 application handlers and seven plugin
 commands. Separate real MockRuntime evidence records every plugin handler
 (`validate`, `render_png`, the outlined `render_svg` and the four render-store
 commands) and main-webview access versus Sites-window and same-window

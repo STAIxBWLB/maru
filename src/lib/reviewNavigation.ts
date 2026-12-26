@@ -26,6 +26,10 @@ export function vaultProposalRoute(vaultId: string, proposalId: string): string 
   return `/#/local/vmem/proposals?${params}`;
 }
 
+export function ajobJobRoute(jobId: string): string {
+  return `/#/local/ajob/jobs?${new URLSearchParams({ id: jobId })}`;
+}
+
 export function requestReviewTarget(workPath: string, target: ReviewTarget) {
   publish({ workPath, target });
 }

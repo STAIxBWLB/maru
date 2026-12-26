@@ -1,7 +1,7 @@
 import type { CatalogAttentionKind } from "./lib/catalog";
 import { requestProjectLocation } from "./lib/projectNavigation";
 import { ReviewQueueLifecycle } from "./lib/useReviewQueue";
-import { completeInboxReviewScan, pendingInboxReviewTarget, requestReviewTarget } from "./lib/reviewNavigation";
+import { ajobJobRoute, completeInboxReviewScan, pendingInboxReviewTarget, requestReviewTarget, vaultProposalRoute } from "./lib/reviewNavigation";
 import { requestMeetingSourceSession } from "./lib/meetingSourceNavigation";
 import type { ReviewTarget } from "./lib/reviewQueue";
 import { useHwpxSaveRefresh } from "./lib/useHwpxSaveRefresh";
@@ -7631,8 +7631,9 @@ export function MainApp() {
   }), [visibleAppMode, setPersistedAppMode, setPersistedRightPaneTab, updateLayoutSettings]);
   const openReviewTarget = (target: ReviewTarget) => guardHwpxEditorNavigation(() => {
     if (!inboxWorkspacePath) return;
-    if (target.mode === "vaultProposal") {
-      visualModeController.enqueueVaultProposal(target.vaultId, target.proposalId);
+    if (target.mode === "vaultProposal" || target.mode === "ajob") {
+      visualModeController.enqueueConsoleRoute(target.mode === "ajob"
+        ? ajobJobRoute(target.jobId) : vaultProposalRoute(target.vaultId, target.proposalId));
       openPrimaryWorkbenchMode("sites");
       return;
     }

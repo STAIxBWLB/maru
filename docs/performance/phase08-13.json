@@ -839,6 +839,57 @@
         "platformScope": "Disposable worker fixtures exercise read-only listing, paging, and failure handling.",
         "additionalCoverage": "vmem_proposal_list_reads_pending_pages_without_writing vmem_proposal_list_surfaces_structured_subprocess_refusal"
       }
+    },
+    {
+      "name": "ajob_job_list",
+      "module": "src-tauri/src/ajob.rs",
+      "registrationPath": "src-tauri/src/lib.rs::ajob::ipc::ajob_job_list",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/ajob.rs::job_list returns an empty list without a .ajob directory, resolves the trusted tool and checks the console panel.",
+        "src-tauri/src/ajob.rs::report runs `ajob jobs` with a time limit and an output limit and reduces every fault to a fixed code."
+      ],
+      "workerBoundary": "src-tauri/src/ajob.rs::ipc::ajob_job_list awaits spawn_blocking before reading the workspace or running ajob.",
+      "syncCallers": [
+        "The command is invoked from the review queue ajob source."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "sharedAdmissionEntry": "Read-only job list; no filesystem mutation."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib ajob_job_list",
+          "passed": 6,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/api.ts",
+          "src/lib/reviewQueue.ts",
+          "src/components/today/ReviewQueue.tsx"
+        ],
+        "payload": "The query returns job ids, registration, the latest failure and whether the console panel shows the workspace.",
+        "terminalNoticeOwner": "The review queue displays a status for the optional source.",
+        "classifier": "Return waiting rows or a source error independently of the core queue sources.",
+        "successRetention": "Review source results retain the current workspace jobs.",
+        "failureReasons": "Missing, untrusted, outdated or failing ajob, or an invalid list response.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "ajob_job_list_worker_yields_before_resolving_tool"
+        ],
+        "workerProof": "The IPC test observes the worker yield before tool resolution and exercises join failure.",
+        "platformScope": "Disposable homes with a fake ajob exercise listing, linking and failure handling.",
+        "additionalCoverage": "ajob_job_list_reports_registration_and_failures ajob_job_list_runs_nothing_without_an_ajob_directory ajob_job_list_reduces_every_fault_to_a_fixed_line ajob_job_list_offers_the_panel_only_for_the_workspace_it_shows ajob_job_list_starts_the_suite_launcher_by_the_name_of_the_tool"
+      }
     }
   ]
 }

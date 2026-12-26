@@ -1,10 +1,10 @@
 import { clearedSkillRunsKey } from "./clearedSkillRuns";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { compareReviewItems, loadReviewFailureLog, loadReviewSources, type ReviewSourceResult } from "./reviewQueue";
+import { ajobErrorKey, compareReviewItems, loadReviewFailureLog, loadReviewSources, waitingReviewItems, type ReviewResults, type ReviewSourceResult } from "./reviewQueue";
 
 const data = vi.hoisted(() => ({
   scanInboxEntries: vi.fn(), listDrafts: vi.fn(), listMeetingSourceSessions: vi.fn(),
-  vmemProposalList: vi.fn(), jobsList: vi.fn(), listAiMissionsWithIssues: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
+  vmemProposalList: vi.fn(), ajobJobList: vi.fn(), jobsList: vi.fn(), listAiMissionsWithIssues: vi.fn(), jobsReadLog: vi.fn(), readAiMissionLog: vi.fn(),
 }));
 vi.mock("./api", () => data);
 vi.mock("./meetingSources", () => data);
@@ -16,6 +16,7 @@ beforeEach(() => {
   data.listMeetingSourceSessions.mockResolvedValue([]);
   data.jobsList.mockResolvedValue([]);
   data.vmemProposalList.mockResolvedValue([]);
+  data.ajobJobList.mockResolvedValue({ jobs: [], panel: false });
   data.listAiMissionsWithIssues.mockResolvedValue({ records: [], issues: [] });
 });
 
@@ -41,6 +42,51 @@ describe("review queue sources", () => {
     }
   });
 
+  it("lists failures of ajob once and drops Maru's entries for the jobs that ajob runs", async () => {
+    const receipt = { processOutcome: "exited", exitCode: 3, finishedAt: 1_766_600_000 };
+    data.jobsList.mockResolvedValue(["backup", "digest", "local"].map((id) => ({ id, title: id, plistPath: "", receipts: [receipt] })));
+    const failure = { outcome: "timed_out", exitCode: null, finishedAt: 1_766_700_000 };
+    const jobs = [
+      { id: "backup", registered: true, failure },
+      { id: "digest", registered: true, failure: null },
+      { id: "local", registered: false, failure: null },
+    ];
+    data.ajobJobList.mockResolvedValue({ jobs, panel: true });
+    const results: ReviewResults = {};
+    const load = () => loadReviewSources("/work", (source, result) => { results[source] = result; }, ["jobs", "ajob"]);
+    const ids = () => waitingReviewItems(results).map((item) => item.id);
+
+    await load();
+    expect(data.ajobJobList).toHaveBeenCalledWith("/work");
+    expect(ids()).toEqual(["job:local", "ajob:backup"]);
+    expect(waitingReviewItems(results)[1]).toEqual({
+      id: "ajob:backup", kind: "jobFailure", title: "backup", sourcePath: null,
+      waitingSince: new Date(1_766_700_000_000).toISOString(),
+      detail: { exitCode: null, errorCode: "timed_out" }, open: { mode: "ajob", jobId: "backup" },
+    });
+
+    // No console panel shows this workspace, so the item has nowhere to open.
+    data.ajobJobList.mockResolvedValue({ jobs, panel: false });
+    await load();
+    expect(waitingReviewItems(results)[1]?.open).toBeNull();
+
+    // A later success removes the item.
+    data.ajobJobList.mockResolvedValue({ jobs: jobs.map((job) => ({ ...job, failure: null })), panel: true });
+    await load();
+    expect(ids()).toEqual(["job:local"]);
+
+    // Without an answer from ajob, Maru's own entries stay.
+    data.ajobJobList.mockRejectedValue("ajob_missing: run it");
+    await load();
+    expect(ids()).toEqual(["job:backup", "job:digest", "job:local"]);
+  });
+
+  it("gives each ajob fault a fixed line", () => {
+    expect(ajobErrorKey("ajob_missing: x")).toBe("reviewQueue.ajobMissing");
+    expect(ajobErrorKey("ajob_too_old: x")).toBe("reviewQueue.ajobTooOld");
+    expect(ajobErrorKey("/private/path went wrong")).toBe("reviewQueue.ajobFailed");
+  });
+
   it("publishes available sources independently and keeps only waiting items", async () => {
     let finishJobs!: (jobs: unknown[]) => void;
     data.jobsList.mockReturnValue(new Promise((resolve) => { finishJobs = resolve; }));
@@ -61,7 +107,7 @@ describe("review queue sources", () => {
     ], issues: [{ file: "broken.json", error: "trailing characters" }] });
     const results = new Map<string, ReviewSourceResult>();
     const loaded = loadReviewSources("/work", (source, result) => results.set(source, result));
-    await vi.waitFor(() => expect(results.size).toBe(5));
+    await vi.waitFor(() => expect(results.size).toBe(6));
     expect(results.get("inbox")).toEqual({ status: "error", message: "inbox unavailable" });
     expect(data.listDrafts).toHaveBeenCalledWith("/work", { readOnly: true });
     expect(results.get("drafts")).toMatchObject({ status: "ready", items: [
