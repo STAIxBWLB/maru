@@ -1,7 +1,7 @@
 import { ArrowUpRight } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "../../lib/i18n";
-import { ajobErrorKey, compareReviewItems, loadReviewFailureLog, reviewSources, waitingReviewItems, type ReviewItem, type ReviewKind, type ReviewSource, type ReviewTarget } from "../../lib/reviewQueue";
+import { ajobErrorKey, compareReviewItems, jobReviewsHeld, loadReviewFailureLog, reviewSources, waitingReviewItems, type ReviewItem, type ReviewKind, type ReviewSource, type ReviewTarget } from "../../lib/reviewQueue";
 import { useReviewQueueResults } from "../../lib/useReviewQueue";
 import { Button } from "../ui/Button";
 import { EmptyState, ModeHeader, StatusBanner } from "../ui/ModeChrome";
@@ -29,7 +29,7 @@ export function ReviewQueue({ workPath, onOpen }: {
 }) {
   const { t, locale } = useTranslation();
   const results = useReviewQueueResults(workPath);
-  const coreLoaded = coreSources.every((source) => results[source]);
+  const coreLoaded = coreSources.every((source) => results[source]) && !jobReviewsHeld(results);
   const rows = waitingReviewItems(results);
   const ordered = kinds.flatMap((kind) => rows.filter((row) => row.kind === kind).sort(compareReviewItems));
   const [selectedId, setSelectedId] = useState(() => lastSelection?.workPath === workPath ? lastSelection?.id : undefined);

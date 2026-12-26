@@ -121,7 +121,7 @@ for (const panel of [true, false]) {
           schedule: { hour: 9, minute: 0, recoveryIntervalSeconds: 0, recoveryMode: "repeat", runAtLoad: false },
           lastExitCode: 23, lastRunAt: "2026-12-01T03:00:00Z",
         }],
-        ajob_job_list: () => ({ panel, jobs: [{
+        ajob_job_list: () => ({ panel: panel ? "5e1f" : null, jobs: [{
           id: "nightly-backup", registered: true,
           failure: { outcome: "failed", exitCode: 7, finishedAt: 1_766_700_000 },
         }] }),
@@ -138,7 +138,7 @@ for (const panel of [true, false]) {
     await expect(workspaceButton(page, "today")).toContainText("1");
     if (panel) {
       await item.click();
-      await expect(page.locator(".sites-url input")).toHaveValue(/#\/local\/ajob\/jobs\?id=nightly-backup$/);
+      await expect(page.locator(".sites-url input")).toHaveValue(/#\/local\/ajob\/jobs\?id=nightly-backup&workspaceId=5e1f$/);
     } else {
       await expect(item).toHaveAttribute("aria-disabled", "true");
       await expect(queue).toContainText("asuite sync --tools ajob");
@@ -147,6 +147,32 @@ for (const panel of [true, false]) {
     }
   });
 }
+
+test("holds Maru's failed jobs until the first answer about ajob", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__MARU_E2E_INVOKE__ = {
+      jobs_list: () => [{
+        id: "moved", title: "Old Maru entry", description: "",
+        installed: false, loaded: false, enabled: false, plistPath: "", label: "",
+        schedule: { hour: 9, minute: 0, recoveryIntervalSeconds: 0, recoveryMode: "repeat", runAtLoad: false },
+        lastExitCode: 23, lastRunAt: "2026-12-01T03:00:00Z",
+      }],
+      ajob_job_list: () => new Promise((_, reject) => {
+        addEventListener("e2e-ajob-answer", () => reject(new Error("ajob_missing: synthetic")));
+      }),
+    };
+  });
+  await page.goto("/");
+  await workspaceButton(page, "today").click();
+  await workspaceTab(page, "review").click();
+  const queue = page.locator(".review-queue");
+  await expect(queue.getByRole("status").first()).toBeVisible();
+  await page.waitForTimeout(500);
+  await expect(queue).not.toContainText("Old Maru entry");
+  await expect(queue.locator(".empty-state[role=status]")).toBeVisible();
+  await page.evaluate(() => dispatchEvent(new Event("e2e-ajob-answer")));
+  await expect(queue).toContainText("Old Maru entry");
+});
 
 test("reports an ajob fault in one fixed line and keeps the other sources", async ({ page }) => {
   await page.addInitScript(() => {

@@ -773,15 +773,15 @@ export interface AjobJobList {
     registered: boolean;
     failure: { outcome: string; exitCode: number | null; finishedAt: number | null } | null;
   }>;
-  /** The console's `ajob` panel shows this workspace. */
-  panel: boolean;
+  /** Set when the console's `ajob` panel shows this workspace: the digest the link gives to the panel. */
+  panel: string | null;
 }
 
 export async function ajobJobList(workspace: string): Promise<AjobJobList> {
   const args = { workspace };
   if (!isTauri()) {
     const override = await invokeE2EOverride<AjobJobList>("ajob_job_list", args);
-    return override ?? { jobs: [], panel: false };
+    return override ?? { jobs: [], panel: null };
   }
   return invoke("ajob_job_list", args);
 }

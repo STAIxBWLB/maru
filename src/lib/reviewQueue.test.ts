@@ -1,6 +1,6 @@
 import { clearedSkillRunsKey } from "./clearedSkillRuns";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ajobErrorKey, compareReviewItems, loadReviewFailureLog, loadReviewSources, waitingReviewItems, type ReviewResults, type ReviewSourceResult } from "./reviewQueue";
+import { ajobErrorKey, compareReviewItems, jobReviewsHeld, loadReviewFailureLog, loadReviewSources, waitingReviewItems, type ReviewResults, type ReviewSourceResult } from "./reviewQueue";
 
 const data = vi.hoisted(() => ({
   scanInboxEntries: vi.fn(), listDrafts: vi.fn(), listMeetingSourceSessions: vi.fn(),
@@ -16,7 +16,7 @@ beforeEach(() => {
   data.listMeetingSourceSessions.mockResolvedValue([]);
   data.jobsList.mockResolvedValue([]);
   data.vmemProposalList.mockResolvedValue([]);
-  data.ajobJobList.mockResolvedValue({ jobs: [], panel: false });
+  data.ajobJobList.mockResolvedValue({ jobs: [], panel: null });
   data.listAiMissionsWithIssues.mockResolvedValue({ records: [], issues: [] });
 });
 
@@ -51,27 +51,33 @@ describe("review queue sources", () => {
       { id: "digest", registered: true, failure: null },
       { id: "local", registered: false, failure: null },
     ];
-    data.ajobJobList.mockResolvedValue({ jobs, panel: true });
+    data.ajobJobList.mockResolvedValue({ jobs, panel: "5e1f" });
     const results: ReviewResults = {};
     const load = () => loadReviewSources("/work", (source, result) => { results[source] = result; }, ["jobs", "ajob"]);
     const ids = () => waitingReviewItems(results).map((item) => item.id);
 
+    // Before the first answer about ajob, a Maru entry can be a leftover.
+    await loadReviewSources("/work", (source, result) => { results[source] = result; }, ["jobs"]);
+    expect(ids()).toEqual([]);
+    expect(jobReviewsHeld(results)).toBe(true);
+
     await load();
+    expect(jobReviewsHeld(results)).toBe(false);
     expect(data.ajobJobList).toHaveBeenCalledWith("/work");
     expect(ids()).toEqual(["job:local", "ajob:backup"]);
     expect(waitingReviewItems(results)[1]).toEqual({
       id: "ajob:backup", kind: "jobFailure", title: "backup", sourcePath: null,
       waitingSince: new Date(1_766_700_000_000).toISOString(),
-      detail: { exitCode: null, errorCode: "timed_out" }, open: { mode: "ajob", jobId: "backup" },
+      detail: { exitCode: null, errorCode: "timed_out" }, open: { mode: "ajob", jobId: "backup", workspaceId: "5e1f" },
     });
 
     // No console panel shows this workspace, so the item has nowhere to open.
-    data.ajobJobList.mockResolvedValue({ jobs, panel: false });
+    data.ajobJobList.mockResolvedValue({ jobs, panel: null });
     await load();
     expect(waitingReviewItems(results)[1]?.open).toBeNull();
 
     // A later success removes the item.
-    data.ajobJobList.mockResolvedValue({ jobs: jobs.map((job) => ({ ...job, failure: null })), panel: true });
+    data.ajobJobList.mockResolvedValue({ jobs: jobs.map((job) => ({ ...job, failure: null })), panel: "5e1f" });
     await load();
     expect(ids()).toEqual(["job:local"]);
 

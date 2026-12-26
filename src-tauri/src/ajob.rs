@@ -5,6 +5,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::command_output::{
     run_command_with_timeout_and_limits, CommandTermination, OutputLimits,
@@ -17,9 +18,14 @@ use crate::{family_tools, site_launcher};
 const MISSING: &str = "ajob_missing: run `asuite install ajob`, then refresh the review queue";
 const TOO_OLD: &str = "ajob_too_old: run `asuite update ajob`, then refresh the review queue";
 const FAILED: &str =
-    "ajob_failed: run `ajob --workspace . doctor` in this workspace, then refresh the review queue";
+    "ajob_failed: run `ajob --workspace . doctor` in this workspace, with the --live and --scheduler options of the installation, then refresh the review queue";
 
+/// `ajob jobs` waits up to 2 seconds for the workspace and then asks the
+/// scheduler once per job, so this leaves room for a slow answer and still ends
+/// before the queue asks again after 30 seconds.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// One job takes about 250 bytes, so this holds about 4000 jobs.
+const REPORT_LIMIT: usize = 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct Report {
@@ -45,8 +51,10 @@ enum Inventory {
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct AjobJobList {
     jobs: Vec<AjobJob>,
-    /// The console has an `ajob` panel that shows this workspace.
-    panel: bool,
+    /// Set when the console has an `ajob` panel that shows this workspace. The
+    /// SHA-256 of the workspace path goes into the link: a console that still
+    /// runs with another workspace refuses to show its own jobs for it.
+    panel: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -59,9 +67,27 @@ pub struct AjobJob {
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AjobFailure {
-    outcome: String,
+    outcome: Outcome,
     exit_code: Option<i64>,
     finished_at: Option<i64>,
+}
+
+/// How a run ended without success, in the words of `ajob jobs`.
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Exited,
+    Failed,
+    TimedOut,
+    Interrupted,
+    CoolingDown,
+}
+
+fn job_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 fn job_list(workspace: &str) -> Result<AjobJobList, String> {
@@ -76,7 +102,10 @@ fn job_list(workspace: &str) -> Result<AjobJobList, String> {
         site_launcher::resolve_executable(&home, "ajob").map_err(|_| MISSING.to_string())?;
     let report = report(&program, &root)?;
     Ok(AjobJobList {
-        panel: family_tools::console_shows(&home, "ajob", &root),
+        panel: root
+            .to_str()
+            .filter(|_| family_tools::console_shows(&home, "ajob", &root))
+            .map(|path| format!("{:x}", Sha256::digest(path))),
         jobs: report
             .jobs
             .into_iter()
@@ -100,7 +129,7 @@ fn report(program: &Path, root: &Path) -> Result<Report, String> {
     let output = run_command_with_timeout_and_limits(
         &mut command,
         TIMEOUT,
-        OutputLimits::new(1024 * 1024, 64 * 1024),
+        OutputLimits::new(REPORT_LIMIT, 64 * 1024),
         |_, _| false,
     )
     .map_err(|_| FAILED.to_string())?;
@@ -110,7 +139,7 @@ fn report(program: &Path, root: &Path) -> Result<Report, String> {
     match output.status.code() {
         Some(0) => serde_json::from_slice::<Report>(&output.stdout)
             .ok()
-            .filter(|report| report.api == 1)
+            .filter(|report| report.api == 1 && report.jobs.iter().all(|job| job_id(&job.id)))
             .ok_or_else(|| FAILED.into()),
         // A release without the `jobs` command reports a usage error.
         Some(2) => Err(TOO_OLD.into()),
@@ -140,6 +169,7 @@ pub mod ipc {
 mod tests {
     use super::*;
     use crate::atomic_file::phase08_06::{boundary, Home};
+    use crate::test_support::write_executable_fixture;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
@@ -158,12 +188,12 @@ mod tests {
         fs::create_dir_all(&bin).unwrap();
         let program = bin.join("ajob");
         let calls = home.root.path().join("calls");
-        fs::write(
+        write_executable_fixture(
             &program,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", calls.display()),
+            0o755,
         )
         .unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn calls(home: &Home) -> String {
@@ -201,7 +231,7 @@ mod tests {
         let list = job_list(&workspace.to_string_lossy()).unwrap();
         assert_eq!(
             serde_json::to_value(&list).unwrap(),
-            serde_json::json!({ "panel": false, "jobs": [
+            serde_json::json!({ "panel": null, "jobs": [
                 { "id": "backup", "registered": true,
                   "failure": { "outcome": "failed", "exitCode": 7, "finishedAt": 1766700000 } },
                 { "id": "digest", "registered": true, "failure": null },
@@ -240,6 +270,14 @@ mod tests {
                 r#"echo '{"api":1,"jobs":[{"id":"a","inventory":"new","failure":null}]}'"#,
                 FAILED,
             ),
+            (
+                r#"echo '{"api":1,"jobs":[{"id":"/private/a","inventory":"aligned","failure":null}]}'"#,
+                FAILED,
+            ),
+            (
+                r#"echo '{"api":1,"jobs":[{"id":"a","inventory":"aligned","failure":{"outcome":"private text","exitCode":1,"finishedAt":1}}]}'"#,
+                FAILED,
+            ),
             ("kill -9 $$", FAILED),
         ] {
             install(&home, body);
@@ -258,20 +296,23 @@ mod tests {
         let (home, workspace) = fixture();
         install(&home, JOBS);
         let panel = || job_list(&workspace.to_string_lossy()).unwrap().panel;
+        let root = workspace.canonicalize().unwrap();
+        let digest = format!("{:x}", Sha256::digest(root.to_str().unwrap()));
         let shown = write_console(&home, &workspace);
-        assert!(panel());
+        assert_eq!(panel().as_ref(), Some(&digest));
 
         fs::set_permissions(&shown, fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(!panel());
+        assert_eq!(panel(), None);
+        fs::set_permissions(&shown, fs::Permissions::from_mode(0o600)).unwrap();
         let other = home.root.path().join("other");
         fs::create_dir(&other).unwrap();
         write_console(&home, &other);
-        assert!(!panel());
+        assert_eq!(panel(), None);
         fs::remove_file(&shown).unwrap();
         write_console(&home, &workspace);
-        assert!(panel());
+        assert_eq!(panel().as_ref(), Some(&digest));
         fs::remove_file(home.root.path().join(".agenthub/console/plugins/ajob.json")).unwrap();
-        assert!(!panel());
+        assert_eq!(panel(), None);
     }
 
     #[test]
@@ -282,12 +323,12 @@ mod tests {
         let bin = home.root.path().join(".agenthub/suite/bin");
         fs::create_dir_all(&bin).unwrap();
         let launcher = bin.join(".asuite-launcher");
-        fs::write(
+        write_executable_fixture(
             &launcher,
             format!("#!/bin/sh\n[ \"${{0##*/}}\" = ajob ] || exit 1\n{JOBS}\n"),
+            0o755,
         )
         .unwrap();
-        fs::set_permissions(&launcher, fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink(".asuite-launcher", bin.join("ajob")).unwrap();
         fs::remove_file(&local).unwrap();
         std::os::unix::fs::symlink(bin.join("ajob"), &local).unwrap();

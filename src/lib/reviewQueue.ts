@@ -13,7 +13,7 @@ export type ReviewTarget =
   | { mode: "jobs"; jobId: string }
   | { mode: "runs"; invocationId: string }
   | { mode: "vaultProposal"; vaultId: string; proposalId: string }
-  | { mode: "ajob"; jobId: string };
+  | { mode: "ajob"; jobId: string; workspaceId: string };
 
 export interface ReviewItem {
   id: string;
@@ -36,11 +36,17 @@ export type ReviewSourceResult =
 
 export type ReviewResults = Partial<Record<ReviewSource, ReviewSourceResult>>;
 
-/** Items of every loaded source, without Maru's entry for a job that `ajob` runs. */
+/** Maru's failed jobs wait for the first answer about `ajob`, which can own them. */
+export function jobReviewsHeld(results: ReviewResults): boolean {
+  return !results.ajob && results.jobs?.status === "ready" && results.jobs.items.length > 0;
+}
+
+/** Items of every loaded source, without Maru's entry for a job that `ajob` runs or may run. */
 export function waitingReviewItems(results: ReviewResults): ReviewItem[] {
   const ajob = results.ajob;
+  if (jobReviewsHeld(results)) return waitingReviewItems({ ...results, jobs: undefined });
   const moved = new Set(ajob?.status === "ready" ? ajob.registeredJobs?.map((id) => `job:${id}`) : []);
-  return Object.values(results).flatMap((result) => result.status === "ready" ? result.items : [])
+  return Object.values(results).flatMap((result) => result?.status === "ready" ? result.items : [])
     .filter((item) => !moved.has(item.id));
 }
 
@@ -124,7 +130,7 @@ async function loadAjobReviews(workPath: string): Promise<ReadyReviewSource> {
       id: `ajob:${id}`, kind: "jobFailure", title: id, sourcePath: null,
       waitingSince: failure.finishedAt === null ? null : new Date(failure.finishedAt * 1000).toISOString(),
       detail: { exitCode: failure.exitCode, errorCode: failure.outcome },
-      open: panel ? { mode: "ajob", jobId: id } : null,
+      open: panel ? { mode: "ajob", jobId: id, workspaceId: panel } : null,
     }] : []),
   };
 }

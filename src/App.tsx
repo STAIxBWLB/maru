@@ -7633,7 +7633,7 @@ export function MainApp() {
     if (!inboxWorkspacePath) return;
     if (target.mode === "vaultProposal" || target.mode === "ajob") {
       visualModeController.enqueueConsoleRoute(target.mode === "ajob"
-        ? ajobJobRoute(target.jobId) : vaultProposalRoute(target.vaultId, target.proposalId));
+        ? ajobJobRoute(target.jobId, target.workspaceId) : vaultProposalRoute(target.vaultId, target.proposalId));
       openPrimaryWorkbenchMode("sites");
       return;
     }
