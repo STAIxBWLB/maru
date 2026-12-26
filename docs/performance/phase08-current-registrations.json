@@ -83,6 +83,12 @@
     },
     {
       "surface": "app",
+      "name": "ajob_job_list",
+      "registrationPath": "src-tauri/src/lib.rs::ajob::ipc::ajob_job_list",
+      "sourcePath": "src-tauri/src/ajob.rs"
+    },
+    {
+      "surface": "app",
       "name": "append_meetings_log",
       "registrationPath": "src-tauri/src/lib.rs::meetings::ipc::append_meetings_log",
       "sourcePath": "src-tauri/src/meetings.rs"
@@ -2171,9 +2177,9 @@
     }
   ],
   "counts": {
-    "app": 353,
+    "app": 354,
     "plugin": 8,
-    "total": 361
+    "total": 362
   },
   "sourceFiles": [
     {
@@ -2233,6 +2239,10 @@
       "sha256": "a4843b828aecec041ee1684f19b52306c56de5b3e7c427d4e59dc10ea9348a6e"
     },
     {
+      "path": "src-tauri/src/ajob.rs",
+      "sha256": "d59c727dd57b6192a63046f085a3501585869854b8309ce8237ec6aea57331a5"
+    },
+    {
       "path": "src-tauri/src/approval.rs",
       "sha256": "dda1e6bd885aef980788adc8ad4ecabd6c0708ae6cc529057b4c1701cb677c4d"
     },
@@ -2290,7 +2300,7 @@
     },
     {
       "path": "src-tauri/src/family_tools.rs",
-      "sha256": "e1807f4c8b999f22898c499693247270d218dd2b4e4a2e37b5e4168ffe84ed9b"
+      "sha256": "c073e7de22c7bcb822fbe38a7d5e420ab6d004dfcfb912175d281f22606c07f4"
     },
     {
       "path": "src-tauri/src/file_manager.rs",
@@ -2358,7 +2368,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "80dc525953e392662657946978afe7ce3e28b04f28f1bd92226229c401b4c888"
+      "sha256": "b098d7d83da1d7c171cbcdfe5a1297f45f35defad0406f025f0ce120c966f82f"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2537,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "a6f2efa44eb3a69409fa5a7864b6e2813f2a28da"
+  "sourceCommit": "3da0d68c1c69925ed6b00de0f9bb7b991c656024"
 }
