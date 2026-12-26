@@ -4,6 +4,7 @@ use crate::{
     tool_manifest,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -357,6 +358,7 @@ fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool
 }
 
 const PLUGIN_MANIFEST_LIMIT: u64 = 16 * 1024;
+const MODULE_LIMIT: u64 = 4 * 1024 * 1024;
 
 #[derive(serde::Deserialize)]
 struct ConsolePlugin {
@@ -367,8 +369,8 @@ struct ConsolePlugin {
 }
 
 impl ConsolePlugin {
-    /// Whether the console can load it: without these it lists the plugin as
-    /// invalid.
+    /// Whether the console can load it: it refuses a module that is missing or
+    /// differs from the registered one.
     fn is_loadable(&self) -> bool {
         let module = self.module.as_deref().is_some_and(|module| {
             module.is_absolute()
@@ -377,13 +379,28 @@ impl ConsolePlugin {
                     .is_some_and(|kind| ["ts", "js", "mjs"].iter().any(|known| kind == *known))
         });
         module
-            && self.sha256.as_deref().is_some_and(|digest| {
-                digest.len() == 64
-                    && digest
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
+            && self
+                .module
+                .as_deref()
+                .and_then(read_module)
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                .is_some_and(|digest| self.sha256.as_ref() == Some(&digest))
     }
+}
+
+/// The bytes of a registered module, `None` for anything the console could not
+/// have verified as a file of this size.
+fn read_module(path: &Path) -> Option<Vec<u8>> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MODULE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MODULE_LIMIT).then_some(bytes)
 }
 
 fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<ConsolePlugin> {

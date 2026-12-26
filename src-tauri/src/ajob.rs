@@ -38,7 +38,8 @@ struct Report {
 struct ReportedJob {
     id: String,
     inventory: Inventory,
-    // The key is required. A missing one must not read as a success.
+    // The keys of this report are required. A missing one here must not read
+    // as a success.
     #[serde(deserialize_with = "Option::deserialize")]
     failure: Option<AjobFailure>,
 }
@@ -71,8 +72,19 @@ pub struct AjobJob {
 #[serde(rename_all = "camelCase")]
 pub struct AjobFailure {
     outcome: Outcome,
-    exit_code: Option<i64>,
-    finished_at: Option<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    exit_code: Option<i32>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    finished_at: Option<u64>,
+}
+
+impl ReportedJob {
+    fn is_valid(&self) -> bool {
+        let success = |failure: &AjobFailure| {
+            matches!(failure.outcome, Outcome::Exited) && failure.exit_code == Some(0)
+        };
+        job_id(&self.id) && !self.failure.as_ref().is_some_and(success)
+    }
 }
 
 /// How a run ended without success, in the words of `ajob jobs`.
@@ -142,7 +154,7 @@ fn report(program: &Path, root: &Path) -> Result<Report, String> {
     match output.status.code() {
         Some(0) => serde_json::from_slice::<Report>(&output.stdout)
             .ok()
-            .filter(|report| report.api == 1 && report.jobs.iter().all(|job| job_id(&job.id)))
+            .filter(|report| report.api == 1 && report.jobs.iter().all(ReportedJob::is_valid))
             .ok_or_else(|| FAILED.into()),
         // A release without the `jobs` command reports a usage error.
         Some(2) => Err(TOO_OLD.into()),
@@ -208,13 +220,15 @@ mod tests {
         for dir in ["plugins", "workspaces"] {
             fs::create_dir_all(console.join(dir)).unwrap();
         }
+        let module = home.root.path().join("plugin.ts");
+        fs::write(&module, "panel").unwrap();
         fs::write(
             console.join("plugins/ajob.json"),
             serde_json::json!({
                 "api": 1,
                 "tool": "ajob",
-                "module": home.root.path().join("plugin.ts"),
-                "sha256": "a".repeat(64),
+                "module": module,
+                "sha256": format!("{:x}", Sha256::digest("panel")),
             })
             .to_string(),
         )
@@ -296,6 +310,21 @@ mod tests {
             install(&home, body);
             assert_eq!(list(), expected, "{body}");
         }
+        for failure in [
+            r#"{"outcome":"exited","exitCode":0,"finishedAt":1}"#,
+            r#"{"outcome":"exited","exitCode":2147483648,"finishedAt":1}"#,
+            r#"{"outcome":"exited","exitCode":1,"finishedAt":-1}"#,
+            r#"{"outcome":"exited","exitCode":1}"#,
+            r#"{"outcome":"exited","finishedAt":1}"#,
+        ] {
+            install(
+                &home,
+                &format!(
+                    r#"echo '{{"api":1,"jobs":[{{"id":"a","inventory":"aligned","failure":{failure}}}]}}'"#
+                ),
+            );
+            assert_eq!(list(), FAILED, "{failure}");
+        }
         // Anyone could replace this program, so it is not run.
         let program = home.root.path().join(".local/bin/ajob");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o777)).unwrap();
@@ -324,7 +353,14 @@ mod tests {
         fs::remove_file(&shown).unwrap();
         write_console(&home, &workspace);
         assert_eq!(panel().as_ref(), Some(&digest));
-        // The console loads no registration without a module and its digest.
+        // The console loads no module that is not the registered one.
+        let module = home.root.path().join("plugin.ts");
+        fs::write(&module, "changed").unwrap();
+        assert_eq!(panel(), None);
+        fs::remove_file(&module).unwrap();
+        assert_eq!(panel(), None);
+        write_console(&home, &workspace);
+        assert_eq!(panel().as_ref(), Some(&digest));
         let plugin = home.root.path().join(".agenthub/console/plugins/ajob.json");
         fs::write(&plugin, r#"{"api":1,"tool":"ajob"}"#).unwrap();
         assert_eq!(panel(), None);
