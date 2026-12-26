@@ -2240,7 +2240,7 @@
     },
     {
       "path": "src-tauri/src/ajob.rs",
-      "sha256": "d59c727dd57b6192a63046f085a3501585869854b8309ce8237ec6aea57331a5"
+      "sha256": "8922de0cb256687ce19eb740c49b0ad9a6fe49571bdea92ba3a03dbc58c00940"
     },
     {
       "path": "src-tauri/src/approval.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "3da0d68c1c69925ed6b00de0f9bb7b991c656024"
+  "sourceCommit": "11f1cbde8fa5513cc62a5cf5b6830b7716db0425"
 }
