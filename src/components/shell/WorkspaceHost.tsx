@@ -5,6 +5,7 @@ import { alternateClickModifier } from "../../lib/platform";
 import type { MaruAppMode, MaruSettings, RightWorkbenchMode } from "../../lib/settings";
 import { recordShellSurfaceRender } from "../../lib/shellSurfaceRenderProbe";
 import { WORKSPACES, getWorkspaceForMode, type WorkspaceDescriptor, type WorkspaceId } from "../../lib/workspaceRegistry";
+import { waitingReviewItems } from "../../lib/reviewQueue";
 import { useReviewQueueResults } from "../../lib/useReviewQueue";
 import "./workspace-host.css";
 import "./workspace-widths.css";
@@ -54,7 +55,7 @@ export const ActivityRail = memo(function ActivityRail({
   recordShellSurfaceRender("ActivityRail");
   const { t } = useTranslation();
   const review = useReviewQueueResults(reviewWorkPath ?? null);
-  const waiting = Object.values(review).reduce((total, result) => total + (result?.status === "ready" ? result.items.length : 0), 0);
+  const waiting = waitingReviewItems(review).length;
   const [rightPicker, setRightPicker] = useState<WorkspaceId | null>(null);
   const activeWorkspace = getWorkspaceForMode(visibleAppMode);
   const rightWorkspace = rightWorkbenchMode && getWorkspaceForMode(rightWorkbenchMode);

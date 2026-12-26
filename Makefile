@@ -196,8 +196,8 @@ check-csp-blob: ## Static guard: the shipped CSP script-src carries no blob: (SE
 # the reconciled additions in docs/performance/phase08-registration-changes.json.
 # Hermetic - source and recorded evidence only, no binary or browser needed.
 .PHONY: check-command-isolation
-check-command-isolation: ## Phase 08 closure gate: 361 production commands carry final justified evidence
-	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 361
+check-command-isolation: ## Phase 08 closure gate: 362 production commands carry final justified evidence
+	$(NODE) scripts/check-command-isolation.mjs --all --expected-count 362
 
 .PHONY: check-maru-layout
 check-maru-layout: ## Verify declared .maru storage paths

@@ -1,14 +1,16 @@
 import { ArrowUpRight } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useTranslation } from "../../lib/i18n";
-import { compareReviewItems, loadReviewFailureLog, reviewSources, type ReviewItem, type ReviewKind, type ReviewSource, type ReviewTarget } from "../../lib/reviewQueue";
+import { ajobErrorKey, compareReviewItems, jobReviewsHeld, loadReviewFailureLog, reviewSources, waitingReviewItems, type ReviewItem, type ReviewKind, type ReviewSource, type ReviewTarget } from "../../lib/reviewQueue";
 import { useReviewQueueResults } from "../../lib/useReviewQueue";
 import { Button } from "../ui/Button";
 import { EmptyState, ModeHeader, StatusBanner } from "../ui/ModeChrome";
 import "./reviewQueue.css";
 
 const kinds: ReviewKind[] = ["inbox", "draft", "meeting", "task", "jobFailure", "runFailure", "vaultProposal"];
-const coreSources = reviewSources.filter((source) => source !== "vaultProposal");
+// These sources come from tools that are optional on a Mac.
+const optionalSources: ReviewSource[] = ["vaultProposal", "ajob"];
+const coreSources = reviewSources.filter((source) => !optionalSources.includes(source));
 const sourceForKind: Record<ReviewKind, ReviewSource> = {
   inbox: "inbox",
   draft: "drafts",
@@ -27,8 +29,8 @@ export function ReviewQueue({ workPath, onOpen }: {
 }) {
   const { t, locale } = useTranslation();
   const results = useReviewQueueResults(workPath);
-  const coreLoaded = coreSources.every((source) => results[source]);
-  const rows = Object.values(results).flatMap((result) => result?.status === "ready" ? result.items : []);
+  const coreLoaded = coreSources.every((source) => results[source]) && !jobReviewsHeld(results);
+  const rows = waitingReviewItems(results);
   const ordered = kinds.flatMap((kind) => rows.filter((row) => row.kind === kind).sort(compareReviewItems));
   const [selectedId, setSelectedId] = useState(() => lastSelection?.workPath === workPath ? lastSelection?.id : undefined);
   const selected = ordered.find((row) => row.id === selectedId) ?? ordered[0];
@@ -61,7 +63,7 @@ export function ReviewQueue({ workPath, onOpen }: {
   });
   const runs = results.runs;
   const missionIssues = runs?.status === "ready" ? runs.missionIssues : undefined;
-  const hasCoreError = errors.some(({ source }) => source !== "vaultProposal");
+  const hasCoreError = errors.some(({ source }) => !optionalSources.includes(source));
 
   return (
     <section ref={queue} className="review-queue" onKeyDown={move}>
@@ -75,7 +77,8 @@ export function ReviewQueue({ workPath, onOpen }: {
         {errors.length > 0 ? (
           <StatusBanner tone={hasCoreError ? "danger" : "neutral"}>
             {errors.map(({ source, message }) => (
-              <p key={source}>{t("reviewQueue.sourceError", { source: t(`reviewQueue.source.${source}`), error: message })}</p>
+              <p key={source}>{source === "ajob" ? t(ajobErrorKey(message))
+                : t("reviewQueue.sourceError", { source: t(`reviewQueue.source.${source}`), error: message })}</p>
             ))}
           </StatusBanner>
         ) : null}
@@ -110,10 +113,11 @@ export function ReviewQueue({ workPath, onOpen }: {
                     data-review-item
                     tabIndex={selected?.id === item.id ? 0 : -1}
                     onFocus={() => pick(item)}
-                    onClick={() => { pick(item); onOpen?.(item.open); }}
+                    aria-disabled={item.open ? undefined : true}
+                    onClick={() => { pick(item); if (item.open) onOpen?.(item.open); }}
                   >
                     <span className="review-queue-fields">
-                      <span className="review-queue-source">{t(`reviewQueue.source.${sourceForKind[item.kind]}`)}</span>
+                      <span className="review-queue-source">{t(`reviewQueue.source.${isAjob(item) ? "ajob" : sourceForKind[item.kind]}`)}</span>
                       <span className="review-queue-title">
                         <strong>{item.title}</strong>
                         {item.kind === "vaultProposal" && item.sourcePath ? <small>{item.sourcePath}</small> : null}
@@ -131,10 +135,10 @@ export function ReviewQueue({ workPath, onOpen }: {
                   {item.detail && workPath ? (
                     <div className="review-queue-detail">
                       <p>{t("reviewQueue.failure", { code: item.detail.errorCode, exit: item.detail.exitCode ?? t("reviewQueue.noExit") })}</p>
-                      <p>{t(item.kind === "jobFailure" ? "reviewQueue.jobNext" : "reviewQueue.runNext")}</p>
-                      {selected?.id === item.id && item.open.mode === "jobs" &&
+                      <p>{t(nextStep(item))}</p>
+                      {selected?.id === item.id && item.open?.mode === "jobs" &&
                         <FailureTail key={item.id} workPath={workPath} mode="jobs" targetId={item.open.jobId} />}
-                      {selected?.id === item.id && item.open.mode === "runs" &&
+                      {selected?.id === item.id && item.open?.mode === "runs" &&
                         <FailureTail key={item.id} workPath={workPath} mode="runs" targetId={item.open.invocationId} />}
                     </div>
                   ) : null}
@@ -146,6 +150,13 @@ export function ReviewQueue({ workPath, onOpen }: {
       </div>
     </section>
   );
+}
+
+const isAjob = (item: ReviewItem) => item.id.startsWith("ajob:");
+
+function nextStep(item: ReviewItem) {
+  if (isAjob(item)) return item.open ? "reviewQueue.ajobNext" : "reviewQueue.ajobPanelOff";
+  return item.kind === "jobFailure" ? "reviewQueue.jobNext" : "reviewQueue.runNext";
 }
 
 function proposalAge(timestamp: string, locale: string): string {

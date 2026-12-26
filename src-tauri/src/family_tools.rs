@@ -4,6 +4,7 @@ use crate::{
     tool_manifest,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -308,7 +309,11 @@ fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool
         if tool.can_launch {
             let panels = ["inbox".to_string(), "space".to_string()]
                 .into_iter()
-                .chain(discover_console_plugins(hub_home, home))
+                .chain(
+                    discover_console_plugins(hub_home, home)
+                        .into_iter()
+                        .map(|plugin| plugin.tool),
+                )
                 .collect::<std::collections::BTreeSet<_>>();
             tool.ui_candidates = panels
                 .into_iter()
@@ -353,15 +358,58 @@ fn family_ui_candidates(tool: &mut FamilyToolStatus, home: &Path, resident: bool
 }
 
 const PLUGIN_MANIFEST_LIMIT: u64 = 16 * 1024;
+const MODULE_LIMIT: u64 = 4 * 1024 * 1024;
 
-fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<String> {
+#[derive(serde::Deserialize)]
+struct ConsolePlugin {
+    api: u32,
+    tool: String,
+    module: Option<PathBuf>,
+    sha256: Option<String>,
+}
+
+impl ConsolePlugin {
+    /// Whether the console can load it: it refuses a module that is missing or
+    /// differs from the registered one.
+    fn is_loadable(&self) -> bool {
+        let module = self.module.as_deref().is_some_and(|module| {
+            module.is_absolute()
+                && module
+                    .extension()
+                    .is_some_and(|kind| ["ts", "js", "mjs"].iter().any(|known| kind == *known))
+        });
+        module
+            && self
+                .module
+                .as_deref()
+                .and_then(read_module)
+                .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
+                .is_some_and(|digest| self.sha256.as_ref() == Some(&digest))
+    }
+}
+
+/// The bytes of a registered module, `None` for anything the console could not
+/// have verified as a file of this size.
+fn read_module(path: &Path) -> Option<Vec<u8>> {
+    if !fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MODULE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MODULE_LIMIT).then_some(bytes)
+}
+
+fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<ConsolePlugin> {
     let console = hub_home.join("console");
     let plugins = console.join("plugins");
-    if ![hub_home, &console, &plugins].into_iter().all(|dir| {
-        fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
-            && site_launcher::verify_permissions(dir, home).is_ok()
-            && safe_plugin_mode(dir)
-    }) {
+    if ![hub_home, &console, &plugins]
+        .into_iter()
+        .all(|dir| safe_console_dir(dir, home))
+    {
         return Vec::new();
     }
     let Ok(entries) = fs::read_dir(plugins) else {
@@ -370,8 +418,14 @@ fn discover_console_plugins(hub_home: &Path, home: &Path) -> Vec<String> {
     entries
         .take(4096)
         .filter_map(Result::ok)
-        .filter_map(|entry| read_plugin_tool(&entry.path(), home))
+        .filter_map(|entry| read_console_plugin(&entry.path(), home))
         .collect()
+}
+
+fn safe_console_dir(dir: &Path, home: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
+        && site_launcher::verify_permissions(dir, home).is_ok()
+        && safe_plugin_mode(dir)
 }
 
 fn safe_plugin_mode(path: &Path) -> bool {
@@ -387,9 +441,8 @@ fn safe_plugin_mode(path: &Path) -> bool {
     }
 }
 
-fn read_plugin_tool(path: &Path, home: &Path) -> Option<String> {
-    let filename = path.file_name()?.to_str()?.strip_suffix(".json")?;
-    let declared_name = filename.split('@').next()?;
+/// Reads a small file of the console directory that only its owner can change.
+fn read_console_file(path: &Path, home: &Path) -> Option<Vec<u8>> {
     let meta = fs::symlink_metadata(path).ok()?;
     if !meta.is_file() || meta.len() > PLUGIN_MANIFEST_LIMIT || !safe_plugin_mode(path) {
         return None;
@@ -420,28 +473,70 @@ fn read_plugin_tool(path: &Path, home: &Path) -> Option<String> {
             return None;
         }
     }
-    #[derive(serde::Deserialize)]
-    struct Manifest {
-        api: u32,
-        tool: String,
-    }
     let mut bytes = Vec::new();
     file.take(PLUGIN_MANIFEST_LIMIT + 1)
         .read_to_end(&mut bytes)
         .ok()?;
-    if bytes.len() as u64 > PLUGIN_MANIFEST_LIMIT {
-        return None;
+    (bytes.len() as u64 <= PLUGIN_MANIFEST_LIMIT).then_some(bytes)
+}
+
+/// Whether the console has a panel of `tool` that shows `workspace`, a
+/// canonical path. agent-suite names that workspace in
+/// `console/workspaces/<tool>.json`.
+pub(crate) fn console_shows(home: &Path, tool: &str, workspace: &Path) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Shown {
+        api: u32,
+        workspace: PathBuf,
     }
-    let manifest: Manifest = serde_json::from_slice(&bytes).ok()?;
-    let tool = manifest.tool;
-    (manifest.api == 1
+    let Ok(home) = home.canonicalize() else {
+        return false;
+    };
+    let hub_home = hub_home(&home);
+    let dir = hub_home.join("console/workspaces");
+    if !safe_console_dir(&dir, &home)
+        || !discover_console_plugins(&hub_home, &home)
+            .iter()
+            .any(|plugin| plugin.tool == tool && plugin.is_loadable())
+    {
+        return false;
+    }
+    read_console_file(&dir.join(format!("{tool}.json")), &home)
+        .and_then(|bytes| serde_json::from_slice::<Shown>(&bytes).ok())
+        .is_some_and(|shown| {
+            shown.api == 1
+                && shown.workspace.is_absolute()
+                && shown
+                    .workspace
+                    .canonicalize()
+                    .is_ok_and(|path| path == workspace)
+        })
+}
+
+fn read_console_plugin(path: &Path, home: &Path) -> Option<ConsolePlugin> {
+    let filename = path.file_name()?.to_str()?.strip_suffix(".json")?;
+    let declared_name = filename.split('@').next()?;
+    let bytes = read_console_file(path, home)?;
+    let plugin: ConsolePlugin = serde_json::from_slice(&bytes).ok()?;
+    let tool = &plugin.tool;
+    let valid = plugin.api == 1
         && tool == declared_name
         && (2..=16).contains(&tool.len())
         && tool.as_bytes()[0].is_ascii_lowercase()
         && tool
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
-    .then_some(tool)
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    valid.then_some(plugin)
+}
+
+fn hub_home(canonical_home: &Path) -> PathBuf {
+    if cfg!(any(test, feature = "native-e2e")) {
+        return canonical_home.join(".agenthub");
+    }
+    std::env::var_os("AGENTHUB_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| canonical_home.join(".agenthub"))
 }
 
 fn inventory_home_error(error: impl std::fmt::Display) -> String {
@@ -460,14 +555,7 @@ pub fn family_tools_status() -> Result<Vec<FamilyToolStatus>, String> {
             )
         })?;
     let canonical_home = home.canonicalize().map_err(inventory_home_error)?;
-    let hub_home = if cfg!(any(test, feature = "native-e2e")) {
-        canonical_home.join(".agenthub")
-    } else {
-        std::env::var_os("AGENTHUB_HOME")
-            .map(PathBuf::from)
-            .filter(|path| path.is_absolute())
-            .unwrap_or_else(|| canonical_home.join(".agenthub"))
-    };
+    let hub_home = hub_home(&canonical_home);
     let resident = site_launcher::resident_online(site_launcher::ACON_RESIDENT_ORIGIN);
     Ok(TOOLS.into_iter().map(|(id, package)| {
         let available = (|| -> Result<String, String> {
@@ -570,7 +658,8 @@ mod tests {
         let outside = home.join("askill.json");
         std::fs::write(&outside, r#"{"api":1,"tool":"askill"}"#).unwrap();
         symlink(&outside, plugins.join("askill.json")).unwrap();
-        assert_eq!(discover_console_plugins(&hub, &home), ["ahub", "ahub"]);
+        let found = discover_console_plugins(&hub, &home);
+        assert!(found.iter().map(|plugin| &plugin.tool).eq(["ahub", "ahub"]));
 
         let moved = plugins.with_file_name("plugins-real");
         std::fs::rename(&plugins, &moved).unwrap();

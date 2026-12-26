@@ -766,6 +766,26 @@ export async function vmemProposalList(workspace: string): Promise<VmemProposalS
   return invoke("vmem_proposal_list", args);
 }
 
+export interface AjobJobList {
+  jobs: Array<{
+    id: string;
+    /** `ajob` runs this job, so Maru's own entry for the id is a leftover. */
+    registered: boolean;
+    failure: { outcome: string; exitCode: number | null; finishedAt: number | null } | null;
+  }>;
+  /** Set when the console's `ajob` panel shows this workspace: the digest the link gives to the panel. */
+  panel: string | null;
+}
+
+export async function ajobJobList(workspace: string): Promise<AjobJobList> {
+  const args = { workspace };
+  if (!isTauri()) {
+    const override = await invokeE2EOverride<AjobJobList>("ajob_job_list", args);
+    return override ?? { jobs: [], panel: null };
+  }
+  return invoke("ajob_job_list", args);
+}
+
 export async function scanInboxDrop(vaultPath: string, scanOptions?: ScanOptions): Promise<InboxDropItem[]> {
   if (!isTauri()) return mockInboxDropItems();
   return invoke<InboxDropItem[]>("scan_inbox_drop", { vaultPath, scanOptions: scanOptions ?? null });

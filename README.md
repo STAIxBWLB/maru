@@ -149,7 +149,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  361-command inventory, worker-boundary, and admission evidence are gated by
+  362-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -626,8 +626,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (361 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 361
+# Phase 08 evidence closure gate alone (362 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 362
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -687,9 +687,9 @@ a skip for the release binary. The independent child-process tests still run.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 361-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 361`).
-  The current source manifest records 353 app handlers
+  mutation-admission and processing-caller evidence against the 362-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 362`).
+  The current source manifest records 354 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.

@@ -76,6 +76,14 @@
   outline-offset: -2px;
 }
 
+.review-queue-open[aria-disabled="true"] {
+  cursor: default;
+}
+
+.review-queue-open[aria-disabled="true"] .review-queue-action {
+  visibility: hidden;
+}
+
 .review-queue-fields {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 3fr) minmax(0, 1.5fr) auto;

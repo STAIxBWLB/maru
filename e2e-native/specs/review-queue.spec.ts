@@ -41,4 +41,25 @@ describe("native review queue", () => {
       return text.includes("Native review failure") && text.includes("23") && text.includes("native failure tail");
     }), { timeout: 30_000, timeoutMsg: "The review queue did not display the real job failure and log" });
   }).timeout(75_000);
+
+  it("lists a failed job that a synthetic ajob reports", async () => {
+    const home = process.env.MARU_NATIVE_E2E_HOME;
+    assert.ok(home);
+    await fs.mkdir(path.join(fixtureRootDir(), "workspace", ".ajob"), { recursive: true });
+    const bin = path.join(home, ".local", "bin");
+    await fs.mkdir(bin, { recursive: true });
+    const report = JSON.stringify({ api: 1, mode: "live", jobs: [{
+      id: "native-ajob-failure", inventory: "aligned", dueAt: null, outcome: "unknown", verification: "unknown",
+      nextAt: null, failure: { outcome: "exited", exitCode: 24, finishedAt: 1_766_700_000 },
+    }] });
+    await fs.writeFile(path.join(bin, "ajob"), `#!/bin/sh\nprintf '%s' '${report}'\n`, { mode: 0o755 });
+    await openNativeMode("review");
+    // The queue reads its sources again when the window gets the focus.
+    await browser.execute(() => { window.dispatchEvent(new Event("focus")); });
+    await browser.waitUntil(() => browser.execute(() => {
+      const rows = [...document.querySelectorAll(".review-queue-row")]
+        .filter((row) => row.textContent?.includes("native-ajob-failure"));
+      return rows.length === 1 && rows[0]?.textContent?.includes("24");
+    }), { timeout: 30_000, timeoutMsg: "The review queue did not list the failed ajob job once" });
+  }).timeout(75_000);
 });

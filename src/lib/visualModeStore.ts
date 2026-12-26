@@ -8,7 +8,6 @@ import {
   type SiteViewOpenRequest,
 } from "./siteView";
 import { ACON_SITE_LAUNCH, LOCAL_CONSOLE_PLACEHOLDER_URL } from "./siteLaunch";
-import { vaultProposalRoute } from "./reviewNavigation";
 import { ACON_RESIDENT_CONNECTION } from "./sites";
 import type { GraphOpenTarget } from "./settings";
 
@@ -76,7 +75,7 @@ export interface VisualModeController {
   setGraphReferenceWalk(walk: GraphModeSlice["referenceWalk"]): void;
   enqueueSiteUrls(urls: unknown): void;
   enqueueSiteEntry(siteId: string): void;
-  enqueueVaultProposal(vaultId: string, proposalId: string): void;
+  enqueueConsoleRoute(route: string): void;
   enqueueFamilyConsole(panel?: "askill"): void;
   acknowledgeSiteUrls(ids: readonly number[]): void;
 }
@@ -141,8 +140,7 @@ export function createVisualModeController(): VisualModeController {
       state = { ...state, graph: { ...state.graph, referenceWalk } };
       notify("graph");
     },
-    enqueueVaultProposal(vaultId, proposalId) {
-      const route = vaultProposalRoute(vaultId, proposalId);
+    enqueueConsoleRoute(route) {
       const request: SiteViewOpenRequest = {
         id: ++lastSiteRequestId,
         url: ACON_RESIDENT_CONNECTION.origin + route,

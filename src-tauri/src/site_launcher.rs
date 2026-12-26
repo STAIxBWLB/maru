@@ -235,6 +235,30 @@ pub(crate) fn resolve_tool(
     resolve_tool_at(home, tool, package_name, &alias)
 }
 
+/// Resolves a family tool that ships as one executable and has no npm package.
+/// The returned path is the alias: the agent-suite launcher picks the tool by
+/// the name it was started with.
+pub(crate) fn resolve_executable(home: &Path, tool: &str) -> Result<PathBuf, String> {
+    let home = home
+        .canonicalize()
+        .map_err(|error| install_failure("resolve tool home", error))?;
+    let alias = active_program(&home, tool, cfg!(windows)).ok_or_else(|| {
+        install_failure(
+            "resolve active tool executable",
+            format!("{tool} was not found; run `asuite install {tool}`"),
+        )
+    })?;
+    if let Some(parent) = alias.parent() {
+        verify_permissions(parent, &home)?;
+    }
+    let program = alias
+        .canonicalize()
+        .map_err(|error| install_failure(&format!("resolve trusted {}", alias.display()), error))?;
+    verify_permissions(&program, &home)?;
+    suite_launcher_program(&home, tool, &alias, &program, cfg!(windows))?;
+    Ok(alias)
+}
+
 pub(crate) fn resolve_tool_at(
     home: &Path,
     tool: &str,

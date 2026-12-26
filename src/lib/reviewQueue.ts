@@ -1,5 +1,5 @@
 import { clearedSkillRunsKey, readClearedRunIds } from "./clearedSkillRuns";
-import { jobsList, jobsReadLog, listAiMissionsWithIssues, listDrafts, readAiMissionLog, scanInboxEntries, vmemProposalList, type MissionLoadIssue } from "./api";
+import { ajobJobList, jobsList, jobsReadLog, listAiMissionsWithIssues, listDrafts, readAiMissionLog, scanInboxEntries, vmemProposalList, type MissionLoadIssue } from "./api";
 import { listMeetingSourceSessions } from "./meetingSources";
 import { trackedMissionSnapshot } from "./useActiveMissions";
 import { isTrackedAgentMission, skillRunView } from "./skillRuns";
@@ -12,7 +12,8 @@ export type ReviewTarget =
   | { mode: "meetings"; sourceSessionId: string }
   | { mode: "jobs"; jobId: string }
   | { mode: "runs"; invocationId: string }
-  | { mode: "vaultProposal"; vaultId: string; proposalId: string };
+  | { mode: "vaultProposal"; vaultId: string; proposalId: string }
+  | { mode: "ajob"; jobId: string; workspaceId: string };
 
 export interface ReviewItem {
   id: string;
@@ -21,16 +22,33 @@ export interface ReviewItem {
   sourcePath: string | null;
   waitingSince: string | null;
   detail?: { exitCode: number | null; errorCode: string };
-  open: ReviewTarget;
+  /** Null when no view on this Mac shows the item. */
+  open: ReviewTarget | null;
 }
 
-export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs", "vaultProposal"] as const;
+export const reviewSources = ["inbox", "drafts", "meetings", "jobs", "runs", "vaultProposal", "ajob"] as const;
 export type ReviewSource = typeof reviewSources[number];
-type ReadyReviewSource = { status: "ready"; items: ReviewItem[]; missionIssues?: MissionLoadIssue[] };
+type ReadyReviewSource = { status: "ready"; items: ReviewItem[]; missionIssues?: MissionLoadIssue[]; registeredJobs?: string[] };
 
 export type ReviewSourceResult =
   | ReadyReviewSource
   | { status: "error"; message: string };
+
+export type ReviewResults = Partial<Record<ReviewSource, ReviewSourceResult>>;
+
+/** Maru's failed jobs wait for the first answer about `ajob`, which can own them. */
+export function jobReviewsHeld(results: ReviewResults): boolean {
+  return !results.ajob && results.jobs?.status === "ready" && results.jobs.items.length > 0;
+}
+
+/** Items of every loaded source, without Maru's entry for a job that `ajob` runs or may run. */
+export function waitingReviewItems(results: ReviewResults): ReviewItem[] {
+  const ajob = results.ajob;
+  if (jobReviewsHeld(results)) return waitingReviewItems({ ...results, jobs: undefined });
+  const moved = new Set(ajob?.status === "ready" ? ajob.registeredJobs?.map((id) => `job:${id}`) : []);
+  return Object.values(results).flatMap((result) => result?.status === "ready" ? result.items : [])
+    .filter((item) => !moved.has(item.id));
+}
 
 export async function loadReviewSources(
   workPath: string,
@@ -38,7 +56,7 @@ export async function loadReviewSources(
   sources: readonly ReviewSource[] = reviewSources,
   draftsWorkPath: string | null = workPath,
 ): Promise<void> {
-  const loaders: Record<Exclude<ReviewSource, "runs">, () => Promise<ReviewItem[]>> = {
+  const loaders: Record<Exclude<ReviewSource, "runs" | "ajob">, () => Promise<ReviewItem[]>> = {
     inbox: async () => (await scanInboxEntries(workPath, undefined, "all"))
       .filter((entry) => entry.kind === "pendingItem")
       .map((entry) => ({
@@ -94,12 +112,34 @@ export async function loadReviewSources(
     try {
       result = source === "runs"
         ? await loadRunReviews(workPath)
+        : source === "ajob" ? await loadAjobReviews(workPath)
         : { status: "ready", items: await loaders[source]() };
     } catch (error) {
       result = { status: "error", message: error instanceof Error ? error.message : String(error) };
     }
     onSourceResult(source, result);
   }));
+}
+
+async function loadAjobReviews(workPath: string): Promise<ReadyReviewSource> {
+  const { jobs, panel } = await ajobJobList(workPath);
+  return {
+    status: "ready",
+    registeredJobs: jobs.filter((job) => job.registered).map((job) => job.id),
+    items: jobs.flatMap(({ id, failure }) => failure ? [{
+      id: `ajob:${id}`, kind: "jobFailure", title: id, sourcePath: null,
+      waitingSince: failure.finishedAt === null ? null : new Date(failure.finishedAt * 1000).toISOString(),
+      detail: { exitCode: failure.exitCode, errorCode: failure.outcome },
+      open: panel ? { mode: "ajob", jobId: id, workspaceId: panel } : null,
+    }] : []),
+  };
+}
+
+/** The status line for an `ajob` fault. It never carries tool output or a path. */
+export function ajobErrorKey(message: string) {
+  if (message.startsWith("ajob_missing:")) return "reviewQueue.ajobMissing";
+  if (message.startsWith("ajob_too_old:")) return "reviewQueue.ajobTooOld";
+  return "reviewQueue.ajobFailed";
 }
 
 async function loadRunReviews(workPath: string): Promise<ReadyReviewSource> {
