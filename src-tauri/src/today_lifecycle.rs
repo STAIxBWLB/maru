@@ -1357,6 +1357,9 @@ mod tests {
             .unwrap()
             .iter()
             .all(|record| record.status == OutboxStatus::Synced));
+        let events =
+            fs::read_to_string(tmp.path().join(".maru/today/events/2026-07.jsonl")).unwrap();
+        assert!(events.contains("outbox_superseded"));
         let calls = fs::read_to_string(&log).unwrap_or_default();
         calls.lines().last().map(|call| {
             if call.contains("needsAction") {

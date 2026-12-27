@@ -481,6 +481,8 @@ enum StateOrder {
 }
 
 /// Complete and reopen set the same field, so only the newest one may win.
+/// ponytail: `list_records` skips an unreadable file, so a damaged newer record
+/// does not hold an older one back; read strictly if that ever happens.
 fn state_order(work: &Path, record: &OutboxRecord) -> Result<StateOrder, String> {
     let sets_state = |op: OutboxOp| matches!(op, OutboxOp::Complete | OutboxOp::Reopen);
     let created = |record: &OutboxRecord| DateTime::parse_from_rfc3339(&record.created_at).ok();
@@ -968,14 +970,14 @@ fn upsert_needs_recreate(record: &OutboxRecord) -> bool {
 }
 
 /// True when a failed insert may still have created the item: gws reports the
-/// same 5xx whether Google never answered or answered and the reply was lost.
-/// Two failures prove that no request was sent.
+/// same `internalError` whether Google never answered or answered and the reply
+/// was lost. A connection that was never established created nothing, and an
+/// error that Google answered with carries Google's own reason.
 /// ponytail: output without a code still retries; gws 0.22 always prints one.
 fn insert_outcome_unknown(record: &OutboxRecord, detail: &str) -> bool {
     record.op.creates_remote()
         && record.google_task_id.is_empty()
-        && gws_error_code(detail).is_some_and(|code| code >= 500)
-        && !detail.contains("\"discoveryError\"")
+        && detail.contains("\"internalError\"")
         && !detail.contains("client error (Connect)")
 }
 
@@ -1165,6 +1167,14 @@ fn drain_record(
                         OutboxStatus::Synced,
                         now_iso,
                     )?;
+                    let _ = crate::today_store::append_task_event_for(
+                        work,
+                        now_iso.get(..10).unwrap_or(now_iso),
+                        "outbox_superseded",
+                        None,
+                        json!({ "id": current.id, "op": current.op }),
+                        now_iso.to_string(),
+                    );
                     return Ok(None);
                 }
             }
@@ -1429,6 +1439,7 @@ fn drain_record(
                         );
                         return Ok(OutboxStatus::Synced);
                     } else if insert_outcome_unknown(&record, &detail) {
+                        record.next_retry_at = None;
                         record.last_error = Some(format!(
                             "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item although the request failed. Check Google Tasks or Calendar for it before adding it again: {detail}"
                         ));
@@ -2502,25 +2513,22 @@ pub(crate) mod tests {
             (calls, list_records(work).unwrap().remove(0))
         };
 
-        for (code, message) in [
-            (500, "Failed to read response body: connection reset"),
-            (503, "backend unavailable"),
-        ] {
-            let (calls, record) = insert_calls(&gws_failure_script(code, message));
-            assert_eq!(calls, 1, "{message}");
-            assert_eq!(record.status, OutboxStatus::AuthBlocked);
-            let error = record.last_error.unwrap();
-            assert!(error.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{error}");
-            assert!(error.contains(message), "{error}");
-        }
+        let internal =
+            |message: &str| gws_failure_script(500, message).replace("synthetic", "internalError");
+        let message = "Failed to read response body: connection reset";
+        let (calls, record) = insert_calls(&internal(message));
+        assert_eq!(calls, 1);
+        assert_eq!(record.status, OutboxStatus::AuthBlocked);
+        assert_eq!(record.next_retry_at, None);
+        let error = record.last_error.unwrap();
+        assert!(error.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{error}");
+        assert!(error.contains(message), "{error}");
 
-        // A rejection, or a request that never left, created nothing.
+        // An error Google answered with, or a request that never left.
         for script in [
             gws_failure_script(429, "slow down"),
-            gws_failure_script(
-                500,
-                "HTTP request failed: client error (Connect): dns error",
-            ),
+            gws_failure_script(503, "backend unavailable"),
+            internal("HTTP request failed: client error (Connect): tunnel error"),
             gws_failure_script(500, "no API description").replace("synthetic", "discoveryError"),
         ] {
             let (calls, record) = insert_calls(&script);

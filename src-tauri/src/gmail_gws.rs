@@ -539,9 +539,14 @@ pub fn classify_gws_auth_state(detail: &str) -> &'static str {
     }
 }
 
-/// The code decides when it is conclusive. Any other code (403 covers both
+/// A request that got no response proves nothing about the credentials: gws
+/// reports a token refresh that never reached Google as 401.
+/// Otherwise the code decides when it is conclusive. Any other code (403 covers both
 /// missing scopes and rate limits) falls back to the message text.
 fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
+    if detail.contains("error sending request for url") {
+        return false;
+    }
     match code {
         Some(401) => return true,
         Some(400 | 404 | 410) => return false,
@@ -1002,6 +1007,14 @@ mod tests {
             (json(401, "Invalid Credentials"), "auth_required"),
             (json(400, "Invalid author token"), "error"),
             (json(404, "token not found"), "error"),
+            // Offline: gws 0.22.5 reports a token refresh that never connected as 401.
+            (
+                json(
+                    401,
+                    "Authentication failed: Failed to send token refresh request: error sending request for url (https://oauth2.googleapis.com/token): client error (Connect): tcp connect error: Connection refused (os error 61)",
+                ),
+                "error",
+            ),
             (json(410, "token deleted"), "error"),
             // Other codes keep the text rules, on text without the banner.
             (

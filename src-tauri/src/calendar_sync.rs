@@ -273,7 +273,8 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
     Ok(())
 }
 
-/// After a successful (or already-gone) delete: clear the note's backref when
+/// After a successful (or already-gone) delete, or before a deleted event is
+/// recreated: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
 pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
     let path = work.join(&record.task_path);
@@ -284,7 +285,10 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
             == Some(record.google_task_id.as_str())
         {
             let mut updated = update_frontmatter_content(&raw, "calendarEventId", None)?;
-            updated = update_frontmatter_content(&updated, "calendarId", None)?;
+            // A recreated event stays on the calendar the note names.
+            if !record.op.creates_remote() {
+                updated = update_frontmatter_content(&updated, "calendarId", None)?;
+            }
             if updated != raw {
                 write_atomic(&path, updated.as_bytes())?;
             }
@@ -928,9 +932,18 @@ mod tests {
     }
 
     fn run(tmp: &tempfile::TempDir, gws: &Path, now: &str) -> CalendarSyncOutcome {
+        run_to(tmp, None, gws, now)
+    }
+
+    fn run_to(
+        tmp: &tempfile::TempDir,
+        destination: Option<&str>,
+        gws: &Path,
+        now: &str,
+    ) -> CalendarSyncOutcome {
         calendar_sync_run(
             tmp.path().to_string_lossy().to_string(),
-            None,
+            destination.map(ToString::to_string),
             Some(gws.to_string_lossy().to_string()),
             now.to_string(),
             false,
@@ -957,9 +970,10 @@ mod tests {
     fn an_event_recreated_after_a_404_replaces_the_id_in_the_note() {
         let tmp = fixture();
         let rel = "tasks/active/focus.md";
+        let calendar = "other@group.calendar.google.com";
         write(&tmp.path().join(rel), FOCUS);
         let (first, _) = fake_gws(tmp.path(), "gws-first", "evt-old");
-        run(&tmp, &first, NOW);
+        run_to(&tmp, Some(calendar), &first, NOW);
         assert!(note(&tmp, rel).contains("calendarEventId: evt-old"));
 
         let moved = note(&tmp, rel).replace("T11:00", "T11:30");
@@ -971,14 +985,17 @@ mod tests {
             0o755,
         )
         .unwrap();
-        run(&tmp, &gone, "2026-07-21T09:10:00+09:00");
+        run_to(&tmp, Some(calendar), &gone, "2026-07-21T09:10:00+09:00");
         assert!(!note(&tmp, rel).contains("calendarEventId"));
+        assert!(note(&tmp, rel).contains(calendar));
 
         let (second, log) = fake_gws(tmp.path(), "gws-second", "evt-new");
+        // A sync to the default calendar must not take the note over meanwhile.
         run(&tmp, &second, "2026-07-21T09:30:00+09:00");
         assert!(note(&tmp, rel).contains("calendarEventId: evt-new"));
         assert_eq!(count(&log, "events insert"), 1);
         assert_eq!(count(&log, "events delete"), 0);
+        assert!(fs::read_to_string(&log).unwrap().contains(calendar));
         assert!(
             read_task_integrations(tmp.path().to_string_lossy().to_string())
                 .unwrap()
