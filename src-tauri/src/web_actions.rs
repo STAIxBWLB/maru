@@ -418,7 +418,12 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         ));
     }
     if record.op != OutboxOp::Upsert
-        || record.status != OutboxStatus::AuthBlocked
+        // gws reports a rejected list as a 400, which the drain keeps retrying;
+        // `has_unusable_task_list_linkage` below checks that the error names it.
+        || !matches!(
+            record.status,
+            OutboxStatus::AuthBlocked | OutboxStatus::RetryNeeded
+        )
         || !record.google_task_id.trim().is_empty()
         || record
             .web_action_id
@@ -2363,6 +2368,29 @@ mod tests {
         assert_eq!(repaired, expected, "all other outbox fields stay intact");
         assert_eq!(fs::read_to_string(&receipt).unwrap(), receipt_before);
         assert_eq!(fs::read_to_string(&ledger).unwrap(), ledger_before);
+    }
+
+    #[test]
+    fn repair_accepts_a_retry_needed_upsert_only_when_the_provider_names_the_list() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let (tmp, _) = setup(
+            "upsert",
+            "tasks/active/task.md",
+            "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Body\n",
+        );
+        let mut record = blocked_web_upsert(&tmp);
+        record.status = OutboxStatus::RetryNeeded;
+        record.last_error = Some("network down".to_string());
+        write_record(tmp.path(), &record).unwrap();
+        let current = read_record(tmp.path(), &record.id).unwrap();
+        let err = repair(&tmp, &current, "current-list").unwrap_err();
+        assert_eq!(err.code, WEB_ACTION_REPAIR_CONFLICT);
+
+        record.last_error = Some("error[api]: Invalid task list ID".to_string());
+        write_record(tmp.path(), &record).unwrap();
+        let current = read_record(tmp.path(), &record.id).unwrap();
+        assert!(repair(&tmp, &current, "current-list").unwrap().changed);
     }
 
     #[test]

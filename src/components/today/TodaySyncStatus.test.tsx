@@ -413,6 +413,29 @@ describe("TodaySyncStatus", () => {
     expect(repair.disabled).toBe(false);
   });
 
+  it("offers repair on a retry-needed web upsert only when the error names the task list", async () => {
+    for (const [lastError, offered] of [
+      ["error[api]: Invalid task list ID", true],
+      ["network down", false],
+    ] as const) {
+      const container = await renderSection([
+        record({
+          op: "upsert",
+          status: "retryNeeded",
+          googleTaskId: "",
+          googleTaskListId: "invalid-list",
+          webActionId: "wa-1",
+          lastError,
+        }),
+      ]);
+      await act(async () => {
+        headerButton(container).click();
+      });
+      const text = container.textContent ?? "";
+      expect(text.includes(translate("ko", "today.sync.repairTaskList"))).toBe(offered);
+    }
+  });
+
   it("hides repair for non-matching states and reports a typed repair failure without retrying", async () => {
     const notRepairable = record({
       op: "upsert",

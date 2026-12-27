@@ -54,7 +54,7 @@ impl Drop for OutboxFlight {
 }
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::gmail_gws::classify_gws_auth_state;
+use crate::gmail_gws::{classify_gws_auth_state, gws_error_code};
 use crate::today_store::today_dir;
 use crate::vault::{normalize_existing_dir, parse_frontmatter};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
@@ -265,12 +265,15 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
 /// identifies it as unusable; this avoids turning the action into a generic
 /// list selector for ordinary `authBlocked` records.
 pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
-    if record
-        .google_task_list_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none()
+    // A missing list id is enough only on a blocked record: an ordinary
+    // retryable failure is not evidence of a bad linkage.
+    if record.status == OutboxStatus::AuthBlocked
+        && record
+            .google_task_list_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .is_none()
     {
         return true;
     }
@@ -921,9 +924,12 @@ pub(crate) fn is_auth_error(detail: &str) -> bool {
 /// Provider failures that no amount of retrying can fix — the remote task
 /// (or its list) no longer exists, so the op is moot and the record must be
 /// discharged instead of retrying hourly forever.
-/// ponytail: substring match on gws output; switch to structured error codes
-/// if gws ever emits them.
+/// The structured code decides when gws printed one; the text rules cover
+/// only output without a code.
 pub(crate) fn is_terminal_error(detail: &str) -> bool {
+    if let Some(code) = gws_error_code(detail) {
+        return matches!(code, 404 | 410);
+    }
     let lower = detail.to_lowercase();
     lower.contains("404")
         || lower.contains("not found")
@@ -1591,7 +1597,7 @@ pub mod ipc {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NOW: &str = "2026-07-21T09:00:00+09:00";
@@ -1601,6 +1607,92 @@ mod tests {
         crate::test_support::write_executable_fixture(&bin, body, 0o755).unwrap();
         assert_eq!(resolve_gws(Some(bin.to_str().unwrap())).unwrap(), bin);
         bin
+    }
+
+    /// A failing gws 0.22.5 call: the keyring banner and the error label go to
+    /// stderr, the pretty-printed JSON error goes to stdout.
+    pub(crate) fn gws_failure_script(code: u16, message: &str) -> String {
+        format!(
+            "#!/bin/sh\ncat >&2 <<'STDERR'\nUsing keyring backend: keyring\nerror[api]: {message}\nSTDERR\ncat <<'STDOUT'\n{{\n  \"error\": {{\n    \"code\": {code},\n    \"message\": \"{message}\",\n    \"reason\": \"synthetic\"\n  }}\n}}\nSTDOUT\nexit 1\n"
+        )
+    }
+
+    fn drain_with(work: &Path, script: &str) -> DrainOutcome {
+        let fake = write_fake_gws(work, "gws-failure", script);
+        task_integrations_drain(
+            work.to_string_lossy().to_string(),
+            NOW.to_string(),
+            Some(fake.to_string_lossy().to_string()),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_rejected_request_behind_the_banner_is_retried_with_its_message() {
+        // The second message carries "404" and an auth word: the code decides.
+        for message in ["Missing task ID", "Invalid author token id 40404"] {
+            let tmp = tempfile::tempdir().unwrap();
+            sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
+            let outcome = drain_with(tmp.path(), &gws_failure_script(400, message));
+            assert_eq!(
+                (outcome.failed, outcome.blocked, outcome.drained),
+                (1, 0, 0)
+            );
+            let record = &list_records(tmp.path()).unwrap()[0];
+            assert_eq!(record.status, OutboxStatus::RetryNeeded);
+            assert!(record.last_error.as_deref().unwrap().contains(message));
+        }
+    }
+
+    #[test]
+    fn a_missing_task_behind_the_banner_recreates_an_upsert() {
+        for code in [404, 410] {
+            let tmp = tempfile::tempdir().unwrap();
+            upsert_record(tmp.path(), "g-stale");
+            let outcome = drain_with(tmp.path(), &gws_failure_script(code, "Gone"));
+            assert_eq!((outcome.failed, outcome.blocked), (1, 0));
+            let record = &list_records(tmp.path()).unwrap()[0];
+            assert_eq!(record.status, OutboxStatus::RetryNeeded);
+            assert_eq!(record.google_task_id, "");
+            assert!(record
+                .last_error
+                .as_deref()
+                .unwrap()
+                .starts_with("upsert_task_missing_recreating"));
+        }
+    }
+
+    #[test]
+    fn a_missing_task_behind_the_banner_discharges_a_completion() {
+        let tmp = tempfile::tempdir().unwrap();
+        sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
+        let outcome = drain_with(tmp.path(), &gws_failure_script(404, "Gone"));
+        assert_eq!((outcome.drained, outcome.blocked), (1, 0));
+        assert!(list_records(tmp.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_401_behind_the_banner_still_blocks_on_sign_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
+        let outcome = drain_with(tmp.path(), &gws_failure_script(401, "Invalid Credentials"));
+        assert_eq!((outcome.blocked, outcome.failed), (1, 0));
+        assert_eq!(
+            list_records(tmp.path()).unwrap()[0].status,
+            OutboxStatus::AuthBlocked
+        );
+    }
+
+    #[test]
+    fn a_server_error_that_mentions_404_keeps_the_record() {
+        let tmp = tempfile::tempdir().unwrap();
+        sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
+        let outcome = drain_with(tmp.path(), &gws_failure_script(503, "Upstream said 404"));
+        assert_eq!((outcome.failed, outcome.drained), (1, 0));
+        assert_eq!(
+            list_records(tmp.path()).unwrap()[0].status,
+            OutboxStatus::RetryNeeded
+        );
     }
 
     fn sample_record(work: &Path, op: OutboxOp, status: OutboxStatus) -> OutboxRecord {

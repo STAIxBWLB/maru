@@ -103,14 +103,14 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   if (
     !list ||
     record.op !== "upsert" ||
-    record.status !== "authBlocked" ||
+    (record.status !== "authBlocked" && record.status !== "retryNeeded") ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
     !record.recordRevision?.trim()
   ) {
     return false;
   }
-  if (!record.googleTaskListId?.trim()) return true;
+  if (record.status === "authBlocked" && !record.googleTaskListId?.trim()) return true;
   const error = record.lastError?.toLowerCase() ?? "";
   return (
     error.includes("invalid task list") ||

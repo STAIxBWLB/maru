@@ -1268,6 +1268,43 @@ mod tests {
     }
 
     #[test]
+    fn publish_classifies_a_failure_by_its_code_not_the_keyring_banner() {
+        for (code, message, blocked) in [
+            (400, "Invalid start time", false),
+            (401, "Invalid Credentials", true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let fake = write_fake_gws(
+                tmp.path(),
+                "gws-failure",
+                &crate::today_outbox::tests::gws_failure_script(code, message),
+            );
+            let snapshot = open_with_plan(
+                &tmp,
+                vec![plan_item(
+                    "a",
+                    Some(block(
+                        "2026-07-21T10:00:00+09:00",
+                        "2026-07-21T11:00:00+09:00",
+                    )),
+                )],
+            );
+            let snapshot = select(&tmp, &snapshot, "a", true).unwrap();
+
+            let outcome = publish(&tmp, &snapshot, &fake);
+            assert_eq!(outcome.blocked, blocked, "{code}");
+            assert_eq!(outcome.failed, usize::from(!blocked), "{code}");
+            let sync = &outcome.snapshot.plan.as_ref().unwrap().top[0].calendar_sync;
+            if blocked {
+                assert_eq!(sync.status, CalendarSyncStatus::Selected);
+            } else {
+                assert_eq!(sync.status, CalendarSyncStatus::Error);
+                assert!(sync.message.as_deref().unwrap().contains(message));
+            }
+        }
+    }
+
+    #[test]
     fn publish_non_auth_failure_marks_item_error_and_continues() {
         let tmp = tempfile::tempdir().unwrap();
         // Fails only for the first insert (Ship a), succeeds for the second.
