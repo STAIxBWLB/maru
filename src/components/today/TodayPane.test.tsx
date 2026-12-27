@@ -14,10 +14,11 @@ vi.mock("../../lib/today", async (importOriginal) => {
     ...original,
     todayOpen: vi.fn(),
     todayMutate: vi.fn(),
+    calendarSyncRun: vi.fn(),
   };
 });
 
-import { todayMutate, todayOpen } from "../../lib/today";
+import { calendarSyncRun, todayMutate, todayOpen } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -136,6 +137,46 @@ describe("TodayPane", () => {
     expect(container.querySelector(".today-calendar-sync-header h2")?.textContent).toBe(
       translate("ko", "today.calendar.panel.title"),
     );
+  });
+
+  it("tells an unconfirmed calendar insert apart from a sign-in problem", async () => {
+    for (const [blocked, unconfirmed, key] of [
+      [1, 0, "today.calendar.blocked"],
+      [1, 1, "today.calendar.unconfirmed"],
+      // The sign-in problem comes first: nothing else can be sent until it is fixed.
+      [2, 1, "today.calendar.blocked"],
+    ] as const) {
+      vi.mocked(calendarSyncRun).mockResolvedValue({
+        destination: "primary",
+        dryRun: false,
+        scanned: 2,
+        inserts: 2,
+        patches: 0,
+        deletes: 0,
+        adopted: 0,
+        unchanged: 0,
+        skippedForeign: 0,
+        pending: 0,
+        drained: 0,
+        failed: 0,
+        blocked,
+        unconfirmed,
+        changes: [],
+      });
+      const { container, root } = await renderPane({ route: "calendar", workPath: "/tmp/work" });
+      const button = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".today-calendar-sync button"),
+      ).find((item) => item.textContent?.includes(translate("ko", "today.calendar.syncNotes")));
+      await act(async () => {
+        button!.click();
+      });
+      expect(container.querySelector(".today-calendar-sync [role='alert']")?.textContent).toBe(
+        translate("ko", key),
+      );
+      await act(async () => {
+        root.unmount();
+      });
+    }
   });
 
   it("normalizes retired placeholder routes to a planner stage", async () => {

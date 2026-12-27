@@ -179,6 +179,10 @@ pub struct DrainOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// The part of `blocked` that Google may have received: a person checks it
+    /// there, and signing in again does not help.
+    #[serde(default)]
+    pub unconfirmed: usize,
     /// Receipt evidence errors by outbox ID. Persisting these in last_error
     /// would change the exact record that a later replay must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -260,11 +264,22 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
     Ok(record)
 }
 
+fn outcome_unknown(record: &OutboxRecord) -> bool {
+    record
+        .last_error
+        .as_deref()
+        .is_some_and(|error| error.starts_with(PROVIDER_OUTCOME_UNKNOWN))
+}
+
 /// The only linkage shapes the one-off web-action repair may replace. A
 /// populated linkage is accepted only when the durable provider error itself
 /// identifies it as unusable; this avoids turning the action into a generic
 /// list selector for ordinary `authBlocked` records.
 pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
+    // Google may already hold this item, and the repair would insert it again.
+    if outcome_unknown(record) {
+        return false;
+    }
     // A missing list id is enough only on a blocked record: an ordinary
     // retryable failure is not evidence of a bad linkage.
     if record.status == OutboxStatus::AuthBlocked
@@ -474,38 +489,99 @@ pub(crate) fn has_complete_to_undo(work: &Path, google_task_id: &str) -> Result<
 
 enum StateOrder {
     Send,
-    /// An older state change for the same task is being sent right now.
+    /// An older change to the same task is being sent right now.
     Wait,
-    /// A newer state change for the same task decides the final state.
+    /// A newer change, or the note itself, already decides the final state.
     Superseded,
 }
 
-/// Complete and reopen set the same field, so only the newest one may win.
-/// ponytail: `list_records` skips an unreadable file, so a damaged newer record
-/// does not hold an older one back; read strictly if that ever happens.
-fn state_order(work: &Path, record: &OutboxRecord) -> Result<StateOrder, String> {
-    let sets_state = |op: OutboxOp| matches!(op, OutboxOp::Complete | OutboxOp::Reopen);
-    let created = |record: &OutboxRecord| DateTime::parse_from_rfc3339(&record.created_at).ok();
-    let Some(own) = created(record).filter(|_| sets_state(record.op)) else {
-        return Ok(StateOrder::Send);
-    };
-    let mut order = StateOrder::Send;
-    for other in list_records(work)? {
-        if other.id == record.id
-            || !sets_state(other.op)
-            || other.google_task_id != record.google_task_id
+/// Records of which only the newest may win: complete and reopen set the same
+/// field, and every upsert carries the full title, notes and due date.
+fn competes(record: &OutboxRecord, other: &OutboxRecord) -> bool {
+    match (record.op, other.op) {
+        (OutboxOp::Complete | OutboxOp::Reopen, OutboxOp::Complete | OutboxOp::Reopen) => {
+            record.google_task_id == other.google_task_id
+        }
+        // An insert has no task ID yet, so only the note identifies it.
+        (OutboxOp::Upsert, OutboxOp::Upsert)
+            if record.google_task_id.is_empty() || other.google_task_id.is_empty() =>
         {
-            continue;
+            record.task_path == other.task_path
         }
-        let Some(at) = created(&other) else { continue };
-        if at > own && other.status != OutboxStatus::Prepared {
-            return Ok(StateOrder::Superseded);
-        }
-        if at < own && other.status == OutboxStatus::Syncing {
-            order = StateOrder::Wait;
+        (OutboxOp::Upsert, OutboxOp::Upsert) => record.google_task_id == other.google_task_id,
+        _ => false,
+    }
+}
+
+/// ponytail: `list_records` skips an unreadable file, so a damaged newer record
+/// does not hold an older one back; read strictly if that ever happens. Records
+/// created at the same instant are not ordered: only one web batch does that, and
+/// it builds every upsert of a note from the same text.
+fn state_order(work: &Path, record: &OutboxRecord) -> Result<StateOrder, String> {
+    let created = |record: &OutboxRecord| DateTime::parse_from_rfc3339(&record.created_at).ok();
+    let mut order = StateOrder::Send;
+    if let Some(own) = created(record) {
+        for other in list_records(work)? {
+            if other.id == record.id || !competes(record, &other) {
+                continue;
+            }
+            let Some(at) = created(&other) else { continue };
+            if at > own && other.status != OutboxStatus::Prepared {
+                return Ok(StateOrder::Superseded);
+            }
+            if at < own && other.status == OutboxStatus::Syncing {
+                order = StateOrder::Wait;
+            }
         }
     }
+    if note_disagrees(work, record) {
+        return Ok(StateOrder::Superseded);
+    }
     Ok(order)
+}
+
+/// Task notes that name the record's Google task, in any bucket: a completion
+/// or reopen moves the note after its record was written. A tasks root that
+/// cannot be listed counts as no match.
+fn linked_task_notes(work: &Path, record: &OutboxRecord) -> Vec<crate::tasks::TaskNoteRow> {
+    if record.google_task_id.is_empty() {
+        return Vec::new();
+    }
+    crate::tasks::schedule_task_scope(work, &work.join(&record.task_path), None)
+        .and_then(|(root, _)| {
+            crate::tasks::scan_task_notes(
+                work.to_string_lossy().to_string(),
+                Some(root.to_string_lossy().to_string()),
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| {
+            crate::tasks::string_field(&row.frontmatter, "googleTaskId").as_deref()
+                == Some(record.google_task_id.as_str())
+        })
+        .collect()
+}
+
+/// True when every note of this task says the opposite of a queued completion
+/// or reopen, however its status was changed. A task without a note is sent.
+fn note_disagrees(work: &Path, record: &OutboxRecord) -> bool {
+    use crate::tasks::TaskStatus;
+    if !matches!(record.op, OutboxOp::Complete | OutboxOp::Reopen) {
+        return false;
+    }
+    let notes = linked_task_notes(work, record);
+    !notes.is_empty()
+        && notes.iter().all(|row| {
+            let status = crate::tasks::task_status(&row.frontmatter, row.bucket);
+            match record.op {
+                OutboxOp::Reopen => status == TaskStatus::Done,
+                _ => matches!(
+                    status,
+                    TaskStatus::Active | TaskStatus::InProgress | TaskStatus::Backlog
+                ),
+            }
+        })
 }
 
 /// A best-effort UI listing cannot establish that no prior effect exists.
@@ -936,47 +1012,57 @@ fn write_back_provider_ids(
     workspace.replace(&path, &raw, &updated)
 }
 
-/// The provider confirmed that the linked task or event is gone: drop its id
-/// from the note, only while the note still names it, so the recreated item can
-/// be linked by `write_back_provider_ids`.
-fn unlink_deleted_remote(
+/// Google answered 404 or 410 to an update. `Ok(true)`: the task is gone and
+/// the note no longer names it, so the retry may insert it again. `Ok(false)`:
+/// no note asks for this update any more. `Err`: keep the record and its ID.
+fn release_missing_remote(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
-) -> Result<(), String> {
-    if record.op.is_calendar() {
-        return crate::calendar_sync::settle_deleted_event(work, record);
-    }
+) -> Result<bool, String> {
     let path = work.join(&record.task_path);
-    if !path.is_file() {
-        return Ok(());
+    if record.op == OutboxOp::CalendarUpsert {
+        // A calendar this account can no longer open gives the same answer as
+        // a deleted event, so the link stays until the person decides.
+        return if crate::calendar_sync::note_names_event(&path, &record.google_task_id)? {
+            Err("calendar_event_unavailable: the event was deleted, or this account can no longer open its calendar. Restore access to the calendar, or remove calendarEventId from the note so that the next sync adds the event again".into())
+        } else {
+            Ok(false)
+        };
     }
-    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
-    let frontmatter = crate::tasks::yaml_to_json(&parse_frontmatter(&raw).meta);
-    if crate::tasks::string_field(&frontmatter, "googleTaskId").as_deref()
-        != Some(record.google_task_id.as_str())
-    {
-        return Ok(());
+    if path.is_file() {
+        let raw = fs::read_to_string(&path)
+            .map_err(|err| format!("write_back_failed: Cannot read task note: {err}"))?;
+        let frontmatter = crate::tasks::yaml_to_json(&parse_frontmatter(&raw).meta);
+        match crate::tasks::string_field(&frontmatter, "googleTaskId") {
+            None => return Ok(true),
+            Some(id) if id == record.google_task_id => {
+                return update_frontmatter_content(&raw, "googleTaskId", None)
+                    .and_then(|updated| workspace.replace(&path, &raw, &updated))
+                    .map(|()| true)
+                    .map_err(|err| format!("write_back_failed: {err}"));
+            }
+            Some(_) => {}
+        }
     }
-    let updated = update_frontmatter_content(&raw, "googleTaskId", None)?;
-    workspace.replace(&path, &raw, &updated)
-}
-
-/// True when a terminal provider failure should recreate the task rather than
-/// discharge the record: an `Upsert` that was patching a `googleTaskId` the
-/// provider no longer knows.
-fn upsert_needs_recreate(record: &OutboxRecord) -> bool {
-    record.op.creates_remote() && !record.google_task_id.is_empty()
+    match linked_task_notes(work, record).first() {
+        Some(moved) => Err(format!(
+            "task_note_moved: Google no longer has this task, and its note moved to {}. Remove googleTaskId from that note to drop this update, or move the note back to {} to create the task again",
+            moved.rel_path, record.task_path
+        )),
+        None => Ok(false),
+    }
 }
 
 /// True when a failed insert may still have created the item: gws reports the
 /// same `internalError` whether Google never answered or answered and the reply
-/// was lost. A connection that was never established created nothing, and an
-/// error that Google answered with carries Google's own reason.
+/// was lost. A connection that was never established created nothing, and exit
+/// code 1 means that Google itself answered with an error.
 /// ponytail: output without a code still retries; gws 0.22 always prints one.
-fn insert_outcome_unknown(record: &OutboxRecord, detail: &str) -> bool {
+fn insert_outcome_unknown(record: &OutboxRecord, exit: Option<i32>, detail: &str) -> bool {
     record.op.creates_remote()
         && record.google_task_id.is_empty()
+        && exit != Some(1)
         && detail.contains("\"internalError\"")
         && !detail.contains("client error (Connect)")
 }
@@ -1374,36 +1460,42 @@ fn drain_record(
                     if is_auth_error(&detail) {
                         record.last_error = Some(detail);
                         OutboxStatus::AuthBlocked
-                    } else if is_terminal_error(&detail) && upsert_needs_recreate(&record) {
-                        // The remote task behind a stale googleTaskId is gone, but an
-                        // upsert is not satisfied by its absence the way a complete or
-                        // a delete is: the requested update still has to land. Clear
-                        // the id so the retry inserts instead of patching. If the
-                        // tasklist itself is what 404s, the insert 404s too and falls
-                        // through to the discharge below, so this converges.
-                        // The note goes first: if it cannot be written, the record
-                        // keeps the id and the next patch reports the 404 again.
-                        record.last_error =
-                            Some(match unlink_deleted_remote(&workspace, work, &record) {
-                                Ok(()) => {
+                    } else if is_terminal_error(&detail) {
+                        // The remote item behind a stale ID is gone, but an upsert is
+                        // not satisfied by its absence the way a complete or a delete
+                        // is. Clear a task's ID so the retry inserts instead of
+                        // patching. If the tasklist itself is what 404s, the insert
+                        // 404s too and is discharged below, so this converges.
+                        // The note goes first: while it cannot be written, the record
+                        // keeps the ID and the next patch reports the 404 again.
+                        let release =
+                            if record.op.creates_remote() && !record.google_task_id.is_empty() {
+                                release_missing_remote(&workspace, work, &record)
+                            } else {
+                                Ok(false)
+                            };
+                        if release != Ok(false) {
+                            record.last_error = Some(match release {
+                                Err(err) => format!("{err}: {detail}"),
+                                Ok(_) => {
                                     record.google_task_id = String::new();
                                     format!("upsert_task_missing_recreating: {detail}")
                                 }
-                                Err(err) => format!("write_back_failed: {err}"),
                             });
-                        record.attempts = record.attempts.saturating_add(1);
-                        let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
-                        record.next_retry_at =
-                            Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                        set_record_status_in_transaction(
-                            lease,
-                            work,
-                            &mut record,
-                            OutboxStatus::RetryNeeded,
-                            now_iso,
-                        )?;
-                        return Ok(OutboxStatus::RetryNeeded);
-                    } else if is_terminal_error(&detail) {
+                            record.attempts = record.attempts.saturating_add(1);
+                            let retry_at =
+                                now + Duration::minutes(backoff_minutes(record.attempts));
+                            record.next_retry_at =
+                                Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
+                            set_record_status_in_transaction(
+                                lease,
+                                work,
+                                &mut record,
+                                OutboxStatus::RetryNeeded,
+                                now_iso,
+                            )?;
+                            return Ok(OutboxStatus::RetryNeeded);
+                        }
                         // Remote task/list is gone: the op is moot. Discharge the
                         // record (delete + event) instead of retrying forever; count
                         // it as drained.
@@ -1438,7 +1530,7 @@ fn drain_record(
                             now_iso.to_string(),
                         );
                         return Ok(OutboxStatus::Synced);
-                    } else if insert_outcome_unknown(&record, &detail) {
+                    } else if insert_outcome_unknown(&record, output.status.code(), &detail) {
                         record.next_retry_at = None;
                         record.last_error = Some(format!(
                             "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item although the request failed. Check Google Tasks or Calendar for it before adding it again: {detail}"
@@ -1537,6 +1629,7 @@ pub fn task_integrations_drain(
         drained: 0,
         failed: 0,
         blocked: 0,
+        unconfirmed: 0,
         blocked_reasons: BTreeMap::new(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
@@ -1581,7 +1674,12 @@ pub fn task_integrations_drain(
     for record in due {
         match drain_record(&work, &gws_bin, &record, &now_iso, now, &caller_parent)? {
             OutboxStatus::Synced => outcome.drained += 1,
-            OutboxStatus::AuthBlocked => outcome.blocked += 1,
+            OutboxStatus::AuthBlocked => {
+                outcome.blocked += 1;
+                if read_record(&work, &record.id).is_ok_and(|saved| outcome_unknown(&saved)) {
+                    outcome.unconfirmed += 1;
+                }
+            }
             OutboxStatus::Syncing => {} // Another drain owns this record.
             _ => outcome.failed += 1,
         }
@@ -1623,10 +1721,7 @@ pub(crate) fn task_integrations_retry_in_transaction(
         ) && ids.as_ref().is_none_or(|ids| ids.contains(&record.id))
             && record.op.creates_remote()
             && record.google_task_id.is_empty()
-            && record
-                .last_error
-                .as_deref()
-                .is_some_and(|error| error.starts_with(PROVIDER_OUTCOME_UNKNOWN))
+            && outcome_unknown(record)
     }) {
         return Err("provider_outcome_requires_reconciliation: external result is unknown and no safe provider task ID is available".into());
     }
@@ -2485,8 +2580,123 @@ pub(crate) mod tests {
         let note = work.join("tasks/active/task.md");
         let raw = "---\nstatus: active\ngoogleTaskId: g-other\n---\n# Ship it\n";
         fs::write(&note, raw).unwrap();
-        drain_with(work, &gws_failure_script(404, "gone"));
+        assert_eq!(
+            drain_with(work, &gws_failure_script(404, "gone")).drained,
+            1
+        );
         assert_eq!(fs::read_to_string(&note).unwrap(), raw);
+        // Nothing is left that could insert a task no note points to.
+        assert!(list_records(work).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_moved_note_keeps_the_link_and_its_update_when_the_task_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        upsert_record(work, "g-stale");
+        let raw = "---\nstatus: done\ngoogleTaskId: g-stale\n---\n# Ship it\n";
+        fs::remove_file(work.join("tasks/active/task.md")).unwrap();
+        let moved = work.join("tasks/archive/task.md");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::write(&moved, raw).unwrap();
+
+        assert_eq!(drain_with(work, &gws_failure_script(404, "gone")).failed, 1);
+        assert_eq!(fs::read_to_string(&moved).unwrap(), raw);
+        let record = &list_records(work).unwrap()[0];
+        assert_eq!(record.status, OutboxStatus::RetryNeeded);
+        assert_eq!(record.google_task_id, "g-stale");
+        let error = record.last_error.as_deref().unwrap();
+        assert!(error.starts_with("task_note_moved"), "{error}");
+        assert!(error.contains("tasks/archive/task.md"), "{error}");
+    }
+
+    #[test]
+    fn a_failed_older_upsert_is_not_sent_after_a_newer_one() {
+        // Linked records match by task ID, unlinked ones by note.
+        for id in ["g-1", ""] {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path();
+            upsert_record(work, id);
+            drain_with(work, &gws_failure_script(503, "backend unavailable"));
+            let mut newer = upsert_record(work, id);
+            newer.created_at = "2026-07-21T00:00:30Z".to_string();
+            newer.payload.as_mut().unwrap().due = Some("2026-09-15T00:00:00.000Z".to_string());
+            write_record(work, &newer).unwrap();
+
+            let log = work.join("calls.log");
+            let script = format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"g-1\"}}'\n",
+                log.display()
+            );
+            let fake = write_fake_gws(work, "gws-ok", &script);
+            for now in ["2026-07-21T09:00:40+09:00", "2026-07-21T12:00:00+09:00"] {
+                task_integrations_drain(
+                    work.to_string_lossy().to_string(),
+                    now.to_string(),
+                    Some(fake.to_string_lossy().to_string()),
+                )
+                .unwrap();
+            }
+            let calls = fs::read_to_string(&log).unwrap();
+            assert_eq!(calls.lines().count(), 1, "{id:?}: {calls}");
+            assert!(calls.contains("2026-09-15"), "{calls}");
+            assert!(list_records(work)
+                .unwrap()
+                .iter()
+                .all(|record| record.status == OutboxStatus::Synced));
+        }
+    }
+
+    #[test]
+    fn a_status_change_is_sent_only_while_the_note_agrees() {
+        let sent = |op: OutboxOp, bucket: &str, frontmatter: &str| {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path();
+            sample_record(work, op, OutboxStatus::Ready);
+            let note = work.join("tasks").join(bucket).join("task.md");
+            fs::create_dir_all(note.parent().unwrap()).unwrap();
+            fs::write(&note, format!("---\n{frontmatter}---\n# Ship it\n")).unwrap();
+            let log = work.join("calls.log");
+            let script = format!("#!/bin/sh\necho call >> {}\necho '{{}}'\n", log.display());
+            assert_eq!(drain_with(work, &script).failed, 0);
+            assert_eq!(list_records(work).unwrap()[0].status, OutboxStatus::Synced);
+            log.exists()
+        };
+        const LINK: &str = "googleTaskId: gtask-1\n";
+        for (op, bucket, status, expected) in [
+            // Completed and archived; then reopened without a queued reopen.
+            (OutboxOp::Complete, "archive", "status: done\n", true),
+            (OutboxOp::Complete, "archive", "", true),
+            (OutboxOp::Complete, "active", "status: active\n", false),
+            (OutboxOp::Complete, "active", "status: in-progress\n", false),
+            (OutboxOp::Complete, "backlog", "status: backlog\n", false),
+            // Reopened; then completed again without a queued completion.
+            (OutboxOp::Reopen, "active", "status: active\n", true),
+            (OutboxOp::Reopen, "archive", "status: done\n", false),
+        ] {
+            assert_eq!(
+                sent(op, bucket, &format!("{status}{LINK}")),
+                expected,
+                "{op:?} {bucket} {status:?}"
+            );
+        }
+        // A note of another task says nothing about this one.
+        assert!(sent(
+            OutboxOp::Complete,
+            "active",
+            "status: active\ngoogleTaskId: gtask-2\n"
+        ));
+    }
+
+    #[test]
+    fn a_held_insert_is_never_offered_the_task_list_repair() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut record = upsert_record(tmp.path(), "");
+        record.status = OutboxStatus::AuthBlocked;
+        record.google_task_list_id = None;
+        assert!(has_unusable_task_list_linkage(&record));
+        record.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN}: reply lost"));
+        assert!(!has_unusable_task_list_linkage(&record));
     }
 
     #[test]
@@ -2513,8 +2723,11 @@ pub(crate) mod tests {
             (calls, list_records(work).unwrap().remove(0))
         };
 
-        let internal =
-            |message: &str| gws_failure_script(500, message).replace("synthetic", "internalError");
+        let internal = |message: &str| {
+            gws_failure_script(500, message)
+                .replace("synthetic", "internalError")
+                .replace("exit 1", "exit 5")
+        };
         let message = "Failed to read response body: connection reset";
         let (calls, record) = insert_calls(&internal(message));
         assert_eq!(calls, 1);
@@ -2530,6 +2743,7 @@ pub(crate) mod tests {
             gws_failure_script(503, "backend unavailable"),
             internal("HTTP request failed: client error (Connect): tunnel error"),
             gws_failure_script(500, "no API description").replace("synthetic", "discoveryError"),
+            gws_failure_script(500, "Google answered").replace("synthetic", "internalError"),
         ] {
             let (calls, record) = insert_calls(&script);
             assert_eq!(calls, 2, "{script}");

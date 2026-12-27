@@ -1386,8 +1386,11 @@ fn replace_markdown_body(content: &str, body: &str) -> Result<String, String> {
 
 pub(crate) fn task_status_from_content(content: &str, bucket: TaskBucket) -> TaskStatus {
     let parts = parse_frontmatter(content);
-    let frontmatter = yaml_to_json(&parts.meta);
-    string_field(&frontmatter, "status")
+    task_status(&yaml_to_json(&parts.meta), bucket)
+}
+
+pub(crate) fn task_status(frontmatter: &JsonValue, bucket: TaskBucket) -> TaskStatus {
+    string_field(frontmatter, "status")
         .and_then(|value| parse_task_status(&value))
         .unwrap_or_else(|| default_status_for_bucket_enum(bucket))
 }
@@ -1491,7 +1494,7 @@ pub(crate) fn bucket_from_task_path(tasks_root: &Path, path: &Path) -> Result<Ta
         .ok_or_else(|| "task_bucket_not_found".to_string())
 }
 
-fn schedule_task_scope(
+pub(crate) fn schedule_task_scope(
     work: &Path,
     path: &Path,
     root: Option<&str>,

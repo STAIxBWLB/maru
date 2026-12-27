@@ -2264,6 +2264,7 @@ export const ko: Record<string, string> = {
   "today.calendar.error": "게시 실패",
   "today.calendar.retry": "다시 게시",
   "today.calendar.blocked": "Google 계정 인증이 필요합니다. 인증 후 다시 게시해 주세요.",
+  "today.calendar.unconfirmed": "Google의 응답을 받지 못해 항목이 만들어졌는지 확인할 수 없습니다. 중복을 막기 위해 다시 보내지 않았습니다. Google Calendar와 Tasks에서 항목이 있는지 확인해 주세요.",
   "today.calendar.syncNotes": "노트 일정 동기화",
   "today.calendar.syncNotes.hint": "tasks/·calendar/ 노트의 시간 블록을 기본 캘린더(CHU 설정)에 맞춥니다. 매일 자동 실행되는 작업과 같은 경로입니다.",
   "today.calendar.syncNotes.outcome": "동기화 결과: 생성 {inserts}, 수정 {patches}, 삭제 {deletes}, 변경 없음 {unchanged}, 실패 {failed}",

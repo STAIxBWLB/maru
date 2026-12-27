@@ -2265,6 +2265,7 @@ export const en: Record<string, string> = {
   "today.calendar.error": "Publish failed",
   "today.calendar.retry": "Retry publish",
   "today.calendar.blocked": "Google sign-in is required. Sign in, then publish again.",
+  "today.calendar.unconfirmed": "Google's reply was lost, so Maru cannot tell whether an item was created. It was not sent again, to avoid a duplicate. Check Google Calendar and Tasks for the item.",
   "today.calendar.syncNotes": "Sync note schedules",
   "today.calendar.syncNotes.hint": "Reconcile the time blocks of tasks/ and calendar/ notes with the configured default calendar. Same entry point as the daily job.",
   "today.calendar.syncNotes.outcome": "Sync result: {inserts} created, {patches} updated, {deletes} deleted, {unchanged} unchanged, {failed} failed",

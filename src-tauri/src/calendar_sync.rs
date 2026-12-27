@@ -273,8 +273,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
     Ok(())
 }
 
-/// After a successful (or already-gone) delete, or before a deleted event is
-/// recreated: clear the note's backref when
+/// After a successful (or already-gone) delete: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
 pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
     let path = work.join(&record.task_path);
@@ -285,10 +284,7 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
             == Some(record.google_task_id.as_str())
         {
             let mut updated = update_frontmatter_content(&raw, "calendarEventId", None)?;
-            // A recreated event stays on the calendar the note names.
-            if !record.op.creates_remote() {
-                updated = update_frontmatter_content(&updated, "calendarId", None)?;
-            }
+            updated = update_frontmatter_content(&updated, "calendarId", None)?;
             if updated != raw {
                 write_atomic(&path, updated.as_bytes())?;
             }
@@ -299,6 +295,19 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
         save_ledger(work, &ledger)?;
     }
     Ok(())
+}
+
+/// Whether the note at `path` still names this event, in either spelling that
+/// `scan_notes` reads. A missing note names nothing.
+pub(crate) fn note_names_event(path: &Path, event_id: &str) -> Result<bool, String> {
+    match fs::read_to_string(path) {
+        Ok(raw) => Ok(string_field(
+            &note_frontmatter(&raw),
+            &["calendarEventId", "calendar_event_id"],
+        ) == Some(event_id)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(format!("write_back_failed: Cannot read note: {err}")),
+    }
 }
 
 // --- Scan ------------------------------------------------------------------------
@@ -438,6 +447,8 @@ pub struct CalendarSyncOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// The part of `blocked` that Google may already have received.
+    pub unconfirmed: usize,
     pub changes: Vec<CalendarSyncChange>,
 }
 
@@ -506,6 +517,8 @@ pub fn calendar_sync_run(
     let mut drafts: Vec<OutboxRecordDraft> = Vec::new();
     let mut ledger_dirty = false;
     let mut live_events: HashSet<String> = HashSet::new();
+    // Events of live notes that belong to another calendar: not ours to delete.
+    let mut foreign_events: HashSet<&str> = HashSet::new();
     let mut change = |rel_path: &str, action: &str, event_id: Option<&str>| {
         outcome.changes.push(CalendarSyncChange {
             rel_path: rel_path.to_string(),
@@ -520,6 +533,9 @@ pub fn calendar_sync_run(
             if !destinations.is_destination(calendar, &destination) {
                 outcome.skipped_foreign += 1;
                 change(&note.rel_path, "skipForeign", note.event_id.as_deref());
+                if !note.cancelled {
+                    foreign_events.extend(note.event_id.as_deref());
+                }
                 continue;
             }
         }
@@ -588,7 +604,10 @@ pub fn calendar_sync_run(
     // Sweep: a ledger event no live timed note claims any more (times removed,
     // note cancelled or deleted) is deleted remotely and its backref cleared.
     for (event_id, entry) in &ledger.events {
-        if live_events.contains(event_id) || pending_events.contains(event_id.as_str()) {
+        if live_events.contains(event_id)
+            || foreign_events.contains(event_id.as_str())
+            || pending_events.contains(event_id.as_str())
+        {
             continue;
         }
         let rel_path = scan
@@ -626,6 +645,7 @@ pub fn calendar_sync_run(
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;
+    outcome.unconfirmed = drain.unconfirmed;
     Ok(outcome)
 }
 
@@ -966,42 +986,130 @@ mod tests {
     const FOCUS: &str =
         "---\ntitle: 집중 작업\ncalendarStart: 2026-07-21T10:00\ncalendarEnd: 2026-07-21T11:00\n---\n# Body\n";
 
+    fn failing_gws(tmp: &tempfile::TempDir, name: &str, script: String) -> PathBuf {
+        let bin = tmp.path().join(name);
+        crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+        bin
+    }
+
+    fn records(tmp: &tempfile::TempDir) -> Vec<OutboxRecord> {
+        read_task_integrations(tmp.path().to_string_lossy().to_string()).unwrap()
+    }
+
     #[test]
-    fn an_event_recreated_after_a_404_replaces_the_id_in_the_note() {
+    fn a_404_on_an_event_update_keeps_the_link_until_the_person_decides() {
+        let gone = crate::today_outbox::tests::gws_failure_script(404, "gone");
+        // Both spellings that the scan reads.
+        for key in ["calendarEventId", "calendar_event_id"] {
+            let tmp = fixture();
+            let rel = "tasks/active/focus.md";
+            write(&tmp.path().join(rel), FOCUS);
+            let (first, _) = fake_gws(tmp.path(), "gws-first", "evt-old");
+            run(&tmp, &first, NOW);
+            let edited = note(&tmp, rel)
+                .replace("T11:00", "T11:30")
+                .replace("calendarEventId", key);
+            write(&tmp.path().join(rel), &edited);
+
+            let gone = failing_gws(&tmp, "gws-gone", gone.clone());
+            for now in ["2026-07-21T09:10:00+09:00", "2026-07-21T09:30:00+09:00"] {
+                let outcome = run(&tmp, &gone, now);
+                assert_eq!(
+                    (outcome.failed, outcome.deletes, outcome.inserts),
+                    (1, 0, 0)
+                );
+                assert_eq!(note(&tmp, rel), edited);
+            }
+            let held: Vec<_> = records(&tmp)
+                .into_iter()
+                .filter(|record| record.status != OutboxStatus::Synced)
+                .collect();
+            assert_eq!(held.len(), 1);
+            assert_eq!(held[0].status, OutboxStatus::RetryNeeded);
+            assert_eq!(held[0].google_task_id, "evt-old");
+            let error = held[0].last_error.as_deref().unwrap();
+            assert!(error.starts_with("calendar_event_unavailable"), "{error}");
+
+            // The person removes the ID: the event is added again, once.
+            write(
+                &tmp.path().join(rel),
+                &edited.replace(&format!("{key}: evt-old\n"), ""),
+            );
+            run(&tmp, &gone, "2026-07-21T12:00:00+09:00");
+            let (second, log) = fake_gws(tmp.path(), "gws-second", "evt-new");
+            for now in ["2026-07-21T13:00:00+09:00", "2026-07-21T14:00:00+09:00"] {
+                run(&tmp, &second, now);
+            }
+            assert_eq!(count(&log, "events insert"), 1, "{key}");
+            assert!(note(&tmp, rel).contains("calendarEventId: evt-new"));
+        }
+    }
+
+    #[test]
+    fn a_404_for_a_moved_note_drops_only_the_update() {
+        let tmp = fixture();
+        let (from, to) = ("tasks/active/focus.md", "tasks/backlog/focus.md");
+        write(&tmp.path().join(from), FOCUS);
+        let (first, _) = fake_gws(tmp.path(), "gws-first", "evt-old");
+        run(&tmp, &first, NOW);
+        let edited = note(&tmp, from).replace("T11:00", "T11:30");
+        write(&tmp.path().join(from), &edited);
+        let down = failing_gws(
+            &tmp,
+            "gws-down",
+            crate::today_outbox::tests::gws_failure_script(503, "down"),
+        );
+        run(&tmp, &down, "2026-07-21T09:10:00+09:00");
+        fs::remove_file(tmp.path().join(from)).unwrap();
+        write(&tmp.path().join(to), &edited);
+
+        let gone = failing_gws(
+            &tmp,
+            "gws-gone",
+            crate::today_outbox::tests::gws_failure_script(404, "gone"),
+        );
+        let outcome = run(&tmp, &gone, "2026-07-21T09:30:00+09:00");
+        assert_eq!(outcome.deletes, 0);
+        assert_eq!(note(&tmp, to), edited);
+        assert!(load_ledger(tmp.path())
+            .unwrap()
+            .events
+            .contains_key("evt-old"));
+    }
+
+    #[test]
+    fn a_sync_to_one_calendar_keeps_the_events_of_live_notes_in_another() {
         let tmp = fixture();
         let rel = "tasks/active/focus.md";
-        let calendar = "other@group.calendar.google.com";
         write(&tmp.path().join(rel), FOCUS);
-        let (first, _) = fake_gws(tmp.path(), "gws-first", "evt-old");
-        run_to(&tmp, Some(calendar), &first, NOW);
-        assert!(note(&tmp, rel).contains("calendarEventId: evt-old"));
-
-        let moved = note(&tmp, rel).replace("T11:00", "T11:30");
-        write(&tmp.path().join(rel), &moved);
-        let gone = tmp.path().join("gws-gone");
-        crate::test_support::write_executable_fixture(
-            &gone,
-            crate::today_outbox::tests::gws_failure_script(404, "gone"),
-            0o755,
-        )
-        .unwrap();
-        run_to(&tmp, Some(calendar), &gone, "2026-07-21T09:10:00+09:00");
-        assert!(!note(&tmp, rel).contains("calendarEventId"));
-        assert!(note(&tmp, rel).contains(calendar));
-
-        let (second, log) = fake_gws(tmp.path(), "gws-second", "evt-new");
-        // A sync to the default calendar must not take the note over meanwhile.
-        run(&tmp, &second, "2026-07-21T09:30:00+09:00");
-        assert!(note(&tmp, rel).contains("calendarEventId: evt-new"));
-        assert_eq!(count(&log, "events insert"), 1);
+        let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+        run_to(&tmp, Some("other@group.calendar.google.com"), &gws, NOW);
+        let outcome = run(&tmp, &gws, "2026-07-21T09:10:00+09:00");
+        assert_eq!((outcome.skipped_foreign, outcome.deletes), (1, 0));
         assert_eq!(count(&log, "events delete"), 0);
-        assert!(fs::read_to_string(&log).unwrap().contains(calendar));
-        assert!(
-            read_task_integrations(tmp.path().to_string_lossy().to_string())
-                .unwrap()
-                .iter()
-                .all(|record| record.status == OutboxStatus::Synced)
-        );
+        assert!(note(&tmp, rel).contains("calendarEventId: evt-1"));
+
+        // Its event still goes when the note does.
+        fs::remove_file(tmp.path().join(rel)).unwrap();
+        run(&tmp, &gws, "2026-07-21T09:20:00+09:00");
+        assert_eq!(count(&log, "events delete"), 1);
+    }
+
+    #[test]
+    fn a_lost_insert_reply_is_counted_apart_from_a_sign_in_problem() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = crate::today_outbox::tests::gws_failure_script(500, "reply lost")
+            .replace("synthetic", "internalError")
+            .replace("exit 1", "exit 5");
+        let outcome = run(&tmp, &failing_gws(&tmp, "gws-lost", lost), NOW);
+        assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 1));
+
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let denied = crate::today_outbox::tests::gws_failure_script(401, "Invalid Credentials");
+        let outcome = run(&tmp, &failing_gws(&tmp, "gws-401", denied), NOW);
+        assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 0));
     }
 
     #[test]

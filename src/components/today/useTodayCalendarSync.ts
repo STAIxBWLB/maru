@@ -3,7 +3,12 @@ import type { CalendarSyncOutcome, DailyPlanItem } from "../../lib/today";
 import { calendarSyncRun, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { useToday } from "./todayContext";
 
-export type TodayCalendarNotice = "conflict" | "error" | "calendarBlocked" | null;
+export type TodayCalendarNotice =
+  | "conflict"
+  | "error"
+  | "calendarBlocked"
+  | "calendarUnconfirmed"
+  | null;
 
 export function useTodayCalendarSync() {
   const { workPath, settings, defaultCalendar, gwsBinary, snapshot, mutate, reload } =
@@ -72,7 +77,13 @@ export function useTodayCalendarSync() {
     try {
       const outcome = await calendarSyncRun(workPath, resolvedDestination(), gwsBinary ?? null);
       setLastSync(outcome);
-      setNotice(outcome.blocked > 0 ? "calendarBlocked" : null);
+      setNotice(
+        outcome.blocked > outcome.unconfirmed
+          ? "calendarBlocked"
+          : outcome.unconfirmed > 0
+            ? "calendarUnconfirmed"
+            : null,
+      );
       await reload();
     } catch {
       setNotice("error");

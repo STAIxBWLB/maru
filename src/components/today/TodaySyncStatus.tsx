@@ -106,7 +106,9 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
     (record.status !== "authBlocked" && record.status !== "retryNeeded") ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
-    !record.recordRevision?.trim()
+    !record.recordRevision?.trim() ||
+    // Google may already hold this item; a repair would insert it again.
+    ordinaryRetryBlocked(record)
   ) {
     return false;
   }

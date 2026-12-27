@@ -372,6 +372,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   - If Google may have created a task or event but the reply was lost, Maru
     holds the outbox row and never sends the insert again. Check Google Tasks
     or Calendar for the item first.
+  - If Google answers that a linked event is not found, the event was deleted
+    or this account can no longer open its calendar. Maru cannot tell which,
+    so it keeps the link and retries. Restore access, or remove
+    `calendarEventId` from the note so that the next sync adds the event again.
+  - A queued completion or reopen is dropped when the task note already says
+    the opposite, and an older queued update is dropped for a newer one.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
   `taskExecution: {requestId, taskPath, sourceRevision, tasksRoot?}`. The revision is
   the task document revision read before admission; `tasksRoot` defaults to `tasks`.

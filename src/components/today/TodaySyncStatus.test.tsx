@@ -436,6 +436,29 @@ describe("TodaySyncStatus", () => {
     }
   });
 
+  it("does not offer repair on a held insert whose outcome is unknown", async () => {
+    for (const [lastError, offered] of [
+      ["auth expired", true],
+      ["provider_outcome_unknown: reply lost", false],
+    ] as const) {
+      const container = await renderSection([
+        record({
+          op: "upsert",
+          status: "authBlocked",
+          googleTaskId: "",
+          googleTaskListId: null,
+          webActionId: "wa-1",
+          lastError,
+        }),
+      ]);
+      await act(async () => {
+        headerButton(container).click();
+      });
+      const text = container.textContent ?? "";
+      expect(text.includes(translate("ko", "today.sync.repairTaskList"))).toBe(offered);
+    }
+  });
+
   it("hides repair for non-matching states and reports a typed repair failure without retrying", async () => {
     const notRepairable = record({
       op: "upsert",

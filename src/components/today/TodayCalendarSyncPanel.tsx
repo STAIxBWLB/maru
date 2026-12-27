@@ -192,9 +192,11 @@ export function TodayCalendarSyncPanel() {
           <TriangleAlert size={13} aria-hidden="true" />
           {notice === "calendarBlocked"
             ? t("today.calendar.blocked")
-            : notice === "conflict"
-              ? t("today.execute.conflict")
-              : t("today.execute.error")}
+            : notice === "calendarUnconfirmed"
+              ? t("today.calendar.unconfirmed")
+              : notice === "conflict"
+                ? t("today.execute.conflict")
+                : t("today.execute.error")}
         </p>
       ) : null}
 

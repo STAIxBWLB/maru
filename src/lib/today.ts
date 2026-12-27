@@ -464,6 +464,8 @@ export interface CalendarSyncOutcome {
   drained: number;
   failed: number;
   blocked: number;
+  /** The part of `blocked` that Google may already have received. */
+  unconfirmed: number;
   changes: CalendarSyncChange[];
 }
 
