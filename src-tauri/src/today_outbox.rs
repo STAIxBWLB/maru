@@ -783,7 +783,7 @@ fn gws_args(record: &OutboxRecord) -> Vec<String> {
         OutboxOp::Complete => vec![
             "tasks".to_string(),
             "tasks".to_string(),
-            "update".to_string(),
+            "patch".to_string(),
             "--params".to_string(),
             params,
             "--json".to_string(),
@@ -794,7 +794,7 @@ fn gws_args(record: &OutboxRecord) -> Vec<String> {
         OutboxOp::Reopen => vec![
             "tasks".to_string(),
             "tasks".to_string(),
-            "update".to_string(),
+            "patch".to_string(),
             "--params".to_string(),
             params,
             "--json".to_string(),
@@ -1643,7 +1643,7 @@ mod tests {
             vec![
                 "tasks",
                 "tasks",
-                "update",
+                "patch",
                 "--params",
                 r#"{"task":"gtask-1","tasklist":"@default"}"#,
                 "--json",
@@ -1653,7 +1653,20 @@ mod tests {
             ]
         );
         record.op = OutboxOp::Reopen;
-        assert!(gws_args(&record).contains(&r#"{"status":"needsAction"}"#.to_string()));
+        assert_eq!(
+            gws_args(&record),
+            vec![
+                "tasks",
+                "tasks",
+                "patch",
+                "--params",
+                r#"{"task":"gtask-1","tasklist":"@default"}"#,
+                "--json",
+                r#"{"status":"needsAction"}"#,
+                "--format",
+                "json"
+            ]
+        );
         record.op = OutboxOp::Delete;
         let args = gws_args(&record);
         assert_eq!(args[2], "delete");
@@ -1740,7 +1753,7 @@ mod tests {
         let records = read_task_integrations(work_path.clone()).unwrap();
         assert_eq!(records[0].status, OutboxStatus::Synced);
         let logged = fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("tasks tasks update"));
+        assert!(logged.contains("tasks tasks patch"));
         assert!(logged.contains(r#"{"status":"completed"}"#));
 
         // Idempotent: nothing due anymore.

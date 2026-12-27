@@ -2456,7 +2456,7 @@
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "b30566866acef99bbce4523c41338620a11069bc65e00e75ef230426b71c9bcd"
+      "sha256": "8ce400ca806c0e226e7fb244d8de49bc8ed3444fc04f4924170d4883fdbbf4aa"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2492,7 +2492,7 @@
     },
     {
       "path": "src-tauri/src/today_lifecycle.rs",
-      "sha256": "aa3f68d52c81bae81a8b6678f1509963a07f15c23a25b07a785fb4bf942e4937"
+      "sha256": "96abdaa9684d8b227f3e8b957405bfebb9f3ce3c81f57ee0d79d42b0ba48c9b7"
     },
     {
       "path": "src-tauri/src/today_notify.rs",
@@ -2500,7 +2500,7 @@
     },
     {
       "path": "src-tauri/src/today_outbox.rs",
-      "sha256": "29ddcb5c4e8370c882bd940863cb81e9533b3532772fcf48b36dcd69704443a3"
+      "sha256": "169fd2061617069f01bc3052aa28359bf7b4fc8e2dae0f95301992ff2f133e4d"
     },
     {
       "path": "src-tauri/src/today_store.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "07f5669620b1578d3c03bf0ae01db0e7cc2a9730"
+  "sourceCommit": "c1bafcb4c0ec05126c23876c3a981dc1c741478e"
 }

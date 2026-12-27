@@ -311,7 +311,9 @@ fn changed_prepared_row_never_authorizes_cleanup_or_retry() {
 fn linked_revision_change_before_publication_never_creates_a_prepared_row() {
     let _home = Home::new();
     let (tmp, pending) = setup("complete", NOTE, LINKED);
-    let work = tmp.path();
+    // The hook compares exact paths; macOS temp paths are symlinked.
+    let root = tmp.path().canonicalize().unwrap();
+    let work = root.as_path();
     let note = work.join(NOTE);
     let changed = note.clone();
     let intent = applied_ledger_path(work).with_file_name(format!("{ID}.json"));
@@ -649,7 +651,7 @@ fn changed_note_after_blob_check_never_retargets_the_receipt() {
     let _home = Home::new();
     for op in ["complete", "upsert"] {
         let (tmp, pending) = setup(op, NOTE, CONTENT);
-        let note = tmp.path().join(NOTE);
+        let note = tmp.path().canonicalize().unwrap().join(NOTE);
         let changed = note.clone();
         let _hook = crate::atomic_file::PathTransactionTestHook::new(
             note.clone(),
