@@ -954,6 +954,40 @@ mod tests {
         "---\ntitle: 집중 작업\ncalendarStart: 2026-07-21T10:00\ncalendarEnd: 2026-07-21T11:00\n---\n# Body\n";
 
     #[test]
+    fn an_event_recreated_after_a_404_replaces_the_id_in_the_note() {
+        let tmp = fixture();
+        let rel = "tasks/active/focus.md";
+        write(&tmp.path().join(rel), FOCUS);
+        let (first, _) = fake_gws(tmp.path(), "gws-first", "evt-old");
+        run(&tmp, &first, NOW);
+        assert!(note(&tmp, rel).contains("calendarEventId: evt-old"));
+
+        let moved = note(&tmp, rel).replace("T11:00", "T11:30");
+        write(&tmp.path().join(rel), &moved);
+        let gone = tmp.path().join("gws-gone");
+        crate::test_support::write_executable_fixture(
+            &gone,
+            crate::today_outbox::tests::gws_failure_script(404, "gone"),
+            0o755,
+        )
+        .unwrap();
+        run(&tmp, &gone, "2026-07-21T09:10:00+09:00");
+        assert!(!note(&tmp, rel).contains("calendarEventId"));
+
+        let (second, log) = fake_gws(tmp.path(), "gws-second", "evt-new");
+        run(&tmp, &second, "2026-07-21T09:30:00+09:00");
+        assert!(note(&tmp, rel).contains("calendarEventId: evt-new"));
+        assert_eq!(count(&log, "events insert"), 1);
+        assert_eq!(count(&log, "events delete"), 0);
+        assert!(
+            read_task_integrations(tmp.path().to_string_lossy().to_string())
+                .unwrap()
+                .iter()
+                .all(|record| record.status == OutboxStatus::Synced)
+        );
+    }
+
+    #[test]
     fn calendar_sync_destination_comes_from_config_and_never_guesses() {
         let tmp = fixture();
         let destinations = CalendarDestinations::load(tmp.path()).unwrap();

@@ -256,7 +256,8 @@ fn check_gws_auth_now(vault_path: Option<String>) -> Result<ProviderAuthStatus, 
     ]);
     let output = run_command_with_timeout(&mut cmd, PROVIDER_READINESS_TIMEOUT, |_, _| false)
         .map_err(|err| format!("gws_spawn_failed: {err}"))?;
-    let detail = output.diagnostic_tail(4096).unwrap_or_default();
+    // Classification only, never shown: a cut response would lose its error code.
+    let detail = output.diagnostic_tail(usize::MAX).unwrap_or_default();
     if output.termination == CommandTermination::TimedOut {
         if classify_gws_auth_state(&detail) == "auth_required" {
             return Ok(auth_status(
@@ -1054,6 +1055,29 @@ mod tests {
             assert!(error.starts_with(expected), "{error}");
             assert!(error.contains(message), "{error}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readiness_probe_reads_the_error_code_of_a_long_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("fake-gws");
+        crate::test_support::write_executable_fixture(
+            &bin,
+            &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(5000)),
+            0o755,
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("workspace.config.yaml"),
+            format!(
+                "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                bin.display()
+            ),
+        )
+        .unwrap();
+        let status = check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
+        assert_eq!(status.state, "auth_required");
     }
 
     #[cfg(unix)]

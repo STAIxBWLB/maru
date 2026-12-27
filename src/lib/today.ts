@@ -609,7 +609,8 @@ export async function webActionsApply(
 /**
  * Changes only the task-list linkage for one guarded, web-originated blocked
  * upsert. It never calls Google, drains the outbox, commits, or moves a
- * receipt; callers must use the existing Retry action for provider work.
+ * receipt. Retry sends the record now; a `retryNeeded` record is also sent by
+ * a later sync once its retry time is reached.
  */
 export async function webActionRepairTaskListLinkage(
   workPath: string,

@@ -311,8 +311,8 @@ pub struct WebActionLinkageRepairOutcome {
 /// starts a drain, changes an outbox status, stages Git work, or moves a
 /// receipt. The only possible writes are the record's `googleTaskListId` and
 /// the matching note's `googleTaskListId` through the byte-preserving
-/// frontmatter editor. The existing Retry control remains the sole provider
-/// actuator.
+/// frontmatter editor. Retry sends the record now; a `retryNeeded` record is
+/// also sent by any later drain once its retry time is reached.
 pub fn web_action_repair_task_list_linkage(
     work_path: String,
     record_id: String,
@@ -498,7 +498,24 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     if updated_note != raw {
         write_atomic(&note, updated_note.as_bytes()).map_err(repair_conflict)?;
     }
-    write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
+    if let Err(err) = write_record_in_transaction(lease, &work, &record) {
+        // Both files or neither: put the note back so a later send and a later
+        // repair see the linkage they were checked against.
+        let restored = if updated_note != raw {
+            write_atomic(&note, raw.as_bytes())
+        } else {
+            Ok(())
+        };
+        return Err(repair_conflict(match restored {
+            Ok(()) => format!(
+                "The sync record could not be saved, so the task note was restored. Check that .maru/today/outbox is writable, then repair again: {err}"
+            ),
+            Err(restore_err) => format!(
+                "The sync record could not be saved ({err}) and the task note could not be restored ({restore_err}). Set googleTaskListId in {} back to its earlier value, then repair again.",
+                record.task_path
+            ),
+        }));
+    }
     Ok(WebActionLinkageRepairOutcome { changed: true })
 }
 
@@ -2391,6 +2408,40 @@ mod tests {
         write_record(tmp.path(), &record).unwrap();
         let current = read_record(tmp.path(), &record.id).unwrap();
         assert!(repair(&tmp, &current, "current-list").unwrap().changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_restores_the_note_when_the_outbox_record_cannot_be_written() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Body\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let record = blocked_web_upsert(&tmp);
+        let note = tmp.path().join("tasks/active/task.md");
+        let outbox = tmp.path().join(".maru/today/outbox");
+
+        // Block the outbox only after the note has received the new list.
+        let note_was_written = std::sync::Arc::new(AtomicBool::new(false));
+        let hook = PathTransactionTestHook::new(tmp.path().to_path_buf(), "pre-effect", {
+            let (note, outbox, seen) = (note.clone(), outbox.clone(), note_was_written.clone());
+            move || {
+                if fs::read_to_string(&note).unwrap().contains("current-list") {
+                    seen.store(true, Ordering::SeqCst);
+                    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o500)).unwrap();
+                }
+            }
+        });
+        let result = repair(&tmp, &record, "current-list");
+        drop(hook);
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert!(note_was_written.load(Ordering::SeqCst));
+        assert!(result.is_err());
+        assert_eq!(fs::read_to_string(&note).unwrap(), raw);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
     }
 
     #[test]

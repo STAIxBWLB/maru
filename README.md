@@ -369,6 +369,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     or the correct version is still uncertain, keep the hold and ask the
     workspace owner to reconcile it. Never delete a row or intent, clear the
     ledger or change the expected blob to force a retry.
+  - If Google may have created a task or event but the reply was lost, Maru
+    holds the outbox row and never sends the insert again. Check Google Tasks
+    or Calendar for the item first.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
   `taskExecution: {requestId, taskPath, sourceRevision, tasksRoot?}`. The revision is
   the task document revision read before admission; `tasksRoot` defaults to `tasks`.

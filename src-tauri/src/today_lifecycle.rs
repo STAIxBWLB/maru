@@ -301,11 +301,11 @@ fn run_reopen(
     task_id: &str,
 ) -> Result<TransitionResult, String> {
     // Same durable ordering as complete: the provider mirror (only when a
-    // complete op already drained — a reopen of a task the provider never
-    // saw needs no remote call) is recorded `prepared` BEFORE the local
+    // complete op was sent or is queued — otherwise the provider never saw
+    // the completion and needs no remote call) is recorded `prepared` BEFORE the local
     // mutation, promoted to `ready` after the patch and before the move.
     let prepared = match &ctx.google_task_id {
-        Some(google_task_id) if today_outbox::has_synced_complete(&ctx.work, google_task_id)? => {
+        Some(google_task_id) if today_outbox::has_complete_to_undo(&ctx.work, google_task_id)? => {
             Some(today_outbox::enqueue_record_in_transaction(
                 lease,
                 &ctx.work,
@@ -1315,6 +1315,68 @@ mod tests {
             .find(|record| record.op == OutboxOp::Reopen)
             .expect("provider reopen op queued");
         assert_eq!(reopen.status, OutboxStatus::Ready);
+    }
+
+    /// Complete a linked task, let `first_drain` run, undo the completion, then
+    /// drain everything that is due. Returns the status Google ends up with.
+    fn provider_status_after_undo(first_drain: Option<&str>) -> Option<String> {
+        let (tmp, hash, rel) = setup_task("---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n");
+        let log = tmp.path().join("calls.log");
+        let gws = tmp.path().join("gws");
+        let drain = |script: &str, now: &str| {
+            crate::test_support::write_executable_fixture(&gws, script.to_string(), 0o755).unwrap();
+            today_outbox::task_integrations_drain(
+                work(&tmp),
+                now.to_string(),
+                Some(gws.to_string_lossy().to_string()),
+            )
+            .unwrap()
+        };
+        task_transition(
+            work(&tmp),
+            request(TaskTransitionKind::Complete, &hash, &rel),
+        )
+        .unwrap();
+        if let Some(script) = first_drain {
+            drain(script, NOW);
+        }
+        let archived = fs::read_to_string(tmp.path().join("tasks/archive/task.md")).unwrap();
+        let mut undo = request(
+            TaskTransitionKind::Reopen,
+            &revision_for(&archived),
+            "tasks/archive/task.md",
+        );
+        undo.now_iso = Some("2026-07-21T09:00:30+09:00".to_string());
+        task_transition(work(&tmp), undo).unwrap();
+
+        let ok = format!("#!/bin/sh\necho \"$@\" >> {}\necho '{{}}'\n", log.display());
+        for now in ["2026-07-21T09:00:40+09:00", "2026-07-21T12:00:00+09:00"] {
+            drain(&ok, now);
+        }
+        assert!(list_records(tmp.path())
+            .unwrap()
+            .iter()
+            .all(|record| record.status == OutboxStatus::Synced));
+        let calls = fs::read_to_string(&log).unwrap_or_default();
+        calls.lines().last().map(|call| {
+            if call.contains("needsAction") {
+                "open".to_string()
+            } else {
+                "completed".to_string()
+            }
+        })
+    }
+
+    #[test]
+    fn undoing_a_completion_leaves_the_provider_task_open() {
+        let failed = today_outbox::tests::gws_failure_script(503, "backend unavailable");
+        for first_drain in [None, Some(failed.as_str())] {
+            assert_eq!(
+                provider_status_after_undo(first_drain).as_deref(),
+                Some("open"),
+                "{first_drain:?}"
+            );
+        }
     }
 
     #[test]
