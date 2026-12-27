@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn external_edit_after_prepare_is_checked_immediately_before_replacement() {
         let (tmp, hash, rel) = setup_task("---\nstatus: active\n---\n# Body\n");
-        let note = tmp.path().join(&rel);
+        let note = tmp.path().canonicalize().unwrap().join(&rel);
         let changed = note.clone();
         let _write = crate::atomic_file::PathTransactionTestHook::new(
             note.clone(),

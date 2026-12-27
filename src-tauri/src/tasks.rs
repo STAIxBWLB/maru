@@ -1711,7 +1711,7 @@ mod tests {
     #[test]
     fn scan_task_notes_skips_a_note_removed_after_enumeration() {
         let tmp = tempdir().unwrap();
-        let active = tmp.path().join("tasks/active");
+        let active = tmp.path().canonicalize().unwrap().join("tasks/active");
         fs::create_dir_all(&active).unwrap();
         let removed = active.join("removed.md");
         fs::write(&removed, "# Removed").unwrap();
