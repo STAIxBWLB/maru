@@ -2479,6 +2479,28 @@ mod tests {
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), held);
     }
 
+    #[test]
+    fn repair_write_keeps_an_edit_made_after_the_note_was_read() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Body\n";
+        let edited = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Edited\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let record = blocked_web_upsert(&tmp);
+        let root = tmp.path().canonicalize().unwrap();
+        let note = root.join("tasks/active/task.md");
+        let hook = PathTransactionTestHook::new(note.clone(), "task-before-replace", {
+            let note = note.clone();
+            move || fs::write(&note, edited).unwrap()
+        });
+        let result = repair(&tmp, &record, "current-list");
+        drop(hook);
+
+        assert_eq!(result.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
+    }
+
     #[cfg(unix)]
     #[test]
     fn repair_restore_keeps_an_edit_made_after_its_own_write() {
