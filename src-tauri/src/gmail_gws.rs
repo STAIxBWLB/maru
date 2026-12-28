@@ -103,10 +103,7 @@ const INBOX_BULK_KIND: &str = "inbox.bulk";
 const ACCEPTED_LABEL: &str = "maru-accepted";
 const REJECTED_LABEL: &str = "maru-rejected";
 const READINESS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
-#[cfg(not(test))]
 const PROVIDER_READINESS_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-const PROVIDER_READINESS_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// Resolve the `gws` binary. Priority: explicit override → PATH →
 /// augmented PATH probe. Returns the absolute path so spawning is not
@@ -1109,7 +1106,11 @@ mod tests {
             .unwrap();
             let status =
                 check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
-            assert_eq!(status.state, "auth_required", "{length}");
+            assert_eq!(
+                status.state, "auth_required",
+                "{length}: {:?}",
+                status.detail
+            );
         }
     }
 

@@ -75,7 +75,7 @@ fn open_send_lock(work: &Path) -> Result<fs::File, String> {
 }
 
 fn send_lock_error(err: &std::io::Error) -> String {
-    format!("Cannot lock .maru/today/outbox/send.lock: {err}. Nothing was sent. Check the permissions of that folder, then sync again")
+    format!("Cannot lock .maru/today/outbox/send.lock: {err}. Check the permissions of that folder, then sync again")
 }
 
 /// Whether any process is sending. The caller holds the workspace lock, which a
@@ -1351,6 +1351,7 @@ fn drain_record(
     let settlement_alias = alias_for(&settlement_path)?;
     drop(workspace);
     let output = run_gws(
+        // Never the fallback: a claim without gws ended above.
         Command::new(gws_bin.unwrap_or(Path::new("gws")))
             .env("PATH", augmented_path())
             .args(gws_args(&record))
@@ -1713,7 +1714,8 @@ pub(crate) fn drain_counting(
             std::slice::from_ref(&work),
             "recorded:task_integrations_drain",
         );
-        if status == OutboxStatus::Ready {
+        // Only an untouched record has nothing saved and is still ready.
+        if status == OutboxStatus::Ready && saved.is_none() {
             needs_gws = true;
             continue;
         }
