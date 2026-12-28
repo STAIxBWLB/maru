@@ -169,7 +169,11 @@ pub fn fetch_gmail_unread(
 
     if !output.status.success() {
         let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        let kind = if classify_gws_auth_state(&detail) == "auth_required" {
+        // gws prints the structured error on stdout. Only its code is used:
+        // other stdout text may be mail content and must not be classified.
+        let code = gws_error_code(&String::from_utf8_lossy(&output.stdout))
+            .or_else(|| gws_error_code(&detail));
+        let kind = if gws_failure_needs_auth(code, &detail) {
             "auth_required"
         } else {
             "gws_failed"
@@ -252,7 +256,8 @@ fn check_gws_auth_now(vault_path: Option<String>) -> Result<ProviderAuthStatus, 
     ]);
     let output = run_command_with_timeout(&mut cmd, PROVIDER_READINESS_TIMEOUT, |_, _| false)
         .map_err(|err| format!("gws_spawn_failed: {err}"))?;
-    let detail = output.diagnostic_tail(4096).unwrap_or_default();
+    // Classification only, never shown: a cut response would lose its error code.
+    let detail = output.diagnostic_tail(usize::MAX).unwrap_or_default();
     if output.termination == CommandTermination::TimedOut {
         if classify_gws_auth_state(&detail) == "auth_required" {
             return Ok(auth_status(
@@ -492,20 +497,75 @@ fn gmail_scan_query(config: &InboxGmailConfig) -> Option<String> {
     }
 }
 
+/// `error.code` of the JSON error gws prints on failure, wherever it starts
+/// in the captured output.
+pub(crate) fn gws_error_code(detail: &str) -> Option<u64> {
+    let mut offset = 0;
+    for line in detail.split_inclusive('\n') {
+        if line.trim_start().starts_with('{') {
+            let value = serde_json::Deserializer::from_str(&detail[offset..])
+                .into_iter::<serde_json::Value>()
+                .next();
+            if let Some(Ok(value)) = value {
+                if let Some(code) = value["error"]["code"].as_u64() {
+                    return Some(code);
+                }
+            }
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// Drop the `Using keyring backend: <name>` line gws prints on every call.
+/// Only that exact shape is informational; any other keyring text is kept.
+pub(crate) fn without_gws_banner(detail: &str) -> String {
+    detail
+        .lines()
+        .filter(|line| {
+            line.trim()
+                .strip_prefix("Using keyring backend: ")
+                .is_none_or(|backend| backend.split_whitespace().count() != 1)
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn classify_gws_auth_state(detail: &str) -> &'static str {
+    if gws_failure_needs_auth(gws_error_code(detail), detail) {
+        "auth_required"
+    } else {
+        "error"
+    }
+}
+
+/// A request that got no response proves nothing about the credentials: gws
+/// reports a token refresh that never reached Google as 401.
+/// Otherwise the code decides when it is conclusive. Any other code (403 covers both
+/// missing scopes and rate limits) falls back to the message text.
+fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
+    if detail.contains("error sending request for url") {
+        return false;
+    }
+    match code {
+        Some(401) => return true,
+        Some(400 | 404 | 410) => return false,
+        _ => {}
+    }
+    legacy_gws_auth_text(&without_gws_banner(detail))
+}
+
+/// The text-only rule. The keyring banner meets it too, so on raw gws output
+/// it is true for every failure.
+pub(crate) fn legacy_gws_auth_text(detail: &str) -> bool {
     let lower = detail.to_lowercase();
-    if lower.contains("scope")
+    lower.contains("scope")
         || lower.contains("consent")
         || lower.contains("token")
         || lower.contains("auth")
         || lower.contains("login")
         || lower.contains("keychain")
         || lower.contains("keyring")
-    {
-        "auth_required"
-    } else {
-        "error"
-    }
 }
 
 fn ensure_gmail_label(gws_bin: &PathBuf, name: &str) -> Result<GmailLabel, String> {
@@ -940,6 +1000,103 @@ mod tests {
             "auth_required"
         );
         assert_eq!(classify_gws_auth_state("network down"), "error");
+    }
+
+    #[test]
+    fn classifies_gws_failures_by_code_and_ignores_only_the_banner_line() {
+        let json = |code: u16, message: &str| {
+            format!(
+                "Using keyring backend: keyring\nerror[api]: {message}\n{{\n  \"error\": {{\n    \"code\": {code},\n    \"message\": \"{message}\"\n  }}\n}}"
+            )
+        };
+        for (detail, expected) in [
+            (json(401, "Invalid Credentials"), "auth_required"),
+            (json(400, "Invalid author token"), "error"),
+            (json(404, "token not found"), "error"),
+            // Offline: gws 0.22.5 reports a token refresh that never connected as 401.
+            (
+                json(
+                    401,
+                    "Authentication failed: Failed to send token refresh request: error sending request for url (https://oauth2.googleapis.com/token): client error (Connect): tcp connect error: Connection refused (os error 61)",
+                ),
+                "error",
+            ),
+            (json(410, "token deleted"), "error"),
+            // Other codes keep the text rules, on text without the banner.
+            (
+                json(403, "Insufficient authentication scopes"),
+                "auth_required",
+            ),
+            (json(403, "Rate limit exceeded"), "error"),
+            ("Using keyring backend: file\nnetwork down".into(), "error"),
+            (
+                "Using keyring backend: keyring\ntoken expired".into(),
+                "auth_required",
+            ),
+            // Only the exact informational line is dropped.
+            (
+                "Using keyring backend: keyring failed to unlock".into(),
+                "auth_required",
+            ),
+            ("Cannot open the keyring".into(), "auth_required"),
+        ] {
+            assert_eq!(classify_gws_auth_state(&detail), expected, "{detail}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unread_fetch_reads_the_error_code_from_stdout() {
+        // stderr alone says only "Invalid Credentials"; the 401 is on stdout.
+        for (code, message, expected) in [
+            (401, "Invalid Credentials", "auth_required: "),
+            (400, "Invalid query", "gws_failed: "),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("fake-gws");
+            crate::test_support::write_executable_fixture(
+                &bin,
+                &crate::today_outbox::tests::gws_failure_script(code, message),
+                0o755,
+            )
+            .unwrap();
+            fs::write(
+                tmp.path().join("workspace.config.yaml"),
+                format!(
+                    "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                    bin.display()
+                ),
+            )
+            .unwrap();
+            let vault = tmp.path().to_string_lossy().to_string();
+            assert_eq!(resolve_gws_for_vault(Some(&vault)).unwrap(), bin);
+            let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
+            assert!(error.starts_with(expected), "{error}");
+            assert!(error.contains(message), "{error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readiness_probe_reads_the_error_code_of_a_long_response() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("fake-gws");
+        crate::test_support::write_executable_fixture(
+            &bin,
+            &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(5000)),
+            0o755,
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("workspace.config.yaml"),
+            format!(
+                "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                bin.display()
+            ),
+        )
+        .unwrap();
+        let status = check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
+        assert_eq!(status.state, "auth_required");
     }
 
     #[cfg(unix)]

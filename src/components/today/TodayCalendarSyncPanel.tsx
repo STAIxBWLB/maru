@@ -32,6 +32,7 @@ export function TodayCalendarSyncPanel() {
   const {
     destination,
     notice,
+    blockedError,
     publishing,
     publishSelected,
     retryItem,
@@ -194,7 +195,11 @@ export function TodayCalendarSyncPanel() {
             ? t("today.calendar.blocked")
             : notice === "conflict"
               ? t("today.execute.conflict")
-              : t("today.execute.error")}
+              : notice === "publishStopped"
+                ? t("today.calendar.publishStopped", { error: blockedError ?? "gws" })
+                : notice === "syncHeld"
+                  ? t("today.calendar.syncHeld")
+                  : t("today.execute.error")}
         </p>
       ) : null}
 

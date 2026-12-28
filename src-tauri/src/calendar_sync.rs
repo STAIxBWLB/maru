@@ -434,6 +434,9 @@ pub struct CalendarSyncOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// At least one request blocked in this run failed on sign-in.
+    #[serde(default)]
+    pub sign_in_required: bool,
     pub changes: Vec<CalendarSyncChange>,
 }
 
@@ -622,6 +625,7 @@ pub fn calendar_sync_run(
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;
+    outcome.sign_in_required = drain.sign_in_required;
     Ok(outcome)
 }
 
@@ -1187,6 +1191,23 @@ mod tests {
             (outcome.patches, outcome.deletes, outcome.unchanged),
             (0, 0, 3)
         );
+    }
+
+    #[test]
+    fn calendar_sync_asks_for_a_sign_in_only_after_a_sign_in_failure() {
+        for (code, sign_in) in [(400, false), (401, true)] {
+            let tmp = fixture();
+            write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+            let failing = tmp.path().join("gws-failure");
+            crate::test_support::write_executable_fixture(
+                &failing,
+                &crate::today_outbox::tests::gws_failure_script(code, "synthetic"),
+                0o755,
+            )
+            .unwrap();
+            let outcome = run(&tmp, &failing, NOW);
+            assert_eq!((outcome.blocked, outcome.sign_in_required), (1, sign_in));
+        }
     }
 
     #[test]
