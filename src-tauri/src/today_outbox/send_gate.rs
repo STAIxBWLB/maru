@@ -77,13 +77,26 @@ pub(crate) fn insert_outcome(call: &Result<Output, CallError>) -> InsertOutcome 
 }
 
 /// Both streams of a finished gws call: the label is on stderr, the JSON on stdout.
+/// A failed call always has a text, or its request would show no reason.
 pub(crate) fn output_detail(output: &Output) -> String {
-    [output.stderr.as_slice(), output.stdout.as_slice()]
+    let detail = [output.stderr.as_slice(), output.stdout.as_slice()]
         .into_iter()
         .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    if output.status.success() || !without_gws_banner(&detail).trim().is_empty() {
+        return detail;
+    }
+    let ended = if detail.is_empty() {
+        "gws ended without any output"
+    } else {
+        "gws ended without a reason"
+    };
+    // The banner stays: it holds the request until the person has looked.
+    format!("{detail}\n{ended} ({}). {GWS_SILENT_HINT}", output.status)
+        .trim_start()
+        .to_string()
 }
 
 /// The app that holds the item, and the note field for its ID.
@@ -672,7 +685,7 @@ pub(super) fn forget_item(
     record: &OutboxRecord,
 ) -> Result<(), String> {
     if record.op.is_calendar() {
-        return crate::calendar_sync::forget_event_id(work, record);
+        return crate::calendar_sync::forget_event_id(workspace, work, record);
     }
     let path = work.join(&record.task_path);
     let raw = match fs::read_to_string(&path) {

@@ -323,7 +323,7 @@ pub fn web_action_repair_task_list_linkage(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
-    let _workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -356,6 +356,7 @@ pub fn web_action_repair_task_list_linkage(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(web_action_repair_task_list_linkage_in_transaction(
+            &workspace,
             lease,
             work_path,
             record_id,
@@ -368,8 +369,9 @@ pub fn web_action_repair_task_list_linkage(
     })?
 }
 
-#[allow(clippy::too_many_arguments)] // Borrowed lease plus the unchanged seven wire arguments.
+#[allow(clippy::too_many_arguments)] // Borrowed lock and lease plus the unchanged seven wire arguments.
 pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     record_id: String,
@@ -488,10 +490,13 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     record.google_task_list_id = Some(default_task_list_id.to_string());
     // Write the note first: a record must never advertise a linkage that the
-    // task note did not receive. `write_atomic` leaves all unrelated bytes
-    // exactly as the shared frontmatter implementation produced them.
+    // task note did not receive. `replace` leaves all unrelated bytes exactly
+    // as the shared frontmatter implementation produced them, and refuses a
+    // note that changed since it was read.
     if updated_note != raw {
-        write_atomic(&note, updated_note.as_bytes()).map_err(repair_conflict)?;
+        workspace
+            .replace(&note, &raw, &updated_note)
+            .map_err(repair_conflict)?;
     }
     write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
     Ok(WebActionLinkageRepairOutcome { changed: true })
@@ -2363,6 +2368,30 @@ mod tests {
         assert_eq!(repaired, expected, "all other outbox fields stay intact");
         assert_eq!(fs::read_to_string(&receipt).unwrap(), receipt_before);
         assert_eq!(fs::read_to_string(&ledger).unwrap(), ledger_before);
+    }
+
+    #[test]
+    fn repair_keeps_an_edit_made_after_it_read_the_note() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let note = tmp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("tasks/active/task.md");
+        let edited = format!("{raw}A line written meanwhile.\n");
+        let (target, text) = (note.clone(), edited.clone());
+        let _hook = PathTransactionTestHook::new(note.clone(), "task-before-replace", move || {
+            fs::write(&target, &text).unwrap()
+        });
+
+        let error = repair(&tmp, &original, "current-list").unwrap_err();
+        assert!(error.message.contains("expected hash"), "{}", error.message);
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
     }
 
     #[test]

@@ -25,7 +25,9 @@ use serde_yaml::Value as YamlValue;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
-use crate::command_output::{run_command_with_timeout, BoundedOutput, CommandTermination};
+use crate::command_output::{
+    run_command_with_timeout_and_limits, BoundedOutput, CommandTermination, OutputLimits,
+};
 use crate::inbox_drop::{
     auth_status, stage_message_outcome_with_parent, ProviderAuthStatus, StageOutcome,
 };
@@ -100,10 +102,8 @@ const GMAIL_STAGE_KIND: &str = "gmail.stage";
 const INBOX_BULK_KIND: &str = "inbox.bulk";
 const ACCEPTED_LABEL: &str = "maru-accepted";
 const REJECTED_LABEL: &str = "maru-rejected";
-#[cfg(not(test))]
+const READINESS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 const PROVIDER_READINESS_TIMEOUT: Duration = Duration::from_secs(10);
-#[cfg(test)]
-const PROVIDER_READINESS_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// Resolve the `gws` binary. Priority: explicit override → PATH →
 /// augmented PATH probe. Returns the absolute path so spawning is not
@@ -254,9 +254,15 @@ fn check_gws_auth_now(vault_path: Option<String>) -> Result<ProviderAuthStatus, 
         "--format",
         "json",
     ]);
-    let output = run_command_with_timeout(&mut cmd, PROVIDER_READINESS_TIMEOUT, |_, _| false)
-        .map_err(|err| format!("gws_spawn_failed: {err}"))?;
     // Classification only, never shown: a cut response would lose its error code.
+    // The default limit keeps the last 64 KiB; a list of labels stays far below this.
+    let output = run_command_with_timeout_and_limits(
+        &mut cmd,
+        PROVIDER_READINESS_TIMEOUT,
+        OutputLimits::new(READINESS_OUTPUT_BYTES, READINESS_OUTPUT_BYTES),
+        |_, _| false,
+    )
+    .map_err(|err| format!("gws_spawn_failed: {err}"))?;
     let detail = output.diagnostic_tail(usize::MAX).unwrap_or_default();
     if output.termination == CommandTermination::TimedOut {
         if classify_gws_auth_state(&detail) == "auth_required" {
@@ -555,10 +561,14 @@ fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
     legacy_gws_auth_text(&without_gws_banner(detail))
 }
 
+/// Maru's own next step for a gws call that failed without a reason. It names
+/// the sign-in, so the rule below must not read it as gws output.
+pub(crate) const GWS_SILENT_HINT: &str = "To check the install and the sign-in, run `gws --version` and `gws auth status` in a terminal, with the gws that Maru uses";
+
 /// The text-only rule. The keyring banner meets it too, so on raw gws output
 /// it is true for every failure.
 pub(crate) fn legacy_gws_auth_text(detail: &str) -> bool {
-    let lower = detail.to_lowercase();
+    let lower = detail.replace(GWS_SILENT_HINT, "").to_lowercase();
     lower.contains("scope")
         || lower.contains("consent")
         || lower.contains("token")
@@ -829,6 +839,7 @@ pub mod ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_output::run_command_with_timeout;
 
     #[test]
     fn parses_full_triage_payload() {
@@ -1079,24 +1090,32 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn readiness_probe_reads_the_error_code_of_a_long_response() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("fake-gws");
-        crate::test_support::write_executable_fixture(
-            &bin,
-            &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(5000)),
-            0o755,
-        )
-        .unwrap();
-        fs::write(
-            tmp.path().join("workspace.config.yaml"),
-            format!(
-                "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
-                bin.display()
-            ),
-        )
-        .unwrap();
-        let status = check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
-        assert_eq!(status.state, "auth_required");
+        // The second one is longer than the output a command keeps by default.
+        for length in [5000, 100_000] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("fake-gws");
+            crate::test_support::write_executable_fixture(
+                &bin,
+                &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(length)),
+                0o755,
+            )
+            .unwrap();
+            fs::write(
+                tmp.path().join("workspace.config.yaml"),
+                format!(
+                    "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                    bin.display()
+                ),
+            )
+            .unwrap();
+            let status =
+                check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
+            assert_eq!(
+                status.state, "auth_required",
+                "{length}: {:?}",
+                status.detail
+            );
+        }
     }
 
     #[cfg(unix)]

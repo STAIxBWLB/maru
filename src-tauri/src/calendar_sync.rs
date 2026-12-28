@@ -28,12 +28,8 @@
 // task-management skill) but is unknown to the ledger is adopted without a
 // provider call, trusting the backref. Notes whose `calendarId` names another
 // calendar are never touched.
-//
-// ponytail: outbox claims are process-local (today_outbox ACTIVE_OUTBOX). The
-// daily CLI run and an app-side drain in the same second could both claim one
-// record and double-insert; add a file-lock claim in task_integrations_drain
-// if that ever shows up in the ledger (two events, one note).
 
+use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::write_atomic;
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::inbox_settings::workspace_config_path;
@@ -224,7 +220,11 @@ fn note_frontmatter(raw: &str) -> JsonValue {
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
 /// note (fill only what is missing; a note pointing at a different event is a
 /// conflict, not a winner to pick) and record the payload in the ledger.
-pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+pub(crate) fn write_back_event_id(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
     let path = work.join(&record.task_path);
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
     let frontmatter = note_frontmatter(&raw);
@@ -255,7 +255,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
         }
     }
     if updated != raw {
-        write_atomic(&path, updated.as_bytes())?;
+        workspace.replace(&path, &raw, &updated)?;
     }
     if let Some(payload) = &record.calendar {
         let mut ledger = load_ledger(work)?;
@@ -275,8 +275,13 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
 
 /// After a successful (or already-gone) delete: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
-pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+pub(crate) fn settle_deleted_event(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
     forget_event(
+        workspace,
         work,
         record,
         &[
@@ -290,11 +295,25 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
 
 /// The event of an update is gone and an insert replaces it. The note keeps its
 /// calendar, so the next sync still checks where the new event may go.
-pub(crate) fn forget_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
-    forget_event(work, record, &["calendarEventId", "calendar_event_id"])
+pub(crate) fn forget_event_id(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
+    forget_event(
+        workspace,
+        work,
+        record,
+        &["calendarEventId", "calendar_event_id"],
+    )
 }
 
-fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(), String> {
+fn forget_event(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+    keys: &[&str],
+) -> Result<(), String> {
     let path = work.join(&record.task_path);
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
@@ -308,7 +327,7 @@ fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(),
                 updated = update_frontmatter_content(&updated, key, None)?;
             }
             if updated != raw {
-                write_atomic(&path, updated.as_bytes())?;
+                workspace.replace(&path, &raw, &updated)?;
             }
         }
     }
@@ -549,7 +568,7 @@ pub fn calendar_sync_run(
         .transpose()?
         .unwrap_or(chrono_tz::UTC);
     let workspace = (!dry_run)
-        .then(|| crate::atask_lock::AtaskWorkspaceLock::acquire(&work))
+        .then(|| AtaskWorkspaceLock::acquire(&work))
         .transpose()?;
     let scan = scan_notes(&work, tz)?;
     let mut ledger = load_ledger(&work)?;
@@ -1575,6 +1594,78 @@ mod tests {
             load_ledger(tmp.path()).unwrap().events["evt-1"].rel_path,
             "tasks/archive/focus.md"
         );
+    }
+
+    /// Every write into the note after a call compares the text it read, so an
+    /// edit that lands in between stays and the next run finishes the write.
+    #[test]
+    fn an_edit_during_the_write_after_a_call_is_kept() {
+        const REL: &str = "tasks/active/focus.md";
+        const EDIT: &str = "A line written meanwhile.\n";
+        let gone = "echo '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        for (name, body, change) in [
+            ("insert", "echo '{\"id\":\"evt-1\"}'\n", None),
+            ("gone", gone, Some(("T11:00", "T12:00"))),
+            (
+                "delete",
+                "exit 0\n",
+                Some(("calendarStart", "earlierStart")),
+            ),
+        ] {
+            let tmp = fixture();
+            let path = tmp.path().canonicalize().unwrap().join(REL);
+            write(&path, FOCUS);
+            let (ok, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+            if let Some((from, to)) = change {
+                run(&tmp, &ok, NOW);
+                write(&path, &note(&tmp, REL).replace(from, to));
+            }
+            let gws = tmp.path().join("gws");
+            let called = tmp.path().join("called");
+            let script = format!("#!/bin/sh\n: > '{}'\n{body}", called.display());
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            let target = path.clone();
+            let hook = crate::atomic_file::PathTransactionTestHook::new(
+                path.clone(),
+                "task-before-replace",
+                move || {
+                    let raw = fs::read_to_string(&target).unwrap();
+                    if called.exists() && !raw.contains(EDIT) {
+                        fs::write(&target, raw + EDIT).unwrap();
+                    }
+                },
+            );
+            let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+            drop(hook);
+            assert_eq!(outcome.failed, 1, "{name}");
+            let text = note(&tmp, REL);
+            assert!(text.contains(EDIT), "{name}: {text}");
+
+            run(&tmp, &ok, "2026-07-21T15:00:00+09:00");
+            // The insert is not repeated; the event it made gets one patch, as any
+            // event the ledger does not know. The refused change is sent again.
+            assert_eq!(
+                (count(&log, "events insert"), count(&log, "events patch")),
+                match name {
+                    "insert" => (0, 1),
+                    "gone" => (1, 1),
+                    _ => (1, 0),
+                },
+                "{name}"
+            );
+            let left = read_task_integrations(tmp.path().to_string_lossy().into_owned()).unwrap();
+            assert!(
+                left.iter().all(|row| row.status == OutboxStatus::Synced),
+                "{name}: {left:?}"
+            );
+            let text = note(&tmp, REL);
+            assert!(text.contains(EDIT), "{name}: {text}");
+            assert_eq!(
+                text.contains("calendarEventId: evt-1"),
+                name != "delete",
+                "{name}: {text}"
+            );
+        }
     }
 
     #[test]

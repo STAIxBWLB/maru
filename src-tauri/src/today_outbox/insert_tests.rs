@@ -808,3 +808,110 @@ fn an_unknown_result_is_reported_although_the_note_changed_during_the_call() {
         "{raw}"
     );
 }
+
+#[test]
+fn a_requeued_request_its_note_has_answered_ends_without_gws() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+    task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
+    assert_eq!(fx.record(&id).status, OutboxStatus::Ready);
+
+    // One row must be sent and one is answered, in whichever order they come.
+    fx.note("tasks/active/next.md", NOTE);
+    let next = fx.insert("tasks/active/next.md");
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+
+    // The row that needs gws is as it was, so it is due as soon as gws is back.
+    assert_eq!(
+        record_revision(&fx.record(&next.id)),
+        record_revision(&next)
+    );
+    let raw = fs::read_to_string(fx.work().join("tasks/active/next.md")).unwrap();
+    assert_eq!(raw, NOTE);
+}
+
+#[test]
+fn a_row_held_while_gws_is_missing_is_named_in_the_error() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    fx.insert("tasks/active/task.md");
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // The second insert of the same note waits for the first; the other must be sent.
+    let waiting = fx.insert("tasks/active/task.md");
+    fx.note("tasks/active/next.md", NOTE);
+    fx.insert("tasks/active/next.md");
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    let reason = fx.record(&waiting.id).last_error.unwrap();
+    assert!(
+        error.contains(&format!("failed: tasks/active/task.md: {reason}")),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    let work = normalize_existing_dir(&fx.work_path()).unwrap();
+    let path = record_path(&work, &id);
+    let _hook = crate::atomic_file::PathTransactionTestHook::new(
+        work,
+        "recorded:task_integrations_drain",
+        move || fs::write(&path, "{").unwrap(),
+    );
+    let outcome = fx.drain(
+        &fx.gws("gws", &gws_failure_script(401, "Invalid Credentials")),
+        NOW,
+    );
+    assert_eq!(outcome.blocked, 1);
+    assert!(outcome.sign_in_required);
+    assert_eq!(outcome.unfinished.len(), 1);
+    assert!(outcome.unfinished[0].1.reason.contains("401"));
+}
+
+#[test]
+fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
+    let retry = OutboxStatus::RetryNeeded;
+    for (name, body, text, status) in [
+        ("exit", "exit 1\n", "without any output", retry),
+        ("signal", "kill -9 $$\n", "without any output", retry),
+        // The banner still holds the request for the person.
+        (
+            "banner",
+            BANNER,
+            if cfg!(windows) {
+                "exit code: 1"
+            } else {
+                "exit status: 1"
+            },
+            OutboxStatus::AuthBlocked,
+        ),
+    ] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/task.md", NOTE);
+        fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+        let mut record = fx.insert("tasks/active/task.md");
+        record.google_task_id = "g-1".into();
+        write_record(fx.work(), &record).unwrap();
+
+        let outcome = fx.drain(&fx.gws("gws", body), NOW);
+        assert_eq!(fx.calls("patch"), 1, "{name}");
+        assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
+        let reason = &outcome.unfinished[0].1.reason;
+        assert!(reason.contains(text), "{name}: {reason}");
+        assert!(reason.contains("`gws auth status`"), "{name}: {reason}");
+        let stored = fx.record(&record.id);
+        assert_eq!(stored.status, status, "{name}");
+        assert_eq!(stored.last_error.as_ref(), Some(reason), "{name}");
+    }
+}
