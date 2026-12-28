@@ -336,6 +336,32 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   web receipts and human approval of protected completions.
   Task and calendar write-back preserve unrelated edits made during a provider call. A changed
   task identity, status or provider binding requires reconciliation.
+  - If Google may have created a task or event but Maru cannot tell, it holds
+    the outbox row and never sends the insert again. A request counts as not
+    created only with proof: gws could not start, there was no connection, or
+    Google answered with a structured 4xx other than 408. Look for the item in
+    Google Tasks or Calendar, and create it there if it is missing. Then write
+    its ID into the note as `googleTaskId` or `calendarEventId` (or
+    `calendar_event_id`) and sync again. Later requests for the note wait.
+    Before each insert Maru writes the ID of the outbox record into the note as
+    `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
+    is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
+    an insert record. Maru removes the line once the result is known. If the
+    note cannot be read then, the request stays, names it and tries again.
+    If it cannot write the line, it sends nothing and names the note.
+  - A calendar sync shows each note that waits for an earlier request and each
+    request that failed or was held in this run, with the reason. It also sends
+    the task requests that are due and counts them on their own.
+    `maru calendar-sync` exits with 1 when a request failed or was held in this
+    run, with and without `--json`. A request held since an earlier run does not
+    change the exit code; a note that waits for one counts as pending.
+  - The same rule covers an event published from the day plan. Maru records it
+    in `.maru/today/<day>.inserts.json` before the call. The plan item shows
+    "Check Google Calendar" until you press "I checked, clear this". Taking the
+    item out of the queue does not remove what Maru recorded. An event
+    whose item left the plan is listed with the same button. If that file is
+    unreadable, publishing stops and names it. Check Google Calendar before
+    you delete it.
 - Web actions are applied explicitly on one desktop per workspace. Each receipt
   ID is bound to its contents, excluding the local retry marker. Before changing
   a note or queuing an operation, Maru writes the expected note revisions,

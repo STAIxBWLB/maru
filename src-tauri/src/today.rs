@@ -394,6 +394,20 @@ pub struct TodaySnapshot {
     /// before the user confirmed or skipped it.
     #[serde(default)]
     pub unconfirmed_content: bool,
+    /// Held events no plan item shows. Derived from the day's insert file on
+    /// every read, never stored and not part of the revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_events: Vec<UnconfirmedEvent>,
+}
+
+/// An event Maru sent to Google Calendar for a plan item, as it was sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnconfirmedEvent {
+    pub item_ref: PlanItemRef,
+    pub title: String,
+    pub block: ProposedBlock,
+    pub destination: String,
 }
 
 impl TodaySnapshot {
@@ -422,6 +436,7 @@ impl TodaySnapshot {
             capture_decisions: BTreeMap::new(),
             sources: Vec::new(),
             unconfirmed_content: false,
+            unconfirmed_events: Vec::new(),
         }
     }
 }
@@ -489,7 +504,11 @@ pub struct TaskEvent {
 /// Serde-tagged mutation applied by `today_mutate`. The `type` tag is the
 /// wire name the TypeScript twin sends.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum TodayMutation {
     SetRoute {
         route: TodayRoute,
@@ -523,6 +542,10 @@ pub enum TodayMutation {
         selected: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<String>,
+        /// The person checked Google Calendar and lets the item go. Only this
+        /// removes what Maru knows about an event it sent (#788).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirmed: bool,
     },
     /// Restore the previous revision snapshot (one step).
     Undo,
@@ -840,6 +863,33 @@ mod tests {
 
     fn day_start() -> NaiveTime {
         parse_day_start("03:30").unwrap()
+    }
+
+    /// The exact JSON of `TodayMutation` in src/lib/today.ts.
+    #[test]
+    fn every_mutation_the_screen_sends_is_accepted() {
+        for json in [
+            r#"{"type":"setRoute","route":"prepare"}"#,
+            r#"{"type":"setBrainDump","brainDump":"x"}"#,
+            r#"{"type":"confirmSetup"}"#,
+            r#"{"type":"quickSkip"}"#,
+            r#"{"type":"applyYesterdayDecision","taskId":"t","resolution":"defer","deferDate":"2026-07-22"}"#,
+            r#"{"type":"setCaptureDecision","captureId":"c","decision":"deferred","deferDate":"2026-07-22"}"#,
+            r#"{"type":"setCalendarSync","itemRef":{"kind":"task","taskId":"t"},"selected":false,"destination":null}"#,
+            r#"{"type":"undo"}"#,
+        ] {
+            let parsed = serde_json::from_str::<TodayMutation>(json);
+            assert!(parsed.is_ok(), "{json}: {parsed:?}");
+        }
+        // An optional field under another name would be dropped silently.
+        let deferred: TodayMutation = serde_json::from_str(
+            r#"{"type":"setCaptureDecision","captureId":"c","decision":"deferred","deferDate":"2026-07-22"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            deferred,
+            TodayMutation::SetCaptureDecision { defer_date: Some(date), .. } if date == "2026-07-22"
+        ));
     }
 
     #[test]

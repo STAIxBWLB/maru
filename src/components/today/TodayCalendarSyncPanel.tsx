@@ -14,8 +14,10 @@ import {
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type { CalendarSyncStatus, DailyPlanItem } from "../../lib/today";
+import { isCalendarUnconfirmed } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
 import { TaskSheet } from "./TaskSheet";
+import { TodayUnconfirmedEvents } from "./TodayUnconfirmedEvents";
 import { useCalendarCommitments } from "./useCalendarCommitments";
 import { useToday } from "./todayContext";
 import { resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
@@ -33,6 +35,7 @@ export function TodayCalendarSyncPanel() {
     destination,
     notice,
     blockedError,
+    clearUnconfirmed,
     publishing,
     publishSelected,
     retryItem,
@@ -108,6 +111,20 @@ export function TodayCalendarSyncPanel() {
           </span>
         );
       case "error":
+        if (isCalendarUnconfirmed(item.calendarSync)) {
+          return (
+            <button
+              type="button"
+              className="today-panel-link"
+              disabled={publishing}
+              title={item.calendarSync.message ?? undefined}
+              onClick={() => void clearUnconfirmed(item.itemRef)}
+            >
+              <X size={12} aria-hidden="true" />
+              {t("today.calendar.clearUnconfirmed")}
+            </button>
+          );
+        }
         return (
           <button
             type="button"
@@ -179,14 +196,37 @@ export function TodayCalendarSyncPanel() {
       {lastSync ? (
         <p className="today-panel-meta" data-testid="today-calendar-sync-outcome">
           {t("today.calendar.syncNotes.outcome", {
-            inserts: lastSync.inserts,
-            patches: lastSync.patches,
-            deletes: lastSync.deletes,
+            inserts: lastSync.sent.inserts,
+            patches: lastSync.sent.patches,
+            deletes: lastSync.sent.deletes,
             unchanged: lastSync.unchanged + lastSync.adopted,
-            failed: lastSync.failed + lastSync.blocked,
+            failed: lastSync.failed + lastSync.blocked - (lastSync.unconfirmed ?? 0),
           })}
+          {lastSync.unconfirmed
+            ? ` ${t("today.calendar.syncNotes.unconfirmed", { count: lastSync.unconfirmed })}`
+            : null}
+          {lastSync.pending > 0
+            ? ` ${t("today.calendar.syncNotes.pending", { count: lastSync.pending })}`
+            : null}
+          {lastSync.taskFailed || lastSync.taskBlocked
+            ? ` ${t("today.calendar.syncNotes.tasks", {
+                failed: lastSync.taskFailed ?? 0,
+                blocked: lastSync.taskBlocked ?? 0,
+              })}`
+            : null}
         </p>
       ) : null}
+      {lastSync?.changes
+        .filter((change) => change.reason)
+        .map((change, index) => (
+          <p
+            key={index}
+            className="today-panel-meta"
+            data-testid="today-calendar-sync-reason"
+          >
+            {change.relPath}: {change.reason}
+          </p>
+        ))}
 
       {notice ? (
         <p className="today-notice" role="alert">
@@ -202,6 +242,8 @@ export function TodayCalendarSyncPanel() {
                   : t("today.execute.error")}
         </p>
       ) : null}
+
+      <TodayUnconfirmedEvents disabled={publishing} />
 
       <div className="today-calendar-sync-grid">
         <section className="today-panel today-calendar-commitments">
@@ -261,7 +303,11 @@ export function TodayCalendarSyncPanel() {
                         <span>{timeRange(block.startIso, block.endIso)}</span>
                       </button>
                       <span className={`today-calendar-status status-${item.calendarSync.status}`}>
-                        {t(`today.calendar.status.${item.calendarSync.status}`)}
+                        {t(
+                          isCalendarUnconfirmed(item.calendarSync)
+                            ? "today.calendar.status.unconfirmed"
+                            : `today.calendar.status.${item.calendarSync.status}`,
+                        )}
                       </span>
                       {itemAction(item)}
                     </li>

@@ -42,8 +42,8 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    enqueue_record_locked, list_records, task_integrations_drain, CalendarPayload, OutboxOp,
-    OutboxRecord, OutboxRecordDraft, OutboxStatus,
+    drain_counting, enqueue_record_locked, list_records, CalendarPayload, InsertGuard, OutboxOp,
+    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -237,7 +237,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
             ));
         }
     }
-    let mut updated = raw.clone();
+    let mut updated = crate::today_outbox::without_request(&raw, record)?;
     if existing.is_none() {
         updated = update_frontmatter_content(
             &updated,
@@ -276,15 +276,37 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
 /// After a successful (or already-gone) delete: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
 pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+    forget_event(
+        work,
+        record,
+        &[
+            "calendarEventId",
+            "calendar_event_id",
+            "calendarId",
+            "calendar_id",
+        ],
+    )
+}
+
+/// The event of an update is gone and an insert replaces it. The note keeps its
+/// calendar, so the next sync still checks where the new event may go.
+pub(crate) fn forget_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+    forget_event(work, record, &["calendarEventId", "calendar_event_id"])
+}
+
+fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(), String> {
     let path = work.join(&record.task_path);
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
         let frontmatter = note_frontmatter(&raw);
-        if crate::tasks::string_field(&frontmatter, "calendarEventId").as_deref()
+        // The same names the scan reads the event from.
+        if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"])
             == Some(record.google_task_id.as_str())
         {
-            let mut updated = update_frontmatter_content(&raw, "calendarEventId", None)?;
-            updated = update_frontmatter_content(&updated, "calendarId", None)?;
+            let mut updated = raw.clone();
+            for key in keys {
+                updated = update_frontmatter_content(&updated, key, None)?;
+            }
             if updated != raw {
                 write_atomic(&path, updated.as_bytes())?;
             }
@@ -407,9 +429,14 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
 pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
+    /// | `refused`, or `held` | `failed` for a request of this run that Google
+    /// did not carry out, task requests included
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// Why the note waits or was refused, with the next step or Google's answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -428,16 +455,36 @@ pub struct CalendarSyncOutcome {
     pub unchanged: usize,
     /// Notes whose `calendarId` names another calendar; never touched.
     pub skipped_foreign: usize,
-    /// Notes with an outbox record still in flight; not re-planned.
+    /// Notes that still wait for an earlier request after the run (a dry run:
+    /// before it); not re-planned.
     pub pending: usize,
-    /// Outbox drain totals for this run (all due records, calendar or tasks).
+    /// Outbox totals of this run, calendar requests only. The run also sends due
+    /// task requests; `task_failed` and `task_blocked` report those.
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// Task requests this run also sent that failed or are held.
+    #[serde(default)]
+    pub task_failed: usize,
+    #[serde(default)]
+    pub task_blocked: usize,
     /// At least one request blocked in this run failed on sign-in.
     #[serde(default)]
     pub sign_in_required: bool,
+    /// Events of this run whose result nobody knows, included in `blocked`.
+    #[serde(default)]
+    pub unconfirmed: usize,
+    /// What Google confirmed, where the counts above say what was planned.
+    #[serde(default)]
+    pub sent: SentCounts,
     pub changes: Vec<CalendarSyncChange>,
+}
+
+impl CalendarSyncOutcome {
+    /// Requests of this run that failed or are held, the task requests included.
+    fn problems(&self) -> usize {
+        self.failed + self.blocked + self.task_failed + self.task_blocked
+    }
 }
 
 fn upsert_draft(note: &TimedNote, destination: &str, event_id: Option<&str>) -> OutboxRecordDraft {
@@ -451,6 +498,30 @@ fn upsert_draft(note: &TimedNote, destination: &str, event_id: Option<&str>) -> 
         web_action_id: None,
         calendar_id: Some(destination.to_string()),
         calendar: Some(note.payload.clone()),
+    }
+}
+
+/// Why this note waits for an earlier request. The text is empty when that
+/// request is only due or still being sent.
+fn waits(
+    records: &[OutboxRecord],
+    guard: &InsertGuard,
+    rel_path: &str,
+    linked: bool,
+) -> Option<String> {
+    let own = records.iter().find(|record| {
+        record.op.is_calendar()
+            && record.status != OutboxStatus::Synced
+            && record.task_path == rel_path
+            // Otherwise that note moved on; the one here is another item.
+            && !guard.carried_by_another(record)
+    });
+    match own {
+        // Stored before the call, for the case that no answer comes.
+        Some(record) if record.status == OutboxStatus::Syncing => Some(String::new()),
+        Some(record) => Some(record.last_error.clone().unwrap_or_default()),
+        None if linked => None,
+        None => guard.blocker(OutboxOp::CalendarUpsert, rel_path, None),
     }
 }
 
@@ -487,10 +558,7 @@ pub fn calendar_sync_run(
         .iter()
         .filter(|record| record.op.is_calendar() && record.status != OutboxStatus::Synced)
         .collect();
-    let pending_paths: HashSet<&str> = in_flight
-        .iter()
-        .map(|record| record.task_path.as_str())
-        .collect();
+    let guard = InsertGuard::new(&work, &records);
     let pending_events: HashSet<&str> = in_flight
         .iter()
         .map(|record| record.google_task_id.as_str())
@@ -505,11 +573,12 @@ pub fn calendar_sync_run(
     let mut drafts: Vec<OutboxRecordDraft> = Vec::new();
     let mut ledger_dirty = false;
     let mut live_events: HashSet<String> = HashSet::new();
-    let mut change = |rel_path: &str, action: &str, event_id: Option<&str>| {
+    let mut change = |rel_path: &str, action: &str, event_id: Option<&str>, reason| {
         outcome.changes.push(CalendarSyncChange {
             rel_path: rel_path.to_string(),
             action: action.to_string(),
             event_id: event_id.map(ToString::to_string),
+            reason,
         });
     };
 
@@ -518,7 +587,12 @@ pub fn calendar_sync_run(
         if let Some(calendar) = &note.calendar_id {
             if !destinations.is_destination(calendar, &destination) {
                 outcome.skipped_foreign += 1;
-                change(&note.rel_path, "skipForeign", note.event_id.as_deref());
+                change(
+                    &note.rel_path,
+                    "skipForeign",
+                    note.event_id.as_deref(),
+                    None,
+                );
                 continue;
             }
         }
@@ -526,9 +600,10 @@ pub fn calendar_sync_run(
             // Not live: the sweep below deletes its event if the ledger knows it.
             continue;
         }
-        if pending_paths.contains(note.rel_path.as_str()) {
+        if let Some(reason) = waits(&records, &guard, &note.rel_path, note.event_id.is_some()) {
             outcome.pending += 1;
-            change(&note.rel_path, "pending", note.event_id.as_deref());
+            let reason = Some(reason).filter(|reason| !reason.is_empty());
+            change(&note.rel_path, "pending", note.event_id.as_deref(), reason);
             continue;
         }
         match &note.event_id {
@@ -557,12 +632,12 @@ pub fn calendar_sync_run(
                     }
                     Some(_) => {
                         outcome.patches += 1;
-                        change(&note.rel_path, "patch", Some(id));
+                        change(&note.rel_path, "patch", Some(id), None);
                         drafts.push(upsert_draft(note, &destination, Some(id)));
                     }
                     None => {
                         outcome.adopted += 1;
-                        change(&note.rel_path, "adopt", Some(id));
+                        change(&note.rel_path, "adopt", Some(id), None);
                         ledger.events.insert(
                             id.clone(),
                             LedgerEntry {
@@ -578,7 +653,7 @@ pub fn calendar_sync_run(
             }
             None => {
                 outcome.inserts += 1;
-                change(&note.rel_path, "insert", None);
+                change(&note.rel_path, "insert", None, None);
                 drafts.push(upsert_draft(note, &destination, None));
             }
         }
@@ -597,7 +672,7 @@ pub fn calendar_sync_run(
             .cloned()
             .unwrap_or_else(|| entry.rel_path.clone());
         outcome.deletes += 1;
-        change(&rel_path, "delete", Some(event_id));
+        change(&rel_path, "delete", Some(event_id), None);
         drafts.push(OutboxRecordDraft {
             op: OutboxOp::CalendarDelete,
             task_path: rel_path,
@@ -621,11 +696,59 @@ pub fn calendar_sync_run(
         enqueue_record_locked(&workspace, &work, draft, &now_iso)?;
     }
     drop(workspace);
-    let drain = task_integrations_drain(work_path, now_iso, gws_path)?;
+    let drain = drain_counting(work_path, now_iso, gws_path, |op| op.is_calendar())?;
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;
     outcome.sign_in_required = drain.sign_in_required;
+    outcome.unconfirmed = drain.unconfirmed;
+    outcome.sent = drain.sent;
+    outcome.task_failed = drain.other_failed;
+    outcome.task_blocked = drain.other_blocked;
+    // The drain may have ended what a note was waiting for.
+    let records = list_records(&work)?;
+    let guard = InsertGuard::new(&work, &records);
+    outcome.changes.retain_mut(|change| {
+        if change.action != "pending" {
+            return true;
+        }
+        let linked = fs::read_to_string(work.join(&change.rel_path)).is_ok_and(|raw| {
+            crate::tasks::string_field(&note_frontmatter(&raw), "calendarEventId").is_some()
+        });
+        let reason = waits(&records, &guard, &change.rel_path, linked);
+        change.reason = reason.clone().filter(|reason| !reason.is_empty());
+        reason.is_some()
+    });
+    outcome.pending = outcome
+        .changes
+        .iter()
+        .filter(|change| change.action == "pending")
+        .count();
+    outcome
+        .changes
+        .extend(drain.refused.into_iter().map(|refused| CalendarSyncChange {
+            rel_path: refused.rel_path,
+            action: "refused".into(),
+            event_id: None,
+            reason: Some(refused.reason),
+        }));
+    for (action, request) in drain.unfinished {
+        let reason = Some(request.reason).filter(|reason| !reason.is_empty());
+        // The note that waits for this request already shows the reason.
+        let shown = outcome.changes.iter().any(|change| {
+            change.action == "pending"
+                && change.rel_path == request.rel_path
+                && change.reason == reason
+        });
+        if !shown {
+            outcome.changes.push(CalendarSyncChange {
+                rel_path: request.rel_path,
+                action: action.into(),
+                event_id: None,
+                reason,
+            });
+        }
+    }
     Ok(outcome)
 }
 
@@ -664,8 +787,31 @@ pub(crate) fn render_calendar_sync(
             .collect();
         text.push('\n');
         text.push_str(&style.table(&["action", "event", "note"], &rows));
+        for change in &outcome.changes {
+            // Attention lists the reason of a stored record.
+            let listed = problems.iter().any(|problem| {
+                problem.task_path == change.rel_path
+                    && Some(&problem.error) == change.reason.as_ref()
+            });
+            if let Some(reason) = change.reason.as_ref().filter(|_| !listed) {
+                text.push('\n');
+                text.push_str(&style.bullet(
+                    if matches!(change.action.as_str(), "refused" | "failed") {
+                        Marker::Fail
+                    } else {
+                        Marker::Warn
+                    },
+                    &format!(
+                        "{} {}: {}",
+                        change.action,
+                        crate::cli_output::sanitize_terminal_text(&change.rel_path),
+                        crate::cli_output::sanitize_terminal_text(reason)
+                    ),
+                ));
+            }
+        }
     }
-    let counts = [
+    let mut counts = vec![
         ("Scanned", outcome.scanned),
         ("Insert", outcome.inserts),
         ("Patch", outcome.patches),
@@ -676,6 +822,10 @@ pub(crate) fn render_calendar_sync(
         ("Pending", outcome.pending),
         ("Drained", outcome.drained),
     ];
+    if outcome.task_failed + outcome.task_blocked > 0 {
+        counts.push(("Tasks failed", outcome.task_failed));
+        counts.push(("Tasks held", outcome.task_blocked));
+    }
     let rows: Vec<(&str, String)> = counts
         .iter()
         .map(|(key, value)| (*key, value.to_string()))
@@ -685,11 +835,14 @@ pub(crate) fn render_calendar_sync(
         style.section("Counts", None),
         style.rows(&rows)
     ));
-    let problem_count = outcome.failed + outcome.blocked;
-    text.push_str("\n\n");
-    if problem_count == 0 {
-        text.push_str(&style.summary(0, 0, outcome.drained));
-    } else {
+    // A refused insert leaves no record, and a web change that waits for its
+    // receipt stays unchanged; their reasons are under Changes.
+    let explained = outcome
+        .changes
+        .iter()
+        .filter(|change| matches!(change.action.as_str(), "refused" | "held" | "failed"))
+        .count();
+    if outcome.problems() > explained || !problems.is_empty() {
         // The outbox can also contain failures from earlier attempts. Label the
         // section accordingly and inspect it without repeating provider writes.
         let mut attention = format!(
@@ -744,8 +897,13 @@ pub(crate) fn render_calendar_sync(
         } else {
             text.push_str(&attention);
         }
-        text.push_str(&style.summary(outcome.failed, outcome.blocked, outcome.drained));
     }
+    text.push_str("\n\n");
+    text.push_str(&style.summary(
+        outcome.failed + outcome.task_failed,
+        outcome.blocked + outcome.task_blocked,
+        outcome.drained,
+    ));
     text
 }
 
@@ -784,8 +942,9 @@ fn problem_records(work: &Path) -> Vec<ProblemRecord> {
         .collect()
 }
 
-/// `maru calendar-sync`: the daily job's entry point. Exit 0 when nothing
-/// failed or blocked, 1 otherwise, 2 on usage errors.
+/// `maru calendar-sync`: the daily job's entry point. Exit 1 when a request of
+/// this run failed or was held, 0 otherwise, 2 on usage errors. A request held
+/// since an earlier run does not count.
 pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
     let mut work: Option<String> = None;
     let mut destination: Option<String> = None;
@@ -850,7 +1009,7 @@ pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
                     render_calendar_sync(
                         &crate::cli_output::stdout_style(),
                         &outcome,
-                        &if outcome.failed + outcome.blocked > 0 {
+                        &if outcome.problems() > 0 {
                             problem_records(&work_for_report)
                         } else {
                             Vec::new()
@@ -859,7 +1018,7 @@ pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
                     )
                 );
             }
-            if outcome.failed == 0 && outcome.blocked == 0 {
+            if outcome.problems() == 0 {
                 0
             } else {
                 1
@@ -956,6 +1115,333 @@ mod tests {
 
     const FOCUS: &str =
         "---\ntitle: 집중 작업\ncalendarStart: 2026-07-21T10:00\ncalendarEnd: 2026-07-21T11:00\n---\n# Body\n";
+
+    fn queue_task_insert(tmp: &tempfile::TempDir) {
+        write(
+            &tmp.path().join("tasks/active/todo.md"),
+            "---\nstatus: active\n---\n# To do\n",
+        );
+        let draft = OutboxRecordDraft {
+            op: OutboxOp::Upsert,
+            task_path: "tasks/active/todo.md".into(),
+            google_task_id: String::new(),
+            google_task_list_id: Some("list-7".into()),
+            payload: Some(crate::today_outbox::UpsertPayload {
+                title: "To do".into(),
+                notes: String::new(),
+                due: None,
+            }),
+            status: OutboxStatus::Ready,
+            web_action_id: None,
+            calendar_id: None,
+            calendar: None,
+        };
+        crate::today_outbox::enqueue_record(tmp.path(), draft, NOW).unwrap();
+    }
+
+    #[test]
+    fn the_run_counts_its_own_events_and_not_the_tasks_it_also_sends() {
+        for (event, lost) in [(false, true), (true, true), (false, false), (true, false)] {
+            let tmp = fixture();
+            queue_task_insert(&tmp);
+            if event {
+                write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+            }
+            let (mut gws, mut log) = fake_gws(tmp.path(), "gws", "new-1");
+            if lost {
+                log = tmp.path().join("lost.log");
+                gws = tmp.path().join("gws-lost");
+                let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display());
+                crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            }
+            let outcome = run(&tmp, &gws, NOW);
+            let label = format!("event {event}, lost {lost}");
+            assert_eq!(count(&log, "tasks insert"), 1, "{label}");
+            assert_eq!(count(&log, "events insert"), usize::from(event), "{label}");
+            let (held, made) = (usize::from(event && lost), usize::from(event && !lost));
+            assert_eq!(
+                (outcome.blocked, outcome.unconfirmed, outcome.failed),
+                (held, held, 0),
+                "{label}"
+            );
+            assert_eq!(
+                (outcome.drained, outcome.sent.inserts),
+                (made, made),
+                "{label}"
+            );
+            assert_eq!(outcome.task_blocked, usize::from(lost), "{label}");
+            if event {
+                let text = note(&tmp, "tasks/active/focus.md");
+                assert_eq!(text.contains("calendarEventInsert: "), lost, "{label}");
+                assert_eq!(text.contains("calendarEventId: new-1"), !lost, "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_note_waiting_for_an_unknown_insert_counts_as_pending() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus-2.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        assert_eq!(run(&tmp, &lost, NOW).unconfirmed, 1);
+
+        fs::create_dir_all(tmp.path().join("tasks/done")).unwrap();
+        fs::rename(
+            tmp.path().join("tasks/active/focus-2.md"),
+            tmp.path().join("tasks/done/focus-2-2.md"),
+        )
+        .unwrap();
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+        assert_eq!((outcome.pending, outcome.inserts), (1, 0));
+        assert_eq!(count(&log, "events insert"), 0);
+        assert_eq!(
+            read_task_integrations(tmp.path().to_string_lossy().into())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_note_whose_insert_still_runs_is_not_told_to_repair_anything() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        run(&tmp, &lost, NOW);
+        let text = note(&tmp, "tasks/active/focus.md");
+        write(&tmp.path().join("tasks/active/copy.md"), &text);
+        // What the record looks like while gws runs.
+        let mut record = list_records(tmp.path()).unwrap().remove(0);
+        record.status = OutboxStatus::Syncing;
+        crate::today_outbox::write_record(tmp.path(), &record).unwrap();
+
+        let plan = calendar_sync_run(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            None,
+            NOW.to_string(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(plan.pending, 2);
+        for change in &plan.changes {
+            let reason = change.reason.clone().unwrap_or_default();
+            assert!(!reason.contains("add the line"), "{reason}");
+            assert!(!reason.contains("delete it here"), "{reason}");
+            assert!(!reason.contains("googleEventId"), "{reason}");
+        }
+        let copy = plan
+            .changes
+            .iter()
+            .find(|change| change.rel_path == "tasks/active/copy.md")
+            .unwrap();
+        let reason = copy.reason.as_deref().unwrap();
+        assert!(reason.contains("has no result yet"), "{reason}");
+    }
+
+    #[test]
+    fn a_held_copy_is_shown_with_its_reason_until_its_line_is_gone() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        run(&tmp, &lost, NOW);
+        let text = note(&tmp, "tasks/active/focus.md");
+        write(&tmp.path().join("tasks/active/copy.md"), &text);
+        let (gws, _) = fake_gws(tmp.path(), "gws", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+        assert_eq!(outcome.pending, 2);
+        let copy = outcome
+            .changes
+            .iter()
+            .find(|change| change.rel_path == "tasks/active/copy.md")
+            .unwrap();
+        let reason = copy.reason.as_deref().unwrap();
+        assert!(reason.contains("calendarEventInsert: "), "{reason}");
+        assert!(reason.contains("delete it here"), "{reason}");
+        let report = render_calendar_sync(
+            &crate::cli_output::stdout_style(),
+            &outcome,
+            &[],
+            tmp.path(),
+        );
+        assert!(report.contains("pending tasks/active/copy.md"), "{report}");
+    }
+
+    #[test]
+    fn the_run_reports_task_requests_that_failed_and_new_events_google_refused() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let gws = tmp.path().join("gws-gone");
+        let script = "#!/bin/sh\necho '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.failed, outcome.drained), (1, 0));
+        assert_eq!((outcome.task_failed, outcome.task_blocked), (1, 0));
+        assert_eq!(outcome.problems(), 2);
+        let refused: Vec<&str> = outcome
+            .changes
+            .iter()
+            .filter(|change| change.action == "refused")
+            .map(|change| change.rel_path.as_str())
+            .collect();
+        assert_eq!(refused.len(), 2);
+        assert!(refused.contains(&"tasks/active/todo.md"));
+        assert!(refused.contains(&"tasks/active/focus.md"));
+        let style = crate::cli_output::stdout_style();
+        let report = render_calendar_sync(&style, &outcome, &[], tmp.path());
+        assert!(
+            report.contains("refused tasks/active/focus.md: "),
+            "{report}"
+        );
+        assert!(report.contains("Tasks failed"), "{report}");
+        // Both requests are gone, so there is no record to look at.
+        assert!(!report.contains("Attention"), "{report}");
+    }
+
+    #[test]
+    fn an_event_google_no_longer_has_keeps_the_calendar_of_its_note() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let (gws, _) = fake_gws(tmp.path(), "gws", "evt-1");
+        run(&tmp, &gws, NOW);
+        let text = note(&tmp, "tasks/active/focus.md");
+        write(
+            &tmp.path().join("tasks/active/focus.md"),
+            &text.replace("T11:00", "T12:00"),
+        );
+        let gone = tmp.path().join("gws-gone");
+        let script = "#!/bin/sh\necho '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        crate::test_support::write_executable_fixture(&gone, script, 0o755).unwrap();
+        let outcome = run(&tmp, &gone, "2026-07-21T12:00:00+09:00");
+        assert_eq!((outcome.patches, outcome.failed), (1, 1));
+        let text = note(&tmp, "tasks/active/focus.md");
+        assert!(!text.contains("calendarEventId"), "{text}");
+        assert!(text.contains(&format!("calendarId: {CHU_AIO}")), "{text}");
+
+        // A sync to another calendar leaves the note alone. The request itself
+        // creates the event again, in the calendar it was for.
+        let config = tmp.path().join("workspace.config.yaml");
+        let other = CONFIG
+            .replace("default_calendar: chu_aio", "default_calendar: other")
+            .replace(
+                "      calendars:\n",
+                "      calendars:\n        other: { id: c_other@group.calendar.google.com, label: Other }\n",
+            );
+        write(&config, &other);
+        let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
+        assert_eq!((outcome.skipped_foreign, outcome.inserts), (1, 0));
+        let logged = fs::read_to_string(&log).unwrap();
+        let insert = logged.lines().find(|line| line.contains("events insert"));
+        assert!(insert.unwrap().contains(CHU_AIO), "{logged}");
+        assert_eq!(count(&log, "c_other"), 0);
+        assert_eq!(count(&log, "events insert"), 1);
+        assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
+        write(&config, CONFIG);
+        let outcome = run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
+        assert_eq!((outcome.unchanged, outcome.inserts), (1, 0));
+        assert_eq!(count(&log, "events insert"), 1);
+    }
+
+    #[test]
+    fn a_new_event_that_waits_for_an_unreadable_record_is_shown_with_its_reason() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        write(&tmp.path().join(".maru/today/outbox/broken.json"), "{");
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-1");
+        let outcome = run(&tmp, &gws, NOW);
+        // It is tried again later, so it counts as failed and not as held.
+        assert_eq!((outcome.inserts, outcome.failed), (1, 1));
+        assert_eq!(count(&log, "insert"), 0);
+        let shown = outcome
+            .changes
+            .iter()
+            .find(|change| change.action == "failed" && change.rel_path == "tasks/active/focus.md")
+            .unwrap();
+        let reason = shown.reason.as_deref().unwrap();
+        assert!(reason.contains("broken.json"), "{reason}");
+    }
+
+    #[test]
+    fn a_request_held_or_failed_in_this_run_is_shown_with_its_reason() {
+        let lost = "#!/bin/sh\nexit 1\n";
+        let busy =
+            "#!/bin/sh\necho '{\"error\":{\"code\":429,\"message\":\"slow down\"}}'\nexit 1\n";
+        for (script, action, reason) in [
+            (lost, "held", "calendarEventInsert"),
+            (busy, "failed", "slow down"),
+        ] {
+            let tmp = fixture();
+            queue_task_insert(&tmp);
+            write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+            let gws = tmp.path().join("gws");
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!(outcome.pending, 0, "{action}");
+            let shown = |rel: &str| {
+                outcome
+                    .changes
+                    .iter()
+                    .find(|change| change.action == action && change.rel_path == rel)
+                    .and_then(|change| change.reason.clone())
+                    .unwrap_or_default()
+            };
+            let event = shown("tasks/active/focus.md");
+            assert!(event.contains(reason), "{action}: {event}");
+            assert!(!shown("tasks/active/todo.md").is_empty(), "{action}");
+            // The report says it once, although the record is listed as well.
+            let report = render_calendar_sync(
+                &crate::cli_output::stdout_style(),
+                &outcome,
+                &problem_records(tmp.path()),
+                tmp.path(),
+            );
+            // Two requests can fail with the same text, so look at this note only.
+            let line = crate::cli_output::sanitize_terminal_text(&event);
+            let listed = format!("{line} (tasks/active/focus.md)");
+            assert_eq!(report.matches(listed.as_str()).count(), 1, "{report}");
+            let again = format!("{action} tasks/active/focus.md:");
+            assert!(!report.contains(&again), "{report}");
+        }
+    }
+
+    #[test]
+    fn a_web_change_that_waits_for_its_receipt_is_shown_with_its_reason() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        let mut record = list_records(tmp.path()).unwrap().remove(0);
+        record.web_action_id = Some("6f2c1f0e-3f0c-4a55-9d0b-0a4a7a1f7c11".into());
+        let path = tmp
+            .path()
+            .join(".maru/today/outbox")
+            .join(format!("{}.json", record.id));
+        write(&path, &serde_json::to_string(&record).unwrap());
+        let (gws, log) = fake_gws(tmp.path(), "gws", "new-1");
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.task_blocked, outcome.sign_in_required), (1, false));
+        assert_eq!(count(&log, "insert"), 0);
+        let held = &outcome.changes[0];
+        assert_eq!(held.action, "held");
+        assert_eq!(held.rel_path, "tasks/active/todo.md");
+        assert!(held.reason.as_deref().unwrap().starts_with("Receipt 6f2c"));
+        let report = render_calendar_sync(
+            &crate::cli_output::stdout_style(),
+            &outcome,
+            &problem_records(tmp.path()),
+            tmp.path(),
+        );
+        assert!(
+            report.contains("held tasks/active/todo.md: Receipt"),
+            "{report}"
+        );
+        assert!(!report.contains("were not readable"), "{report}");
+    }
 
     #[test]
     fn calendar_sync_destination_comes_from_config_and_never_guesses() {
@@ -1217,7 +1703,7 @@ mod tests {
         let denied = tmp.path().join("gws-denied");
         crate::test_support::write_executable_fixture(
             &denied,
-            "#!/bin/sh\necho 'Error: token expired, please login again' >&2\nexit 1\n",
+            crate::today_outbox::tests::gws_failure_script(401, "Invalid Credentials"),
             0o755,
         )
         .unwrap();
@@ -1249,7 +1735,7 @@ mod tests {
         let drained = run(&tmp, &gws, "2026-07-21T09:07:00+09:00");
         assert_eq!(
             (drained.inserts, drained.pending, drained.drained),
-            (0, 1, 1)
+            (0, 0, 1)
         );
         assert_eq!(count(&log, "events insert"), 1);
         assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-1"));
@@ -1281,7 +1767,7 @@ mod tests {
         // The note looks new, but its in-flight record wins: no second insert.
         assert_eq!(
             (outcome.inserts, outcome.pending, outcome.drained),
-            (0, 1, 1)
+            (0, 0, 1)
         );
         assert_eq!(count(&log, "events insert"), 1);
         assert_eq!(count(&log, "events patch"), 1);

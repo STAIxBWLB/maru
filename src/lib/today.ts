@@ -67,6 +67,14 @@ export interface CalendarSyncState {
   destination?: string | null;
 }
 
+/** True when Google Calendar may already have the event. Rust refuses to select
+ *  such an item until the person has checked there and cleared it. */
+export function isCalendarUnconfirmed(sync: CalendarSyncState): boolean {
+  return (
+    sync.status === "error" && (sync.message?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+  );
+}
+
 export interface DailyPlanItem {
   itemRef: PlanItemRef;
   lane: PlanLane;
@@ -196,6 +204,17 @@ export interface TodaySnapshot {
   /** True when rollover carried preparation content across a day boundary
    *  before the user confirmed or skipped it. */
   unconfirmedContent: boolean;
+  /** Events Google Calendar may already have whose item left the plan. Derived
+   *  on every read; absent when there is none. */
+  unconfirmedEvents?: UnconfirmedEvent[];
+}
+
+/** An event as it was sent to Google Calendar. */
+export interface UnconfirmedEvent {
+  itemRef: PlanItemRef;
+  title: string;
+  block: ProposedBlock;
+  destination: string;
 }
 
 /** Append-only event line in `<work>/.maru/today/events/YYYY-MM.jsonl`. */
@@ -260,6 +279,8 @@ export type TodayMutation =
       itemRef: PlanItemRef;
       selected: boolean;
       destination?: string | null;
+      /** The person checked Google Calendar and lets the item go. */
+      confirmed?: boolean;
     }
   | { type: "undo" };
 
@@ -380,11 +401,24 @@ export interface OutboxRecord {
 const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
 const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
 
+/** Mirrors `insert_unconfirmed` in today_outbox/send_gate.rs: only an insert
+ *  can leave an item behind whose ID the person has to write into the note.
+ *  A record being sent carries this mark too, in case the app stops then. */
+export function isInsertUnconfirmed(record: OutboxRecord): boolean {
+  return (
+    record.status !== "syncing" &&
+    (record.op === "upsert" || record.op === "calendarUpsert") &&
+    !record.googleTaskId.trim() &&
+    (record.lastError?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+  );
+}
+
 export function isExternalReconciliation(record: OutboxRecord): boolean {
   const error = record.lastError ?? "";
   return (
-    error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
-    error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX)
+    record.status !== "syncing" &&
+    (error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
+      error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX))
   );
 }
 
@@ -426,11 +460,19 @@ export interface WebActionLinkageRepairOutcome {
   changed: boolean;
 }
 
+/** A new item Google refused for good. Its request is gone; `reason` is the
+ *  answer. */
+export interface RefusedInsert {
+  relPath: string;
+  reason: string;
+}
+
 export interface DrainOutcome {
   drained: number;
   failed: number;
   blocked: number;
   signInRequired?: boolean;
+  refused?: RefusedInsert[];
 }
 
 export interface RetryOutcome {
@@ -460,17 +502,23 @@ export type CalendarSyncAction =
   | "delete"
   | "adopt"
   | "skipForeign"
-  | "pending";
+  | "pending"
+  | "refused"
+  | "held"
+  | "failed";
 
 export interface CalendarSyncChange {
   relPath: string;
   action: CalendarSyncAction;
   eventId?: string | null;
+  /** Why the note or request waits, or what Google answered. */
+  reason?: string | null;
 }
 
 /** One `calendar_sync_run` (issue #316): timed notes reconciled one-way to
  *  the configured calendar. Planned ops are enqueued into the Google outbox
- *  and drained in the same run; `drained/failed/blocked` are the drain totals. */
+ *  and drained in the same run; `drained/failed/blocked` count calendar requests only;
+ *  the task requests sent along are in `taskFailed` and `taskBlocked`. */
 export interface CalendarSyncOutcome {
   destination: string;
   dryRun: boolean;
@@ -486,6 +534,12 @@ export interface CalendarSyncOutcome {
   failed: number;
   blocked: number;
   signInRequired?: boolean;
+  /** Events whose result nobody knows, included in `blocked`. */
+  unconfirmed?: number;
+  taskFailed?: number;
+  taskBlocked?: number;
+  /** What Google confirmed; `inserts`, `patches` and `deletes` are the plan. */
+  sent: { inserts: number; patches: number; deletes: number };
   changes: CalendarSyncChange[];
 }
 
@@ -820,6 +874,15 @@ export async function sha256Hex(text: string): Promise<string> {
 /** Optimistic-concurrency conflict from `today_mutate` (stale revision). */
 export function isTodayConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "today_conflict";
+}
+
+/** Marker from today_calendar/inserts.rs. */
+const INSERTS_UNREADABLE = "today_inserts_unreadable:";
+
+/** The text for the person when the day's list of sent events cannot be read:
+ *  it names the file and what to do with it. */
+export function insertsUnreadable(err: unknown): string | null {
+  return String(err).split(INSERTS_UNREADABLE)[1]?.trim() ?? null;
 }
 
 /** Optimistic-concurrency conflict from `task_transition` / `task_trash`

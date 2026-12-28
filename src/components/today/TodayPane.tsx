@@ -19,6 +19,7 @@ import type { LayoutSettings, TasksSettings } from "../../lib/settings";
 import { TODAY_LAYOUT_LIMITS } from "../../lib/todayLayout";
 import { resolveRouteForDayState } from "../../lib/todayRouting";
 import {
+  insertsUnreadable,
   isTodayConflict,
   todayFinalizeSetup,
   todayMutate,
@@ -118,6 +119,7 @@ export const TodayPane = memo(function TodayPane({
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
   const [refreshEpoch, setRefreshEpoch] = useState(0);
   const snapshotRef = useRef<TodaySnapshot | null>(null);
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -142,6 +144,7 @@ export const TodayPane = memo(function TodayPane({
     mutationQueueRef.current = Promise.resolve();
     applySnapshot(null);
     setRefreshError(null);
+    setSelectionError(null);
     setRefreshEpoch(0);
   }, [applySnapshot, workPath]);
 
@@ -271,10 +274,15 @@ export const TodayPane = memo(function TodayPane({
 
           try {
             const next = await execute(current, true);
-            if (next && identity === paneIdentityRef.current) applySnapshot(next);
+            if (identity === paneIdentityRef.current) {
+              if (next) applySnapshot(next);
+              if (mutation.type === "setCalendarSync") setSelectionError(null);
+            }
             resolve(next);
           } catch (err) {
             if (!isTodayConflict(err)) console.warn("today mutate failed", err);
+            const unreadable = insertsUnreadable(err);
+            if (unreadable && identity === paneIdentityRef.current) setSelectionError(unreadable);
             resolve(null);
           }
         };
@@ -341,6 +349,7 @@ export const TodayPane = memo(function TodayPane({
       refreshError,
       refreshEpoch,
       mutate,
+      selectionError,
       finalizeSetup,
       reload,
     }),
@@ -355,6 +364,7 @@ export const TodayPane = memo(function TodayPane({
       refreshError,
       refreshEpoch,
       mutate,
+      selectionError,
       finalizeSetup,
       reload,
     ],

@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
-import type { CalendarSyncOutcome, DailyPlanItem } from "../../lib/today";
-import { calendarSyncRun, isTodayConflict, todayCalendarPublish } from "../../lib/today";
+import type { CalendarSyncOutcome, DailyPlanItem, PlanItemRef } from "../../lib/today";
+import { calendarSyncRun, insertsUnreadable, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { useToday } from "./todayContext";
 
 export type TodayCalendarNotice =
@@ -44,6 +44,19 @@ export function useTodayCalendarSync() {
     [mutate, resolvedDestination],
   );
 
+  /** The person looked in Google Calendar and lets an unconfirmed event go. */
+  const clearUnconfirmed = useCallback(
+    (itemRef: PlanItemRef) =>
+      mutate({
+        type: "setCalendarSync",
+        itemRef,
+        selected: false,
+        destination: null,
+        confirmed: true,
+      }),
+    [mutate],
+  );
+
   const publishSelected = useCallback(
     async (revisionOverride?: string) => {
       if (!workPath || !snapshot || publishing) return;
@@ -67,12 +80,17 @@ export function useTodayCalendarSync() {
         );
         await reload();
       } catch (err) {
+        const unreadable = insertsUnreadable(err);
         if (isTodayConflict(err)) {
           setNotice("conflict");
-          await reload();
+        } else if (unreadable) {
+          setBlockedError(unreadable);
+          setNotice("publishStopped");
         } else {
           setNotice("error");
         }
+        // Events may have been sent before the failure.
+        await reload();
       } finally {
         setPublishing(false);
       }
@@ -90,11 +108,7 @@ export function useTodayCalendarSync() {
       const outcome = await calendarSyncRun(workPath, resolvedDestination(), gwsBinary ?? null);
       setLastSync(outcome);
       setNotice(
-        outcome.blocked === 0
-          ? null
-          : outcome.signInRequired === false
-            ? "syncHeld"
-            : "calendarBlocked",
+        outcome.signInRequired ? "calendarBlocked" : outcome.blocked === 0 ? null : "syncHeld",
       );
       await reload();
     } catch {
@@ -116,6 +130,7 @@ export function useTodayCalendarSync() {
     destination: resolvedDestination(),
     notice,
     blockedError,
+    clearUnconfirmed,
     publishing,
     publishSelected,
     retryItem,

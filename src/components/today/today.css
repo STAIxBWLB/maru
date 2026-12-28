@@ -524,6 +524,19 @@
 
 /* ─── Today: Execute / Review ──────────────────────────────────────── */
 
+.today-unconfirmed-events ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.today-unconfirmed-events li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .today-notice {
   display: flex;
   align-items: center;

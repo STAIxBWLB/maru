@@ -1593,6 +1593,7 @@ mod tests {
                 rel_path: "note.md".into(),
                 action: "insert".into(),
                 event_id: Some(format!("event{RLO}id")),
+                reason: None,
             }],
             ..Default::default()
         };
@@ -1634,6 +1635,7 @@ mod tests {
                 rel_path: "Today/2026-11-22.md".into(),
                 action: "insert".into(),
                 event_id: None,
+                reason: None,
             }],
             ..Default::default()
         };

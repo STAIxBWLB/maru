@@ -39,6 +39,9 @@ export interface TodayContextValue {
    *  snapshot, or null in degraded mode / on failure (a conflict reloads
    *  the snapshot and retries the serialized mutation once). */
   mutate: (mutation: TodayMutation) => Promise<TodaySnapshot | null>;
+  /** Why the last calendar selection or clearing was refused, when the person
+   *  has to repair a file first. */
+  selectionError?: string | null;
   /** Atomic Finish setup / Quick skip command. */
   finalizeSetup?: (
     request: TodayFinalizeSetupRequest,

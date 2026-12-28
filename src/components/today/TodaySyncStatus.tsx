@@ -22,12 +22,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type {
   OutboxRecord,
+  RefusedInsert,
   OutboxStatus,
   WebActionSummary,
   WebActionsOutcome,
 } from "../../lib/today";
 import {
   isExternalReconciliation,
+  isInsertUnconfirmed,
   readTaskIntegrations,
   taskIntegrationsDrain,
   taskIntegrationsRetry,
@@ -47,6 +49,12 @@ function ordinaryRetryBlocked(record: OutboxRecord): boolean {
 }
 
 /** File stem of the task note path (no directory, no extension). */
+/** The line Maru leaves in the note of an insert (today_outbox/send_gate.rs). */
+function insertLine(record: OutboxRecord): string {
+  const key = record.op === "calendarUpsert" ? "calendarEventInsert" : "googleTaskInsert";
+  return `${key}: ${record.id}`;
+}
+
 function taskStem(taskPath: string): string {
   const fileName = taskPath.split("/").pop() ?? taskPath;
   return fileName.replace(/\.md$/i, "");
@@ -94,7 +102,9 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
     record.status !== "authBlocked" ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
-    !record.recordRevision?.trim()
+    !record.recordRevision?.trim() ||
+    // Google may already have this item; a repair would insert it again.
+    ordinaryRetryBlocked(record)
   ) {
     return false;
   }
@@ -126,6 +136,8 @@ export function TodaySyncStatus() {
   const [busy, setBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<"success" | "error" | null>(null);
   const [retryResult, setRetryResult] = useState<"success" | "error" | null>(null);
+  /** New items Google refused for good: their rows are gone after the reload. */
+  const [refused, setRefused] = useState<RefusedInsert[]>([]);
   // State updates do not disable a button until React commits. Keep the
   // provider boundary single-flight across rapid clicks in that short window.
   const busyRef = useRef(false);
@@ -166,6 +178,12 @@ export function TodaySyncStatus() {
     [records],
   );
 
+  const drain = async (work: string) => {
+    setRefused([]);
+    const outcome = await taskIntegrationsDrain(work, new Date().toISOString(), gwsBinary);
+    setRefused(outcome.refused ?? []);
+  };
+
   /** Per-row recovery: requeue this record, drain, then reload the truth. */
   const retryRecord = async (id: string) => {
     if (!workPath || busyRef.current) return;
@@ -174,7 +192,7 @@ export function TodaySyncStatus() {
     setRetryResult(null);
     try {
       await taskIntegrationsRetry(workPath, [id], new Date().toISOString());
-      await taskIntegrationsDrain(workPath, new Date().toISOString(), gwsBinary);
+      await drain(workPath);
       setRetryResult("success");
     } catch {
       // Never imply that a rejected IPC call reached the provider. Reload the
@@ -214,7 +232,7 @@ export function TodaySyncStatus() {
     setBusy(true);
     try {
       await taskIntegrationsRetry(workPath, null, new Date().toISOString());
-      await taskIntegrationsDrain(workPath, new Date().toISOString(), gwsBinary);
+      await drain(workPath);
     } catch {
       // This control remains a best-effort refresh; the authoritative reload
       // below is what updates its rows.
@@ -240,7 +258,7 @@ export function TodaySyncStatus() {
         setWebOutcome(
           await webActionsApply(workPath, new Date().toISOString(), defaultTaskList),
         );
-        await taskIntegrationsDrain(workPath, new Date().toISOString(), gwsBinary);
+        await drain(workPath);
       } catch {
         // The authoritative reload below surfaces the current state either way.
       }
@@ -265,7 +283,13 @@ export function TodaySyncStatus() {
   // Keep rendering while a result is on screen: applying the last receipt can
   // empty every list, and the outcome is the only confirmation the user gets
   // that the working tree changed and still needs Git Sync.
-  if (records.length === 0 && !webPending && webOutcome === null && topTruncated === 0) {
+  if (
+    records.length === 0 &&
+    !webPending &&
+    webOutcome === null &&
+    topTruncated === 0 &&
+    refused.length === 0
+  ) {
     return null;
   }
 
@@ -347,6 +371,11 @@ export function TodaySyncStatus() {
               {t("today.sync.refresh")}
             </button>
           </div>
+          {refused.map((item, index) => (
+            <p key={index} className="today-sync-web-result" role="alert">
+              {t("today.sync.refused", { note: item.relPath, reason: item.reason })}
+            </p>
+          ))}
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
               const problem = PROBLEM_STATUSES.has(record.status);
@@ -359,7 +388,8 @@ export function TodaySyncStatus() {
                 <li
                   key={record.id}
                   className="today-sync-status-row"
-                  title={record.lastError ?? undefined}
+                  // While a request is sent, the text is only for a crash.
+                  title={record.status === "syncing" ? undefined : (record.lastError ?? undefined)}
                 >
                   <span className="today-sync-status-task">{taskStem(record.taskPath)}</span>
                   <span className="today-sync-status-op">{t(`today.sync.op.${record.op}`)}</span>
@@ -402,7 +432,11 @@ export function TodaySyncStatus() {
                     </p>
                   ) : null}
                   {retryBlocked ? (
-                    <p className="today-sync-status-hint">{t("today.sync.verifyExternalHint")}</p>
+                    <p className="today-sync-status-hint">
+                      {isInsertUnconfirmed(record)
+                        ? t("today.sync.unconfirmedInsertHint", { line: insertLine(record) })
+                        : t("today.sync.verifyExternalHint")}
+                    </p>
                   ) : null}
                   {repairable ? (
                     <p className="today-sync-status-hint">{t("today.sync.repairTaskListHint")}</p>
