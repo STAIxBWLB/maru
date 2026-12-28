@@ -630,6 +630,33 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).toHaveBeenCalled();
     expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
   });
+  it("shows why refresh-all sent nothing when gws is missing", async () => {
+    const container = await renderSection([record({ id: "ob-1", status: "authBlocked" })]);
+    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
+    const reason = "cli_missing: gws CLI not found. Set the path in inbox settings";
+    vi.mocked(taskIntegrationsDrain).mockRejectedValue(reason);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const refresh = container.querySelector<HTMLButtonElement>(
+      ".today-sync-status-toolbar .today-panel-link",
+    )!;
+    await act(async () => {
+      refresh.click();
+    });
+    const alerts = Array.from(container.querySelectorAll('[role="alert"]'));
+    expect(alerts.map((alert) => alert.textContent)).toEqual([
+      translate("ko", "today.sync.failed", { reason }),
+    ]);
+
+    // The next sync that finishes takes the message away.
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
+    await act(async () => {
+      refresh.click();
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("shows the truncation notice even when nothing is pending", async () => {
     // The worst case: the plan already holds what fits, so `changed` is false
     // and there is nothing to apply, yet entries are dropped on every poll.

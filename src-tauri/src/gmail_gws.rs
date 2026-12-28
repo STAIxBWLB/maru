@@ -561,10 +561,14 @@ fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
     legacy_gws_auth_text(&without_gws_banner(detail))
 }
 
+/// Maru's own next step for a gws call that failed without a reason. It names
+/// the sign-in, so the rule below must not read it as gws output.
+pub(crate) const GWS_SILENT_HINT: &str = "To check the install and the sign-in, run `gws --version` and `gws auth status` in a terminal, with the gws that Maru uses";
+
 /// The text-only rule. The keyring banner meets it too, so on raw gws output
 /// it is true for every failure.
 pub(crate) fn legacy_gws_auth_text(detail: &str) -> bool {
-    let lower = detail.to_lowercase();
+    let lower = detail.replace(GWS_SILENT_HINT, "").to_lowercase();
     lower.contains("scope")
         || lower.contains("consent")
         || lower.contains("token")

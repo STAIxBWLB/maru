@@ -2232,6 +2232,7 @@ export const en: Record<string, string> = {
   "today.sync.retry": "Retry",
   "today.sync.retrySuccess": "Retry sequence finished. The latest sync state was reloaded.",
   "today.sync.retryError": "Sync retry did not finish. The latest state was reloaded; review it before trying again.",
+  "today.sync.failed": "Google sync did not finish: {reason}",
   "today.sync.refused": "Google refused the new item for {note}: {reason}",
   "today.sync.repairTaskList": "Repair task-list link",
   "today.sync.repairTaskListHint": "This web task is blocked by an unusable task-list link. Repair the local link, then choose Retry to contact Google.",

@@ -61,7 +61,9 @@ impl Drop for OutboxFlight {
 
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::gmail_gws::{classify_gws_auth_state, legacy_gws_auth_text, without_gws_banner};
+use crate::gmail_gws::{
+    classify_gws_auth_state, legacy_gws_auth_text, without_gws_banner, GWS_SILENT_HINT,
+};
 use crate::today_store::today_dir;
 use crate::vault::{normalize_existing_dir, parse_frontmatter};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
@@ -175,6 +177,10 @@ pub struct OutboxRecord {
     /// in records of older versions, see `send_gate::link_pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pending: Option<bool>,
+    /// The failed status a retry replaced with ready, until the request is
+    /// handled. Without gws the row goes back to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requeued_from: Option<OutboxStatus>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -502,6 +508,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         next_retry_at: None,
         last_error: None,
         link_pending: None,
+        requeued_from: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
@@ -1199,8 +1206,16 @@ fn drain_record(
             }
             let mut gate = send_gate::check(work, &mut current);
             if matches!(gate, Gate::Send) && gws_bin.is_none() {
+                // Nothing was sent, so a failed row keeps its status, reason and
+                // repair. The gate may have changed `current`; `record` is as read.
+                if let Some(failed) = record.requeued_from {
+                    let mut record = record.clone();
+                    record.requeued_from = None;
+                    set_record_status_in_transaction(lease, work, &mut record, failed, now_iso)?;
+                }
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
+            current.requeued_from = None;
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1796,6 +1811,7 @@ pub(crate) fn task_integrations_retry_in_transaction(
             }
         }
         record.next_retry_at = None;
+        record.requeued_from = Some(record.status);
         set_record_status_in_transaction(lease, work, &mut record, OutboxStatus::Ready, now_iso)?;
         requeued += 1;
     }

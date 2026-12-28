@@ -884,6 +884,56 @@ fn an_unknown_result_does_not_stop_the_retry_of_the_others() {
 }
 
 #[test]
+fn a_failed_row_keeps_its_status_and_reason_while_gws_is_missing() {
+    let fx = Fixture::new();
+    let mut rows = Vec::new();
+    for (rel, status, error) in [
+        (
+            "tasks/active/list.md",
+            OutboxStatus::AuthBlocked,
+            "invalid task list",
+        ),
+        (
+            "tasks/active/later.md",
+            OutboxStatus::RetryNeeded,
+            "HTTP 503",
+        ),
+    ] {
+        fx.note(rel, NOTE);
+        let mut row = fx.insert(rel);
+        row.status = status;
+        row.last_error = Some(error.into());
+        write_record(fx.work(), &row).unwrap();
+        rows.push(row);
+    }
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let retried = task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
+    assert_eq!(retried.requeued, 2);
+    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    for row in &rows {
+        let stored = fx.record(&row.id);
+        assert_eq!(
+            (stored.status, &stored.last_error, stored.requeued_from),
+            (row.status, &row.last_error, None)
+        );
+        let raw = fs::read_to_string(fx.work().join(&row.task_path)).unwrap();
+        assert_eq!(raw, NOTE);
+    }
+
+    // With gws back, a new retry sends both.
+    task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    for row in &rows {
+        let stored = fx.record(&row.id);
+        assert_eq!(
+            (stored.status, stored.requeued_from),
+            (OutboxStatus::Synced, None)
+        );
+    }
+}
+
+#[test]
 fn a_row_held_while_gws_is_missing_is_named_in_the_error() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
@@ -956,7 +1006,7 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
         assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
         let reason = &outcome.unfinished[0].1.reason;
         assert!(reason.contains(text), "{name}: {reason}");
-        assert!(reason.contains("Run gws in a terminal"), "{name}: {reason}");
+        assert!(reason.contains("`gws auth status`"), "{name}: {reason}");
         let stored = fx.record(&record.id);
         assert_eq!(stored.status, status, "{name}");
         assert_eq!(stored.last_error.as_ref(), Some(reason), "{name}");

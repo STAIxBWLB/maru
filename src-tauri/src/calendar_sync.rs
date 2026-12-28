@@ -1615,7 +1615,7 @@ mod tests {
             let tmp = fixture();
             let path = tmp.path().canonicalize().unwrap().join(REL);
             write(&path, FOCUS);
-            let (ok, _) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+            let (ok, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
             if let Some((from, to)) = change {
                 run(&tmp, &ok, NOW);
                 write(&path, &note(&tmp, REL).replace(from, to));
@@ -1642,6 +1642,22 @@ mod tests {
             assert!(text.contains(EDIT), "{name}: {text}");
 
             run(&tmp, &ok, "2026-07-21T15:00:00+09:00");
+            // The insert is not repeated; the event it made gets one patch, as any
+            // event the ledger does not know. The refused change is sent again.
+            assert_eq!(
+                (count(&log, "events insert"), count(&log, "events patch")),
+                match name {
+                    "insert" => (0, 1),
+                    "gone" => (1, 1),
+                    _ => (1, 0),
+                },
+                "{name}"
+            );
+            let left = read_task_integrations(tmp.path().to_string_lossy().into_owned()).unwrap();
+            assert!(
+                left.iter().all(|row| row.status == OutboxStatus::Synced),
+                "{name}: {left:?}"
+            );
             let text = note(&tmp, REL);
             assert!(text.contains(EDIT), "{name}: {text}");
             assert_eq!(
