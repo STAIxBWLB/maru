@@ -298,7 +298,7 @@ describe("TodaySyncStatus", () => {
       op: "upsert",
       status: "syncing",
       googleTaskId: "",
-      lastError: "provider_outcome_unknown: ",
+      lastError: "provider_outcome_unknown: create it there if it is missing",
     });
     const container = await renderSection([sending]);
     await act(async () => {
@@ -308,6 +308,7 @@ describe("TodaySyncStatus", () => {
     expect(row.textContent).toContain(translate("ko", "today.sync.status.syncing"));
     expect(row.textContent).not.toContain(translate("ko", "today.sync.status.verifyExternal"));
     expect(row.querySelector(".today-sync-status-hint")).toBeNull();
+    expect(row.getAttribute("title")).toBeNull();
   });
 
   it("names the note and the answer when Google refuses a new item for good", async () => {

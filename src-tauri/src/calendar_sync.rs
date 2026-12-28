@@ -1225,6 +1225,94 @@ mod tests {
     }
 
     #[test]
+    fn an_event_google_no_longer_has_keeps_the_calendar_of_its_note() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let (gws, _) = fake_gws(tmp.path(), "gws", "evt-1");
+        run(&tmp, &gws, NOW);
+        let text = note(&tmp, "tasks/active/focus.md");
+        write(
+            &tmp.path().join("tasks/active/focus.md"),
+            &text.replace("T11:00", "T12:00"),
+        );
+        let gone = tmp.path().join("gws-gone");
+        let script = "#!/bin/sh\necho '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        crate::test_support::write_executable_fixture(&gone, script, 0o755).unwrap();
+        let outcome = run(&tmp, &gone, "2026-07-21T12:00:00+09:00");
+        assert_eq!((outcome.patches, outcome.failed), (1, 1));
+        let text = note(&tmp, "tasks/active/focus.md");
+        assert!(!text.contains("calendarEventId"), "{text}");
+        assert!(text.contains(&format!("calendarId: {CHU_AIO}")), "{text}");
+    }
+
+    #[test]
+    fn a_request_held_or_failed_in_this_run_is_shown_with_its_reason() {
+        let lost = "#!/bin/sh\nexit 1\n";
+        let busy = "#!/bin/sh\necho '{\"error\":{\"code\":429,\"message\":\"slow down\"}}'\nexit 1\n";
+        for (script, action, reason) in [
+            (lost, "held", "calendarEventInsert"),
+            (busy, "failed", "slow down"),
+        ] {
+            let tmp = fixture();
+            queue_task_insert(&tmp);
+            write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+            let gws = tmp.path().join("gws");
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!(outcome.pending, 0, "{action}");
+            let shown = |rel: &str| {
+                outcome
+                    .changes
+                    .iter()
+                    .find(|change| change.action == action && change.rel_path == rel)
+                    .and_then(|change| change.reason.clone())
+                    .unwrap_or_default()
+            };
+            let event = shown("tasks/active/focus.md");
+            assert!(event.contains(reason), "{action}: {event}");
+            assert!(!shown("tasks/active/todo.md").is_empty(), "{action}");
+            // The report says it once, although the record is listed as well.
+            let report = render_calendar_sync(
+                &crate::cli_output::stdout_style(),
+                &outcome,
+                &problem_records(tmp.path()),
+                tmp.path(),
+            );
+            let line = crate::cli_output::sanitize_terminal_text(&event);
+            assert_eq!(report.matches(line.as_str()).count(), 1, "{report}");
+        }
+    }
+
+    #[test]
+    fn a_web_change_that_waits_for_its_receipt_is_shown_with_its_reason() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        let mut record = list_records(tmp.path()).unwrap().remove(0);
+        record.web_action_id = Some("6f2c1f0e-3f0c-4a55-9d0b-0a4a7a1f7c11".into());
+        let path = tmp
+            .path()
+            .join(".maru/today/outbox")
+            .join(format!("{}.json", record.id));
+        write(&path, &serde_json::to_string(&record).unwrap());
+        let (gws, log) = fake_gws(tmp.path(), "gws", "new-1");
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.task_blocked, outcome.sign_in_required), (1, false));
+        assert_eq!(count(&log, "insert"), 0);
+        let held = &outcome.changes[0];
+        assert_eq!(held.action, "held");
+        assert_eq!(held.rel_path, "tasks/active/todo.md");
+        assert!(held.reason.as_deref().unwrap().starts_with("Receipt 6f2c"));
+        let report = render_calendar_sync(
+            &crate::cli_output::stdout_style(),
+            &outcome,
+            &problem_records(tmp.path()),
+            tmp.path(),
+        );
+        assert!(report.contains("held tasks/active/todo.md: Receipt"), "{report}");
+        assert!(!report.contains("were not readable"), "{report}");
+    }
+
+    #[test]
     fn calendar_sync_destination_comes_from_config_and_never_guesses() {
         let tmp = fixture();
         let destinations = CalendarDestinations::load(tmp.path()).unwrap();

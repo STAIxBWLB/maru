@@ -30,6 +30,8 @@ afterEach(async () => {
 describe("useTodayCalendarSync", () => {
   it.each([
     [0, false, null],
+    // Only a task request sent along needs the sign-in.
+    [0, true, "calendarBlocked"],
     [1, false, "syncHeld"],
     [1, true, "calendarBlocked"],
   ])("maps %i held, sign-in %s to notice %s", async (blocked, signInRequired, notice) => {

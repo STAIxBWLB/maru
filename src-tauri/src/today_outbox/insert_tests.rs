@@ -667,3 +667,40 @@ fn a_refusal_is_reported_although_the_note_changed_during_the_call() {
     assert!(raw.contains("status: waiting"), "{raw}");
     assert!(!raw.contains("googleTaskInsert"), "{raw}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    // The folder name meets the text rule for a sign-in problem.
+    let rel = "tasks/oauth/task.md";
+    for (banner, code, message) in [
+        (true, 403, "Quota exceeded"),
+        (false, 403, "Quota exceeded"),
+        (false, 404, "Not Found"),
+    ] {
+        let label = format!("banner {banner}, {code}");
+        let fx = Fixture::new();
+        fx.note(rel, NOTE);
+        let id = fx.insert(rel).id;
+        let dir = fx.work().join("tasks/oauth");
+        let mut answer = gws_failure_script(code, message);
+        if !banner {
+            answer = answer.replace("Using keyring backend: keyring\n", "");
+        }
+        let body = format!(
+            "chmod 500 '{}'\n{}",
+            dir.display(),
+            answer.trim_start_matches("#!/bin/sh\n")
+        );
+        let outcome = fx.drain(&fx.gws("gws", &body), NOW);
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(outcome.failed + outcome.blocked, 1, "{label}");
+        assert!(!outcome.sign_in_required, "{label}");
+        let kept = fx.record(&id);
+        assert!(!send_gate::insert_unconfirmed(&kept), "{label}");
+        let text = kept.last_error.unwrap();
+        assert!(text.contains(message), "{label}: {text}");
+        assert!(text.contains(&format!("from {rel}")), "{label}: {text}");
+    }
+}
