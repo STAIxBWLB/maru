@@ -369,6 +369,23 @@ export interface OutboxRecord {
   updatedAt: string;
   /** Canonical durable-record identity, supplied by Rust for guarded writes. */
   recordRevision?: string | null;
+  /** `authBlocked` only: whether the saved error is a sign-in failure. Any
+   *  other held request failed for the reason in `lastError`. */
+  signInRequired?: boolean | null;
+}
+
+// Plan 12 reconciliation markers (today_outbox.rs): an unknown external
+// outcome or a provider-succeeded/local-commit-failed record needs external
+// verification, not blind requeueing.
+const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
+const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
+
+export function isExternalReconciliation(record: OutboxRecord): boolean {
+  const error = record.lastError ?? "";
+  return (
+    error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
+    error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX)
+  );
 }
 
 export type WebActionOperation = "upsert" | "complete";
@@ -413,6 +430,7 @@ export interface DrainOutcome {
   drained: number;
   failed: number;
   blocked: number;
+  signInRequired?: boolean;
 }
 
 export interface RetryOutcome {
@@ -427,9 +445,12 @@ export interface TodayNotifyOutcome {
 export interface CalendarPublishOutcome {
   published: number;
   failed: number;
-  /** True when a gws auth failure stopped the run; remaining `selected`
-   *  items are untouched so the user can re-authenticate and republish. */
+  /** True when a held gws failure stopped the run; remaining `selected`
+   *  items are untouched so the user can fix the cause and republish. */
   blocked: boolean;
+  signInRequired?: boolean;
+  /** First line of the failure that stopped the run. */
+  blockedError?: string | null;
   snapshot: TodaySnapshot;
 }
 
@@ -464,6 +485,7 @@ export interface CalendarSyncOutcome {
   drained: number;
   failed: number;
   blocked: number;
+  signInRequired?: boolean;
   changes: CalendarSyncChange[];
 }
 

@@ -503,6 +503,28 @@ describe("TodaySyncStatus", () => {
     );
   });
 
+  it("shows a held request that needs no sign-in as failed, with its error", async () => {
+    const container = await renderSection([
+      record({
+        id: "ob-1",
+        status: "authBlocked",
+        signInRequired: false,
+        lastError: "error[api]: Missing task ID",
+      }),
+    ]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const row = container.querySelector(".today-sync-status-row")!;
+    expect(row.querySelector(".today-sync-badge.warn")?.textContent).toBe(
+      translate("ko", "today.sync.status.requestFailed"),
+    );
+    expect(row.querySelector(".today-sync-status-hint")?.textContent).toBe(
+      translate("ko", "today.sync.requestFailedHint"),
+    );
+    expect(row.getAttribute("title")).toBe("error[api]: Missing task ID");
+  });
+
   it("refresh-all requeues everything failed, drains, and reloads", async () => {
     const container = await renderSection([record({ id: "ob-1", status: "synced" })]);
     vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 0 });

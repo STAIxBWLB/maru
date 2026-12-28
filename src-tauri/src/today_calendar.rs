@@ -36,12 +36,13 @@ use crate::atomic_file::{
     with_path_transactions, PathTransactionLease, PathTransactionParent, PathTransactionRequest,
 };
 use crate::cli_path::augmented_path;
+use crate::gmail_gws::without_gws_banner;
 use crate::ipc_error::IpcError;
 use crate::today::{
     parse_day_start, parse_sleep_start, parse_timezone, CalendarCommitment, CalendarSyncState,
     CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot,
 };
-use crate::today_outbox::{is_auth_error, resolve_gws};
+use crate::today_outbox::{holds_for_person, needs_sign_in, resolve_gws};
 use crate::today_store::{
     append_task_event_for, check_revision, load_snapshot_with_raw, persist_snapshot,
     snapshot_revision, work_lock_for,
@@ -149,9 +150,15 @@ const LOCAL_CALENDAR: &str = "local";
 pub struct CalendarPublishOutcome {
     pub published: usize,
     pub failed: usize,
-    /// True when a gws auth failure stopped the run; remaining `selected`
-    /// items are untouched so the user can re-authenticate and republish.
+    /// True when a held gws failure stopped the run; remaining `selected`
+    /// items are untouched so the user can fix the cause and republish.
     pub blocked: bool,
+    /// The failure that stopped the run was a sign-in failure.
+    #[serde(default)]
+    pub sign_in_required: bool,
+    /// First line of that failure. The items keep no error of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_error: Option<String>,
     pub snapshot: TodaySnapshot,
 }
 
@@ -572,6 +579,8 @@ pub fn today_calendar_publish(
         published: 0,
         failed: 0,
         blocked: false,
+        sign_in_required: false,
+        blocked_error: None,
         snapshot: entry_snapshot.clone(),
     };
     if queue.is_empty() {
@@ -629,10 +638,16 @@ pub fn today_calendar_publish(
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
-                if is_auth_error(&detail) {
+                if holds_for_person(&detail) {
                     // Leave this item (and the rest of the queue) `selected`:
-                    // after re-auth the user republishes the same selection.
+                    // the user fixes the cause and republishes the same selection.
                     outcome.blocked = true;
+                    outcome.sign_in_required = needs_sign_in(&detail);
+                    outcome.blocked_error = without_gws_banner(&detail)
+                        .lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(str::to_string);
                     break;
                 }
                 outcome.failed += 1;
@@ -1265,6 +1280,45 @@ mod tests {
             plan.top[1].calendar_sync.status,
             CalendarSyncStatus::Selected
         );
+    }
+
+    #[test]
+    fn publish_names_the_failure_that_stopped_it() {
+        for (code, message, sign_in) in [
+            (400, "Missing calendar ID", false),
+            (401, "Invalid Credentials", true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let fake = write_fake_gws(
+                tmp.path(),
+                "gws-failure",
+                &crate::today_outbox::tests::gws_failure_script(code, message),
+            );
+            let snapshot = open_with_plan(
+                &tmp,
+                vec![plan_item(
+                    "a",
+                    Some(block(
+                        "2026-07-21T10:00:00+09:00",
+                        "2026-07-21T11:00:00+09:00",
+                    )),
+                )],
+            );
+            let snapshot = select(&tmp, &snapshot, "a", true).unwrap();
+
+            let outcome = publish(&tmp, &snapshot, &fake);
+            assert!(outcome.blocked);
+            assert_eq!(outcome.sign_in_required, sign_in);
+            assert_eq!(
+                outcome.blocked_error,
+                Some(format!("error[api]: {message}"))
+            );
+            let plan = outcome.snapshot.plan.as_ref().unwrap();
+            assert_eq!(
+                plan.top[0].calendar_sync.status,
+                CalendarSyncStatus::Selected
+            );
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@ import type {
   WebActionsOutcome,
 } from "../../lib/today";
 import {
+  isExternalReconciliation,
   readTaskIntegrations,
   taskIntegrationsDrain,
   taskIntegrationsRetry,
@@ -39,21 +40,8 @@ import { useToday } from "./todayContext";
 
 const PROBLEM_STATUSES: ReadonlySet<OutboxStatus> = new Set(["retryNeeded", "authBlocked"]);
 
-// Plan 12 reconciliation markers (today_outbox.rs): an unknown external
-// outcome or a provider-succeeded/local-commit-failed record needs external
-// verification, not blind requeueing. Ordinary retry is disabled while the
-// provider task id is unverified; a known id keeps retry available.
-const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
-const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
-
-function isExternalReconciliation(record: OutboxRecord): boolean {
-  const error = record.lastError ?? "";
-  return (
-    error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
-    error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX)
-  );
-}
-
+// Ordinary retry is disabled while the provider task id is unverified; a known
+// id keeps retry available.
 function ordinaryRetryBlocked(record: OutboxRecord): boolean {
   return isExternalReconciliation(record) && !record.googleTaskId.trim();
 }
@@ -365,6 +353,8 @@ export function TodaySyncStatus() {
               const repairable = canRepairTaskListLinkage(record, defaultTaskList);
               const externalReconciliation = isExternalReconciliation(record);
               const retryBlocked = ordinaryRetryBlocked(record);
+              const requestFailed =
+                record.status === "authBlocked" && record.signInRequired === false;
               return (
                 <li
                   key={record.id}
@@ -376,7 +366,11 @@ export function TodaySyncStatus() {
                   <StatusBadge
                     status={record.status}
                     labelOverride={
-                      externalReconciliation ? t("today.sync.status.verifyExternal") : undefined
+                      externalReconciliation
+                        ? t("today.sync.status.verifyExternal")
+                        : requestFailed
+                          ? t("today.sync.status.requestFailed")
+                          : undefined
                     }
                   />
                   <span className="today-sync-status-attempts">
@@ -403,7 +397,9 @@ export function TodaySyncStatus() {
                     </button>
                   ) : null}
                   {record.status === "authBlocked" && !externalReconciliation ? (
-                    <p className="today-sync-status-hint">{t("today.sync.authHint")}</p>
+                    <p className="today-sync-status-hint">
+                      {t(requestFailed ? "today.sync.requestFailedHint" : "today.sync.authHint")}
+                    </p>
                   ) : null}
                   {retryBlocked ? (
                     <p className="today-sync-status-hint">{t("today.sync.verifyExternalHint")}</p>

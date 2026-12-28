@@ -3,13 +3,23 @@ import type { CalendarSyncOutcome, DailyPlanItem } from "../../lib/today";
 import { calendarSyncRun, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { useToday } from "./todayContext";
 
-export type TodayCalendarNotice = "conflict" | "error" | "calendarBlocked" | null;
+export type TodayCalendarNotice =
+  | "conflict"
+  | "error"
+  /** Google sign-in is required. */
+  | "calendarBlocked"
+  /** Another failure stopped the publish; `blockedError` names it. */
+  | "publishStopped"
+  /** The note sync left requests held for another reason. */
+  | "syncHeld"
+  | null;
 
 export function useTodayCalendarSync() {
   const { workPath, settings, defaultCalendar, gwsBinary, snapshot, mutate, reload } =
     useToday();
   const [publishing, setPublishing] = useState(false);
   const [notice, setNotice] = useState<TodayCalendarNotice>(null);
+  const [blockedError, setBlockedError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [lastSync, setLastSync] = useState<CalendarSyncOutcome | null>(null);
 
@@ -47,7 +57,14 @@ export function useTodayCalendarSync() {
           resolvedDestination(),
           gwsBinary ?? null,
         );
-        setNotice(outcome.blocked ? "calendarBlocked" : null);
+        setBlockedError(outcome.blockedError ?? null);
+        setNotice(
+          !outcome.blocked
+            ? null
+            : outcome.signInRequired === false
+              ? "publishStopped"
+              : "calendarBlocked",
+        );
         await reload();
       } catch (err) {
         if (isTodayConflict(err)) {
@@ -72,7 +89,13 @@ export function useTodayCalendarSync() {
     try {
       const outcome = await calendarSyncRun(workPath, resolvedDestination(), gwsBinary ?? null);
       setLastSync(outcome);
-      setNotice(outcome.blocked > 0 ? "calendarBlocked" : null);
+      setNotice(
+        outcome.blocked === 0
+          ? null
+          : outcome.signInRequired === false
+            ? "syncHeld"
+            : "calendarBlocked",
+      );
       await reload();
     } catch {
       setNotice("error");
@@ -92,6 +115,7 @@ export function useTodayCalendarSync() {
   return {
     destination: resolvedDestination(),
     notice,
+    blockedError,
     publishing,
     publishSelected,
     retryItem,

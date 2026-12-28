@@ -28,6 +28,7 @@ import type {
   TodayRoute,
 } from "../../lib/today";
 import {
+  isExternalReconciliation,
   isTaskConflict,
   readTaskEvents,
   readTaskIntegrations,
@@ -57,18 +58,22 @@ interface DoneRow {
   completedAt: string | null;
   /** Current note path (null when the task vanished from the scan). */
   relPath: string | null;
-  syncStatus: TaskSyncStatus | null;
+  syncStatus: RowSyncStatus | null;
 }
 
+/** Row badge vocabulary: a held request also says why it is held. */
+type RowSyncStatus = TaskSyncStatus | "requestFailed" | "verifyExternal";
+
 /** Outbox status folded into the row-level sync badge vocabulary. */
-function outboxToSyncStatus(record: OutboxRecord): TaskSyncStatus {
+function outboxToSyncStatus(record: OutboxRecord): RowSyncStatus {
   switch (record.status) {
     case "synced":
       return "synced";
     case "retryNeeded":
       return "retryNeeded";
     case "authBlocked":
-      return "authBlocked";
+      if (isExternalReconciliation(record)) return "verifyExternal";
+      return record.signInRequired === false ? "requestFailed" : "authBlocked";
     default:
       return "syncing";
   }
@@ -81,6 +86,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const { tasks, refresh } = useTodayTasks();
   const {
     notice: calendarNotice,
+    blockedError,
     publishing,
     publishSelected,
     retryItem: retryCalendarItem,
@@ -150,7 +156,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   }, [outbox]);
 
   const syncStatusFor = useCallback(
-    (relPath: string | null, fallback: TaskSyncStatus | null): TaskSyncStatus | null => {
+    (relPath: string | null, fallback: RowSyncStatus | null): RowSyncStatus | null => {
       if (relPath) {
         const record = outboxByPath.get(relPath);
         if (record) return outboxToSyncStatus(record);
@@ -457,7 +463,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
               ? t("today.execute.conflict")
               : calendarNotice === "calendarBlocked"
                 ? t("today.calendar.blocked")
-                : t("today.execute.error")}
+                : calendarNotice === "publishStopped"
+                  ? t("today.calendar.publishStopped", { error: blockedError ?? "gws" })
+                  : t("today.execute.error")}
           </p>
         ) : null}
         <div className="today-grid today-grid-execute">
@@ -609,7 +617,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   );
 }
 
-function SyncBadge({ status }: { status: TaskSyncStatus | null }) {
+function SyncBadge({ status }: { status: RowSyncStatus | null }) {
   const { t } = useTranslation();
   if (!status || status === "local") return null;
   if (status === "syncing") {
@@ -633,7 +641,9 @@ function SyncBadge({ status }: { status: TaskSyncStatus | null }) {
       <TriangleAlert size={12} strokeWidth={1.9} aria-hidden="true" />
       {status === "authBlocked"
         ? t("today.execute.sync.authBlocked")
-        : t("today.execute.sync.retryNeeded")}
+        : status === "requestFailed" || status === "verifyExternal"
+          ? t(`today.sync.status.${status}`)
+          : t("today.execute.sync.retryNeeded")}
     </span>
   );
 }

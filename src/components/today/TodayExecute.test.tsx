@@ -4,13 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clearError } from "../../lib/errorStore";
-import { LocaleContext, t as translate } from "../../lib/i18n";
+import { loadLocale, LocaleContext, t as translate } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import type {
   DailyPlanItem,
   DailyPlanV1,
+  OutboxRecord,
   PlanItemRef,
   TaskEvent,
   TodayMutation,
@@ -168,10 +169,11 @@ async function renderExecute(
   snapshot: TodaySnapshot = SNAPSHOT,
   rows: TaskNoteRow[] = ACTIVE_ROWS,
   events: TaskEvent[] = [],
+  outbox: OutboxRecord[] = [],
 ): Promise<RenderResult> {
   vi.mocked(scanTaskNotes).mockResolvedValue(rows);
   vi.mocked(readTaskEvents).mockResolvedValue(events);
-  vi.mocked(readTaskIntegrations).mockResolvedValue([]);
+  vi.mocked(readTaskIntegrations).mockResolvedValue(outbox);
   vi.mocked(sha256Hex).mockResolvedValue("hash-abc");
   vi.mocked(readDocument).mockResolvedValue(doc("tasks/active/alpha.md", "note content"));
   vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(ACTIVE_ROWS[0]));
@@ -232,7 +234,8 @@ function completeButtons(container: HTMLElement): HTMLButtonElement[] {
 }
 
 describe("TodayExecute", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
+    await loadLocale("ko");
     Element.prototype.scrollIntoView = vi.fn();
   });
 
@@ -285,6 +288,41 @@ describe("TodayExecute", () => {
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("알파 작업");
     expect(donePanel.textContent).toContain(translate("ko", "today.execute.sync.syncing"));
+  });
+
+  it.each([
+    ["today.sync.status.requestFailed", false, "error[api]: Missing task ID"],
+    ["today.execute.sync.authBlocked", true, "error[api]: Invalid Credentials"],
+    ["today.sync.status.verifyExternal", false, "provider_outcome_unknown: timed out"],
+  ] as const)("shows a held request as %s", async (label, signInRequired, lastError) => {
+    const { container } = await renderExecute(SNAPSHOT, ACTIVE_ROWS, [], [
+      {
+        id: "ob-1",
+        op: "complete",
+        taskPath: "tasks/active/alpha.md",
+        googleTaskId: "gt-1",
+        googleTaskListId: null,
+        status: "authBlocked",
+        attempts: 1,
+        nextRetryAt: null,
+        lastError,
+        signInRequired,
+        createdAt: "2026-07-21T00:00:00Z",
+        updatedAt: "2026-07-21T00:01:00Z",
+      },
+    ]);
+    vi.mocked(taskTransition).mockResolvedValue({
+      taskId: "t1",
+      newTaskHash: "hash-new",
+      bucket: "active",
+      syncStatus: "syncing",
+    });
+    await act(async () => {
+      completeButtons(container)[0].click();
+    });
+    expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
+      translate("ko", label),
+    );
   });
 
   it("shows a conflict notice and reloads on task_conflict", async () => {
@@ -565,5 +603,25 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")?.textContent).toContain(
       translate("ko", "today.calendar.blocked"),
     );
+  });
+
+  it("names the failure that stopped a publish instead of asking for a sign-in", async () => {
+    const { container } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    vi.mocked(todayCalendarPublish).mockResolvedValue({
+      published: 0,
+      failed: 0,
+      blocked: true,
+      signInRequired: false,
+      blockedError: "error[api]: Missing calendar ID",
+      snapshot: blockSnapshot({ status: "selected", destination: null }),
+    });
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    const notice = container.querySelector(".today-notice")?.textContent;
+    expect(notice).toContain("error[api]: Missing calendar ID");
+    expect(notice).not.toContain(translate("ko", "today.calendar.blocked"));
   });
 });

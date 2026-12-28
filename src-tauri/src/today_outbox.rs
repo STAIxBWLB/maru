@@ -54,7 +54,7 @@ impl Drop for OutboxFlight {
 }
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::gmail_gws::classify_gws_auth_state;
+use crate::gmail_gws::{classify_gws_auth_state, legacy_gws_auth_text};
 use crate::today_store::today_dir;
 use crate::vault::{normalize_existing_dir, parse_frontmatter};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
@@ -171,6 +171,10 @@ pub struct OutboxRecord {
     /// outbox state by accident.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub record_revision: Option<String>,
+    /// Computed on read for `AuthBlocked` records only: whether the saved error
+    /// is a sign-in failure. Wire-only like `record_revision`.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub sign_in_required: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +183,9 @@ pub struct DrainOutcome {
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
+    /// At least one request blocked in this run failed on sign-in.
+    #[serde(default)]
+    pub sign_in_required: bool,
     /// Receipt evidence errors by outbox ID. Persisting these in last_error
     /// would change the exact record that a later replay must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -256,7 +263,7 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
     if record.id != id {
         return Err("outbox record identity does not match its file".to_string());
     }
-    record.record_revision = Some(record_revision(&record));
+    fill_wire_fields(&mut record);
     Ok(record)
 }
 
@@ -289,6 +296,7 @@ pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
 pub(crate) fn write_record(work: &Path, record: &OutboxRecord) -> Result<(), String> {
     let mut stored = record.clone();
     stored.record_revision = None;
+    stored.sign_in_required = None;
     let json = serde_json::to_string_pretty(&stored)
         .map_err(|err| format!("Cannot serialize outbox record: {err}"))?;
     write_atomic(&record_path(work, &record.id), json.as_bytes())
@@ -299,8 +307,15 @@ pub(crate) fn write_record(work: &Path, record: &OutboxRecord) -> Result<(), Str
 pub(crate) fn record_revision(record: &OutboxRecord) -> String {
     let mut stable = record.clone();
     stable.record_revision = None;
+    stable.sign_in_required = None;
     let json = serde_json::to_string(&stable).expect("OutboxRecord must serialize");
     crate::document::revision_for(&json)
+}
+
+fn fill_wire_fields(record: &mut OutboxRecord) {
+    record.record_revision = Some(record_revision(record));
+    record.sign_in_required = (record.status == OutboxStatus::AuthBlocked)
+        .then(|| needs_sign_in(record.last_error.as_deref().unwrap_or_default()));
 }
 
 pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
@@ -318,7 +333,7 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
             continue;
         };
         if let Ok(mut record) = serde_json::from_str::<OutboxRecord>(&raw) {
-            record.record_revision = Some(record_revision(&record));
+            fill_wire_fields(&mut record);
             records.push(record);
         }
     }
@@ -412,6 +427,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
+        sign_in_required: None,
     }
 }
 
@@ -914,8 +930,20 @@ fn backoff_minutes(attempts: u32) -> i64 {
     }
 }
 
-pub(crate) fn is_auth_error(detail: &str) -> bool {
-    classify_gws_auth_state(detail) == "auth_required"
+/// Whether a failed request is held as `AuthBlocked` until the person retries
+/// it. This is not the reason shown to them, see `needs_sign_in`.
+/// ponytail: keeps the old text rule, which the keyring banner always meets, so
+/// no request is resent by itself; #790 decides which failures may retry.
+pub(crate) fn holds_for_person(detail: &str) -> bool {
+    legacy_gws_auth_text(detail)
+}
+
+/// Whether signing in again is the fix for a saved or returned gws failure.
+/// The reconciliation markers wrap local errors and paths, not a gws failure.
+pub(crate) fn needs_sign_in(detail: &str) -> bool {
+    !detail.starts_with(PROVIDER_OUTCOME_UNKNOWN)
+        && !detail.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
+        && classify_gws_auth_state(detail) == "auth_required"
 }
 
 /// Provider failures that no amount of retrying can fix — the remote task
@@ -1265,7 +1293,7 @@ fn drain_record(
                         .filter(|value| !value.is_empty())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if is_auth_error(&detail) {
+                    if holds_for_person(&detail) {
                         record.last_error = Some(detail);
                         OutboxStatus::AuthBlocked
                     } else if is_terminal_error(&detail) && upsert_needs_recreate(&record) {
@@ -1418,6 +1446,7 @@ pub fn task_integrations_drain(
         drained: 0,
         failed: 0,
         blocked: 0,
+        sign_in_required: false,
         blocked_reasons: BTreeMap::new(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
@@ -1462,7 +1491,11 @@ pub fn task_integrations_drain(
     for record in due {
         match drain_record(&work, &gws_bin, &record, &now_iso, now, &caller_parent)? {
             OutboxStatus::Synced => outcome.drained += 1,
-            OutboxStatus::AuthBlocked => outcome.blocked += 1,
+            OutboxStatus::AuthBlocked => {
+                outcome.blocked += 1;
+                outcome.sign_in_required |= read_record(&work, &record.id)
+                    .is_ok_and(|stored| stored.sign_in_required == Some(true));
+            }
             OutboxStatus::Syncing => {} // Another drain owns this record.
             _ => outcome.failed += 1,
         }
@@ -1591,7 +1624,7 @@ pub mod ipc {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const NOW: &str = "2026-07-21T09:00:00+09:00";
@@ -1817,6 +1850,76 @@ mod tests {
         )
         .unwrap();
         assert_eq!(again.blocked, 1);
+    }
+
+    /// A failing gws 0.22.5 call: the keyring banner and the error label go to
+    /// stderr, the pretty-printed JSON error goes to stdout.
+    pub(crate) fn gws_failure_script(code: u16, message: &str) -> String {
+        format!(
+            "#!/bin/sh\ncat >&2 <<'STDERR'\nUsing keyring backend: keyring\nerror[api]: {message}\nSTDERR\ncat <<'STDOUT'\n{{\n  \"error\": {{\n    \"code\": {code},\n    \"message\": \"{message}\",\n    \"reason\": \"synthetic\"\n  }}\n}}\nSTDOUT\nexit 1\n"
+        )
+    }
+
+    #[test]
+    fn a_held_failure_keeps_its_status_and_calls_and_names_its_reason() {
+        for (code, sign_in) in [
+            (400, false),
+            (404, false),
+            (410, false),
+            (500, false),
+            (401, true),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path();
+            let work_path = work.to_string_lossy().to_string();
+            let calls = work.join("calls.log");
+            let script = gws_failure_script(code, "synthetic").replacen(
+                "#!/bin/sh\n",
+                &format!("#!/bin/sh\necho call >> '{}'\n", calls.display()),
+                1,
+            );
+            let fake = write_fake_gws(work, "gws-failure", &script);
+            let sample = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+            let drain = || {
+                task_integrations_drain(
+                    work_path.clone(),
+                    NOW.to_string(),
+                    Some(fake.to_string_lossy().to_string()),
+                )
+                .unwrap()
+            };
+
+            let first = drain();
+            assert_eq!(
+                (first.blocked, first.failed, first.drained),
+                (1, 0, 0),
+                "{code}"
+            );
+            assert_eq!(first.sign_in_required, sign_in, "{code}");
+
+            let path = record_path(work, &sample.id);
+            let stored = fs::read_to_string(&path).unwrap();
+            assert!(!stored.contains("signInRequired"), "{stored}");
+            let shown = &read_task_integrations(work_path.clone()).unwrap()[0];
+            assert_eq!(shown.status, OutboxStatus::AuthBlocked);
+            assert_eq!(shown.sign_in_required, Some(sign_in), "{code}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+
+            // Held: a second drain sends nothing.
+            let second = drain();
+            assert_eq!((second.blocked, second.sign_in_required), (0, false));
+            assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+            assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+        }
+    }
+
+    #[test]
+    fn reconciliation_errors_never_ask_for_a_sign_in() {
+        for prefix in [PROVIDER_OUTCOME_UNKNOWN, PROVIDER_LOCAL_COMMIT_FAILED] {
+            assert!(!needs_sign_in(&format!(
+                "{prefix} cannot write tasks/active/author.md"
+            )));
+        }
     }
 
     #[test]
