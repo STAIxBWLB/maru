@@ -1815,24 +1815,32 @@ pub(crate) fn task_integrations_retry_in_transaction(
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
     let records = list_records(work)?;
     let guard = InsertGuard::new(work, &records);
-    if records.iter().any(|record| {
+    let held = |record: &OutboxRecord| {
         matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-        ) && ids.as_ref().is_none_or(|ids| ids.contains(&record.id))
-            && send_gate::insert_unconfirmed(record)
+        ) && send_gate::insert_unconfirmed(record)
             && !guard.released(record)
+    };
+    // A request picked by its ID gets the refusal. Without IDs, a held one
+    // stays as it is and does not stop the others.
+    if ids.as_ref().is_some_and(|ids| {
+        records
+            .iter()
+            .any(|record| ids.contains(&record.id) && held(record))
     }) {
         return Err("provider_outcome_requires_reconciliation: external result is unknown and no safe provider task ID is available".into());
     }
     let mut requeued = 0;
-    for mut record in records {
+    for record in &records {
         if !matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-        ) {
+        ) || held(record)
+        {
             continue;
         }
+        let mut record = record.clone();
         if let Some(ids) = &ids {
             if !ids.iter().any(|id| id == &record.id) {
                 continue;
@@ -2731,7 +2739,7 @@ pub(crate) mod tests {
             .starts_with(PROVIDER_OUTCOME_UNKNOWN));
         assert!(run(ipc::task_integrations_retry(
             work_path.clone(),
-            None,
+            Some(vec![queued.id.clone()]),
             NOW.into()
         ))
         .unwrap_err()
@@ -3372,11 +3380,13 @@ pub(crate) mod tests {
                 );
             } else {
                 assert!(stored.google_task_id.is_empty());
-                assert!(
-                    run(ipc::task_integrations_retry(work_path, None, NOW.into()))
-                        .unwrap_err()
-                        .starts_with("provider_outcome_requires_reconciliation:")
-                );
+                assert!(run(ipc::task_integrations_retry(
+                    work_path,
+                    Some(vec![stored.id.clone()]),
+                    NOW.into()
+                ))
+                .unwrap_err()
+                .starts_with("provider_outcome_requires_reconciliation:"));
             }
             assert!(!ACTIVE_OUTBOX
                 .lock()
@@ -3666,7 +3676,7 @@ pub(crate) mod tests {
         );
         assert!(run(ipc::task_integrations_retry(
             moved.to_string_lossy().into_owned(),
-            None,
+            Some(vec![queued.id.clone()]),
             NOW.into()
         ))
         .unwrap_err()
