@@ -399,6 +399,16 @@ export interface OutboxRecord {
 const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
 const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
 
+/** Mirrors `insert_unconfirmed` in today_outbox/send_gate.rs: only an insert
+ *  can leave an item behind whose ID the person has to write into the note. */
+export function isInsertUnconfirmed(record: OutboxRecord): boolean {
+  return (
+    (record.op === "upsert" || record.op === "calendarUpsert") &&
+    !record.googleTaskId.trim() &&
+    (record.lastError?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+  );
+}
+
 export function isExternalReconciliation(record: OutboxRecord): boolean {
   const error = record.lastError ?? "";
   return (
@@ -450,8 +460,6 @@ export interface DrainOutcome {
   failed: number;
   blocked: number;
   signInRequired?: boolean;
-  /** Inserts whose result nobody knows, included in `blocked`. */
-  unconfirmed?: number;
 }
 
 export interface RetryOutcome {
@@ -472,8 +480,6 @@ export interface CalendarPublishOutcome {
   signInRequired?: boolean;
   /** First line of the failure that stopped the run. */
   blockedError?: string | null;
-  /** Events whose result nobody knows, not included in `failed`. */
-  unconfirmed?: number;
   snapshot: TodaySnapshot;
 }
 

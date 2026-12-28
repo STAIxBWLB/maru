@@ -28,6 +28,7 @@ import type {
 } from "../../lib/today";
 import {
   isExternalReconciliation,
+  isInsertUnconfirmed,
   readTaskIntegrations,
   taskIntegrationsDrain,
   taskIntegrationsRetry,
@@ -404,7 +405,13 @@ export function TodaySyncStatus() {
                     </p>
                   ) : null}
                   {retryBlocked ? (
-                    <p className="today-sync-status-hint">{t("today.sync.unconfirmedInsertHint")}</p>
+                    <p className="today-sync-status-hint">
+                      {t(
+                        isInsertUnconfirmed(record)
+                          ? "today.sync.unconfirmedInsertHint"
+                          : "today.sync.verifyExternalHint",
+                      )}
+                    </p>
                   ) : null}
                   {repairable ? (
                     <p className="today-sync-status-hint">{t("today.sync.repairTaskListHint")}</p>

@@ -201,6 +201,9 @@ export function TodayCalendarSyncPanel() {
             unchanged: lastSync.unchanged + lastSync.adopted,
             failed: lastSync.failed + lastSync.blocked,
           })}
+          {lastSync.unconfirmed
+            ? ` ${t("today.calendar.syncNotes.unconfirmed", { count: lastSync.unconfirmed })}`
+            : null}
           {lastSync.pending > 0
             ? ` ${t("today.calendar.syncNotes.pending", { count: lastSync.pending })}`
             : null}

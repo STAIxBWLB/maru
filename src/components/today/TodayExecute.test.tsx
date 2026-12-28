@@ -614,6 +614,52 @@ describe("TodayExecute", () => {
     expect(todayCalendarPublish).not.toHaveBeenCalled();
   });
 
+  it("does not say that publishing stopped when only the result is unknown", async () => {
+    // What Rust returns for a keyring banner with exit 1.
+    const unknown = blockSnapshot({
+      status: "error",
+      destination: "cal-1",
+      message: "provider_outcome_unknown: gws gave no answer",
+    });
+    vi.mocked(todayCalendarPublish).mockResolvedValue({
+      published: 0,
+      failed: 0,
+      blocked: false,
+      signInRequired: false,
+      blockedError: null,
+      snapshot: unknown,
+    });
+    const { container, reload } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    expect(reload).toHaveBeenCalled();
+    expect(container.querySelector(".today-notice")).toBeNull();
+    const after = await renderExecute(unknown);
+    expect(after.container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.calendar.unconfirmed"),
+    );
+  });
+
+  it("names the unreadable list of sent events and what to do", async () => {
+    // The shape `From<String>` in ipc_error.rs gives an error without a code.
+    vi.mocked(todayCalendarPublish).mockRejectedValue({
+      toString: () =>
+        ": today_inserts_unreadable: Maru cannot read .maru/today/x.inserts.json",
+    });
+    const { container } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      "Maru cannot read .maru/today/x.inserts.json",
+    );
+  });
+
   it("lists an unconfirmed event whose item left the plan and clears it", async () => {
     const itemRef = { kind: "task", taskId: "gone" } as const;
     const { container, mutate } = await renderExecute({

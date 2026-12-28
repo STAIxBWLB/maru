@@ -525,6 +525,24 @@ describe("TodaySyncStatus", () => {
     expect(row.getAttribute("title")).toBe("error[api]: Missing task ID");
   });
 
+  it("does not ask for an ID when the unknown result is not an insert", async () => {
+    const container = await renderSection([
+      record({
+        id: "ob-1",
+        op: "complete",
+        status: "authBlocked",
+        googleTaskId: "",
+        lastError: "provider_outcome_unknown: gws gave no answer",
+      }),
+    ]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const row = container.querySelector(".today-sync-status-row")!;
+    expect(row.textContent).toContain(translate("ko", "today.sync.verifyExternalHint"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.unconfirmedInsertHint"));
+  });
+
   it("offers neither retry nor repair while Google may already have the item", async () => {
     const container = await renderSection([
       record({
