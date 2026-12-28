@@ -20,9 +20,13 @@
 // refused, so the retired personal calendar can never be written by accident.
 //
 // Existence check: none is needed. A patch against an event that was deleted
-// remotely answers 404/410, which the outbox classifies as terminal and turns
-// into a fresh insert (the upsert-recreate path). The sync stays inside the
-// declared `calendar.write` capability.
+// remotely answers 404/410, and so does a calendar this account can no longer
+// open. The outbox therefore keeps the link and tells the person to restore
+// access or to remove the event ID, which is what lets the next run insert the
+// event again. The sync stays inside the declared `calendar.write` capability.
+//
+// A plan is only a proposal: `today_outbox/send_gate.rs` reads the note again
+// right before each request and asks `note_still_plans` and `event_is_live`.
 //
 // Adoption: a note that already carries `calendarEventId` (imported by the
 // task-management skill) but is unknown to the ledger is adopted without a
@@ -42,8 +46,8 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    enqueue_record_locked, list_records, task_integrations_drain, CalendarPayload, OutboxOp,
-    OutboxRecord, OutboxRecordDraft, OutboxStatus,
+    blocking_insert, enqueue_record_locked, list_records, notes_naming, task_integrations_drain,
+    CalendarPayload, OutboxOp, OutboxRecord, OutboxRecordDraft, OutboxStatus,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -147,6 +151,12 @@ impl CalendarDestinations {
         Ok(key_or_id)
     }
 
+    fn default_timezone(&self) -> Result<Tz, String> {
+        self.timezone
+            .as_deref()
+            .map_or(Ok(chrono_tz::UTC), parse_timezone)
+    }
+
     /// A note's `calendarId` (key or id) names the destination calendar.
     fn is_destination(&self, calendar: &str, destination: &str) -> bool {
         let calendar = calendar.trim();
@@ -221,6 +231,11 @@ fn note_frontmatter(raw: &str) -> JsonValue {
     ))
 }
 
+/// The event a note names, in either spelling.
+pub(crate) fn event_id_of(frontmatter: &JsonValue) -> Option<String> {
+    string_field(frontmatter, &["calendarEventId", "calendar_event_id"]).map(ToString::to_string)
+}
+
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
 /// note (fill only what is missing; a note pointing at a different event is a
 /// conflict, not a winner to pick) and record the payload in the ledger.
@@ -228,7 +243,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
     let path = work.join(&record.task_path);
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
     let frontmatter = note_frontmatter(&raw);
-    let existing = crate::tasks::string_field(&frontmatter, "calendarEventId");
+    let existing = event_id_of(&frontmatter);
     if let Some(existing) = &existing {
         if existing != &record.google_task_id {
             return Err(format!(
@@ -246,7 +261,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
         )?;
     }
     if let Some(calendar) = &record.calendar_id {
-        if crate::tasks::string_field(&frontmatter, "calendarId").is_none() {
+        if string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none() {
             updated = update_frontmatter_content(
                 &updated,
                 "calendarId",
@@ -257,20 +272,30 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
     if updated != raw {
         write_atomic(&path, updated.as_bytes())?;
     }
-    if let Some(payload) = &record.calendar {
-        let mut ledger = load_ledger(work)?;
-        ledger.events.insert(
-            record.google_task_id.clone(),
-            LedgerEntry {
-                rel_path: record.task_path.clone(),
-                calendar_id: record.calendar_id.clone().unwrap_or_default(),
-                payload: payload.clone(),
-                synced_at: record.updated_at.clone(),
-            },
-        );
-        save_ledger(work, &ledger)?;
-    }
-    Ok(())
+    remember_event(work, record, &record.task_path)
+}
+
+/// Record in the ledger what Google now holds for the event, and which note
+/// names it.
+pub(crate) fn remember_event(
+    work: &Path,
+    record: &OutboxRecord,
+    rel_path: &str,
+) -> Result<(), String> {
+    let Some(payload) = &record.calendar else {
+        return Ok(());
+    };
+    let mut ledger = load_ledger(work)?;
+    ledger.events.insert(
+        record.google_task_id.clone(),
+        LedgerEntry {
+            rel_path: rel_path.to_string(),
+            calendar_id: record.calendar_id.clone().unwrap_or_default(),
+            payload: payload.clone(),
+            synced_at: record.updated_at.clone(),
+        },
+    );
+    save_ledger(work, &ledger)
 }
 
 /// After a successful (or already-gone) delete: clear the note's backref when
@@ -280,11 +305,16 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
         let frontmatter = note_frontmatter(&raw);
-        if crate::tasks::string_field(&frontmatter, "calendarEventId").as_deref()
-            == Some(record.google_task_id.as_str())
-        {
-            let mut updated = update_frontmatter_content(&raw, "calendarEventId", None)?;
-            updated = update_frontmatter_content(&updated, "calendarId", None)?;
+        if event_id_of(&frontmatter).as_deref() == Some(record.google_task_id.as_str()) {
+            let mut updated = raw.clone();
+            for key in [
+                "calendarEventId",
+                "calendar_event_id",
+                "calendarId",
+                "calendar_id",
+            ] {
+                updated = update_frontmatter_content(&updated, key, None)?;
+            }
             if updated != raw {
                 write_atomic(&path, updated.as_bytes())?;
             }
@@ -301,10 +331,7 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
 /// `scan_notes` reads. A missing note names nothing.
 pub(crate) fn note_names_event(path: &Path, event_id: &str) -> Result<bool, String> {
     match fs::read_to_string(path) {
-        Ok(raw) => Ok(string_field(
-            &note_frontmatter(&raw),
-            &["calendarEventId", "calendar_event_id"],
-        ) == Some(event_id)),
+        Ok(raw) => Ok(event_id_of(&note_frontmatter(&raw)).as_deref() == Some(event_id)),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(format!("write_back_failed: Cannot read note: {err}")),
     }
@@ -327,6 +354,83 @@ struct Scan {
     timed: Vec<TimedNote>,
     /// Every note carrying a `calendarEventId`, timed or not: event id → paths.
     backrefs: HashMap<String, Vec<String>>,
+}
+
+/// The event a note asks for, or `None` when it carries no usable start time.
+fn timed_note(rel_path: &str, frontmatter: &JsonValue, default_tz: Tz) -> Option<TimedNote> {
+    let start_raw = string_field(frontmatter, &["calendarStart", "calendar_start"])?;
+    let note_tz = string_field(frontmatter, &["timezone"])
+        .and_then(|iana| parse_timezone(iana).ok())
+        .unwrap_or(default_tz);
+    let start = parse_event_time(start_raw, note_tz)?;
+    let end = string_field(frontmatter, &["calendarEnd", "calendar_end"])
+        .and_then(|value| parse_event_time(value, note_tz))
+        .filter(|end| *end > start)
+        .unwrap_or(start + Duration::hours(1));
+    let summary = string_field(frontmatter, &["title"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            Path::new(rel_path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("event")
+                .to_string()
+        });
+    Some(TimedNote {
+        rel_path: rel_path.to_string(),
+        calendar_id: string_field(frontmatter, &["calendarId", "calendar_id"])
+            .map(ToString::to_string),
+        event_id: event_id_of(frontmatter),
+        cancelled: string_field(frontmatter, &["status"])
+            .is_some_and(|status| status.eq_ignore_ascii_case("cancelled")),
+        payload: CalendarPayload {
+            summary,
+            start_iso: start.to_rfc3339(),
+            end_iso: end.to_rfc3339(),
+            time_zone: note_tz.name().to_string(),
+        },
+    })
+}
+
+/// Whether any note still wants this event: timed and not cancelled, in any
+/// calendar and also when `.maruignore` hides the note from the sync. `Err`
+/// lists the notes that may name the event but cannot be read.
+pub(crate) fn event_is_live(work: &Path, event_id: &str) -> Result<bool, Vec<String>> {
+    let found = notes_naming(work, OutboxOp::CalendarDelete, "", event_id);
+    // The time zone does not decide whether a start time can be read.
+    let live = found.notes.iter().any(|note| {
+        timed_note(&note.rel_path, &note.header, chrono_tz::UTC).is_some_and(|note| !note.cancelled)
+    });
+    if !live && !found.unclear.is_empty() {
+        return Err(found.unclear);
+    }
+    Ok(live)
+}
+
+/// Whether the sync would plan exactly this queued upsert from the note as it
+/// is now.
+pub(crate) fn note_still_plans(
+    work: &Path,
+    record: &OutboxRecord,
+    frontmatter: &JsonValue,
+) -> Result<bool, String> {
+    let destinations = CalendarDestinations::load(work)?;
+    let tz = destinations.default_timezone()?;
+    if matches_maruignore(Path::new(&record.task_path), &load_maruignore(work)) {
+        return Ok(false);
+    }
+    let destination = record.calendar_id.as_deref().unwrap_or_default();
+    Ok(
+        timed_note(&record.task_path, frontmatter, tz).is_some_and(|note| {
+            !note.cancelled
+                && note
+                    .calendar_id
+                    .as_deref()
+                    .is_none_or(|calendar| destinations.is_destination(calendar, destination))
+                && note.event_id.as_deref().unwrap_or_default() == record.google_task_id
+                && Some(&note.payload) == record.calendar.as_ref()
+        }),
+    )
 }
 
 fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
@@ -363,51 +467,11 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
                 continue;
             };
             let frontmatter = note_frontmatter(&raw);
-            let event_id = string_field(&frontmatter, &["calendarEventId", "calendar_event_id"])
-                .map(ToString::to_string);
-            if let Some(id) = &event_id {
-                scan.backrefs
-                    .entry(id.clone())
-                    .or_default()
-                    .push(rel_path.clone());
+            if let Some(id) = event_id_of(&frontmatter) {
+                scan.backrefs.entry(id).or_default().push(rel_path.clone());
             }
-            let Some(start_raw) = string_field(&frontmatter, &["calendarStart", "calendar_start"])
-            else {
-                continue;
-            };
-            let note_tz = string_field(&frontmatter, &["timezone"])
-                .and_then(|iana| parse_timezone(iana).ok())
-                .unwrap_or(default_tz);
-            let Some(start) = parse_event_time(start_raw, note_tz) else {
-                continue;
-            };
-            let end = string_field(&frontmatter, &["calendarEnd", "calendar_end"])
-                .and_then(|value| parse_event_time(value, note_tz))
-                .filter(|end| *end > start)
-                .unwrap_or(start + Duration::hours(1));
-            let summary = string_field(&frontmatter, &["title"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("event")
-                        .to_string()
-                });
-            let cancelled = string_field(&frontmatter, &["status"])
-                .is_some_and(|status| status.eq_ignore_ascii_case("cancelled"));
-            scan.timed.push(TimedNote {
-                rel_path,
-                calendar_id: string_field(&frontmatter, &["calendarId", "calendar_id"])
-                    .map(ToString::to_string),
-                event_id,
-                cancelled,
-                payload: CalendarPayload {
-                    summary,
-                    start_iso: start.to_rfc3339(),
-                    end_iso: end.to_rfc3339(),
-                    time_zone: note_tz.name().to_string(),
-                },
-            });
+            scan.timed
+                .extend(timed_note(&rel_path, &frontmatter, default_tz));
         }
     }
     Ok(scan)
@@ -483,12 +547,7 @@ pub fn calendar_sync_run(
     let _reservation = CalendarPublishReservation::acquire(&work)?;
     let destinations = CalendarDestinations::load(&work)?;
     let destination = destinations.resolve(destination.as_deref())?;
-    let tz = destinations
-        .timezone
-        .as_deref()
-        .map(parse_timezone)
-        .transpose()?
-        .unwrap_or(chrono_tz::UTC);
+    let tz = destinations.default_timezone()?;
     let workspace = (!dry_run)
         .then(|| crate::atask_lock::AtaskWorkspaceLock::acquire(&work))
         .transpose()?;
@@ -517,8 +576,6 @@ pub fn calendar_sync_run(
     let mut drafts: Vec<OutboxRecordDraft> = Vec::new();
     let mut ledger_dirty = false;
     let mut live_events: HashSet<String> = HashSet::new();
-    // Events of live notes that belong to another calendar: not ours to delete.
-    let mut foreign_events: HashSet<&str> = HashSet::new();
     let mut change = |rel_path: &str, action: &str, event_id: Option<&str>| {
         outcome.changes.push(CalendarSyncChange {
             rel_path: rel_path.to_string(),
@@ -533,9 +590,6 @@ pub fn calendar_sync_run(
             if !destinations.is_destination(calendar, &destination) {
                 outcome.skipped_foreign += 1;
                 change(&note.rel_path, "skipForeign", note.event_id.as_deref());
-                if !note.cancelled {
-                    foreign_events.extend(note.event_id.as_deref());
-                }
                 continue;
             }
         }
@@ -543,7 +597,17 @@ pub fn calendar_sync_run(
             // Not live: the sweep below deletes its event if the ledger knows it.
             continue;
         }
-        if pending_paths.contains(note.rel_path.as_str()) {
+        if pending_paths.contains(note.rel_path.as_str())
+            || (note.event_id.is_none()
+                && blocking_insert(
+                    &work,
+                    &records,
+                    OutboxOp::CalendarUpsert,
+                    &note.rel_path,
+                    None,
+                )
+                .is_some())
+        {
             outcome.pending += 1;
             change(&note.rel_path, "pending", note.event_id.as_deref());
             continue;
@@ -605,8 +669,10 @@ pub fn calendar_sync_run(
     // note cancelled or deleted) is deleted remotely and its backref cleared.
     for (event_id, entry) in &ledger.events {
         if live_events.contains(event_id)
-            || foreign_events.contains(event_id.as_str())
             || pending_events.contains(event_id.as_str())
+            // A note that cannot be read does not stop the plan: the delete
+            // waits in the queue, where its error names that note.
+            || event_is_live(&work, event_id).unwrap_or(false)
         {
             continue;
         }
@@ -1417,6 +1483,7 @@ mod tests {
         assert_eq!(record.google_task_id, "evt-1");
         record.status = OutboxStatus::RetryNeeded;
         record.next_retry_at = None;
+        record.link_pending = Some(true);
         crate::today_outbox::write_record(tmp.path(), &record).unwrap();
         write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
         fs::remove_file(ledger_path(tmp.path())).unwrap();

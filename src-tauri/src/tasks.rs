@@ -20,7 +20,7 @@ use walkdir::WalkDir;
 
 const TASKS_LOG_DEFAULT_LIMIT: usize = 200;
 const TASKS_LOG_MAX_LIMIT: usize = 2000;
-const TASK_BUCKETS: [TaskBucket; 4] = [
+pub(crate) const TASK_BUCKETS: [TaskBucket; 4] = [
     TaskBucket::Active,
     TaskBucket::Backlog,
     TaskBucket::Archive,
@@ -1288,7 +1288,7 @@ fn split_iso_timestamp(input: &str) -> (Option<String>, Option<&str>) {
     }
 }
 
-fn should_enter_task_path(path: &Path, root: &Path) -> bool {
+pub(crate) fn should_enter_task_path(path: &Path, root: &Path) -> bool {
     if path == root {
         return true;
     }
