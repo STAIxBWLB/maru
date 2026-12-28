@@ -852,6 +852,14 @@ fn an_unknown_result_does_not_stop_the_retry_of_the_others() {
     write_record(fx.work(), &next).unwrap();
     fx.set("tasks/active/answered.md", "googleTaskId", Some("g-1"));
     let before = record_revision(&fx.record(&held));
+    // A completion left behind by a crash has an unknown result too.
+    let mut crashed = fx.insert("tasks/active/crashed.md");
+    crashed.op = OutboxOp::Complete;
+    crashed.google_task_id = "g-9".into();
+    crashed.payload = None;
+    crashed.status = OutboxStatus::AuthBlocked;
+    crashed.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN}: interrupted"));
+    write_record(fx.work(), &crashed).unwrap();
 
     let retried = task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
     assert_eq!(retried.requeued, 2);
@@ -863,6 +871,12 @@ fn an_unknown_result_does_not_stop_the_retry_of_the_others() {
         .starts_with("provider_outcome_requires_reconciliation"));
 
     fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.calls("patch"), 0);
+    assert_eq!(fx.record(&crashed.id).status, OutboxStatus::AuthBlocked);
+    // It has an ID, so a person can pick it and send it again.
+    let picked = Some(vec![crashed.id.clone()]);
+    let retried = task_integrations_retry(fx.work_path(), picked, LATER.into()).unwrap();
+    assert_eq!(retried.requeued, 1);
     assert_eq!(fx.calls("insert"), 3, "two unknown results and the new one");
     assert_eq!(fx.record(&answered).status, OutboxStatus::Synced);
     assert_eq!(fx.record(&next.id).status, OutboxStatus::Synced);
@@ -891,23 +905,20 @@ fn a_row_held_while_gws_is_missing_is_named_in_the_error() {
 }
 
 #[test]
-fn nothing_changes_when_the_send_lock_cannot_be_opened() {
+fn a_request_waits_with_a_reason_when_the_send_lock_cannot_be_opened() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let record = fx.insert("tasks/active/task.md");
     let lock = outbox_dir_for(fx.work()).join("send.lock");
     fs::create_dir(&lock).unwrap();
 
-    let gws = fx.gws("gws", CREATED);
-    let error = task_integrations_drain(fx.work_path(), NOW.into(), Some(gws)).unwrap_err();
-    assert!(error.contains("send.lock"), "{error}");
-    assert_eq!(fx.calls("insert"), 0);
+    let outcome = fx.drain(&fx.gws("gws", CREATED), NOW);
+    assert_eq!((outcome.failed, fx.calls("insert")), (1, 0));
     let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
     assert_eq!(raw, NOTE);
-    assert_eq!(
-        record_revision(&fx.record(&record.id)),
-        record_revision(&record)
-    );
+    let waiting = fx.record(&record.id);
+    assert_eq!(waiting.status, OutboxStatus::RetryNeeded);
+    assert!(waiting.last_error.unwrap().contains("send.lock"));
 }
 
 #[cfg(unix)]
@@ -916,6 +927,7 @@ fn a_workspace_that_allows_no_new_files_gets_no_send_lock() {
     let home = crate::atomic_file::phase08_06::Home::new();
     let mut fx = Fixture::new();
     fx.tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+    fx.calls = fx.work().join("calls.log");
     fs::create_dir_all(fx.work().join(".maru")).unwrap();
     fx.note("tasks/active/task.md", NOTE);
     let record = fx.insert("tasks/active/task.md");
@@ -940,20 +952,28 @@ fn a_workspace_that_allows_no_new_files_gets_no_send_lock() {
     assert!(!lock.exists());
     fs::remove_file(record_path(fx.work(), &left.id)).unwrap();
 
-    let error = task_integrations_drain(fx.work_path(), NOW.into(), Some(gws.clone())).unwrap_err();
-    assert!(error.contains("send.lock"), "{error}");
+    // A failed row says why it was not sent, also after "Refresh all".
+    let mut failed = fx.record(&record.id);
+    failed.status = OutboxStatus::RetryNeeded;
+    write_record(fx.work(), &failed).unwrap();
+    task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap();
+    assert_eq!(fx.drain(&gws, NOW).failed, 1);
     assert!(!lock.exists());
     assert_eq!(fx.calls("insert"), 0);
     let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
     assert_eq!(raw, NOTE);
-    assert_eq!(
-        record_revision(&fx.record(&record.id)),
-        record_revision(&record)
+    let waiting = fx.record(&record.id);
+    assert_eq!(waiting.status, OutboxStatus::RetryNeeded);
+    let reason = waiting.last_error.unwrap();
+    assert!(
+        reason.contains("send.lock") && reason.contains("Allow new files"),
+        "{reason}"
     );
 
     // With the file in place, changing it is enough.
     fs::write(&lock, "").unwrap();
-    assert_eq!(fx.drain(&gws, NOW).drained, 1);
+    assert_eq!(fx.drain(&gws, LATER).drained, 1);
+    assert_eq!(fx.calls("insert"), 1);
 }
 
 #[test]
@@ -974,6 +994,18 @@ fn the_send_lock_cannot_be_moved_or_replaced() {
     }
     assert!(guard(&elsewhere, &lock).is_err());
     guard(&outbox.join("other.json"), &elsewhere).unwrap();
+
+    // The folder can be a link to another one in the workspace.
+    #[cfg(unix)]
+    {
+        let real = fx.work().join("real");
+        fs::rename(&outbox, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &outbox).unwrap();
+        for source in [&real.join("send.lock"), &real, &lock, &outbox] {
+            assert!(guard(source, &elsewhere).is_err(), "{}", source.display());
+        }
+        guard(&real.join("other.json"), &elsewhere).unwrap();
+    }
 }
 
 #[test]

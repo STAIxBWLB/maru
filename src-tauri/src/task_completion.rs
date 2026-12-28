@@ -301,11 +301,19 @@ fn namespace_guard(work: &Path, path: &Path) -> Result<(), IpcError> {
         ));
     }
     // Two processes agree on "sending" only while both open the same file.
-    let today = state.join("today");
-    let send_lock = today.join("outbox/send.lock");
+    let send_lock = state.join("today/outbox/send.lock");
+    // Its folder can be a link, so the file it leads to counts too. If that
+    // cannot be resolved, the lock cannot be opened and nothing is sent.
+    let real_lock = physical_path(&send_lock).unwrap_or_else(|_| send_lock.clone());
     let holds_send_lock = |path: &Path| {
-        path == send_lock
-            || (path.starts_with(&today) && send_lock.starts_with(path) && send_lock.exists())
+        [&send_lock, &real_lock].into_iter().any(|lock| {
+            path == lock
+                || (path.starts_with(&canonical)
+                    && path != canonical
+                    && path != state
+                    && lock.starts_with(path)
+                    && lock.exists())
+        })
     };
     if holds_send_lock(path) || holds_send_lock(&physical) {
         return Err(refused(

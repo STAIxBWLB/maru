@@ -1246,15 +1246,17 @@ fn drain_record(
             if matches!(gate, Gate::Send) && gws_bin.is_none() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
-            // Before the note or the record changes, so a failure here leaves both.
-            let sending = match gate {
-                Gate::Send => {
-                    let lock = open_send_lock(work)?;
+            // Before the note changes. Without the lock, the row waits and says why.
+            let mut sending = None;
+            if matches!(gate, Gate::Send) {
+                match open_send_lock(work).and_then(|lock| {
                     lock.lock_shared().map_err(|err| send_lock_error(&err))?;
-                    Some(lock)
+                    Ok(lock)
+                }) {
+                    Ok(lock) => sending = Some(lock),
+                    Err(reason) => gate = Gate::Hold(reason),
                 }
-                _ => None,
-            };
+            }
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1819,11 +1821,15 @@ pub(crate) fn task_integrations_retry_in_transaction(
         matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-        ) && send_gate::insert_unconfirmed(record)
-            && !guard.released(record)
+        ) && !guard.released(record)
+            && match &ids {
+                Some(_) => send_gate::insert_unconfirmed(record),
+                None => send_gate::outcome_unknown(record),
+            }
     };
-    // A request picked by its ID gets the refusal. Without IDs, a held one
-    // stays as it is and does not stop the others.
+    // A request picked by its ID gets the refusal, or, with a Google ID, is
+    // sent again. Without IDs, one with an unknown result stays as it is and
+    // does not stop the others.
     if ids.as_ref().is_some_and(|ids| {
         records
             .iter()
@@ -3587,7 +3593,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(ipc::task_integrations_retry(
                 root.to_string_lossy().into_owned(),
-                None,
+                Some(vec![record.id.clone()]),
                 NOW.into()
             ))
             .unwrap()
