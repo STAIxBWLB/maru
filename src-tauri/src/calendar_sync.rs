@@ -1283,7 +1283,8 @@ mod tests {
         assert!(!text.contains("calendarEventId"), "{text}");
         assert!(text.contains(&format!("calendarId: {CHU_AIO}")), "{text}");
 
-        // A sync to another calendar leaves the note alone.
+        // A sync to another calendar leaves the note alone. The request itself
+        // creates the event again, in the calendar it was for.
         let config = tmp.path().join("workspace.config.yaml");
         let other = CONFIG
             .replace("default_calendar: chu_aio", "default_calendar: other")
@@ -1295,31 +1296,32 @@ mod tests {
         let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
         let outcome = run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
         assert_eq!((outcome.skipped_foreign, outcome.inserts), (1, 0));
-        assert_eq!(count(&log, "events insert"), 0);
-        // Its own calendar gets the new event.
+        assert_eq!(count(&log, "c_other"), 0);
+        assert_eq!(count(&log, "events insert"), 1);
+        assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
         write(&config, CONFIG);
         let outcome = run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
-        assert_eq!((outcome.skipped_foreign, outcome.inserts), (0, 1));
-        assert_eq!(count(&log, CHU_AIO), count(&log, "events "));
+        assert_eq!((outcome.unchanged, outcome.inserts), (1, 0));
         assert_eq!(count(&log, "events insert"), 1);
     }
 
     #[test]
-    fn a_new_event_held_by_an_unreadable_record_is_shown_with_its_reason() {
+    fn a_new_event_that_waits_for_an_unreadable_record_is_shown_with_its_reason() {
         let tmp = fixture();
         queue_task_insert(&tmp);
         write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
         write(&tmp.path().join(".maru/today/outbox/broken.json"), "{");
         let (gws, log) = fake_gws(tmp.path(), "gws", "evt-1");
         let outcome = run(&tmp, &gws, NOW);
-        assert_eq!((outcome.inserts, outcome.blocked), (1, 1));
+        // It is tried again later, so it counts as failed and not as held.
+        assert_eq!((outcome.inserts, outcome.failed), (1, 1));
         assert_eq!(count(&log, "insert"), 0);
-        let held = outcome
+        let shown = outcome
             .changes
             .iter()
-            .find(|change| change.action == "held" && change.rel_path == "tasks/active/focus.md")
+            .find(|change| change.action == "failed" && change.rel_path == "tasks/active/focus.md")
             .unwrap();
-        let reason = held.reason.as_deref().unwrap();
+        let reason = shown.reason.as_deref().unwrap();
         assert!(reason.contains("broken.json"), "{reason}");
     }
 
