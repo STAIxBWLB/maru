@@ -42,8 +42,8 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    enqueue_record_locked, list_records, task_integrations_drain, CalendarPayload, OutboxOp,
-    OutboxRecord, OutboxRecordDraft, OutboxStatus,
+    blocking_insert, enqueue_record_locked, list_records, task_integrations_drain, CalendarPayload,
+    OutboxOp, OutboxRecord, OutboxRecordDraft, OutboxStatus,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -529,7 +529,17 @@ pub fn calendar_sync_run(
             // Not live: the sweep below deletes its event if the ledger knows it.
             continue;
         }
-        if pending_paths.contains(note.rel_path.as_str()) {
+        if pending_paths.contains(note.rel_path.as_str())
+            || (note.event_id.is_none()
+                && blocking_insert(
+                    &work,
+                    &records,
+                    OutboxOp::CalendarUpsert,
+                    &note.rel_path,
+                    None,
+                )
+                .is_some())
+        {
             outcome.pending += 1;
             change(&note.rel_path, "pending", note.event_id.as_deref());
             continue;
@@ -1247,7 +1257,7 @@ mod tests {
         let denied = tmp.path().join("gws-denied");
         crate::test_support::write_executable_fixture(
             &denied,
-            "#!/bin/sh\necho 'Error: token expired, please login again' >&2\nexit 1\n",
+            crate::today_outbox::tests::gws_failure_script(401, "Invalid Credentials"),
             0o755,
         )
         .unwrap();

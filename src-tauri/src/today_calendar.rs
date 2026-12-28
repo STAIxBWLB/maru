@@ -40,9 +40,11 @@ use crate::gmail_gws::without_gws_banner;
 use crate::ipc_error::IpcError;
 use crate::today::{
     parse_day_start, parse_sleep_start, parse_timezone, CalendarCommitment, CalendarSyncState,
-    CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot,
+    CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot, UnconfirmedEvent,
 };
-use crate::today_outbox::{holds_for_person, needs_sign_in, resolve_gws};
+use crate::today_outbox::{
+    holds_for_person, insert_outcome, needs_sign_in, resolve_gws, InsertOutcome,
+};
 use crate::today_store::{
     append_task_event_for, check_revision, load_snapshot_with_raw, persist_snapshot,
     snapshot_revision, work_lock_for,
@@ -62,6 +64,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use walkdir::WalkDir;
+
+pub(crate) mod inserts;
+use inserts::{InsertEntry, InsertResult, RunningInsert};
 
 // Only this bookkeeping mutex is held while reserving. The owned token spans
 // provider settlement; neither a domain mutex nor a filesystem lease does.
@@ -159,6 +164,9 @@ pub struct CalendarPublishOutcome {
     /// First line of that failure. The items keep no error of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_error: Option<String>,
+    /// Events of this run whose result nobody knows, not included in `failed`.
+    #[serde(default)]
+    pub unconfirmed: usize,
     pub snapshot: TodaySnapshot,
 }
 
@@ -423,23 +431,12 @@ fn publish_args(
     ]
 }
 
-/// Provider event id from a successful insert response (`{"id": ...}`).
-fn event_id_from_stdout(stdout: &[u8]) -> Option<String> {
-    let parsed: JsonValue = serde_json::from_slice(stdout).ok()?;
-    parsed
-        .get("id")
-        .and_then(JsonValue::as_str)
-        .map(ToString::to_string)
-}
-
-/// A queue item re-read from the stored snapshot just before its insert.
+/// A queue item re-read from the current snapshot just before its insert.
 fn selected_item_detail(
-    work: &Path,
-    logical_day: &str,
+    snapshot: &TodaySnapshot,
     item_ref: &PlanItemRef,
-) -> Result<Option<(String, ProposedBlock, Option<String>)>, String> {
-    let (_, snapshot) = load_snapshot_with_raw(work, logical_day)?;
-    Ok(snapshot.plan.as_ref().and_then(|plan| {
+) -> Option<(String, ProposedBlock, Option<String>)> {
+    snapshot.plan.as_ref().and_then(|plan| {
         plan.items()
             .find(|item| item.item_ref == *item_ref)
             .filter(|item| item.calendar_sync.status == CalendarSyncStatus::Selected)
@@ -454,7 +451,7 @@ fn selected_item_detail(
                     )
                 })
             })
-    }))
+    })
 }
 
 /// Persist one item's sync-state change against the FRESH stored snapshot,
@@ -496,6 +493,23 @@ fn persist_item_sync(
     Ok(true)
 }
 
+/// Atomic replacement intentionally replaces only this one entry. Update its
+/// expected alias under the same lease; all other original aliases and every
+/// pinned parent remain unchanged.
+fn refresh_alias(
+    aliases: &mut [(PathBuf, PathBuf)],
+    work: &Path,
+    file_name: &str,
+) -> Result<(), String> {
+    let written = work.join(".maru/today").join(file_name);
+    for (path, target) in aliases {
+        if *path == written {
+            *target = path.canonicalize().map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Publish every plan item flagged `selected` (with a `proposedBlock`) to the
 /// destination calendar via `gws calendar events insert`. Explicit policy:
 /// items at `none` are never touched. Auth failure stops the run with
@@ -506,10 +520,9 @@ fn persist_item_sync(
 /// right before its insert (a concurrent edit that unselects or removes it
 /// skips the insert) and its resulting state persists immediately after,
 /// against the then-current snapshot under the workspace lock — a long
-/// publish run can no longer clobber mutations that landed mid-run, and a
-/// crash loses at most the one in-flight item.
-/// ponytail: that one-item crash window can still duplicate a calendar
-/// event on republish; closing it needs a durable per-event intent record.
+/// publish run can no longer clobber mutations that landed mid-run. The
+/// insert itself is recorded before the call (`inserts`), so neither a crash
+/// nor a plan change meanwhile sends the same event twice.
 pub fn today_calendar_publish(
     work_path: String,
     logical_day: String,
@@ -555,7 +568,9 @@ pub fn today_calendar_publish(
             validate_original_aliases(&original_aliases)?;
             lease.before_effect()?;
             assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
-            let (_, snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
+            let (_, mut snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
+            let sent = inserts::load(&work, &logical_day)?;
+            inserts::overlay(&work, &mut snapshot, &sent);
             Ok(snapshot)
         },
     )?;
@@ -581,6 +596,7 @@ pub fn today_calendar_publish(
         blocked: false,
         sign_in_required: false,
         blocked_error: None,
+        unconfirmed: 0,
         snapshot: entry_snapshot.clone(),
     };
     if queue.is_empty() {
@@ -591,85 +607,109 @@ pub fn today_calendar_publish(
     let timezone = entry_snapshot.timezone.clone();
 
     for item_ref in &queue {
-        let (detail, selected_revision) = with_path_transactions(
+        let running = RunningInsert::start(&work, &logical_day, item_ref);
+        let selected = with_path_transactions(
             calendar_transaction_request(&work_path, &original, &original_aliases)?,
             |lease| {
                 validate_original_aliases(&original_aliases)?;
                 lease.before_effect()?;
                 assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
-                let (_, snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
-                Ok((
-                    selected_item_detail(&work, &logical_day, item_ref)?,
-                    snapshot.revision,
-                ))
+                let (_, mut snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
+                let mut sent = inserts::load(&work, &logical_day)?;
+                inserts::overlay(&work, &mut snapshot, &sent);
+                let Some((title, block, item_destination)) =
+                    selected_item_detail(&snapshot, item_ref)
+                else {
+                    // Concurrent edit unselected or removed the item — skip.
+                    return Ok(None);
+                };
+                let destination = destinations.resolve(
+                    item_destination
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .or(destination.as_deref()),
+                )?;
+                let event = UnconfirmedEvent {
+                    item_ref: item_ref.clone(),
+                    title,
+                    block,
+                    destination: destination.to_string(),
+                };
+                sent.push(InsertEntry {
+                    event: event.clone(),
+                    result: InsertResult::Pending,
+                });
+                inserts::save(&work, &logical_day, &sent)?;
+                refresh_alias(
+                    &mut original_aliases,
+                    &work,
+                    &format!("{logical_day}.inserts.json"),
+                )?;
+                Ok(Some((event, snapshot.revision)))
             },
         )?;
-        let Some((summary, block, item_destination)) = detail else {
-            // Concurrent edit unselected or removed the item — skip.
+        let Some((event, selected_revision)) = selected else {
             continue;
         };
-        let destination_id = destinations.resolve(
-            item_destination
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .or(destination.as_deref()),
-        )?;
-        let destination_id = destination_id.as_str();
+        let destination_id = event.destination.as_str();
         let output = Command::new(&gws_bin)
             .env("PATH", augmented_path())
-            .args(publish_args(destination_id, &summary, &block, &timezone))
+            .args(publish_args(
+                destination_id,
+                &event.title,
+                &event.block,
+                &timezone,
+            ))
             .no_window()
             .output();
-        let state = match output {
-            Ok(output) if output.status.success() => {
+        let result = match &output {
+            Ok(output) => insert_outcome(output),
+            Err(err) => InsertOutcome::NotCreated(format!("gws_spawn_failed: {err}")),
+        };
+        // What the entry becomes, `None` when Google holds nothing, and what
+        // the item becomes, `None` when it stays `selected`.
+        let (settled, state) = match result {
+            InsertOutcome::Created(event_id) => {
                 outcome.published += 1;
-                CalendarSyncState {
+                let state = CalendarSyncState {
                     status: CalendarSyncStatus::Synced,
                     message: None,
-                    event_id: event_id_from_stdout(&output.stdout),
+                    event_id: Some(event_id.clone()),
                     destination: Some(destination_id.to_string()),
-                }
+                };
+                (Some(InsertResult::Created { event_id }), Some(state))
             }
-            Ok(output) => {
-                let detail = [output.stderr.as_slice(), output.stdout.as_slice()]
-                    .into_iter()
-                    .map(|bytes| String::from_utf8_lossy(bytes).trim().to_string())
-                    .filter(|value| !value.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if holds_for_person(&detail) {
-                    // Leave this item (and the rest of the queue) `selected`:
-                    // the user fixes the cause and republishes the same selection.
-                    outcome.blocked = true;
-                    outcome.sign_in_required = needs_sign_in(&detail);
-                    outcome.blocked_error = without_gws_banner(&detail)
-                        .lines()
-                        .map(str::trim)
-                        .find(|line| !line.is_empty())
-                        .map(str::to_string);
-                    break;
-                }
+            InsertOutcome::Unknown(detail) => {
+                outcome.unconfirmed += 1;
+                let state = inserts::unconfirmed_state(destination_id, &detail);
+                (Some(InsertResult::Unknown { detail }), Some(state))
+            }
+            InsertOutcome::NotCreated(detail) if holds_for_person(&detail) => {
+                // Leave this item (and the rest of the queue) `selected`:
+                // the user fixes the cause and republishes the same selection.
+                outcome.blocked = true;
+                outcome.sign_in_required = needs_sign_in(&detail);
+                outcome.blocked_error = without_gws_banner(&detail)
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(str::to_string);
+                (None, None)
+            }
+            InsertOutcome::NotCreated(detail) => {
                 outcome.failed += 1;
-                CalendarSyncState {
+                let state = CalendarSyncState {
                     status: CalendarSyncStatus::Error,
                     message: Some(detail),
                     event_id: None,
                     destination: Some(destination_id.to_string()),
-                }
-            }
-            Err(err) => {
-                outcome.failed += 1;
-                CalendarSyncState {
-                    status: CalendarSyncStatus::Error,
-                    message: Some(format!("gws_spawn_failed: {err}")),
-                    event_id: None,
-                    destination: Some(destination_id.to_string()),
-                }
+                };
+                (None, Some(state))
             }
         };
-        let inserted_event_id = state.event_id.clone();
-        let remote_published = state.status == CalendarSyncStatus::Synced;
+        let inserted_event_id = state.as_ref().and_then(|state| state.event_id.clone());
+        let remote_published = inserted_event_id.is_some();
         // The remote outcome is settled. A stale local snapshot must never
         // overwrite newer user work, nor claim that the remote insert rolled back.
         let committed = calendar_transaction_request(&work_path, &original, &original_aliases).and_then(|request| with_path_transactions(request, |lease| {
@@ -678,6 +718,16 @@ pub fn today_calendar_publish(
             validate_original_aliases(&original_aliases)?;
             lease.before_effect()?;
             assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
+            // First, and whatever the plan says by now: the entry is the only
+            // trace of the event when the item has changed or is gone.
+            let mut sent = inserts::load(&work, &logical_day)?;
+            sent.retain(|entry| entry.result != InsertResult::Pending || entry.event != event);
+            if let Some(result) = settled {
+                sent.push(InsertEntry { event: event.clone(), result });
+            }
+            inserts::save(&work, &logical_day, &sent)?;
+            refresh_alias(&mut original_aliases, &work, &format!("{logical_day}.inserts.json"))?;
+            let Some(state) = state else { return Ok(true) };
             let (_, current) = load_snapshot_with_raw(&work, &logical_day)?;
             if current.revision != selected_revision {
                 append_task_event_for(&work, &logical_day, "calendar_publish_orphan", None,
@@ -686,19 +736,17 @@ pub fn today_calendar_publish(
             }
             let persisted = persist_item_sync(lease, &work, &logical_day, item_ref, state, &now_iso)?;
             if persisted {
-                // Atomic replacement intentionally replaces only this state entry.
-                // Update its expected alias under the same lease; all other
-                // original aliases and every pinned parent remain unchanged.
-                let written = work.join(".maru/today").join(format!("{logical_day}.json"));
-                for (path, target) in &mut original_aliases {
-                    if *path == written { *target = path.canonicalize().map_err(|err| err.to_string())?; }
-                }
+                refresh_alias(&mut original_aliases, &work, &format!("{logical_day}.json"))?;
             }
             Ok(persisted)
         })).map_err(|err| IpcError::from(format!("calendar_publish_local_commit_failed: remote published={}, failed={}; {err}", outcome.published, outcome.failed)))?;
         if !committed {
             return Err(IpcError { code: crate::ipc_error::TODAY_CONFLICT.to_string(),
                 message: format!("calendar_publish_local_conflict: remote published={}, failed={}; refresh and review the recorded outcome before manual retry", outcome.published, outcome.failed) });
+        }
+        drop(running);
+        if outcome.blocked {
+            break;
         }
     }
 
@@ -718,7 +766,8 @@ pub fn today_calendar_publish(
                     now_iso.clone(),
                 )?;
             }
-            let (_, snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
+            let (_, mut snapshot) = load_snapshot_with_raw(&work, &logical_day)?;
+            inserts::present(&work, &mut snapshot);
             Ok(snapshot)
         },
     )).map_err(|err| IpcError::from(format!("calendar_publish_local_commit_failed: remote published={}, failed={}; {err}", outcome.published, outcome.failed)))?;
@@ -1140,7 +1189,10 @@ mod tests {
         let fake = write_fake_gws(
             tmp.path(),
             "gws-never",
-            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"evt-1\"}}'\nexit 0\n",
+                log.display()
+            ),
         );
         let snapshot = open_with_plan(
             &tmp,
@@ -1245,7 +1297,7 @@ mod tests {
         let fake = write_fake_gws(
             tmp.path(),
             "gws-auth",
-            "#!/bin/sh\necho 'token expired: re-login required' >&2\nexit 1\n",
+            &crate::today_outbox::tests::gws_failure_script(401, "Invalid Credentials"),
         );
         let snapshot = open_with_plan(
             &tmp,
@@ -1333,7 +1385,7 @@ mod tests {
             tmp.path(),
             "gws-flaky",
             &format!(
-                "#!/bin/sh\nif [ ! -f {} ]; then touch {}; echo 'network unreachable' >&2; exit 1; fi\necho '{{\"id\":\"evt-9\"}}'\nexit 0\n",
+                "#!/bin/sh\nif [ ! -f {} ]; then touch {}; echo 'client error (Connect): network unreachable' >&2; exit 1; fi\necho '{{\"id\":\"evt-9\"}}'\nexit 0\n",
                 marker.display(),
                 marker.display()
             ),

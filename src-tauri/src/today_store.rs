@@ -24,6 +24,7 @@ use crate::today::{
     TodayFinalizeSetupOutcome, TodayFinalizeSetupRequest, TodayMutation, TodaySnapshot, TodayStage,
     UnresolvedPolicy, YesterdayItem, YesterdayResolution,
 };
+use crate::today_calendar::inserts;
 use crate::vault::normalize_existing_dir;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -247,12 +248,14 @@ fn recover_finalize_journals(work: &Path) -> Result<(), String> {
 fn canonical_json(snapshot: &TodaySnapshot) -> Result<String, String> {
     let mut clone = snapshot.clone();
     clone.revision = String::new();
+    clone.unconfirmed_events.clear();
     serde_json::to_string_pretty(&clone)
         .map_err(|err| format!("Cannot serialize today snapshot: {err}"))
 }
 
 /// Recompute the revision from canonical content and atomically persist.
 pub(crate) fn persist_snapshot(work: &Path, snapshot: &mut TodaySnapshot) -> Result<(), String> {
+    snapshot.unconfirmed_events.clear();
     snapshot.revision = revision_for(&canonical_json(snapshot)?);
     let json = serde_json::to_string_pretty(snapshot)
         .map_err(|err| format!("Cannot serialize today snapshot: {err}"))?;
@@ -639,7 +642,9 @@ pub(crate) fn today_open_in_transaction(
         .format("%Y-%m-%d")
         .to_string();
     if let Err(error) = assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify) {
-        return load_snapshot(&work, &day).map_err(|_| error);
+        let mut snapshot = load_snapshot(&work, &day).map_err(|_| error)?;
+        inserts::present(&work, &mut snapshot);
+        return Ok(snapshot);
     }
     // Best-effort integration-outbox recovery: reconcile crash-interrupted
     // `prepared`/`syncing` records. Never fails open — a recovery error is
@@ -670,11 +675,13 @@ pub(crate) fn today_open_in_transaction(
         let parsed = serde_json::from_str::<TodaySnapshot>(&raw)
             .ok()
             .filter(|snapshot: &TodaySnapshot| snapshot.logical_day == day);
-        if let Some(snapshot) = parsed {
+        if let Some(mut snapshot) = parsed {
             // Repair a journal projection an earlier failure skipped.
             if matches!(snapshot.day_state, DayState::Planned | DayState::Skipped) {
                 let _ = project_journal(&work, &work.join("tasks"), &snapshot);
             }
+            // Shown, not stored: opening a day must not change its revision.
+            inserts::present(&work, &mut snapshot);
             return Ok(snapshot);
         }
         // Corrupt (or stale-day) state: recover from the newest valid revision.
@@ -688,6 +695,7 @@ pub(crate) fn today_open_in_transaction(
                 None,
                 json!({ "revision": snapshot.revision }),
             )?;
+            inserts::present(&work, &mut snapshot);
             return Ok(snapshot);
         }
     }
@@ -813,6 +821,14 @@ pub(crate) fn today_mutate_in_transaction(
             ),
         });
     }
+    let mut sent = match (inserts::load(&work, &logical_day), &mutation) {
+        (Ok(sent), _) => sent,
+        // Without the file nobody can say what this item already sent.
+        (Err(err), TodayMutation::SetCalendarSync { .. }) => return Err(err.into()),
+        // Planning goes on; publishing refuses until the file is readable.
+        (Err(_), _) => Vec::new(),
+    };
+    let mut cleared = false;
     let event_kind: &str;
     if matches!(mutation, TodayMutation::Undo) {
         // One step only: the previous head is restored, but undoing twice in
@@ -831,10 +847,37 @@ pub(crate) fn today_mutate_in_transaction(
         event_kind = "undo";
     } else {
         snapshot_revision(&work, &snapshot, &raw)?;
-        event_kind = apply_mutation(&mut snapshot, &mutation)?;
+        inserts::overlay(&work, &mut snapshot, &sent);
+        if let TodayMutation::SetCalendarSync {
+            item_ref,
+            selected: false,
+            ..
+        } = &mutation
+        {
+            cleared = inserts::clear(&work, &snapshot, &mut sent, item_ref);
+        }
+        let in_plan = |item_ref: &PlanItemRef| {
+            snapshot
+                .plan
+                .as_ref()
+                .is_some_and(|plan| plan.items().any(|item| item.item_ref == *item_ref))
+        };
+        event_kind = match &mutation {
+            // An event of an item the plan no longer has: only its entry goes.
+            TodayMutation::SetCalendarSync { item_ref, .. } if cleared && !in_plan(item_ref) => {
+                "calendar_sync_set"
+            }
+            _ => apply_mutation(&mut snapshot, &mutation)?,
+        };
     }
+    inserts::overlay(&work, &mut snapshot, &sent);
     snapshot.generated_at = Utc::now().to_rfc3339();
     persist_snapshot(&work, &mut snapshot)?;
+    if cleared {
+        // After the state: a crash in between leaves the item held.
+        inserts::save(&work, &logical_day, &sent)?;
+    }
+    inserts::overlay(&work, &mut snapshot, &sent);
     // The state is committed above; the event append and journal projection
     // are best-effort so a full events dir or unwritable journal cannot
     // report a committed mutation as failed (the caller would then retry
@@ -1215,7 +1258,10 @@ pub(crate) fn today_finalize_setup_in_transaction(
     })();
 
     let outcome = match commit_result {
-        Ok(outcome) => outcome,
+        Ok(mut outcome) => {
+            inserts::present(&work, &mut outcome.snapshot);
+            outcome
+        }
         Err(err) => {
             let preserved = rollback_finalize_created_files(&work, &journal.created_files);
             journal.phase = FinalizeJournalPhase::RolledBack;
@@ -1410,6 +1456,9 @@ fn apply_mutation(
                 .items_mut()
                 .find(|item| item.item_ref == *item_ref)
                 .ok_or_else(|| format!("today_plan_item_missing: {}", item_ref.id()))?;
+            if *selected && inserts::is_unconfirmed(&item.calendar_sync) {
+                return Err("today_calendar_unconfirmed: Google Calendar may already have this event. Check it there and clear this item before you publish it again".to_string().into());
+            }
             item.calendar_sync = if *selected {
                 CalendarSyncState::selected(destination.clone())
             } else {

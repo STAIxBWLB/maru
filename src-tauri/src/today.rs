@@ -394,6 +394,20 @@ pub struct TodaySnapshot {
     /// before the user confirmed or skipped it.
     #[serde(default)]
     pub unconfirmed_content: bool,
+    /// Held events no plan item shows. Derived from the day's insert file on
+    /// every read, never stored and not part of the revision.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_events: Vec<UnconfirmedEvent>,
+}
+
+/// An event Maru sent to Google Calendar for a plan item, as it was sent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnconfirmedEvent {
+    pub item_ref: PlanItemRef,
+    pub title: String,
+    pub block: ProposedBlock,
+    pub destination: String,
 }
 
 impl TodaySnapshot {
@@ -422,6 +436,7 @@ impl TodaySnapshot {
             capture_decisions: BTreeMap::new(),
             sources: Vec::new(),
             unconfirmed_content: false,
+            unconfirmed_events: Vec::new(),
         }
     }
 }
