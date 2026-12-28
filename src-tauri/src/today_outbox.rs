@@ -2635,6 +2635,7 @@ pub(crate) mod tests {
         assert_eq!(fs::read_to_string(&note).unwrap(), before);
     }
 
+    #[cfg(unix)]
     #[test]
     fn an_unwritten_provider_id_keeps_the_record_recoverable() {
         use std::os::unix::fs::PermissionsExt;

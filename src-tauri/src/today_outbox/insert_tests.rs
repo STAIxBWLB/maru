@@ -499,3 +499,31 @@ fn a_reply_maru_could_not_read_is_unknown_because_gws_had_started() {
         InsertOutcome::Unknown(text) if text.contains("could not read its result")
     ));
 }
+
+#[test]
+fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    // An open editor saves its older text while the call runs.
+    let saved = format!(
+        "printf '%s' '{NOTE}' > '{}'\n{BANNER}",
+        fx.work().join("tasks/active/task.md").display()
+    );
+    fx.drain(&fx.gws("gws-lost", &saved), NOW);
+    assert_eq!(
+        fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap(),
+        NOTE
+    );
+    assert_eq!(fx.record(&id).status, OutboxStatus::AuthBlocked);
+
+    let gws = fx.gws("gws", CREATED);
+    let next = fx.insert("tasks/active/task.md").id;
+    fx.drain(&gws, LATER);
+    // Moving the note does not lose the older record either.
+    fx.rename("tasks/active/task.md", "tasks/done/task.md");
+    fx.insert("tasks/done/task.md");
+    fx.drain(&gws, LATER);
+    assert_eq!(fx.calls("insert"), 1);
+    assert_ne!(fx.record(&next).status, OutboxStatus::Synced);
+}
