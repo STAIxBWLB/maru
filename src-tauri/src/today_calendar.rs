@@ -433,7 +433,9 @@ fn selected_item_detail(
     logical_day: &str,
     item_ref: &PlanItemRef,
 ) -> Result<Option<(String, ProposedBlock, Option<String>)>, String> {
-    let (_, snapshot) = load_snapshot_with_raw(work, logical_day)?;
+    let (_, mut snapshot) = load_snapshot_with_raw(work, logical_day)?;
+    // The last read before the insert: a held event is not sent, whoever wrote the plan.
+    snapshot.hold_unconfirmed_events();
     Ok(snapshot.plan.as_ref().and_then(|plan| {
         plan.items()
             .find(|item| item.item_ref == *item_ref)
@@ -617,13 +619,17 @@ pub fn today_calendar_publish(
             .args(publish_args(destination_id, &summary, &block, &timezone))
             .no_window()
             .output();
+        let created = match &output {
+            Ok(output) if output.status.success() => event_id_from_stdout(&output.stdout),
+            _ => None,
+        };
         let state = match output {
-            Ok(output) if output.status.success() => {
+            Ok(_) if created.is_some() => {
                 outcome.published += 1;
                 CalendarSyncState {
                     status: CalendarSyncStatus::Synced,
                     message: None,
-                    event_id: event_id_from_stdout(&output.stdout),
+                    event_id: created,
                     destination: Some(destination_id.to_string()),
                 }
             }
@@ -634,7 +640,9 @@ pub fn today_calendar_publish(
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
-                let unknown = insert_outcome_unknown(output.status.code(), &detail);
+                // A success without an event ID may still have created the event.
+                let unknown = output.status.success()
+                    || insert_outcome_unknown(output.status.code(), &detail);
                 if !unknown && is_auth_error(&detail) {
                     // Leave this item (and the rest of the queue) `selected`:
                     // after re-auth the user republishes the same selection.
@@ -645,7 +653,7 @@ pub fn today_calendar_publish(
                 CalendarSyncState {
                     status: CalendarSyncStatus::Error,
                     message: Some(if unknown {
-                        format!("{PROVIDER_OUTCOME_UNKNOWN} Google may have created this event although the request failed. Check Google Calendar for it, then clear this item before you publish it again: {detail}")
+                        format!("{PROVIDER_OUTCOME_UNKNOWN} Google may have created this event, but Maru did not receive its ID. Check Google Calendar for it, then clear this item before you publish it again: {detail}")
                     } else {
                         detail
                     }),
@@ -674,7 +682,8 @@ pub fn today_calendar_publish(
             lease.before_effect()?;
             assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
             let (_, current) = load_snapshot_with_raw(&work, &logical_day)?;
-            if current.revision != selected_revision {
+            // An unknown insert is held on the current plan even then, or it would be sent again.
+            if current.revision != selected_revision && !state.unconfirmed() {
                 append_task_event_for(&work, &logical_day, "calendar_publish_orphan", None,
                     json!({"itemRef": item_ref, "eventId": inserted_event_id, "reason": "local_revision_changed", "remotePublished": remote_published}), now_iso.clone())?;
                 return Ok(false);
@@ -1257,6 +1266,31 @@ mod tests {
     }
 
     #[test]
+    fn an_insert_without_an_event_id_is_held_like_a_lost_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(&tmp, "echo '{}'");
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a")]);
+        let selected = select(&tmp, &opened, "a", true).unwrap();
+        let outcome = publish(&tmp, &selected, &gws);
+        assert_eq!((outcome.published, outcome.failed), (0, 1));
+        assert_held(&tmp, &outcome.snapshot, &gws, &log);
+    }
+
+    #[test]
+    fn a_held_event_is_not_sent_when_the_saved_plan_still_selects_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(&tmp, INTERNAL_ERROR);
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a")]);
+        let selected = select(&tmp, &opened, "a", true).unwrap();
+        let mut stored = publish(&tmp, &selected, &gws).snapshot;
+        stored.plan = selected.plan.clone();
+        persist_snapshot(tmp.path(), &mut stored).unwrap();
+        let outcome = publish(&tmp, &stored, &gws);
+        assert_eq!((outcome.published, outcome.failed), (0, 0));
+        assert_eq!(sent(&log), 1);
+    }
+
+    #[test]
     fn an_insert_that_never_reached_google_can_be_published_again() {
         let tmp = tempfile::tempdir().unwrap();
         let (gws, log) = lost_reply_gws(
@@ -1279,7 +1313,10 @@ mod tests {
         let fake = write_fake_gws(
             tmp.path(),
             "gws-never",
-            &format!("#!/bin/sh\necho \"$@\" >> {}\nexit 0\n", log.display()),
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"evt-1\"}}'\n",
+                log.display()
+            ),
         );
         let snapshot = open_with_plan(
             &tmp,
@@ -1791,6 +1828,28 @@ mod phase08_12 {
             fs::read_to_string(tmp.path().join(".maru/today/events/2026-07.jsonl")).unwrap();
         assert!(events.contains("calendar_publish_orphan"));
         assert!(events.contains("synthetic-event"));
+        assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 1);
+    }
+    #[test]
+    fn a_lost_reply_is_held_although_the_plan_changed_during_the_insert() {
+        let home = Home::new();
+        let (tmp, s) = fixture(&home);
+        let (bin, log, release) = fake(&home, true);
+        let body = fs::read_to_string(&bin).unwrap().replace(
+            r#"{"id":"synthetic-event"}"#,
+            r#"{"error":{"code":500,"message":"HTTP request failed","reason":"internalError"}}"#,
+        ) + "exit 5\n";
+        let bin = tests::write_fake_gws(bin.parent().unwrap(), "lost-gws", &body);
+        let first = start(publish(text(tmp.path()), s.clone(), text(&bin)));
+        wait_file(&log);
+        run(set(text(tmp.path()), s, false)).unwrap();
+        fs::write(release, "").unwrap();
+        let outcome = done(first).unwrap();
+        assert_eq!(outcome.failed, 1);
+        assert_eq!(outcome.snapshot.unconfirmed_events.len(), 1);
+        let item = &outcome.snapshot.plan.as_ref().unwrap().top[0];
+        assert!(item.calendar_sync.unconfirmed());
+        run(set(text(tmp.path()), outcome.snapshot, true)).unwrap_err();
         assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 1);
     }
     #[test]
