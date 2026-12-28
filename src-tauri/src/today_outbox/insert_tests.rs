@@ -129,8 +129,7 @@ fn an_insert_without_proof_of_its_result_is_sent_once() {
         assert!(message.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{name}");
         assert!(message.contains("googleTaskId"), "{name}: {message}");
 
-        let refused =
-            task_integrations_retry(fx.work_path(), Some(vec![id]), NOW.into()).unwrap_err();
+        let refused = task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap_err();
         assert!(
             refused.starts_with("provider_outcome_requires_reconciliation"),
             "{refused}"
@@ -835,102 +834,6 @@ fn a_requeued_request_its_note_has_answered_ends_without_gws() {
     );
     let raw = fs::read_to_string(fx.work().join("tasks/active/next.md")).unwrap();
     assert_eq!(raw, NOTE);
-}
-
-#[test]
-fn an_unknown_result_does_not_stop_the_retry_of_the_others() {
-    let fx = Fixture::new();
-    for rel in ["tasks/active/held.md", "tasks/active/answered.md"] {
-        fx.note(rel, NOTE);
-    }
-    let held = fx.insert("tasks/active/held.md").id;
-    let answered = fx.insert("tasks/active/answered.md").id;
-    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
-    fx.note("tasks/active/next.md", NOTE);
-    let mut next = fx.insert("tasks/active/next.md");
-    next.status = OutboxStatus::RetryNeeded;
-    write_record(fx.work(), &next).unwrap();
-    fx.set("tasks/active/answered.md", "googleTaskId", Some("g-1"));
-    let before = record_revision(&fx.record(&held));
-    // A completion left behind by a crash has an unknown result too.
-    let mut crashed = fx.insert("tasks/active/crashed.md");
-    crashed.op = OutboxOp::Complete;
-    crashed.google_task_id = "g-9".into();
-    crashed.payload = None;
-    crashed.status = OutboxStatus::AuthBlocked;
-    crashed.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN}: interrupted"));
-    write_record(fx.work(), &crashed).unwrap();
-
-    let retried = task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
-    assert_eq!(retried.requeued, 2);
-    assert_eq!(record_revision(&fx.record(&held)), before);
-    // A person who picks the held one still gets the refusal.
-    let refused = task_integrations_retry(fx.work_path(), Some(vec![held.clone()]), LATER.into());
-    assert!(refused
-        .unwrap_err()
-        .starts_with("provider_outcome_requires_reconciliation"));
-
-    fx.drain(&fx.gws("gws", CREATED), LATER);
-    assert_eq!(fx.calls("patch"), 0);
-    assert_eq!(fx.record(&crashed.id).status, OutboxStatus::AuthBlocked);
-    // It has an ID, so a person can pick it and send it again.
-    let picked = Some(vec![crashed.id.clone()]);
-    let retried = task_integrations_retry(fx.work_path(), picked, LATER.into()).unwrap();
-    assert_eq!(retried.requeued, 1);
-    assert_eq!(fx.calls("insert"), 3, "two unknown results and the new one");
-    assert_eq!(fx.record(&answered).status, OutboxStatus::Synced);
-    assert_eq!(fx.record(&next.id).status, OutboxStatus::Synced);
-    assert_eq!(fx.record(&held).status, OutboxStatus::AuthBlocked);
-}
-
-#[test]
-fn a_failed_row_keeps_its_status_and_reason_while_gws_is_missing() {
-    let fx = Fixture::new();
-    let mut rows = Vec::new();
-    for (rel, status, error) in [
-        (
-            "tasks/active/list.md",
-            OutboxStatus::AuthBlocked,
-            "invalid task list",
-        ),
-        (
-            "tasks/active/later.md",
-            OutboxStatus::RetryNeeded,
-            "HTTP 503",
-        ),
-    ] {
-        fx.note(rel, NOTE);
-        let mut row = fx.insert(rel);
-        row.status = status;
-        row.last_error = Some(error.into());
-        write_record(fx.work(), &row).unwrap();
-        rows.push(row);
-    }
-    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
-    let retried = task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
-    assert_eq!(retried.requeued, 2);
-    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
-    assert!(error.starts_with("cli_missing"), "{error}");
-    for row in &rows {
-        let stored = fx.record(&row.id);
-        assert_eq!(
-            (stored.status, &stored.last_error, stored.requeued_from),
-            (row.status, &row.last_error, None)
-        );
-        let raw = fs::read_to_string(fx.work().join(&row.task_path)).unwrap();
-        assert_eq!(raw, NOTE);
-    }
-
-    // With gws back, a new retry sends both.
-    task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
-    fx.drain(&fx.gws("gws", CREATED), LATER);
-    for row in &rows {
-        let stored = fx.record(&row.id);
-        assert_eq!(
-            (stored.status, stored.requeued_from),
-            (OutboxStatus::Synced, None)
-        );
-    }
 }
 
 #[test]

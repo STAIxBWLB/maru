@@ -177,10 +177,6 @@ pub struct OutboxRecord {
     /// in records of older versions, see `send_gate::link_pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pending: Option<bool>,
-    /// The failed status a retry replaced with ready, until the request is
-    /// handled. Without gws the row goes back to it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub requeued_from: Option<OutboxStatus>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -508,7 +504,6 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         next_retry_at: None,
         last_error: None,
         link_pending: None,
-        requeued_from: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
@@ -1206,16 +1201,8 @@ fn drain_record(
             }
             let mut gate = send_gate::check(work, &mut current);
             if matches!(gate, Gate::Send) && gws_bin.is_none() {
-                // Nothing was sent, so a failed row keeps its status, reason and
-                // repair. The gate may have changed `current`; `record` is as read.
-                if let Some(failed) = record.requeued_from {
-                    let mut record = record.clone();
-                    record.requeued_from = None;
-                    set_record_status_in_transaction(lease, work, &mut record, failed, now_iso)?;
-                }
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
-            current.requeued_from = None;
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1775,43 +1762,30 @@ pub(crate) fn task_integrations_retry_in_transaction(
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
     let records = list_records(work)?;
     let guard = InsertGuard::new(work, &records);
-    let held = |record: &OutboxRecord| {
+    if records.iter().any(|record| {
         matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-        ) && !guard.released(record)
-            && match &ids {
-                Some(_) => send_gate::insert_unconfirmed(record),
-                None => send_gate::outcome_unknown(record),
-            }
-    };
-    // A request picked by its ID gets the refusal, or, with a Google ID, is
-    // sent again. Without IDs, one with an unknown result stays as it is and
-    // does not stop the others.
-    if ids.as_ref().is_some_and(|ids| {
-        records
-            .iter()
-            .any(|record| ids.contains(&record.id) && held(record))
+        ) && ids.as_ref().is_none_or(|ids| ids.contains(&record.id))
+            && send_gate::insert_unconfirmed(record)
+            && !guard.released(record)
     }) {
         return Err("provider_outcome_requires_reconciliation: external result is unknown and no safe provider task ID is available".into());
     }
     let mut requeued = 0;
-    for record in &records {
+    for mut record in records {
         if !matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-        ) || held(record)
-        {
+        ) {
             continue;
         }
-        let mut record = record.clone();
         if let Some(ids) = &ids {
             if !ids.iter().any(|id| id == &record.id) {
                 continue;
             }
         }
         record.next_retry_at = None;
-        record.requeued_from = Some(record.status);
         set_record_status_in_transaction(lease, work, &mut record, OutboxStatus::Ready, now_iso)?;
         requeued += 1;
     }
@@ -2704,7 +2678,7 @@ pub(crate) mod tests {
             .starts_with(PROVIDER_OUTCOME_UNKNOWN));
         assert!(run(ipc::task_integrations_retry(
             work_path.clone(),
-            Some(vec![queued.id.clone()]),
+            None,
             NOW.into()
         ))
         .unwrap_err()
@@ -3345,13 +3319,11 @@ pub(crate) mod tests {
                 );
             } else {
                 assert!(stored.google_task_id.is_empty());
-                assert!(run(ipc::task_integrations_retry(
-                    work_path,
-                    Some(vec![stored.id.clone()]),
-                    NOW.into()
-                ))
-                .unwrap_err()
-                .starts_with("provider_outcome_requires_reconciliation:"));
+                assert!(
+                    run(ipc::task_integrations_retry(work_path, None, NOW.into()))
+                        .unwrap_err()
+                        .starts_with("provider_outcome_requires_reconciliation:")
+                );
             }
             assert!(!ACTIVE_OUTBOX
                 .lock()
@@ -3552,7 +3524,7 @@ pub(crate) mod tests {
         assert_eq!(
             run(ipc::task_integrations_retry(
                 root.to_string_lossy().into_owned(),
-                Some(vec![record.id.clone()]),
+                None,
                 NOW.into()
             ))
             .unwrap()
@@ -3641,7 +3613,7 @@ pub(crate) mod tests {
         );
         assert!(run(ipc::task_integrations_retry(
             moved.to_string_lossy().into_owned(),
-            Some(vec![queued.id.clone()]),
+            None,
             NOW.into()
         ))
         .unwrap_err()

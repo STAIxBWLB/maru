@@ -138,8 +138,6 @@ export function TodaySyncStatus() {
   const [retryResult, setRetryResult] = useState<"success" | "error" | null>(null);
   /** New items Google refused for good: their rows are gone after the reload. */
   const [refused, setRefused] = useState<RefusedInsert[]>([]);
-  /** Why the last sync stopped, with the next step, such as a missing gws. */
-  const [syncError, setSyncError] = useState<string | null>(null);
   // State updates do not disable a button until React commits. Keep the
   // provider boundary single-flight across rapid clicks in that short window.
   const busyRef = useRef(false);
@@ -182,14 +180,8 @@ export function TodaySyncStatus() {
 
   const drain = async (work: string) => {
     setRefused([]);
-    setSyncError(null);
-    try {
-      const outcome = await taskIntegrationsDrain(work, new Date().toISOString(), gwsBinary);
-      setRefused(outcome.refused ?? []);
-    } catch (error) {
-      setSyncError(error instanceof Error ? error.message : String(error));
-      throw error;
-    }
+    const outcome = await taskIntegrationsDrain(work, new Date().toISOString(), gwsBinary);
+    setRefused(outcome.refused ?? []);
   };
 
   /** Per-row recovery: requeue this record, drain, then reload the truth. */
@@ -384,11 +376,6 @@ export function TodaySyncStatus() {
               {t("today.sync.refused", { note: item.relPath, reason: item.reason })}
             </p>
           ))}
-          {syncError ? (
-            <p className="today-sync-web-result" role="alert">
-              {t("today.sync.failed", { reason: syncError })}
-            </p>
-          ) : null}
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
               const problem = PROBLEM_STATUSES.has(record.status);
