@@ -811,6 +811,9 @@ pub mod ipc {
 }
 
 #[cfg(test)]
+mod insert_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::today::{
