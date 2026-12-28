@@ -37,9 +37,8 @@ use crate::atomic_file::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
-// While a provider call runs, this names the record inside this process and the
-// shared send lock tells other processes. No domain or path guard spans the
-// subprocess; dead weak entries are crash/unwind recoverable.
+// Only process-local ownership survives while a provider call runs. No domain or
+// path guard spans the subprocess; dead weak entries are crash/unwind recoverable.
 static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // Persisted lastError prefixes, using existing schema fields. Plan26 must show
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
@@ -57,45 +56,6 @@ impl Drop for OutboxFlight {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .retain(|(_, owner)| owner.as_ptr() != Arc::as_ptr(&self.0));
-    }
-}
-
-/// Held shared for as long as a request is being sent, so another process can
-/// tell a request in flight from one its sender left behind. The system drops it
-/// with the process.
-fn open_send_lock(work: &Path) -> Result<fs::File, String> {
-    let path = outbox_dir_for(work).join("send.lock");
-    let mut options = fs::File::options();
-    options.read(true).write(true);
-    match options.open(&path) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Create).map_err(
-                |reason| {
-                    format!("Cannot create .maru/today/outbox/send.lock: {reason} Nothing was sent. Allow new files in this workspace, then sync again")
-                },
-            )?;
-            options.create(true).truncate(false).open(&path)
-        }
-        opened => opened,
-    }
-    .map_err(|err| send_lock_error(&err))
-}
-
-fn send_lock_error(err: &std::io::Error) -> String {
-    format!("Cannot lock .maru/today/outbox/send.lock: {err}. Check the permissions of that folder, then sync again")
-}
-
-/// Whether any process is sending. The caller holds the workspace lock, which a
-/// sender needs before it takes the send lock, so a missing file means "no".
-fn sending_elsewhere(work: &Path) -> Result<bool, String> {
-    let path = outbox_dir_for(work).join("send.lock");
-    if !path.try_exists().map_err(|err| send_lock_error(&err))? {
-        return Ok(false);
-    }
-    match open_send_lock(work)?.try_lock() {
-        Ok(()) => Ok(false),
-        Err(fs::TryLockError::WouldBlock) => Ok(true),
-        Err(fs::TryLockError::Error(err)) => Err(send_lock_error(&err)),
     }
 }
 
@@ -726,11 +686,6 @@ pub(crate) fn recover_outbox_in_transaction(
                     continue;
                 }
                 drop(active);
-                // ponytail: one lock for the folder, so a request left behind
-                // waits while any other is sent; a lock per record ends that.
-                if sending_elsewhere(work)? {
-                    continue;
-                }
                 let recovered_status = if record
                     .last_error
                     .as_deref()
@@ -1246,17 +1201,6 @@ fn drain_record(
             if matches!(gate, Gate::Send) && gws_bin.is_none() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
-            // Before the note changes. Without the lock, the row waits and says why.
-            let mut sending = None;
-            if matches!(gate, Gate::Send) {
-                match open_send_lock(work).and_then(|lock| {
-                    lock.lock_shared().map_err(|err| send_lock_error(&err))?;
-                    Ok(lock)
-                }) {
-                    Ok(lock) => sending = Some(lock),
-                    Err(reason) => gate = Gate::Hold(reason),
-                }
-            }
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1355,11 +1299,10 @@ fn drain_record(
                     Ok((path, alias))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Ok((current, selected_aliases, note_revision, sending)))
+            Ok(Ok((current, selected_aliases, note_revision)))
         },
     )?;
-    // Kept until the answer is saved.
-    let (mut record, selected_aliases, note_revision, _sending) = match claimed {
+    let (mut record, selected_aliases, note_revision) = match claimed {
         Ok(claimed) => claimed,
         Err(ended) => return Ok(ended),
     };

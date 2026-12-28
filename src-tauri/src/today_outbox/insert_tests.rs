@@ -905,110 +905,6 @@ fn a_row_held_while_gws_is_missing_is_named_in_the_error() {
 }
 
 #[test]
-fn a_request_waits_with_a_reason_when_the_send_lock_cannot_be_opened() {
-    let fx = Fixture::new();
-    fx.note("tasks/active/task.md", NOTE);
-    let record = fx.insert("tasks/active/task.md");
-    let lock = outbox_dir_for(fx.work()).join("send.lock");
-    fs::create_dir(&lock).unwrap();
-
-    let outcome = fx.drain(&fx.gws("gws", CREATED), NOW);
-    assert_eq!((outcome.failed, fx.calls("insert")), (1, 0));
-    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
-    assert_eq!(raw, NOTE);
-    let waiting = fx.record(&record.id);
-    assert_eq!(waiting.status, OutboxStatus::RetryNeeded);
-    assert!(waiting.last_error.unwrap().contains("send.lock"));
-}
-
-#[cfg(unix)]
-#[test]
-fn a_workspace_that_allows_no_new_files_gets_no_send_lock() {
-    let home = crate::atomic_file::phase08_06::Home::new();
-    let mut fx = Fixture::new();
-    fx.tmp = tempfile::tempdir_in(home.root.path()).unwrap();
-    fx.calls = fx.work().join("calls.log");
-    fs::create_dir_all(fx.work().join(".maru")).unwrap();
-    fx.note("tasks/active/task.md", NOTE);
-    let record = fx.insert("tasks/active/task.md");
-    let mut left = fx.insert("tasks/active/left.md");
-    left.status = OutboxStatus::Syncing;
-    write_record(fx.work(), &left).unwrap();
-    let gws = fx.gws("gws", CREATED);
-    // Nextcloud permissions: 1 read + 2 change, without 4 create.
-    let registry = crate::vault_list::workspace_registry_path().unwrap();
-    fs::create_dir_all(registry.parent().unwrap()).unwrap();
-    let set_role = |role: &str| {
-        let entry = json!({"label": "Fixture", "path": fx.work_path(), "visibility": "private",
-            "provider": "nextcloud", "writePolicy": "direct",
-            "permissionSummary": {"role": role, "source": "manual"}});
-        fs::write(&registry, json!({"workspaces": [entry]}).to_string()).unwrap();
-    };
-    set_role("3");
-    let lock = outbox_dir_for(fx.work()).join("send.lock");
-
-    // Recovery needs no lock file: without one, no process is sending.
-    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
-    assert!(!lock.exists());
-    fs::remove_file(record_path(fx.work(), &left.id)).unwrap();
-
-    // A failed row says why it was not sent, also after "Refresh all".
-    let mut failed = fx.record(&record.id);
-    failed.status = OutboxStatus::RetryNeeded;
-    write_record(fx.work(), &failed).unwrap();
-    task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap();
-    assert_eq!(fx.drain(&gws, NOW).failed, 1);
-    assert!(!lock.exists());
-    assert_eq!(fx.calls("insert"), 0);
-    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
-    assert_eq!(raw, NOTE);
-    let waiting = fx.record(&record.id);
-    assert_eq!(waiting.status, OutboxStatus::RetryNeeded);
-    let reason = waiting.last_error.unwrap();
-    assert!(
-        reason.contains("send.lock") && reason.contains("Allow new files"),
-        "{reason}"
-    );
-
-    // With the file in place, changing it is enough.
-    fs::write(&lock, "").unwrap();
-    assert_eq!(fx.drain(&gws, LATER).drained, 1);
-    assert_eq!(fx.calls("insert"), 1);
-}
-
-#[test]
-fn the_send_lock_cannot_be_moved_or_replaced() {
-    let fx = Fixture::new();
-    let outbox = outbox_dir_for(fx.work());
-    fs::create_dir_all(&outbox).unwrap();
-    let lock = outbox.join("send.lock");
-    let guard = |source: &Path, target: &Path| {
-        crate::task_completion::guard_managed_task_move(fx.work(), source, target)
-    };
-    let elsewhere = fx.work().join("elsewhere");
-    guard(&outbox, &elsewhere).unwrap();
-
-    fs::write(&lock, "").unwrap();
-    for source in [&lock, &outbox, &today_dir(fx.work())] {
-        assert!(guard(source, &elsewhere).is_err(), "{}", source.display());
-    }
-    assert!(guard(&elsewhere, &lock).is_err());
-    guard(&outbox.join("other.json"), &elsewhere).unwrap();
-
-    // The folder can be a link to another one in the workspace.
-    #[cfg(unix)]
-    {
-        let real = fx.work().join("real");
-        fs::rename(&outbox, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &outbox).unwrap();
-        for source in [&real.join("send.lock"), &real, &lock, &outbox] {
-            assert!(guard(source, &elsewhere).is_err(), "{}", source.display());
-        }
-        guard(&real.join("other.json"), &elsewhere).unwrap();
-    }
-}
-
-#[test]
 fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
@@ -1031,56 +927,6 @@ fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
 }
 
 #[test]
-fn a_request_another_process_is_sending_is_not_interrupted() {
-    let fx = Fixture::new();
-    fx.note("tasks/active/task.md", NOTE);
-    let mut record = fx.insert("tasks/active/task.md");
-    record.status = OutboxStatus::Syncing;
-    write_record(fx.work(), &record).unwrap();
-    // A handle of its own stands for the other process.
-    let other = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(outbox_dir_for(fx.work()).join("send.lock"))
-        .unwrap();
-    other.lock_shared().unwrap();
-    let gws = fx.gws("gws", CREATED);
-
-    fx.drain(&gws, NOW);
-    assert_eq!(fx.record(&record.id).status, OutboxStatus::Syncing);
-    assert_eq!(fx.calls("insert"), 0);
-
-    // The other process ended without an answer: now the request is interrupted.
-    drop(other);
-    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
-}
-
-#[test]
-fn a_request_holds_the_send_lock_while_gws_runs() {
-    let fx = Fixture::new();
-    fx.note("tasks/active/task.md", NOTE);
-    fx.insert("tasks/active/task.md");
-    let work = normalize_existing_dir(&fx.work_path()).unwrap();
-    let lock = outbox_dir_for(&work).join("send.lock");
-    let held = Arc::new(Mutex::new(Vec::new()));
-    let seen = held.clone();
-    let probe = lock.clone();
-    let _hook = crate::atomic_file::PathTransactionTestHook::new(
-        work,
-        "provider-return:task_integrations_drain",
-        move || {
-            let file = fs::File::open(&probe).unwrap();
-            seen.lock().unwrap().push(file.try_lock().is_err());
-        },
-    );
-    fx.drain(&fx.gws("gws", CREATED), NOW);
-    assert_eq!(*held.lock().unwrap(), [true]);
-    fs::File::open(&lock).unwrap().try_lock().unwrap();
-}
-
-#[test]
 fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
     let retry = OutboxStatus::RetryNeeded;
     for (name, body, text, status) in [
@@ -1090,7 +936,11 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
         (
             "banner",
             BANNER,
-            "exit status: 1",
+            if cfg!(windows) {
+                "exit code: 1"
+            } else {
+                "exit status: 1"
+            },
             OutboxStatus::AuthBlocked,
         ),
     ] {
