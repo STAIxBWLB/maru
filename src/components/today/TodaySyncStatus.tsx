@@ -388,7 +388,8 @@ export function TodaySyncStatus() {
                 <li
                   key={record.id}
                   className="today-sync-status-row"
-                  title={record.lastError ?? undefined}
+                  // While a request is sent, the text is only for a crash.
+                  title={record.status === "syncing" ? undefined : (record.lastError ?? undefined)}
                 >
                   <span className="today-sync-status-task">{taskStem(record.taskPath)}</span>
                   <span className="today-sync-status-op">{t(`today.sync.op.${record.op}`)}</span>

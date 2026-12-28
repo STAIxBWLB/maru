@@ -501,13 +501,15 @@ export type CalendarSyncAction =
   | "adopt"
   | "skipForeign"
   | "pending"
-  | "refused";
+  | "refused"
+  | "held"
+  | "failed";
 
 export interface CalendarSyncChange {
   relPath: string;
   action: CalendarSyncAction;
   eventId?: string | null;
-  /** Why the note waits, or what Google answered. */
+  /** Why the note or request waits, or what Google answered. */
   reason?: string | null;
 }
 

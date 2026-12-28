@@ -210,6 +210,9 @@ pub struct DrainOutcome {
     /// New items Google refused for good. Their records are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<RefusedInsert>,
+    /// Every other request of this run that is `held` or `failed`.
+    #[serde(skip)]
+    pub unfinished: Vec<(&'static str, RefusedInsert)>,
     /// Requests that failed or are held and that the caller does not count.
     #[serde(skip)]
     pub other_failed: usize,
@@ -384,8 +387,11 @@ pub(crate) fn record_revision(record: &OutboxRecord) -> String {
 
 fn fill_wire_fields(record: &mut OutboxRecord) {
     record.record_revision = Some(record_revision(record));
-    record.sign_in_required = (record.status == OutboxStatus::AuthBlocked)
-        .then(|| needs_sign_in(record.last_error.as_deref().unwrap_or_default()));
+    record.sign_in_required = (record.status == OutboxStatus::AuthBlocked).then(|| {
+        needs_sign_in(send_gate::answer_in(
+            record.last_error.as_deref().unwrap_or_default(),
+        ))
+    });
 }
 
 pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
@@ -1438,7 +1444,7 @@ fn drain_record(
                         record.last_error = Some(send_gate::unknown_insert_text(&record, &detail));
                         OutboxStatus::AuthBlocked
                     } else if holds_for_person(&detail) {
-                        record.last_error = Some(detail);
+                        record.last_error = Some(send_gate::with_kept_line(detail, &unmarked));
                         OutboxStatus::AuthBlocked
                     } else if is_terminal_error(&detail) && upsert_needs_recreate(&record) {
                         // The remote task behind a stale googleTaskId is gone, but an
@@ -1464,14 +1470,17 @@ fn drain_record(
                         // record (delete + event) instead of retrying forever. It
                         // counts as drained, but a new item was asked for and does
                         // not exist, so that one counts as failed.
-                        let settled = if record.op == OutboxOp::CalendarDelete {
-                            crate::calendar_sync::settle_deleted_event(work, &record)
-                        } else {
-                            unmarked
-                        };
-                        if let Err(err) = settled {
-                            back_off(&mut record, format!("write_back_failed: {err}"))?;
+                        if unmarked.is_err() {
+                            back_off(&mut record, send_gate::with_kept_line(detail, &unmarked))?;
                             return Ok(OutboxStatus::RetryNeeded);
+                        }
+                        if record.op == OutboxOp::CalendarDelete {
+                            if let Err(err) =
+                                crate::calendar_sync::settle_deleted_event(work, &record)
+                            {
+                                back_off(&mut record, format!("write_back_failed: {err}"))?;
+                                return Ok(OutboxStatus::RetryNeeded);
+                            }
                         }
                         fs::remove_file(record_path(work, &record.id))
                             .map_err(|err| format!("Cannot drop terminal outbox record: {err}"))?;
@@ -1492,7 +1501,7 @@ fn drain_record(
                         }
                         return Ok(OutboxStatus::Synced);
                     } else {
-                        back_off(&mut record, detail)?;
+                        back_off(&mut record, send_gate::with_kept_line(detail, &unmarked))?;
                         return Ok(OutboxStatus::RetryNeeded);
                     }
                 }
@@ -1501,7 +1510,7 @@ fn drain_record(
                     OutboxStatus::AuthBlocked
                 }
                 Err(err) => {
-                    back_off(&mut record, err.text)?;
+                    back_off(&mut record, send_gate::with_kept_line(err.text, &unmarked))?;
                     return Ok(OutboxStatus::RetryNeeded);
                 }
             };
@@ -1614,24 +1623,25 @@ pub(crate) fn drain_counting(
     {
         // A local Ready row is evidence for recovery until acknowledgement.
         // Leave its exact bytes alone and never call a provider while held.
-        match crate::web_actions::receipt_intent::pending(&work, &record) {
-            Ok(false) => due.push(record),
-            Ok(true) => {
-                *outcome.blocked_for(counted(record.op)) += 1;
-                if let Some(id) = &record.web_action_id {
-                    outcome.blocked_reasons.insert(record.id, format!(
-                        "Receipt {id}: missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again."
-                    ));
-                }
+        let cause = match crate::web_actions::receipt_intent::pending(&work, &record) {
+            Ok(false) => {
+                due.push(record);
+                continue;
             }
-            Err(reason) => {
-                *outcome.blocked_for(counted(record.op)) += 1;
-                let id = record.web_action_id.as_deref().unwrap_or_default();
-                outcome
-                    .blocked_reasons
-                    .insert(record.id, format!("Receipt {id}: {reason}"));
-            }
-        }
+            Ok(true) => "missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again.".to_string(),
+            Err(reason) => reason,
+        };
+        *outcome.blocked_for(counted(record.op)) += 1;
+        let id = record.web_action_id.as_deref().unwrap_or_default();
+        let reason = format!("Receipt {id}: {cause}");
+        outcome.blocked_reasons.insert(record.id, reason.clone());
+        outcome.unfinished.push((
+            "held",
+            RefusedInsert {
+                rel_path: record.task_path,
+                reason,
+            },
+        ));
     }
     drop(workspace);
     if due.is_empty() {
@@ -1653,11 +1663,26 @@ pub(crate) fn drain_counting(
         if !counts {
             outcome.sent = before;
         }
+        // The record of a refused insert is gone; `refused` has its reason.
+        let stored = match status {
+            OutboxStatus::Synced | OutboxStatus::Syncing => None,
+            _ => read_record(&work, &record.id).ok(),
+        };
+        if let Some(stored) = &stored {
+            let held = status == OutboxStatus::AuthBlocked;
+            outcome.unfinished.push((
+                if held { "held" } else { "failed" },
+                RefusedInsert {
+                    rel_path: stored.task_path.clone(),
+                    reason: stored.last_error.clone().unwrap_or_default(),
+                },
+            ));
+        }
         match status {
             OutboxStatus::Synced => outcome.drained += usize::from(counts),
             OutboxStatus::AuthBlocked => {
                 *outcome.blocked_for(counts) += 1;
-                if let Ok(stored) = read_record(&work, &record.id) {
+                if let Some(stored) = stored {
                     outcome.sign_in_required |= stored.sign_in_required == Some(true);
                     if send_gate::insert_unconfirmed(&stored) {
                         outcome.unconfirmed += usize::from(counts);

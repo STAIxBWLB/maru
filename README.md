@@ -348,10 +348,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
     an insert record. Maru removes the line once the result is known.
     If it cannot write the line, it sends nothing and names the note.
-  - A calendar sync shows each note that waits for an earlier request with the
-    reason, and each new item Google refused with its answer. It also sends the
-    task requests that are due and reports them on their own.
-    `maru calendar-sync` exits with 1 when any request failed or is held.
+  - A calendar sync shows each note that waits for an earlier request and each
+    request that failed or was held in this run, with the reason. It also sends
+    the task requests that are due and counts them on their own.
+    `maru calendar-sync` exits with 1 when a request failed or was held in this
+    run, with and without `--json`. A request held since an earlier run does not
+    change the exit code; a note that waits for one counts as pending.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". An event

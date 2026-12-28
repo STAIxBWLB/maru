@@ -217,9 +217,9 @@ export function TodayCalendarSyncPanel() {
       ) : null}
       {lastSync?.changes
         .filter((change) => change.reason)
-        .map((change) => (
+        .map((change, index) => (
           <p
-            key={`${change.action}:${change.relPath}`}
+            key={index}
             className="today-panel-meta"
             data-testid="today-calendar-sync-reason"
           >

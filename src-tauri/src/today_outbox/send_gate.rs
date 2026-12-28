@@ -492,6 +492,24 @@ pub(crate) fn without_request(raw: &str, record: &OutboxRecord) -> Result<String
     update_frontmatter_content(raw, request_key(record.op), None)
 }
 
+const LINE_KEPT: &str = "Maru cannot remove the line";
+
+/// Google's answer first, then why the line of the refused insert stayed.
+pub(super) fn with_kept_line(answer: String, unmarked: &Result<(), String>) -> String {
+    match unmarked {
+        Ok(()) => answer,
+        Err(err) => format!("{answer}\n{err}"),
+    }
+}
+
+/// The part of a stored error that Google or gws wrote. The other part names a
+/// path, which the text rules must not read.
+pub(super) fn answer_in(error: &str) -> &str {
+    error
+        .find(&format!("\n{LINE_KEPT}"))
+        .map_or(error, |at| &error[..at])
+}
+
 fn unmark_note(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -511,7 +529,7 @@ fn unmark_note(
     };
     write().map_err(|err| {
         format!(
-            "Maru cannot remove the line \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
+            "{LINE_KEPT} \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
             request_key(record.op),
             record.id,
         )
@@ -598,7 +616,7 @@ pub(super) fn forget_item(
     record: &OutboxRecord,
 ) -> Result<(), String> {
     if record.op.is_calendar() {
-        return crate::calendar_sync::settle_deleted_event(work, record);
+        return crate::calendar_sync::forget_event_id(work, record);
     }
     let path = work.join(&record.task_path);
     let raw = match fs::read_to_string(&path) {

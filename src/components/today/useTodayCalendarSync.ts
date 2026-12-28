@@ -94,11 +94,7 @@ export function useTodayCalendarSync() {
       const outcome = await calendarSyncRun(workPath, resolvedDestination(), gwsBinary ?? null);
       setLastSync(outcome);
       setNotice(
-        outcome.blocked === 0
-          ? null
-          : outcome.signInRequired === false
-            ? "syncHeld"
-            : "calendarBlocked",
+        outcome.signInRequired ? "calendarBlocked" : outcome.blocked === 0 ? null : "syncHeld",
       );
       await reload();
     } catch {

@@ -276,6 +276,25 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
 /// After a successful (or already-gone) delete: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
 pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+    forget_event(
+        work,
+        record,
+        &[
+            "calendarEventId",
+            "calendar_event_id",
+            "calendarId",
+            "calendar_id",
+        ],
+    )
+}
+
+/// The event of an update is gone and an insert replaces it. The note keeps its
+/// calendar, so the next sync still checks where the new event may go.
+pub(crate) fn forget_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+    forget_event(work, record, &["calendarEventId", "calendar_event_id"])
+}
+
+fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(), String> {
     let path = work.join(&record.task_path);
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
@@ -285,12 +304,7 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
             == Some(record.google_task_id.as_str())
         {
             let mut updated = raw.clone();
-            for key in [
-                "calendarEventId",
-                "calendar_event_id",
-                "calendarId",
-                "calendar_id",
-            ] {
+            for key in keys {
                 updated = update_frontmatter_content(&updated, key, None)?;
             }
             if updated != raw {
@@ -415,7 +429,8 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
 pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
-    /// | `refused`
+    /// | `refused`, or `held` | `failed` for a request of this run that Google
+    /// did not carry out, task requests included
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
@@ -715,6 +730,23 @@ pub fn calendar_sync_run(
             event_id: None,
             reason: Some(refused.reason),
         }));
+    for (action, request) in drain.unfinished {
+        let reason = Some(request.reason);
+        // The note that waits for this request already shows the reason.
+        let shown = outcome.changes.iter().any(|change| {
+            change.action == "pending"
+                && change.rel_path == request.rel_path
+                && change.reason == reason
+        });
+        if !shown {
+            outcome.changes.push(CalendarSyncChange {
+                rel_path: request.rel_path,
+                action: action.into(),
+                event_id: None,
+                reason,
+            });
+        }
+    }
     Ok(outcome)
 }
 
@@ -754,10 +786,15 @@ pub(crate) fn render_calendar_sync(
         text.push('\n');
         text.push_str(&style.table(&["action", "event", "note"], &rows));
         for change in &outcome.changes {
-            if let Some(reason) = &change.reason {
+            // Attention lists the reason of a stored record.
+            let listed = problems.iter().any(|problem| {
+                problem.task_path == change.rel_path
+                    && Some(&problem.error) == change.reason.as_ref()
+            });
+            if let Some(reason) = change.reason.as_ref().filter(|_| !listed) {
                 text.push('\n');
                 text.push_str(&style.bullet(
-                    if change.action == "refused" {
+                    if matches!(change.action.as_str(), "refused" | "failed") {
                         Marker::Fail
                     } else {
                         Marker::Warn
@@ -796,13 +833,14 @@ pub(crate) fn render_calendar_sync(
         style.section("Counts", None),
         style.rows(&rows)
     ));
-    // A refused insert leaves no record; its reason is under Changes.
-    let refused = outcome
+    // A refused insert leaves no record, and a web change that waits for its
+    // receipt stays unchanged; their reasons are under Changes.
+    let explained = outcome
         .changes
         .iter()
-        .filter(|change| change.action == "refused")
+        .filter(|change| matches!(change.action.as_str(), "refused" | "held" | "failed"))
         .count();
-    if outcome.problems() > refused || !problems.is_empty() {
+    if outcome.problems() > explained || !problems.is_empty() {
         // The outbox can also contain failures from earlier attempts. Label the
         // section accordingly and inspect it without repeating provider writes.
         let mut attention = format!(
@@ -902,8 +940,9 @@ fn problem_records(work: &Path) -> Vec<ProblemRecord> {
         .collect()
 }
 
-/// `maru calendar-sync`: the daily job's entry point. Exit 0 when nothing
-/// failed or blocked, 1 otherwise, 2 on usage errors.
+/// `maru calendar-sync`: the daily job's entry point. Exit 1 when a request of
+/// this run failed or was held, 0 otherwise, 2 on usage errors. A request held
+/// since an earlier run does not count.
 pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
     let mut work: Option<String> = None;
     let mut destination: Option<String> = None;
@@ -1248,7 +1287,8 @@ mod tests {
     #[test]
     fn a_request_held_or_failed_in_this_run_is_shown_with_its_reason() {
         let lost = "#!/bin/sh\nexit 1\n";
-        let busy = "#!/bin/sh\necho '{\"error\":{\"code\":429,\"message\":\"slow down\"}}'\nexit 1\n";
+        let busy =
+            "#!/bin/sh\necho '{\"error\":{\"code\":429,\"message\":\"slow down\"}}'\nexit 1\n";
         for (script, action, reason) in [
             (lost, "held", "calendarEventInsert"),
             (busy, "failed", "slow down"),
@@ -1308,7 +1348,10 @@ mod tests {
             &problem_records(tmp.path()),
             tmp.path(),
         );
-        assert!(report.contains("held tasks/active/todo.md: Receipt"), "{report}");
+        assert!(
+            report.contains("held tasks/active/todo.md: Receipt"),
+            "{report}"
+        );
         assert!(!report.contains("were not readable"), "{report}");
     }
 
