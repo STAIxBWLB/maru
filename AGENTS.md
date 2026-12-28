@@ -65,7 +65,7 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
   when adding failure-injection tests.
 
 - **Test fixtures (2026-10-05)**: before adding or changing a Radix dialog test or a generated
-  executable Rust fixture, read `README.md` §Verification and CI for the canonical helper.
+  executable Rust fixture, read `README.md` §Verification and CI for the unmount or readiness helper.
 - **Stale native-e2e binary**: cargo does not track `dist/` as an input, so `make test-e2e-native`
   touches `src-tauri/build.rs` first. A webview stuck on `about:blank` is this.
 - **`VITE_NATIVE_E2E=1` output is not shippable**: re-run `pnpm build:frontend` before inspecting a

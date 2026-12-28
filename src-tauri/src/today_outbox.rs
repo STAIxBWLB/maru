@@ -272,7 +272,7 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
 }
 
 /// How the person ends the hold of an insert whose outcome is unknown.
-const UNKNOWN_INSERT_NEXT_STEP: &str = "Look for the item in Google Tasks or Calendar, and create it there if it is missing. Then write its ID into the note as googleTaskId or calendarEventId and sync again; Maru does not send this insert again";
+const UNKNOWN_INSERT_NEXT_STEP: &str = "Look for the item in Google Tasks or Calendar, and create it there if it is missing. Then write its ID into the note as googleTaskId or calendarEventId (or calendar_event_id) and sync again; Maru does not send this insert again";
 
 pub(crate) fn outcome_unknown(record: &OutboxRecord) -> bool {
     record

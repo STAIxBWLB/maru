@@ -375,7 +375,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   - If Google may have created a task or event but the reply was lost, Maru
     holds the outbox row and never sends the insert again. Look for the item in
     Google Tasks or Calendar, and create it there if it is missing. Then write
-    its ID into the note as `googleTaskId` or `calendarEventId` and sync again.
+    its ID into the note as `googleTaskId` or `calendarEventId` (or
+    `calendar_event_id`) and sync again.
   - The same rule covers an event published from the day plan. The plan item
     shows "Check Google Calendar" and cannot be published again until you have
     checked and pressed "I checked, clear this".
