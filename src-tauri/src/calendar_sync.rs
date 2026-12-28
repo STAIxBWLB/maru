@@ -1296,6 +1296,9 @@ mod tests {
         let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
         let outcome = run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
         assert_eq!((outcome.skipped_foreign, outcome.inserts), (1, 0));
+        let logged = fs::read_to_string(&log).unwrap();
+        let insert = logged.lines().find(|line| line.contains("events insert"));
+        assert!(insert.unwrap().contains(CHU_AIO), "{logged}");
         assert_eq!(count(&log, "c_other"), 0);
         assert_eq!(count(&log, "events insert"), 1);
         assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
@@ -1363,7 +1366,7 @@ mod tests {
             let line = crate::cli_output::sanitize_terminal_text(&event);
             let listed = format!("{line} (tasks/active/focus.md)");
             assert_eq!(report.matches(listed.as_str()).count(), 1, "{report}");
-            let again = format!("{action} tasks/active/focus.md: ");
+            let again = format!("{action} tasks/active/focus.md:");
             assert!(!report.contains(&again), "{report}");
         }
     }
