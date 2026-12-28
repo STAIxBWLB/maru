@@ -622,7 +622,33 @@ fn a_new_id_is_not_written_into_another_note_at_the_old_path() {
 }
 
 #[test]
-fn a_refusal_counts_although_the_note_changed_during_the_call() {
+fn a_new_id_is_not_written_into_a_note_that_waits_for_another_insert() {
+    for kept in [true, false] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/task.md", NOTE);
+        let id = fx.insert("tasks/active/task.md").id;
+        let away = if kept {
+            "mv tasks/active/task.md tasks/active/task-2.md"
+        } else {
+            "rm tasks/active/task.md"
+        };
+        let body = format!(
+            "cd '{}' && {away} && printf -- '---\\nstatus: active\\ngoogleTaskInsert: other-request\\n---\\n# Other\\n' > tasks/active/task.md\n{CREATED}",
+            fx.work().display()
+        );
+        let outcome = fx.drain(&fx.gws("gws", &body), NOW);
+        assert_eq!(outcome.failed, 1, "kept: {kept}");
+        let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+        assert!(!raw.contains("g-new"), "kept: {kept}: {raw}");
+        let held = fx.record(&id);
+        assert_eq!(held.google_task_id, "g-new");
+        let message = held.last_error.unwrap();
+        assert!(message.contains("note_moved"), "kept: {kept}: {message}");
+    }
+}
+
+#[test]
+fn a_refusal_is_reported_although_the_note_changed_during_the_call() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let id = fx.insert("tasks/active/task.md").id;

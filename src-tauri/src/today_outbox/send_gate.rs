@@ -518,7 +518,8 @@ fn unmark_note(
     })
 }
 
-/// Remove the line after Google refused the insert, wherever its note is now.
+/// Remove the line after Google refused the insert, also from a note that moved
+/// within the folders the guard reads.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -532,8 +533,9 @@ pub(super) fn unmark_refused(
         .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
 }
 
-/// Remove the line from every note that has its ID now. A copy without an ID
-/// keeps it: whether that copy is another item is for the person to say.
+/// Remove the line from the notes the guard reads that have its ID now. A copy
+/// without an ID keeps it: whether that copy is another item is for the person
+/// to say.
 pub(super) fn unmark_answered(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -557,12 +559,22 @@ pub(super) fn settle_moved(
     record: &OutboxRecord,
 ) -> Result<bool, String> {
     let header = read_header(&work.join(&record.task_path));
-    if link_in(record.op, &header).is_some() || request_in(record.op, &header).is_some() {
+    let line = request_in(record.op, &header);
+    if link_in(record.op, &header).is_some() || line.as_ref() == Some(&record.id) {
         return Ok(false);
     }
+    let (app, field) = target(record.op);
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     if !guard.carried_by_another(record) {
-        return Ok(false);
+        // With the line of another insert it is the note of that insert.
+        return match line {
+            None => Ok(false),
+            Some(_) => Err(format!(
+                "note_moved: {app} has this item as {id}, but {rel} now waits for another insert. Put the note of this item back at that path; the next sync then writes the ID into it",
+                id = record.google_task_id,
+                rel = record.task_path,
+            )),
+        };
     }
     let carriers = guard.carriers(record);
     if carriers.iter().any(|(_, header)| {
@@ -571,7 +583,6 @@ pub(super) fn settle_moved(
         unmark_answered(workspace, lease, work, record)?;
         return Ok(true);
     }
-    let (app, field) = target(record.op);
     Err(format!(
         "note_moved: {app} has this item as {id}, but its note is now {rel}. Write {id} into that note as {field}; the next sync then ends this request",
         id = record.google_task_id,

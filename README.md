@@ -345,7 +345,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     `calendar_event_id`) and sync again. Later requests for the note wait.
     Before each insert Maru writes the ID of the outbox record into the note as
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
-    is renamed, moved or copied. Maru removes the line once the result is known.
+    is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
+    an insert record. Maru removes the line once the result is known.
     If it cannot write the line, it sends nothing and names the note.
   - A calendar sync shows each note that waits for an earlier request with the
     reason, and each new item Google refused with its answer. It also sends the
