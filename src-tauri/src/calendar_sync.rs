@@ -1570,10 +1570,7 @@ mod tests {
         assert_eq!(outcome.deletes, 0);
         assert_eq!(count(&log, "events delete"), 0);
         // A hidden note that dropped its time wants no event any more.
-        write(
-            &tmp.path().join(REL),
-            "---\ncalendarEventId: evt-1\n---\n",
-        );
+        write(&tmp.path().join(REL), "---\ncalendarEventId: evt-1\n---\n");
         run(&tmp, &gws, "2026-07-21T09:10:00+09:00");
         assert_eq!(count(&log, "events delete"), 1);
     }

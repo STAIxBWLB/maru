@@ -27,6 +27,7 @@ import type {
   WebActionsOutcome,
 } from "../../lib/today";
 import {
+  PROVIDER_OUTCOME_UNKNOWN_PREFIX,
   readTaskIntegrations,
   taskIntegrationsDrain,
   taskIntegrationsRetry,
@@ -43,7 +44,6 @@ const PROBLEM_STATUSES: ReadonlySet<OutboxStatus> = new Set(["retryNeeded", "aut
 // outcome or a provider-succeeded/local-commit-failed record needs external
 // verification, not blind requeueing. Ordinary retry is disabled while the
 // provider task id is unverified; a known id keeps retry available.
-const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
 const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
 
 function isExternalReconciliation(record: OutboxRecord): boolean {

@@ -139,12 +139,58 @@ describe("TodayPane", () => {
     );
   });
 
+  it("clears a held event from the panel instead of publishing it again", async () => {
+    const itemRef = { kind: "task", taskId: "t1" } as const;
+    vi.mocked(todayOpen).mockResolvedValue({
+      ...SNAPSHOT,
+      plan: {
+        logicalDay: "2026-07-21",
+        inputRevision: "rev-1",
+        top: [
+          {
+            itemRef,
+            lane: "top",
+            order: 0,
+            outcome: "Held block",
+            estimateProvisional: false,
+            pinned: false,
+            proposedBlock: {
+              startIso: "2026-07-21T10:00:00+09:00",
+              endIso: "2026-07-21T11:00:00+09:00",
+            },
+            calendarSync: { status: "error", message: "provider_outcome_unknown: reply lost" },
+          },
+        ],
+        flexible: [],
+        overflow: [],
+        reasons: [],
+        warnings: [],
+      },
+    });
+    const { container } = await renderPane({ route: "calendar", workPath: "/tmp/work" });
+    const queue = container.querySelector(".today-calendar-queue")!;
+    expect(queue.textContent).toContain(translate("ko", "today.calendar.status.unconfirmed"));
+    expect(queue.textContent).not.toContain(translate("ko", "today.calendar.retry"));
+    const clear = Array.from(queue.querySelectorAll("button")).find((button) =>
+      button.textContent?.includes(translate("ko", "today.calendar.clearUnconfirmed")),
+    )!;
+    await act(async () => {
+      clear.click();
+    });
+    expect(vi.mocked(todayMutate)).toHaveBeenCalledWith("/tmp/work", "2026-07-21", "rev-1", {
+      type: "setCalendarSync",
+      itemRef,
+      selected: false,
+      destination: null,
+    });
+  });
+
   it("tells an unconfirmed calendar insert apart from a sign-in problem", async () => {
-    for (const [blocked, unconfirmed, key] of [
-      [1, 0, "today.calendar.blocked"],
-      [1, 1, "today.calendar.unconfirmed"],
-      // The sign-in problem comes first: nothing else can be sent until it is fixed.
-      [2, 1, "today.calendar.blocked"],
+    for (const [blocked, unconfirmed, keys] of [
+      [1, 0, ["today.calendar.blocked"]],
+      [1, 1, ["today.calendar.unconfirmed"]],
+      // Both need the person: signing in again does not settle the unknown insert.
+      [2, 1, ["today.calendar.blocked", "today.calendar.unconfirmed"]],
     ] as const) {
       vi.mocked(calendarSyncRun).mockResolvedValue({
         destination: "primary",
@@ -171,7 +217,7 @@ describe("TodayPane", () => {
         button!.click();
       });
       expect(container.querySelector(".today-calendar-sync [role='alert']")?.textContent).toBe(
-        translate("ko", key),
+        keys.map((key) => translate("ko", key)).join(" "),
       );
       await act(async () => {
         root.unmount();

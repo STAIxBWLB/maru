@@ -14,6 +14,7 @@ import {
 import { useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type { CalendarSyncStatus, DailyPlanItem } from "../../lib/today";
+import { isCalendarUnconfirmed } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
 import { TaskSheet } from "./TaskSheet";
 import { useCalendarCommitments } from "./useCalendarCommitments";
@@ -107,6 +108,20 @@ export function TodayCalendarSyncPanel() {
           </span>
         );
       case "error":
+        if (isCalendarUnconfirmed(item.calendarSync)) {
+          return (
+            <button
+              type="button"
+              className="today-panel-link"
+              disabled={publishing}
+              title={item.calendarSync.message ?? undefined}
+              onClick={() => void setSelected(item, false)}
+            >
+              <X size={12} aria-hidden="true" />
+              {t("today.calendar.clearUnconfirmed")}
+            </button>
+          );
+        }
         return (
           <button
             type="button"
@@ -194,6 +209,8 @@ export function TodayCalendarSyncPanel() {
             ? t("today.calendar.blocked")
             : notice === "calendarUnconfirmed"
               ? t("today.calendar.unconfirmed")
+              : notice === "calendarBlockedUnconfirmed"
+                ? `${t("today.calendar.blocked")} ${t("today.calendar.unconfirmed")}`
               : notice === "conflict"
                 ? t("today.execute.conflict")
                 : t("today.execute.error")}
@@ -258,7 +275,11 @@ export function TodayCalendarSyncPanel() {
                         <span>{timeRange(block.startIso, block.endIso)}</span>
                       </button>
                       <span className={`today-calendar-status status-${item.calendarSync.status}`}>
-                        {t(`today.calendar.status.${item.calendarSync.status}`)}
+                        {t(
+                          isCalendarUnconfirmed(item.calendarSync)
+                            ? "today.calendar.status.unconfirmed"
+                            : `today.calendar.status.${item.calendarSync.status}`,
+                        )}
                       </span>
                       {itemAction(item)}
                     </li>

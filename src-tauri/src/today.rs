@@ -3,6 +3,7 @@
 // (same convention as korean_date.rs). Types here mirror the TypeScript
 // twin in src/lib/today.ts — keep field names stable.
 
+use crate::today_outbox::PROVIDER_OUTCOME_UNKNOWN;
 use crate::vault::normalize_existing_dir;
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, TimeZone, Timelike};
 use chrono_tz::Tz;
@@ -128,6 +129,13 @@ pub struct CalendarSyncState {
 impl CalendarSyncState {
     pub fn none() -> Self {
         Self::default()
+    }
+
+    /// Google may hold the event although the publish failed.
+    pub fn unconfirmed(&self) -> bool {
+        self.message
+            .as_deref()
+            .is_some_and(|message| message.starts_with(PROVIDER_OUTCOME_UNKNOWN))
     }
 
     pub fn selected(destination: Option<String>) -> Self {
@@ -394,9 +402,31 @@ pub struct TodaySnapshot {
     /// before the user confirmed or skipped it.
     #[serde(default)]
     pub unconfirmed_content: bool,
+    /// Plan items whose calendar insert has an unknown outcome, as they were
+    /// published. Kept outside the plan so that no undo, replan or removal can
+    /// offer the same event again; only the person's clear removes one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unconfirmed_events: Vec<DailyPlanItem>,
 }
 
 impl TodaySnapshot {
+    /// Puts every held event back on its plan item, whatever the plan says.
+    pub fn hold_unconfirmed_events(&mut self) {
+        let Some(plan) = self.plan.as_mut() else {
+            return;
+        };
+        for item in plan.items_mut() {
+            if let Some(held) = self
+                .unconfirmed_events
+                .iter()
+                .find(|held| held.item_ref == item.item_ref)
+            {
+                item.proposed_block = held.proposed_block.clone();
+                item.calendar_sync = held.calendar_sync.clone();
+            }
+        }
+    }
+
     pub fn new(
         logical_day: String,
         generated_at: String,
@@ -422,6 +452,7 @@ impl TodaySnapshot {
             capture_decisions: BTreeMap::new(),
             sources: Vec::new(),
             unconfirmed_content: false,
+            unconfirmed_events: Vec::new(),
         }
     }
 }

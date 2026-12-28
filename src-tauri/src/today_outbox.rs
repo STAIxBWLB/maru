@@ -38,7 +38,7 @@ static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // Persisted lastError prefixes, using existing schema fields. Plan26 must show
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
 // An outcome-unknown Upsert without a provider ID must never offer ordinary retry.
-const PROVIDER_OUTCOME_UNKNOWN: &str = "provider_outcome_unknown:";
+pub(crate) const PROVIDER_OUTCOME_UNKNOWN: &str = "provider_outcome_unknown:";
 const PROVIDER_LOCAL_COMMIT_FAILED: &str = "provider_succeeded_local_commit_failed:";
 
 /// RAII owns only a process-local reservation, never a filesystem/domain lock.
@@ -68,8 +68,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 mod send_gate;
-pub(crate) use send_gate::{blocking_insert, notes_naming};
 use send_gate::Gate;
+pub(crate) use send_gate::{blocking_insert, notes_naming};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -271,7 +271,10 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
     Ok(record)
 }
 
-fn outcome_unknown(record: &OutboxRecord) -> bool {
+/// How the person ends the hold of an insert whose outcome is unknown.
+const UNKNOWN_INSERT_NEXT_STEP: &str = "Look for the item in Google Tasks or Calendar, and create it there if it is missing. Then write its ID into the note as googleTaskId or calendarEventId and sync again; Maru does not send this insert again";
+
+pub(crate) fn outcome_unknown(record: &OutboxRecord) -> bool {
     record
         .last_error
         .as_deref()
@@ -953,12 +956,12 @@ fn release_missing_remote(
         // a deleted event, so the link stays until the person decides.
         if send_gate::link_pending(record) {
             return Err(format!(
-                "calendar_event_unavailable: Google does not show the event that was just added for this note. Add calendarEventId: {} to the note. If Google Calendar does not have the event, remove that line again after the next sync, and a later sync adds the event anew",
+                "calendar_event_unavailable: Google does not show the event that was just added for this note. Add calendarEventId: {} to the note (calendar_event_id if the note uses that spelling). If Google Calendar does not have the event, remove that line again after the next sync, and a later sync adds the event anew",
                 record.google_task_id
             ));
         }
         return if crate::calendar_sync::note_names_event(&path, &record.google_task_id)? {
-            Err("calendar_event_unavailable: the event was deleted, or this account can no longer open its calendar. Restore access to the calendar, or remove calendarEventId from the note so that the next sync adds the event again".into())
+            Err("calendar_event_unavailable: the event was deleted, or this account can no longer open its calendar. Restore access to the calendar, or remove calendarEventId (or calendar_event_id) from the note so that the next sync adds the event again".into())
         } else {
             Ok(false)
         };
@@ -996,13 +999,16 @@ fn release_missing_remote(
 
 /// True when a failed insert may still have created the item: gws reports the
 /// same `internalError` whether Google never answered or answered and the reply
-/// was lost. A connection that was never established created nothing, and exit
-/// code 1 means that Google itself answered with an error.
-/// ponytail: output without a code still retries; gws 0.22 always prints one.
-fn insert_outcome_unknown(record: &OutboxRecord, exit: Option<i32>, detail: &str) -> bool {
-    record.op.creates_remote()
-        && record.google_task_id.is_empty()
-        && exit != Some(1)
+/// was lost, and a gws ended by a signal (no exit code) reports nothing. A
+/// connection that was never established created nothing, and exit code 1 means
+/// that Google itself answered with an error. The outbox and the Today plan
+/// publish both decide with this function.
+/// ponytail: an exit without a code still retries; gws 0.22 always prints one.
+pub(crate) fn insert_outcome_unknown(exit: Option<i32>, detail: &str) -> bool {
+    if exit.is_none() && gws_error_code(detail).is_none() {
+        return true;
+    }
+    exit != Some(1)
         && detail.contains("\"internalError\"")
         && !detail.contains("client error (Connect)")
 }
@@ -1172,7 +1178,8 @@ fn drain_record(
             lease.before_effect()?;
             assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
             let mut current = read_record(work, &record.id)?;
-            if record_revision(&current) != record_revision(record) || !is_due(work, &current, now) {
+            if record_revision(&current) != record_revision(record) || !is_due(work, &current, now)
+            {
                 return Ok(Err(OutboxStatus::Syncing));
             }
             // Both the stable workspace identity and selected physical record
@@ -1252,9 +1259,12 @@ fn drain_record(
             }
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
-            current.last_error = Some(format!(
-                "{PROVIDER_OUTCOME_UNKNOWN} verify the external result before retry"
-            ));
+            let next_step = if current.op.creates_remote() && current.google_task_id.is_empty() {
+                UNKNOWN_INSERT_NEXT_STEP
+            } else {
+                "verify the external result before retry"
+            };
+            current.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN} {next_step}"));
             set_record_status_in_transaction(
                 lease,
                 work,
@@ -1374,23 +1384,22 @@ fn drain_record(
                     // schedule, or a persistently unwritable note would drive a remote
                     // patch every minute forever. It is cleared only once the record
                     // is genuinely done, below.
-                    let retry_later = |record: &mut OutboxRecord,
-                                       error: String|
-                     -> Result<(), String> {
-                        back_off(record, now, error);
-                        set_record_status_in_transaction(
-                            lease,
-                            work,
-                            record,
-                            OutboxStatus::RetryNeeded,
-                            now_iso,
-                        )
-                    };
+                    let retry_later =
+                        |record: &mut OutboxRecord, error: String| -> Result<(), String> {
+                            back_off(record, now, error);
+                            set_record_status_in_transaction(
+                                lease,
+                                work,
+                                record,
+                                OutboxStatus::RetryNeeded,
+                                now_iso,
+                            )
+                        };
                     if record.op.creates_remote() {
                         if record.google_task_id.is_empty() {
                             let Some(created) = task_id_from_stdout(&output.stdout) else {
                                 record.last_error = Some(format!(
-                                    "{PROVIDER_OUTCOME_UNKNOWN} upsert_response_missing_id: {}",
+                                    "{PROVIDER_OUTCOME_UNKNOWN} {UNKNOWN_INSERT_NEXT_STEP}. upsert_response_missing_id: {}",
                                     String::from_utf8_lossy(&output.stdout).trim()
                                 ));
                                 set_record_status_in_transaction(
@@ -1439,7 +1448,16 @@ fn drain_record(
                         .filter(|value| !value.is_empty())
                         .collect::<Vec<_>>()
                         .join("\n");
-                    if is_auth_error(&detail) {
+                    if record.op.creates_remote()
+                        && record.google_task_id.is_empty()
+                        && insert_outcome_unknown(output.status.code(), &detail)
+                    {
+                        record.next_retry_at = None;
+                        record.last_error = Some(format!(
+                            "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item although the request failed. {UNKNOWN_INSERT_NEXT_STEP}: {detail}"
+                        ));
+                        OutboxStatus::AuthBlocked
+                    } else if is_auth_error(&detail) {
                         record.last_error = Some(detail);
                         OutboxStatus::AuthBlocked
                     } else if is_terminal_error(&detail) {
@@ -1504,12 +1522,6 @@ fn drain_record(
                             now_iso.to_string(),
                         );
                         return Ok(OutboxStatus::Synced);
-                    } else if insert_outcome_unknown(&record, output.status.code(), &detail) {
-                        record.next_retry_at = None;
-                        record.last_error = Some(format!(
-                            "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item although the request failed. Check Google Tasks or Calendar for it before adding it again: {detail}"
-                        ));
-                        OutboxStatus::AuthBlocked
                     } else {
                         back_off(&mut record, now, detail);
                         OutboxStatus::RetryNeeded
@@ -2724,6 +2736,16 @@ pub(crate) mod tests {
         let error = record.last_error.unwrap();
         assert!(error.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{error}");
         assert!(error.contains(message), "{error}");
+        assert!(error.contains("write its ID into the note"), "{error}");
+
+        // Ended by a signal after the request left: nothing says what happened.
+        #[cfg(unix)]
+        {
+            let (calls, record) = insert_calls("#!/bin/sh\nkill -9 $$\n");
+            assert_eq!(calls, 1);
+            let error = record.last_error.unwrap();
+            assert!(error.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{error}");
+        }
 
         // An error Google answered with, or a request that never left.
         for script in [

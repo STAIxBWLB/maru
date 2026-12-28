@@ -67,6 +67,15 @@ export interface CalendarSyncState {
   destination?: string | null;
 }
 
+/** Marker from today_outbox.rs: Google may hold an item whose insert failed. */
+export const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
+
+/** True when a publish may have created the event. Rust refuses to select such
+ *  an item until the person has checked Google Calendar and cleared it. */
+export function isCalendarUnconfirmed(sync: CalendarSyncState): boolean {
+  return sync.message?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false;
+}
+
 export interface DailyPlanItem {
   itemRef: PlanItemRef;
   lane: PlanLane;

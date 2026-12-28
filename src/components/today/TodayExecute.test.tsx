@@ -549,6 +549,28 @@ describe("TodayExecute", () => {
     expect(todayCalendarPublish).toHaveBeenCalledWith("/tmp/work", DAY, "rev-2", null, null);
   });
 
+  it("offers a clear instead of a retry when Google may already have the event", async () => {
+    const message = "provider_outcome_unknown: Google may have created this event";
+    const { container, mutate } = await renderExecute(
+      blockSnapshot({ status: "error", message, destination: "cal-1" }),
+    );
+    const panel = fixedPanel(container);
+    const warn = panel.querySelector(".today-sync-badge.warn")!;
+    expect(warn.textContent).toContain(translate("ko", "today.calendar.status.unconfirmed"));
+    expect(warn.getAttribute("title")).toBe(message);
+    expect(panel.textContent).not.toContain(translate("ko", "today.calendar.retry"));
+    await act(async () => {
+      linkButton(panel, translate("ko", "today.calendar.clearUnconfirmed")).click();
+    });
+    expect(mutate).toHaveBeenCalledWith({
+      type: "setCalendarSync",
+      itemRef: { kind: "task", taskId: "t1" },
+      selected: false,
+      destination: null,
+    });
+    expect(todayCalendarPublish).not.toHaveBeenCalled();
+  });
+
   it("surfaces an auth-blocked publish without marking items failed", async () => {
     const { container } = await renderExecute(
       blockSnapshot({ status: "selected", destination: null }),

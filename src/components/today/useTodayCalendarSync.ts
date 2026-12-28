@@ -8,6 +8,7 @@ export type TodayCalendarNotice =
   | "error"
   | "calendarBlocked"
   | "calendarUnconfirmed"
+  | "calendarBlockedUnconfirmed"
   | null;
 
 export function useTodayCalendarSync() {
@@ -79,7 +80,9 @@ export function useTodayCalendarSync() {
       setLastSync(outcome);
       setNotice(
         outcome.blocked > outcome.unconfirmed
-          ? "calendarBlocked"
+          ? outcome.unconfirmed > 0
+            ? "calendarBlockedUnconfirmed"
+            : "calendarBlocked"
           : outcome.unconfirmed > 0
             ? "calendarUnconfirmed"
             : null,

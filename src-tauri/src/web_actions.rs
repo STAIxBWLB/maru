@@ -39,8 +39,9 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    has_unusable_task_list_linkage, new_record, read_record, record_revision, web_action_record,
-    write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
+    has_unusable_task_list_linkage, new_record, outcome_unknown, read_record, record_revision,
+    web_action_record, write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus,
+    UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -323,7 +324,7 @@ pub fn web_action_repair_task_list_linkage(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
-    let _workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -356,6 +357,7 @@ pub fn web_action_repair_task_list_linkage(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(web_action_repair_task_list_linkage_in_transaction(
+            &workspace,
             lease,
             work_path,
             record_id,
@@ -368,8 +370,9 @@ pub fn web_action_repair_task_list_linkage(
     })?
 }
 
-#[allow(clippy::too_many_arguments)] // Borrowed lease plus the unchanged seven wire arguments.
+#[allow(clippy::too_many_arguments)] // Borrowed locks plus the unchanged seven wire arguments.
 pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     record_id: String,
@@ -435,6 +438,13 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
             "This sync record is not eligible for task-list linkage repair.",
         ));
     }
+    // Checked before the "already repaired" answer below: that one would report
+    // success and leave the held record as it is.
+    if outcome_unknown(&record) {
+        return Err(repair_conflict(
+            "Google may already have this task, so the task list was not changed. Look for the task in Google Tasks, then write its ID into the note as googleTaskId and sync again.",
+        ));
+    }
 
     let receipt =
         receipt_for_web_action(&work, &expected_web_action_id).map_err(repair_conflict)?;
@@ -493,16 +503,19 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     record.google_task_list_id = Some(default_task_list_id.to_string());
     // Write the note first: a record must never advertise a linkage that the
-    // task note did not receive. `write_atomic` leaves all unrelated bytes
-    // exactly as the shared frontmatter implementation produced them.
+    // task note did not receive. `replace` leaves all unrelated bytes exactly
+    // as the shared frontmatter implementation produced them, and refuses to
+    // overwrite an edit made since the note was read.
     if updated_note != raw {
-        write_atomic(&note, updated_note.as_bytes()).map_err(repair_conflict)?;
+        workspace
+            .replace(&note, &raw, &updated_note)
+            .map_err(repair_conflict)?;
     }
     if let Err(err) = write_record_in_transaction(lease, &work, &record) {
         // Both files or neither: put the note back so a later send and a later
         // repair see the linkage they were checked against.
         let restored = if updated_note != raw {
-            write_atomic(&note, raw.as_bytes())
+            workspace.replace(&note, &updated_note, &raw)
         } else {
             Ok(())
         };
@@ -2442,6 +2455,58 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(fs::read_to_string(&note).unwrap(), raw);
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
+    }
+
+    #[test]
+    fn repair_refuses_an_insert_that_google_may_already_have() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: current-list\n---\n# Body\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let mut record = blocked_web_upsert(&tmp);
+        // The list already matches: without the check this reports success.
+        record.google_task_list_id = Some("current-list".to_string());
+        record.last_error = Some("provider_outcome_unknown: invalid task list".to_string());
+        write_record(tmp.path(), &record).unwrap();
+        let held = read_record(tmp.path(), &record.id).unwrap();
+        for list in ["current-list", "other-list"] {
+            let err = repair(&tmp, &held, list).unwrap_err();
+            assert_eq!(err.code, WEB_ACTION_REPAIR_CONFLICT);
+            assert!(err.to_string().contains("googleTaskId"), "{err}");
+        }
+        let note = fs::read_to_string(tmp.path().join("tasks/active/task.md")).unwrap();
+        assert_eq!(note, raw);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), held);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_restore_keeps_an_edit_made_after_its_own_write() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Body\n";
+        let edited = "---\nstatus: active\ngoogleTaskListId: current-list\n---\n# Edited\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let record = blocked_web_upsert(&tmp);
+        let note = tmp.path().join("tasks/active/task.md");
+        let outbox = tmp.path().join(".maru/today/outbox");
+        let hook = PathTransactionTestHook::new(tmp.path().to_path_buf(), "pre-effect", {
+            let (note, outbox) = (note.clone(), outbox.clone());
+            move || {
+                if fs::read_to_string(&note).unwrap().contains("current-list") {
+                    fs::write(&note, edited).unwrap();
+                    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o500)).unwrap();
+                }
+            }
+        });
+        let result = repair(&tmp, &record, "current-list");
+        drop(hook);
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
+
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("could not be restored"), "{message}");
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
     }
 
     #[test]

@@ -41,7 +41,9 @@ use crate::today::{
     parse_day_start, parse_sleep_start, parse_timezone, CalendarCommitment, CalendarSyncState,
     CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot,
 };
-use crate::today_outbox::{is_auth_error, resolve_gws};
+use crate::today_outbox::{
+    insert_outcome_unknown, is_auth_error, resolve_gws, PROVIDER_OUTCOME_UNKNOWN,
+};
 use crate::today_store::{
     append_task_event_for, check_revision, load_snapshot_with_raw, persist_snapshot,
     snapshot_revision, work_lock_for,
@@ -477,6 +479,9 @@ fn persist_item_sync(
     if let Some(plan) = snapshot.plan.as_mut() {
         if let Some(item) = plan.items_mut().find(|item| item.item_ref == *item_ref) {
             item.calendar_sync = state;
+            if item.calendar_sync.unconfirmed() {
+                snapshot.unconfirmed_events.push(item.clone());
+            }
             found = true;
         }
     }
@@ -629,7 +634,8 @@ pub fn today_calendar_publish(
                     .filter(|value| !value.is_empty())
                     .collect::<Vec<_>>()
                     .join("\n");
-                if is_auth_error(&detail) {
+                let unknown = insert_outcome_unknown(output.status.code(), &detail);
+                if !unknown && is_auth_error(&detail) {
                     // Leave this item (and the rest of the queue) `selected`:
                     // after re-auth the user republishes the same selection.
                     outcome.blocked = true;
@@ -638,7 +644,11 @@ pub fn today_calendar_publish(
                 outcome.failed += 1;
                 CalendarSyncState {
                     status: CalendarSyncStatus::Error,
-                    message: Some(detail),
+                    message: Some(if unknown {
+                        format!("{PROVIDER_OUTCOME_UNKNOWN} Google may have created this event although the request failed. Check Google Calendar for it, then clear this item before you publish it again: {detail}")
+                    } else {
+                        detail
+                    }),
                     event_id: None,
                     destination: Some(destination_id.to_string()),
                 }
@@ -1113,6 +1123,153 @@ mod tests {
         let events =
             fs::read_to_string(tmp.path().join(".maru/today/events/2026-07.jsonl")).unwrap();
         assert!(events.contains("\"kind\":\"calendar_blocks_published\""));
+    }
+
+    /// A gws whose insert loses Google's reply; every call adds a log line.
+    fn lost_reply_gws(tmp: &tempfile::TempDir, ending: &str) -> (PathBuf, PathBuf) {
+        let log = tmp.path().join("lost-reply.log");
+        let fake = write_fake_gws(
+            tmp.path(),
+            "gws-lost-reply",
+            &format!("#!/bin/sh\necho \"$@\" >> {}\n{ending}\n", log.display()),
+        );
+        (fake, log)
+    }
+
+    const INTERNAL_ERROR: &str = "echo '{\"error\":{\"code\":500,\"message\":\"HTTP request failed\",\"reason\":\"internalError\"}}'\nexit 5";
+
+    fn sent(log: &Path) -> usize {
+        fs::read_to_string(log).unwrap_or_default().lines().count()
+    }
+
+    fn ten_to_eleven(id: &str) -> DailyPlanItem {
+        plan_item(
+            id,
+            Some(block(
+                "2026-07-21T10:00:00+09:00",
+                "2026-07-21T11:00:00+09:00",
+            )),
+        )
+    }
+
+    fn mutate(
+        tmp: &tempfile::TempDir,
+        snapshot: &TodaySnapshot,
+        mutation: TodayMutation,
+    ) -> TodaySnapshot {
+        today_mutate(
+            work(tmp),
+            snapshot.logical_day.clone(),
+            snapshot.revision.clone(),
+            mutation,
+        )
+        .unwrap()
+    }
+
+    fn plan_of(snapshot: &TodaySnapshot, top: Vec<DailyPlanItem>) -> TodayMutation {
+        TodayMutation::SetPlan {
+            plan: DailyPlanV1 {
+                logical_day: snapshot.logical_day.clone(),
+                input_revision: snapshot.revision.clone(),
+                top,
+                flexible: vec![],
+                overflow: vec![],
+                reasons: vec![],
+                warnings: vec![],
+            },
+        }
+    }
+
+    /// The held item still says so, cannot be selected and is not sent.
+    fn assert_held(tmp: &tempfile::TempDir, snapshot: &TodaySnapshot, gws: &Path, log: &Path) {
+        let item = &snapshot.plan.as_ref().unwrap().top[0];
+        assert_eq!(item.calendar_sync.status, CalendarSyncStatus::Error);
+        assert!(item.calendar_sync.unconfirmed());
+        assert_eq!(item.proposed_block, ten_to_eleven("a").proposed_block);
+        let refused = select(tmp, snapshot, "a", true).unwrap_err();
+        assert!(
+            refused.to_string().contains("Check it there"),
+            "{refused:?}"
+        );
+        let outcome = publish(tmp, snapshot, gws);
+        assert_eq!((outcome.published, outcome.failed), (0, 0));
+        assert_eq!(sent(log), 1);
+    }
+
+    #[test]
+    fn an_event_with_a_lost_reply_is_sent_once_until_the_person_clears_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(&tmp, INTERNAL_ERROR);
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a")]);
+        let selected = select(&tmp, &opened, "a", true).unwrap();
+        let outcome = publish(&tmp, &selected, &gws);
+        assert_eq!((outcome.failed, outcome.blocked), (1, false));
+        let mut snapshot = outcome.snapshot;
+        assert_held(&tmp, &snapshot, &gws, &log);
+
+        // Undo returns to the plan from before the publish.
+        snapshot = mutate(&tmp, &snapshot, TodayMutation::Undo);
+        assert_held(&tmp, &snapshot, &gws, &log);
+
+        // A new plan without a block, then without the item, then with it again.
+        let bare = plan_of(&snapshot, vec![plan_item("a", None)]);
+        snapshot = mutate(&tmp, &snapshot, bare);
+        assert_held(&tmp, &snapshot, &gws, &log);
+        let without = plan_of(&snapshot, vec![]);
+        snapshot = mutate(&tmp, &snapshot, without);
+        let again = plan_of(&snapshot, vec![ten_to_eleven("a")]);
+        snapshot = mutate(&tmp, &snapshot, again);
+        assert_held(&tmp, &snapshot, &gws, &log);
+
+        // Undoing the clear holds the event again; clearing releases it.
+        snapshot = select(&tmp, &snapshot, "a", false).unwrap();
+        assert!(snapshot.unconfirmed_events.is_empty());
+        snapshot = mutate(&tmp, &snapshot, TodayMutation::Undo);
+        assert_held(&tmp, &snapshot, &gws, &log);
+        snapshot = select(&tmp, &snapshot, "a", false).unwrap();
+        snapshot = select(&tmp, &snapshot, "a", true).unwrap();
+        publish(&tmp, &snapshot, &gws);
+        assert_eq!(sent(&log), 2);
+    }
+
+    #[test]
+    fn an_event_with_a_lost_reply_does_not_stop_the_next_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(&tmp, INTERNAL_ERROR);
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a"), ten_to_eleven("b")]);
+        let snapshot = select(&tmp, &opened, "a", true).unwrap();
+        let snapshot = select(&tmp, &snapshot, "b", true).unwrap();
+        let outcome = publish(&tmp, &snapshot, &gws);
+        assert_eq!(outcome.failed, 2);
+        assert_eq!(sent(&log), 2);
+        assert_eq!(outcome.snapshot.unconfirmed_events.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_insert_ended_by_a_signal_is_held_like_a_lost_reply() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(&tmp, "kill -9 $$");
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a")]);
+        let selected = select(&tmp, &opened, "a", true).unwrap();
+        let outcome = publish(&tmp, &selected, &gws);
+        assert_held(&tmp, &outcome.snapshot, &gws, &log);
+    }
+
+    #[test]
+    fn an_insert_that_never_reached_google_can_be_published_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (gws, log) = lost_reply_gws(
+            &tmp,
+            &INTERNAL_ERROR.replace("HTTP request failed", "client error (Connect)"),
+        );
+        let opened = open_with_plan(&tmp, vec![ten_to_eleven("a")]);
+        let selected = select(&tmp, &opened, "a", true).unwrap();
+        let outcome = publish(&tmp, &selected, &gws);
+        assert!(outcome.snapshot.unconfirmed_events.is_empty());
+        let selected = select(&tmp, &outcome.snapshot, "a", true).unwrap();
+        publish(&tmp, &selected, &gws);
+        assert_eq!(sent(&log), 2);
     }
 
     #[test]

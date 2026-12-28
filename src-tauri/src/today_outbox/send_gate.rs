@@ -413,7 +413,11 @@ fn check_insert(work: &Path, record: &OutboxRecord, records: &[OutboxRecord]) ->
 fn check_task_update(work: &Path, record: &OutboxRecord) -> Gate {
     let found = notes_naming(work, record.op, &record.task_path, &record.google_task_id);
     let pending = link_pending(record);
-    if found.notes.iter().any(|note| note.rel_path == record.task_path) {
+    if found
+        .notes
+        .iter()
+        .any(|note| note.rel_path == record.task_path)
+    {
         return Gate::Send;
     }
     if !found.notes.is_empty() {

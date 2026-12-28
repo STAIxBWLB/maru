@@ -28,6 +28,7 @@ import type {
   TodayRoute,
 } from "../../lib/today";
 import {
+  isCalendarUnconfirmed,
   isTaskConflict,
   readTaskEvents,
   readTaskIntegrations,
@@ -332,7 +333,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
             {t("today.calendar.synced")}
           </span>
         );
-      case "error":
+      case "error": {
+        const unconfirmed = isCalendarUnconfirmed(sync);
         return (
           <>
             <span
@@ -340,18 +342,21 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
               title={sync.message ?? undefined}
             >
               <TriangleAlert size={12} strokeWidth={1.9} aria-hidden="true" />
-              {t("today.calendar.error")}
+              {t(unconfirmed ? "today.calendar.status.unconfirmed" : "today.calendar.error")}
             </span>
             <button
               type="button"
               className="today-panel-link"
               disabled={publishing}
-              onClick={() => void retryCalendarItem(item)}
+              onClick={() =>
+                void (unconfirmed ? setCalendarSelected(item, false) : retryCalendarItem(item))
+              }
             >
-              {t("today.calendar.retry")}
+              {t(unconfirmed ? "today.calendar.clearUnconfirmed" : "today.calendar.retry")}
             </button>
           </>
         );
+      }
       default:
         return (
           <button

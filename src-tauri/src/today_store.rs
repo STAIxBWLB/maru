@@ -827,12 +827,22 @@ pub(crate) fn today_mutate_in_transaction(
             return Err("today_undo_unavailable".to_string().into());
         };
         snapshot_revision(&work, &snapshot, &raw)?;
-        snapshot = restored;
+        let held = std::mem::replace(&mut snapshot, restored).unconfirmed_events;
+        for item in held {
+            if !snapshot
+                .unconfirmed_events
+                .iter()
+                .any(|kept| kept.item_ref == item.item_ref)
+            {
+                snapshot.unconfirmed_events.push(item);
+            }
+        }
         event_kind = "undo";
     } else {
         snapshot_revision(&work, &snapshot, &raw)?;
         event_kind = apply_mutation(&mut snapshot, &mutation)?;
     }
+    snapshot.hold_unconfirmed_events();
     snapshot.generated_at = Utc::now().to_rfc3339();
     persist_snapshot(&work, &mut snapshot)?;
     // The state is committed above; the event append and journal projection
@@ -1159,6 +1169,18 @@ pub(crate) fn today_finalize_setup_in_transaction(
             }
         }
         for materialized in materialized_by_capture.values() {
+            // A held event stays with its item when the capture becomes a task.
+            for held in &mut snapshot.unconfirmed_events {
+                if held.item_ref
+                    == (PlanItemRef::Capture {
+                        capture_id: materialized.capture_id.clone(),
+                    })
+                {
+                    held.item_ref = PlanItemRef::Task {
+                        task_id: materialized.task_id.clone(),
+                    };
+                }
+            }
             snapshot.capture_decisions.insert(
                 materialized.capture_id.clone(),
                 CaptureDecisionRecord {
@@ -1181,6 +1203,7 @@ pub(crate) fn today_finalize_setup_in_transaction(
             }
         }
         snapshot.plan = plan;
+        snapshot.hold_unconfirmed_events();
         snapshot.day_state = match request.action {
             TodayFinalizeAction::Confirm => DayState::Planned,
             TodayFinalizeAction::Skip => DayState::Skipped,
@@ -1410,6 +1433,16 @@ fn apply_mutation(
                 .items_mut()
                 .find(|item| item.item_ref == *item_ref)
                 .ok_or_else(|| format!("today_plan_item_missing: {}", item_ref.id()))?;
+            if *selected && item.calendar_sync.unconfirmed() {
+                return Err(format!(
+                    "today_calendar_unconfirmed: Google Calendar may already have the event of {}. Check it there and clear this item before you publish it again",
+                    item_ref.id()
+                )
+                .into());
+            }
+            snapshot
+                .unconfirmed_events
+                .retain(|held| held.item_ref != *item_ref);
             item.calendar_sync = if *selected {
                 CalendarSyncState::selected(destination.clone())
             } else {
@@ -2023,6 +2056,40 @@ mod tests {
             .filter(|entry| entry.path().extension().and_then(|value| value.to_str()) == Some("md"))
             .count();
         assert_eq!(task_count, 1);
+    }
+
+    #[test]
+    fn finalize_keeps_a_held_event_on_the_task_made_from_its_capture() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().to_string_lossy().to_string();
+        let mut snapshot = open_day(&work, "2026-07-21T09:00:00+09:00");
+        let mut held = plan_with_capture(&snapshot, "capture-1").flexible[0].clone();
+        held.calendar_sync.status = crate::today::CalendarSyncStatus::Error;
+        held.calendar_sync.message = Some("provider_outcome_unknown: reply lost".to_string());
+        snapshot.unconfirmed_events = vec![held.clone()];
+        persist_snapshot(tmp.path(), &mut snapshot).unwrap();
+        let request = TodayFinalizeSetupRequest {
+            logical_day: snapshot.logical_day.clone(),
+            expected_revision: snapshot.revision.clone(),
+            idempotency_key: "finish-held-event".to_string(),
+            action: TodayFinalizeAction::Confirm,
+            plan: Some(plan_with_capture(&snapshot, "capture-1")),
+            captures: vec![CaptureMaterializationInput {
+                capture_id: "capture-1".to_string(),
+                title: "Review shared budget".to_string(),
+                summary: String::new(),
+                project: None,
+                due_date: None,
+                estimate_minutes: None,
+            }],
+            unresolved_policy: UnresolvedPolicy::KeepLater,
+        };
+
+        let done = today_finalize_setup(work, request).unwrap().snapshot;
+        let item = &done.plan.as_ref().unwrap().flexible[0];
+        assert!(matches!(item.item_ref, PlanItemRef::Task { .. }));
+        assert_eq!(item.calendar_sync, held.calendar_sync);
+        assert_eq!(done.unconfirmed_events[0].item_ref, item.item_ref);
     }
 
     #[test]
