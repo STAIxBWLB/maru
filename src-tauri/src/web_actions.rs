@@ -323,7 +323,7 @@ pub fn web_action_repair_task_list_linkage(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
-    let _workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(&work)?;
     let lexical_work = if Path::new(&work_path).is_absolute() {
         PathBuf::from(&work_path)
     } else {
@@ -356,6 +356,7 @@ pub fn web_action_repair_task_list_linkage(
         .with_workspace_registry()?;
     with_path_transactions(admission, |lease| {
         Ok(web_action_repair_task_list_linkage_in_transaction(
+            &workspace,
             lease,
             work_path,
             record_id,
@@ -368,8 +369,9 @@ pub fn web_action_repair_task_list_linkage(
     })?
 }
 
-#[allow(clippy::too_many_arguments)] // Borrowed lease plus the unchanged seven wire arguments.
+#[allow(clippy::too_many_arguments)] // Borrowed lock and lease plus the unchanged seven wire arguments.
 pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
+    workspace: &crate::atask_lock::AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work_path: String,
     record_id: String,
@@ -488,10 +490,13 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     record.google_task_list_id = Some(default_task_list_id.to_string());
     // Write the note first: a record must never advertise a linkage that the
-    // task note did not receive. `write_atomic` leaves all unrelated bytes
-    // exactly as the shared frontmatter implementation produced them.
+    // task note did not receive. `replace` leaves all unrelated bytes exactly
+    // as the shared frontmatter implementation produced them, and refuses a
+    // note that changed since it was read.
     if updated_note != raw {
-        write_atomic(&note, updated_note.as_bytes()).map_err(repair_conflict)?;
+        workspace
+            .replace(&note, &raw, &updated_note)
+            .map_err(repair_conflict)?;
     }
     write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
     Ok(WebActionLinkageRepairOutcome { changed: true })

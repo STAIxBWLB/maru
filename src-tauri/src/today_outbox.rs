@@ -37,8 +37,9 @@ use crate::atomic_file::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
-// Only process-local ownership survives while a provider call runs. No domain or
-// path guard spans the subprocess; dead weak entries are crash/unwind recoverable.
+// While a provider call runs, this names the record inside this process and the
+// shared send lock tells other processes. No domain or path guard spans the
+// subprocess; dead weak entries are crash/unwind recoverable.
 static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // Persisted lastError prefixes, using existing schema fields. Plan26 must show
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
@@ -58,6 +59,35 @@ impl Drop for OutboxFlight {
             .retain(|(_, owner)| owner.as_ptr() != Arc::as_ptr(&self.0));
     }
 }
+
+/// Held shared for as long as a request is being sent, so another process can
+/// tell a request in flight from one its sender left behind. The system drops it
+/// with the process.
+fn open_send_lock(work: &Path) -> Result<fs::File, String> {
+    let path = outbox_dir_for(work).join("send.lock");
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|err| send_lock_error(&err))
+}
+
+fn send_lock_error(err: &std::io::Error) -> String {
+    format!("Cannot lock .maru/today/outbox/send.lock: {err}. Nothing was sent. Check the permissions of that folder, then sync again")
+}
+
+/// Whether any process is sending. The caller holds the workspace lock, which a
+/// sender needs before it takes the send lock.
+fn sending_elsewhere(work: &Path) -> Result<bool, String> {
+    match open_send_lock(work)?.try_lock() {
+        Ok(()) => Ok(false),
+        Err(fs::TryLockError::WouldBlock) => Ok(true),
+        Err(fs::TryLockError::Error(err)) => Err(send_lock_error(&err)),
+    }
+}
+
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::gmail_gws::{classify_gws_auth_state, legacy_gws_auth_text};
@@ -685,6 +715,11 @@ pub(crate) fn recover_outbox_in_transaction(
                     continue;
                 }
                 drop(active);
+                // ponytail: one lock for the folder, so a request left behind
+                // waits while any other is sent; a lock per record ends that.
+                if sending_elsewhere(work)? {
+                    continue;
+                }
                 let recovered_status = if record
                     .last_error
                     .as_deref()
@@ -946,7 +981,7 @@ fn write_back_provider_ids(
         return Ok(());
     }
     if record.op.is_calendar() {
-        return crate::calendar_sync::write_back_event_id(work, record);
+        return crate::calendar_sync::write_back_event_id(workspace, work, record);
     }
     let path = work.join(&record.task_path);
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
@@ -1113,15 +1148,17 @@ fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRe
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
+/// Returns the record as it was saved, for the reason a person is shown.
+/// `Ready` means it is untouched: it must be sent and there is no gws.
 fn drain_record(
     work: &Path,
-    gws_bin: &Path,
+    gws_bin: Option<&Path>,
     record: &OutboxRecord,
     now_iso: &str,
     now: DateTime<chrono::FixedOffset>,
     caller_parent: &PathTransactionParent,
     run: &mut DrainOutcome,
-) -> Result<OutboxStatus, String> {
+) -> Result<(OutboxStatus, Option<OutboxRecord>), String> {
     let workspace = AtaskWorkspaceLock::acquire(work)?;
     let selected_note =
         crate::vault::resolve_inside_vault(&work.to_string_lossy(), &record.task_path)?;
@@ -1167,7 +1204,7 @@ fn drain_record(
                 || !(record_due(&current, now)
                     || InsertGuard::new(work, std::slice::from_ref(&current)).released(&current))
             {
-                return Ok(Err(OutboxStatus::Syncing));
+                return Ok(Err((OutboxStatus::Syncing, None)));
             }
             // Both the stable workspace identity and selected physical record
             // identity own this operation, including an alias retarget mid-flight.
@@ -1182,7 +1219,7 @@ fn drain_record(
                 if active.iter().any(|(path, owner)| {
                     (*path == key || *path == stable) && owner.upgrade().is_some()
                 }) {
-                    return Ok(Err(OutboxStatus::Syncing));
+                    return Ok(Err((OutboxStatus::Syncing, None)));
                 }
             }
             // Stored before `last_error`, its only evidence in records from
@@ -1195,6 +1232,9 @@ fn drain_record(
                 return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
             }
             let mut gate = send_gate::check(work, &mut current);
+            if matches!(gate, Gate::Send) && gws_bin.is_none() {
+                return Ok(Err((OutboxStatus::Ready, None)));
+            }
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1236,9 +1276,11 @@ fn drain_record(
             };
             if let Some(status) = held {
                 set_record_status_in_transaction(lease, work, &mut current, status, now_iso)?;
-                return Ok(Err(status));
+                return Ok(Err((status, Some(current))));
             }
             let note_revision = write_back_revision(&selected_note, &current)?;
+            let sending = open_send_lock(work)?;
+            sending.lock_shared().map_err(|err| send_lock_error(&err))?;
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
             current.last_error = Some(if inserts {
@@ -1293,12 +1335,13 @@ fn drain_record(
                     Ok((path, alias))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Ok((current, selected_aliases, note_revision)))
+            Ok(Ok((current, selected_aliases, note_revision, sending)))
         },
     )?;
-    let (mut record, selected_aliases, note_revision) = match claimed {
+    // Kept until the answer is saved.
+    let (mut record, selected_aliases, note_revision, _sending) = match claimed {
         Ok(claimed) => claimed,
-        Err(status) => return Ok(status),
+        Err(ended) => return Ok(ended),
     };
     let claimed_revision = record_revision(&record);
     let mut last_owned_revision = claimed_revision.clone();
@@ -1308,7 +1351,7 @@ fn drain_record(
     let settlement_alias = alias_for(&settlement_path)?;
     drop(workspace);
     let output = run_gws(
-        Command::new(gws_bin)
+        Command::new(gws_bin.unwrap_or(Path::new("gws")))
             .env("PATH", augmented_path())
             .args(gws_args(&record))
             .no_window(),
@@ -1429,7 +1472,8 @@ fn drain_record(
                         record.link_pending = Some(false);
                     }
                     if record.op == OutboxOp::CalendarDelete {
-                        if let Err(err) = crate::calendar_sync::settle_deleted_event(work, &record)
+                        if let Err(err) =
+                            crate::calendar_sync::settle_deleted_event(&workspace, work, &record)
                         {
                             back_off(&mut record, format!("write_back_failed: {err}"))?;
                             return Ok(OutboxStatus::RetryNeeded);
@@ -1477,9 +1521,9 @@ fn drain_record(
                             return Ok(OutboxStatus::RetryNeeded);
                         }
                         if record.op == OutboxOp::CalendarDelete {
-                            if let Err(err) =
-                                crate::calendar_sync::settle_deleted_event(work, &record)
-                            {
+                            if let Err(err) = crate::calendar_sync::settle_deleted_event(
+                                &workspace, work, &record,
+                            ) {
                                 back_off(&mut record, format!("write_back_failed: {err}"))?;
                                 return Ok(OutboxStatus::RetryNeeded);
                             }
@@ -1525,7 +1569,7 @@ fn drain_record(
             if provider_succeeded && status == OutboxStatus::Synced {
                 run.sent.add(op, inserted);
             }
-            Ok(status)
+            Ok((status, Some(record)))
         }
         Err(error) if provider_succeeded => {
             let detail = format!("{PROVIDER_LOCAL_COMMIT_FAILED} {error}");
@@ -1650,31 +1694,42 @@ pub(crate) fn drain_counting(
         return Ok(outcome);
     }
     // A row that only its note ends needs no gws, so it cannot wait for one.
-    due.sort_by_key(|record| record_due(record, now));
-    let mut gws_bin = None;
+    let gws_bin = resolve_gws(gws_path.as_deref());
+    let mut needs_gws = false;
     for record in due {
-        if gws_bin.is_none() && record_due(&record, now) {
-            gws_bin = Some(resolve_gws(gws_path.as_deref())?);
-        }
         let counts = counted(record.op);
         let before = outcome.sent.clone();
-        let status = drain_record(
+        let (status, saved) = drain_record(
             &work,
-            gws_bin.as_deref().unwrap_or(Path::new("gws")),
+            gws_bin.as_deref().ok(),
             &record,
             &now_iso,
             now,
             &caller_parent,
             &mut outcome,
         )?;
+        #[cfg(test)]
+        PathTransactionLease::test_stage(
+            std::slice::from_ref(&work),
+            "recorded:task_integrations_drain",
+        );
+        if status == OutboxStatus::Ready {
+            needs_gws = true;
+            continue;
+        }
         if !counts {
             outcome.sent = before;
         }
-        // The record of a refused insert is gone; `refused` has its reason.
+        // The record of a refused insert is gone and was never saved with this
+        // status; `refused` has its reason.
         let stored = match status {
             OutboxStatus::Synced | OutboxStatus::Syncing => None,
-            _ => read_record(&work, &record.id).ok(),
-        };
+            _ => saved.filter(|saved| saved.status == status),
+        }
+        .map(|mut saved| {
+            fill_wire_fields(&mut saved);
+            saved
+        });
         if let Some(stored) = &stored {
             let held = status == OutboxStatus::AuthBlocked;
             outcome.unfinished.push((
@@ -1700,6 +1755,9 @@ pub(crate) fn drain_counting(
             _ if counts => outcome.failed += 1,
             _ => outcome.other_failed += 1,
         }
+    }
+    if needs_gws {
+        gws_bin?;
     }
     Ok(outcome)
 }

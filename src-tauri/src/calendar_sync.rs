@@ -28,12 +28,8 @@
 // task-management skill) but is unknown to the ledger is adopted without a
 // provider call, trusting the backref. Notes whose `calendarId` names another
 // calendar are never touched.
-//
-// ponytail: outbox claims are process-local (today_outbox ACTIVE_OUTBOX). The
-// daily CLI run and an app-side drain in the same second could both claim one
-// record and double-insert; add a file-lock claim in task_integrations_drain
-// if that ever shows up in the ledger (two events, one note).
 
+use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::write_atomic;
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::inbox_settings::workspace_config_path;
@@ -224,7 +220,11 @@ fn note_frontmatter(raw: &str) -> JsonValue {
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
 /// note (fill only what is missing; a note pointing at a different event is a
 /// conflict, not a winner to pick) and record the payload in the ledger.
-pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+pub(crate) fn write_back_event_id(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
     let path = work.join(&record.task_path);
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
     let frontmatter = note_frontmatter(&raw);
@@ -255,7 +255,7 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
         }
     }
     if updated != raw {
-        write_atomic(&path, updated.as_bytes())?;
+        workspace.replace(&path, &raw, &updated)?;
     }
     if let Some(payload) = &record.calendar {
         let mut ledger = load_ledger(work)?;
@@ -275,8 +275,13 @@ pub(crate) fn write_back_event_id(work: &Path, record: &OutboxRecord) -> Result<
 
 /// After a successful (or already-gone) delete: clear the note's backref when
 /// the note still exists and still points at this event, and forget the event.
-pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+pub(crate) fn settle_deleted_event(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
     forget_event(
+        workspace,
         work,
         record,
         &[
@@ -290,11 +295,25 @@ pub(crate) fn settle_deleted_event(work: &Path, record: &OutboxRecord) -> Result
 
 /// The event of an update is gone and an insert replaces it. The note keeps its
 /// calendar, so the next sync still checks where the new event may go.
-pub(crate) fn forget_event_id(work: &Path, record: &OutboxRecord) -> Result<(), String> {
-    forget_event(work, record, &["calendarEventId", "calendar_event_id"])
+pub(crate) fn forget_event_id(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
+    forget_event(
+        workspace,
+        work,
+        record,
+        &["calendarEventId", "calendar_event_id"],
+    )
 }
 
-fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(), String> {
+fn forget_event(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    record: &OutboxRecord,
+    keys: &[&str],
+) -> Result<(), String> {
     let path = work.join(&record.task_path);
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
@@ -308,7 +327,7 @@ fn forget_event(work: &Path, record: &OutboxRecord, keys: &[&str]) -> Result<(),
                 updated = update_frontmatter_content(&updated, key, None)?;
             }
             if updated != raw {
-                write_atomic(&path, updated.as_bytes())?;
+                workspace.replace(&path, &raw, &updated)?;
             }
         }
     }
@@ -549,7 +568,7 @@ pub fn calendar_sync_run(
         .transpose()?
         .unwrap_or(chrono_tz::UTC);
     let workspace = (!dry_run)
-        .then(|| crate::atask_lock::AtaskWorkspaceLock::acquire(&work))
+        .then(|| AtaskWorkspaceLock::acquire(&work))
         .transpose()?;
     let scan = scan_notes(&work, tz)?;
     let mut ledger = load_ledger(&work)?;

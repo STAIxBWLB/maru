@@ -25,7 +25,9 @@ use serde_yaml::Value as YamlValue;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
-use crate::command_output::{run_command_with_timeout, BoundedOutput, CommandTermination};
+use crate::command_output::{
+    run_command_with_timeout_and_limits, BoundedOutput, CommandTermination, OutputLimits,
+};
 use crate::inbox_drop::{
     auth_status, stage_message_outcome_with_parent, ProviderAuthStatus, StageOutcome,
 };
@@ -100,6 +102,7 @@ const GMAIL_STAGE_KIND: &str = "gmail.stage";
 const INBOX_BULK_KIND: &str = "inbox.bulk";
 const ACCEPTED_LABEL: &str = "maru-accepted";
 const REJECTED_LABEL: &str = "maru-rejected";
+const READINESS_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 #[cfg(not(test))]
 const PROVIDER_READINESS_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(test)]
@@ -254,9 +257,15 @@ fn check_gws_auth_now(vault_path: Option<String>) -> Result<ProviderAuthStatus, 
         "--format",
         "json",
     ]);
-    let output = run_command_with_timeout(&mut cmd, PROVIDER_READINESS_TIMEOUT, |_, _| false)
-        .map_err(|err| format!("gws_spawn_failed: {err}"))?;
     // Classification only, never shown: a cut response would lose its error code.
+    // The default limit keeps the last 64 KiB; a list of labels stays far below this.
+    let output = run_command_with_timeout_and_limits(
+        &mut cmd,
+        PROVIDER_READINESS_TIMEOUT,
+        OutputLimits::new(READINESS_OUTPUT_BYTES, READINESS_OUTPUT_BYTES),
+        |_, _| false,
+    )
+    .map_err(|err| format!("gws_spawn_failed: {err}"))?;
     let detail = output.diagnostic_tail(usize::MAX).unwrap_or_default();
     if output.termination == CommandTermination::TimedOut {
         if classify_gws_auth_state(&detail) == "auth_required" {
@@ -829,6 +838,7 @@ pub mod ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_output::run_command_with_timeout;
 
     #[test]
     fn parses_full_triage_payload() {
