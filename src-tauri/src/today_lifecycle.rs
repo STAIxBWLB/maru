@@ -1383,6 +1383,40 @@ mod tests {
     }
 
     #[test]
+    fn a_completion_undone_outside_the_app_is_not_sent() {
+        for undone in [true, false] {
+            let (tmp, hash, rel) =
+                setup_task("---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n");
+            let before = fs::read_to_string(tmp.path().join(&rel)).unwrap();
+            task_transition(
+                work(&tmp),
+                request(TaskTransitionKind::Complete, &hash, &rel),
+            )
+            .unwrap();
+            if undone {
+                // Another program puts the note back; no reopen is queued.
+                fs::remove_file(tmp.path().join("tasks/archive/task.md")).unwrap();
+                fs::write(tmp.path().join(&rel), before).unwrap();
+            }
+            let log = tmp.path().join("calls.log");
+            let gws = tmp.path().join("gws");
+            let script = format!("#!/bin/sh\necho \"$@\" >> {}\necho '{{}}'\n", log.display());
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            today_outbox::task_integrations_drain(
+                work(&tmp),
+                "2026-07-21T09:00:40+09:00".to_string(),
+                Some(gws.to_string_lossy().to_string()),
+            )
+            .unwrap();
+            assert_eq!(log.exists(), !undone);
+            assert_eq!(
+                list_records(tmp.path()).unwrap()[0].status,
+                OutboxStatus::Synced
+            );
+        }
+    }
+
+    #[test]
     fn reopen_without_prior_sync_stays_local() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join(".maru")).unwrap();

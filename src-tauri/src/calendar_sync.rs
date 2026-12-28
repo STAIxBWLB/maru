@@ -1093,6 +1093,12 @@ mod tests {
         fs::remove_file(tmp.path().join(rel)).unwrap();
         run(&tmp, &gws, "2026-07-21T09:20:00+09:00");
         assert_eq!(count(&log, "events delete"), 1);
+        let calls = fs::read_to_string(&log).unwrap();
+        let delete = calls.lines().find(|call| call.contains("events delete"));
+        assert!(
+            delete.unwrap().contains("other@group.calendar.google.com"),
+            "{calls}"
+        );
     }
 
     #[test]

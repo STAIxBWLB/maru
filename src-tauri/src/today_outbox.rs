@@ -543,34 +543,36 @@ fn state_order(work: &Path, record: &OutboxRecord) -> Result<StateOrder, String>
 /// Task notes that name the record's Google task, in any bucket: a completion
 /// or reopen moves the note after its record was written. A tasks root that
 /// cannot be listed counts as no match.
-fn linked_task_notes(work: &Path, record: &OutboxRecord) -> Vec<crate::tasks::TaskNoteRow> {
+fn linked_task_notes(
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<Vec<crate::tasks::TaskNoteRow>, String> {
     if record.google_task_id.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    crate::tasks::schedule_task_scope(work, &work.join(&record.task_path), None)
-        .and_then(|(root, _)| {
-            crate::tasks::scan_task_notes(
-                work.to_string_lossy().to_string(),
-                Some(root.to_string_lossy().to_string()),
-            )
-        })
-        .unwrap_or_default()
+    let (root, _) = crate::tasks::schedule_task_scope(work, &work.join(&record.task_path), None)?;
+    let rows = crate::tasks::scan_task_notes(
+        work.to_string_lossy().to_string(),
+        Some(root.to_string_lossy().to_string()),
+    )?;
+    Ok(rows
         .into_iter()
         .filter(|row| {
             crate::tasks::string_field(&row.frontmatter, "googleTaskId").as_deref()
                 == Some(record.google_task_id.as_str())
         })
-        .collect()
+        .collect())
 }
 
 /// True when every note of this task says the opposite of a queued completion
-/// or reopen, however its status was changed. A task without a note is sent.
+/// or reopen, however its status was changed. A task without a readable note is
+/// sent.
 fn note_disagrees(work: &Path, record: &OutboxRecord) -> bool {
     use crate::tasks::TaskStatus;
     if !matches!(record.op, OutboxOp::Complete | OutboxOp::Reopen) {
         return false;
     }
-    let notes = linked_task_notes(work, record);
+    let notes = linked_task_notes(work, record).unwrap_or_default();
     !notes.is_empty()
         && notes.iter().all(|row| {
             let status = crate::tasks::task_status(&row.frontmatter, row.bucket);
@@ -1045,7 +1047,10 @@ fn release_missing_remote(
             Some(_) => {}
         }
     }
-    match linked_task_notes(work, record).first() {
+    let notes = linked_task_notes(work, record).map_err(|err| {
+        format!("write_back_failed: Cannot look for the note of this task: {err}. Check that the tasks folder can be read; the next sync tries again")
+    })?;
+    match notes.first() {
         Some(moved) => Err(format!(
             "task_note_moved: Google no longer has this task, and its note moved to {}. Remove googleTaskId from that note to drop this update, or move the note back to {} to create the task again",
             moved.rel_path, record.task_path
