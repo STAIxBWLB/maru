@@ -415,3 +415,25 @@ fn a_capture_that_became_a_task_keeps_its_held_event() {
     persist_snapshot(tmp.path(), &mut stored).unwrap();
     assert_held(&tmp, &open(&tmp), &gws);
 }
+
+#[test]
+fn a_replayed_preparation_still_lists_a_held_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gws = Gws::new(&tmp, LOST, false);
+    let held = publish(&tmp, &selected(&tmp), &gws).unwrap().snapshot;
+    let empty = replan(&tmp, &held, vec![]);
+    let request = crate::today::TodayFinalizeSetupRequest {
+        logical_day: DAY.into(),
+        expected_revision: empty.revision.clone(),
+        idempotency_key: "finish-held".into(),
+        action: crate::today::TodayFinalizeAction::Confirm,
+        plan: empty.plan.clone(),
+        captures: vec![],
+        unresolved_policy: crate::today::UnresolvedPolicy::KeepLater,
+    };
+    let finish = || crate::today_store::today_finalize_setup(work(&tmp), request.clone()).unwrap();
+    assert_eq!(listed(&finish().snapshot).len(), 1);
+    let replay = finish();
+    assert!(replay.replayed);
+    assert_eq!(listed(&replay.snapshot).len(), 1);
+}

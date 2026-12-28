@@ -195,11 +195,11 @@ export function TodayCalendarSyncPanel() {
       {lastSync ? (
         <p className="today-panel-meta" data-testid="today-calendar-sync-outcome">
           {t("today.calendar.syncNotes.outcome", {
-            inserts: lastSync.inserts,
-            patches: lastSync.patches,
-            deletes: lastSync.deletes,
+            inserts: lastSync.sent.inserts,
+            patches: lastSync.sent.patches,
+            deletes: lastSync.sent.deletes,
             unchanged: lastSync.unchanged + lastSync.adopted,
-            failed: lastSync.failed + lastSync.blocked,
+            failed: lastSync.failed + lastSync.blocked - (lastSync.unconfirmed ?? 0),
           })}
           {lastSync.unconfirmed
             ? ` ${t("today.calendar.syncNotes.unconfirmed", { count: lastSync.unconfirmed })}`

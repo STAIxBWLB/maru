@@ -138,6 +138,32 @@ describe("TodayPane", () => {
     );
   });
 
+  it("names the unreadable file when an event cannot be cleared", async () => {
+    vi.mocked(todayOpen).mockResolvedValue({
+      ...SNAPSHOT,
+      unconfirmedEvents: [
+        {
+          itemRef: { kind: "task", taskId: "t1" },
+          title: "회의",
+          block: { startIso: "2026-07-21T10:00:00+09:00", endIso: "2026-07-21T11:00:00+09:00" },
+        },
+      ],
+    } as unknown as TodaySnapshot);
+    vi.mocked(todayMutate).mockRejectedValueOnce(
+      "today_inserts_unreadable: Maru cannot read .maru/today/2026-07-21.inserts.json",
+    );
+    const { container } = await renderPane({ route: "calendar", workPath: "/tmp/work" });
+    const clear = () =>
+      container.querySelector<HTMLButtonElement>(".today-unconfirmed-events button")!;
+    const refusal = translate("ko", "today.calendar.selectionRefused", {
+      error: "Maru cannot read .maru/today/2026-07-21.inserts.json",
+    });
+    await act(async () => clear().click());
+    expect(container.textContent).toContain(refusal);
+    await act(async () => clear()?.click());
+    expect(container.textContent).not.toContain(refusal);
+  });
+
   it("normalizes retired placeholder routes to a planner stage", async () => {
     const { container } = await renderPane({ route: "capture" });
     expect(container.querySelector('[data-today-section="braindump"]')).not.toBeNull();

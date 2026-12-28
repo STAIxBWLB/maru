@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import type { CalendarSyncOutcome, DailyPlanItem } from "../../lib/today";
-import { calendarSyncRun, isTodayConflict, todayCalendarPublish } from "../../lib/today";
+import { calendarSyncRun, insertsUnreadable, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { useToday } from "./todayContext";
 
 export type TodayCalendarNotice =
@@ -13,9 +13,6 @@ export type TodayCalendarNotice =
   /** The note sync left requests held for another reason. */
   | "syncHeld"
   | null;
-
-/** Marker from today_calendar/inserts.rs. */
-const INSERTS_UNREADABLE = "today_inserts_unreadable:";
 
 export function useTodayCalendarSync() {
   const { workPath, settings, defaultCalendar, gwsBinary, snapshot, mutate, reload } =
@@ -70,12 +67,12 @@ export function useTodayCalendarSync() {
         );
         await reload();
       } catch (err) {
+        const unreadable = insertsUnreadable(err);
         if (isTodayConflict(err)) {
           setNotice("conflict");
           await reload();
-        } else if (String(err).includes(INSERTS_UNREADABLE)) {
-          // The text names the file and what to do with it.
-          setBlockedError(String(err).split(INSERTS_UNREADABLE)[1].trim());
+        } else if (unreadable) {
+          setBlockedError(unreadable);
           setNotice("publishStopped");
         } else {
           setNotice("error");

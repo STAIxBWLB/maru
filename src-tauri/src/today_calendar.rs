@@ -43,7 +43,7 @@ use crate::today::{
     CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot, UnconfirmedEvent,
 };
 use crate::today_outbox::{
-    holds_for_person, insert_outcome, needs_sign_in, resolve_gws, InsertOutcome,
+    holds_for_person, insert_outcome, needs_sign_in, resolve_gws, run_gws, InsertOutcome,
 };
 use crate::today_store::{
     append_task_event_for, check_revision, load_snapshot_with_raw, persist_snapshot,
@@ -653,20 +653,17 @@ pub fn today_calendar_publish(
             continue;
         };
         let destination_id = event.destination.as_str();
-        let output = Command::new(&gws_bin)
-            .env("PATH", augmented_path())
-            .args(publish_args(
-                destination_id,
-                &event.title,
-                &event.block,
-                &timezone,
-            ))
-            .no_window()
-            .output();
-        let result = match &output {
-            Ok(output) => insert_outcome(output),
-            Err(err) => InsertOutcome::NotCreated(format!("gws_spawn_failed: {err}")),
-        };
+        let result = insert_outcome(&run_gws(
+            Command::new(&gws_bin)
+                .env("PATH", augmented_path())
+                .args(publish_args(
+                    destination_id,
+                    &event.title,
+                    &event.block,
+                    &timezone,
+                ))
+                .no_window(),
+        ));
         // What the entry becomes, `None` when Google holds nothing, and what
         // the item becomes, `None` when it stays `selected`.
         let (settled, state) = match result {

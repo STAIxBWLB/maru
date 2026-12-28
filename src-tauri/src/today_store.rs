@@ -1013,6 +1013,7 @@ pub(crate) fn today_finalize_setup_in_transaction(
                 .outcome
                 .ok_or_else(|| "today_finalize_receipt_missing".to_string())?;
             outcome.replayed = true;
+            crate::today_calendar::inserts::present(&work, &mut outcome.snapshot);
             return Ok(outcome);
         }
     }

@@ -48,6 +48,12 @@ function ordinaryRetryBlocked(record: OutboxRecord): boolean {
 }
 
 /** File stem of the task note path (no directory, no extension). */
+/** The line Maru leaves in the note of an insert (today_outbox/send_gate.rs). */
+function insertLine(record: OutboxRecord): string {
+  const key = record.op === "calendarUpsert" ? "calendarEventInsert" : "googleTaskInsert";
+  return `${key}: ${record.id}`;
+}
+
 function taskStem(taskPath: string): string {
   const fileName = taskPath.split("/").pop() ?? taskPath;
   return fileName.replace(/\.md$/i, "");
@@ -406,11 +412,9 @@ export function TodaySyncStatus() {
                   ) : null}
                   {retryBlocked ? (
                     <p className="today-sync-status-hint">
-                      {t(
-                        isInsertUnconfirmed(record)
-                          ? "today.sync.unconfirmedInsertHint"
-                          : "today.sync.verifyExternalHint",
-                      )}
+                      {isInsertUnconfirmed(record)
+                        ? t("today.sync.unconfirmedInsertHint", { line: insertLine(record) })
+                        : t("today.sync.verifyExternalHint")}
                     </p>
                   ) : null}
                   {repairable ? (

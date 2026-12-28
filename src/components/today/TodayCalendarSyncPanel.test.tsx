@@ -109,12 +109,13 @@ describe("TodayCalendarSyncPanel", () => {
 
   it("shows unknown inserts and the notes that wait for them after a sync", async () => {
     vi.mocked(calendarSyncRun).mockResolvedValue({
-      inserts: 0,
+      inserts: 3,
       patches: 0,
       deletes: 0,
+      sent: { inserts: 1, patches: 0, deletes: 0 },
       adopted: 0,
       unchanged: 0,
-      failed: 0,
+      failed: 1,
       blocked: 1,
       unconfirmed: 1,
       pending: 2,
@@ -123,6 +124,16 @@ describe("TodayCalendarSyncPanel", () => {
     const container = await renderPanel(SNAPSHOT);
     await act(async () => button(container, translate("ko", "today.calendar.syncNotes"))!.click());
     const outcome = container.querySelector('[data-testid="today-calendar-sync-outcome"]')!;
+    // Three planned inserts: one created, one failed, one unknown.
+    expect(outcome.textContent).toContain(
+      translate("ko", "today.calendar.syncNotes.outcome", {
+        inserts: 1,
+        patches: 0,
+        deletes: 0,
+        unchanged: 0,
+        failed: 1,
+      }),
+    );
     expect(outcome.textContent).toContain(
       translate("ko", "today.calendar.syncNotes.unconfirmed", { count: 1 }),
     );

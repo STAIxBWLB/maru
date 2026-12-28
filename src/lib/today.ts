@@ -499,7 +499,7 @@ export interface CalendarSyncChange {
 
 /** One `calendar_sync_run` (issue #316): timed notes reconciled one-way to
  *  the configured calendar. Planned ops are enqueued into the Google outbox
- *  and drained in the same run; `drained/failed/blocked` are the drain totals. */
+ *  and drained in the same run; `drained/failed/blocked` count calendar requests only. */
 export interface CalendarSyncOutcome {
   destination: string;
   dryRun: boolean;
@@ -517,6 +517,8 @@ export interface CalendarSyncOutcome {
   signInRequired?: boolean;
   /** Events whose result nobody knows, included in `blocked`. */
   unconfirmed?: number;
+  /** What Google confirmed; `inserts`, `patches` and `deletes` are the plan. */
+  sent: { inserts: number; patches: number; deletes: number };
   changes: CalendarSyncChange[];
 }
 
@@ -851,6 +853,15 @@ export async function sha256Hex(text: string): Promise<string> {
 /** Optimistic-concurrency conflict from `today_mutate` (stale revision). */
 export function isTodayConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "today_conflict";
+}
+
+/** Marker from today_calendar/inserts.rs. */
+const INSERTS_UNREADABLE = "today_inserts_unreadable:";
+
+/** The text for the person when the day's list of sent events cannot be read:
+ *  it names the file and what to do with it. */
+export function insertsUnreadable(err: unknown): string | null {
+  return String(err).split(INSERTS_UNREADABLE)[1]?.trim() ?? null;
 }
 
 /** Optimistic-concurrency conflict from `task_transition` / `task_trash`

@@ -28,7 +28,7 @@
 mod send_gate;
 
 use send_gate::Gate;
-pub(crate) use send_gate::{blocking_insert, insert_outcome, InsertOutcome};
+pub(crate) use send_gate::{insert_outcome, run_gws, without_request, InsertGuard, InsertOutcome};
 
 use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
@@ -190,6 +190,8 @@ pub struct OutboxRecord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DrainOutcome {
+    /// Records of this run that are done, will be tried again, and wait for the
+    /// person.
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
@@ -203,6 +205,26 @@ pub struct DrainOutcome {
     /// would change the exact record that a later replay must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blocked_reasons: BTreeMap<String, String>,
+    #[serde(skip)]
+    pub sent: SentCounts,
+}
+
+/// Changes that Google confirmed in one run.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SentCounts {
+    pub inserts: usize,
+    pub patches: usize,
+    pub deletes: usize,
+}
+
+impl SentCounts {
+    fn add(&mut self, op: OutboxOp, inserted: bool) {
+        *match op {
+            _ if op.creates_remote() && inserted => &mut self.inserts,
+            OutboxOp::Delete | OutboxOp::CalendarDelete => &mut self.deletes,
+            _ => &mut self.patches,
+        } += 1;
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -900,7 +922,7 @@ fn write_back_provider_ids(
             ));
         }
     }
-    let mut updated = raw.clone();
+    let mut updated = without_request(&raw, record)?;
     if note_task_id.is_none() {
         updated = update_frontmatter_content(
             &updated,
@@ -1057,6 +1079,7 @@ fn drain_record(
     now_iso: &str,
     now: DateTime<chrono::FixedOffset>,
     caller_parent: &PathTransactionParent,
+    sent: &mut SentCounts,
 ) -> Result<OutboxStatus, String> {
     let workspace = AtaskWorkspaceLock::acquire(work)?;
     let selected_note =
@@ -1100,7 +1123,8 @@ fn drain_record(
             assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
             let mut current = read_record(work, &record.id)?;
             if record_revision(&current) != record_revision(record)
-                || !(record_due(&current, now) || send_gate::released(work, &current))
+                || !(record_due(&current, now)
+                    || InsertGuard::new(work, std::slice::from_ref(&current)).released(&current))
             {
                 return Ok(Err(OutboxStatus::Syncing));
             }
@@ -1125,9 +1149,23 @@ fn drain_record(
             if current.op.creates_remote() {
                 current.link_pending = Some(send_gate::link_pending(&current));
             }
-            let held = match send_gate::check(work, &mut current)? {
+            // Checked before the call; from here on the aliases pinned below count.
+            if alias_for(&selected_note)? != selected_alias {
+                return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
+            }
+            let mut gate = send_gate::check(work, &mut current);
+            let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
+            if inserts && matches!(gate, Gate::Send) {
+                lease.ensure_covered([selected_note.clone()])?;
+                // The line is in the note before the record can become Syncing.
+                if let Err(reason) = send_gate::mark_note(&workspace, work, &current) {
+                    gate = Gate::Hold(reason);
+                }
+            }
+            let held = match gate {
                 Gate::Send => None,
                 Gate::Settle => {
+                    send_gate::unmark_answered(&workspace, lease, work, &current);
                     current.attempts = 0;
                     current.next_retry_at = None;
                     current.last_error = None;
@@ -1150,18 +1188,14 @@ fn drain_record(
                 set_record_status_in_transaction(lease, work, &mut current, status, now_iso)?;
                 return Ok(Err(status));
             }
-            // Validate lexical containment before the external effect.
-            crate::vault::resolve_inside_vault(&work.to_string_lossy(), &current.task_path)?;
             let note_revision = write_back_revision(&selected_note, &current)?;
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
-            current.last_error = Some(
-                if current.op.creates_remote() && current.google_task_id.is_empty() {
-                    send_gate::unknown_insert_text(current.op, "")
-                } else {
-                    format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result before retry")
-                },
-            );
+            current.last_error = Some(if inserts {
+                send_gate::unknown_insert_text(&current, "")
+            } else {
+                format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result before retry")
+            });
             set_record_status_in_transaction(
                 lease,
                 work,
@@ -1219,14 +1253,16 @@ fn drain_record(
     let claimed_revision = record_revision(&record);
     let mut last_owned_revision = claimed_revision.clone();
     let settlement_id = record.id.clone();
+    let (op, inserted) = (record.op, record.google_task_id.is_empty());
     let settlement_path = record_path(work, &settlement_id);
     let settlement_alias = alias_for(&settlement_path)?;
     drop(workspace);
-    let output = Command::new(gws_bin)
-        .env("PATH", augmented_path())
-        .args(gws_args(&record))
-        .no_window()
-        .output();
+    let output = run_gws(
+        Command::new(gws_bin)
+            .env("PATH", augmented_path())
+            .args(gws_args(&record))
+            .no_window(),
+    );
     #[cfg(test)]
     PathTransactionLease::test_stage(
         &[work.to_path_buf()],
@@ -1267,13 +1303,33 @@ fn drain_record(
             }
             let selected =
                 crate::vault::resolve_inside_vault(&work.to_string_lossy(), &record.task_path)?;
-            if alias_for(&selected)? != selected_alias {
-                return Err("Outbox task alias changed; local commit rejected".into());
-            }
             lease.ensure_covered([selected.clone()])?;
             if write_back_revision(&selected, &current)? != note_revision {
                 return Err(crate::atask_lock::conflict("Task changed while the provider was running. Review the provider outcome before retrying"));
             }
+            let insert = (record.op.creates_remote() && record.google_task_id.is_empty())
+                .then(|| insert_outcome(&output));
+            // Google holds nothing, so the line has nothing left to say. Should it
+            // stay, it names a record that proves the same.
+            let unmarked = match &insert {
+                Some(InsertOutcome::NotCreated(_)) => {
+                    send_gate::unmark_note(&workspace, work, &record.task_path, &record)
+                }
+                _ => Ok(()),
+            };
+            let back_off = |record: &mut OutboxRecord, error: String| -> Result<(), String> {
+                record.attempts = record.attempts.saturating_add(1);
+                let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
+                record.next_retry_at = Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
+                record.last_error = Some(error);
+                set_record_status_in_transaction(
+                    lease,
+                    work,
+                    record,
+                    OutboxStatus::RetryNeeded,
+                    now_iso,
+                )
+            };
             let next = match output {
                 Ok(output) if output.status.success() => {
                     // The attempt counter is NOT reset here: an upsert whose local
@@ -1281,27 +1337,11 @@ fn drain_record(
                     // schedule, or a persistently unwritable note would drive a remote
                     // patch every minute forever. It is cleared only once the record
                     // is genuinely done, below.
-                    let back_off = |record: &mut OutboxRecord,
-                                    error: String|
-                     -> Result<(), String> {
-                        record.attempts = record.attempts.saturating_add(1);
-                        let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
-                        record.next_retry_at =
-                            Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                        record.last_error = Some(error);
-                        set_record_status_in_transaction(
-                            lease,
-                            work,
-                            record,
-                            OutboxStatus::RetryNeeded,
-                            now_iso,
-                        )
-                    };
                     if record.op.creates_remote() {
                         if record.google_task_id.is_empty() {
                             let Some(created) = task_id_from_stdout(&output.stdout) else {
                                 record.last_error = Some(send_gate::unknown_insert_text(
-                                    record.op,
+                                    &record,
                                     &format!(
                                         "upsert_response_missing_id: {}",
                                         send_gate::output_detail(&output)
@@ -1348,12 +1388,8 @@ fn drain_record(
                 }
                 Ok(output) => {
                     let detail = send_gate::output_detail(&output);
-                    if record.op.creates_remote()
-                        && record.google_task_id.is_empty()
-                        && matches!(insert_outcome(&output), InsertOutcome::Unknown(_))
-                    {
-                        record.last_error =
-                            Some(send_gate::unknown_insert_text(record.op, &detail));
+                    if matches!(insert, Some(InsertOutcome::Unknown(_))) {
+                        record.last_error = Some(send_gate::unknown_insert_text(&record, &detail));
                         OutboxStatus::AuthBlocked
                     } else if holds_for_person(&detail) {
                         record.last_error = Some(detail);
@@ -1365,43 +1401,30 @@ fn drain_record(
                         // the id so the retry inserts instead of patching. If the
                         // tasklist itself is what 404s, the insert 404s too and falls
                         // through to the discharge below, so this converges.
+                        // The note loses the ID as well, but only on Google's own
+                        // code: on other text the next drain reads it back from
+                        // the note and patches again, which cannot duplicate.
+                        if matches!(crate::gmail_gws::gws_error_code(&detail), Some(404 | 410)) {
+                            if let Err(err) = send_gate::forget_item(&workspace, work, &record) {
+                                back_off(&mut record, format!("write_back_failed: {err}"))?;
+                                return Ok(OutboxStatus::RetryNeeded);
+                            }
+                        }
                         record.google_task_id = String::new();
-                        record.attempts = record.attempts.saturating_add(1);
-                        let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
-                        record.next_retry_at =
-                            Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                        record.last_error = Some(format!("{UPSERT_RECREATING}: {detail}"));
-                        set_record_status_in_transaction(
-                            lease,
-                            work,
-                            &mut record,
-                            OutboxStatus::RetryNeeded,
-                            now_iso,
-                        )?;
+                        back_off(&mut record, format!("{UPSERT_RECREATING}: {detail}"))?;
                         return Ok(OutboxStatus::RetryNeeded);
                     } else if is_terminal_error(&detail) {
                         // Remote task/list is gone: the op is moot. Discharge the
                         // record (delete + event) instead of retrying forever; count
                         // it as drained.
-                        if record.op == OutboxOp::CalendarDelete {
-                            if let Err(err) =
-                                crate::calendar_sync::settle_deleted_event(work, &record)
-                            {
-                                record.attempts = record.attempts.saturating_add(1);
-                                let retry_at =
-                                    now + Duration::minutes(backoff_minutes(record.attempts));
-                                record.next_retry_at =
-                                    Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                                record.last_error = Some(format!("write_back_failed: {err}"));
-                                set_record_status_in_transaction(
-                                    lease,
-                                    work,
-                                    &mut record,
-                                    OutboxStatus::RetryNeeded,
-                                    now_iso,
-                                )?;
-                                return Ok(OutboxStatus::RetryNeeded);
-                            }
+                        let settled = if record.op == OutboxOp::CalendarDelete {
+                            crate::calendar_sync::settle_deleted_event(work, &record)
+                        } else {
+                            unmarked
+                        };
+                        if let Err(err) = settled {
+                            back_off(&mut record, format!("write_back_failed: {err}"))?;
+                            return Ok(OutboxStatus::RetryNeeded);
                         }
                         fs::remove_file(record_path(work, &record.id))
                             .map_err(|err| format!("Cannot drop terminal outbox record: {err}"))?;
@@ -1415,21 +1438,17 @@ fn drain_record(
                         );
                         return Ok(OutboxStatus::Synced);
                     } else {
-                        record.attempts = record.attempts.saturating_add(1);
-                        let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
-                        record.next_retry_at =
-                            Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                        record.last_error = Some(detail);
-                        OutboxStatus::RetryNeeded
+                        back_off(&mut record, detail)?;
+                        return Ok(OutboxStatus::RetryNeeded);
                     }
                 }
+                Err(err) if matches!(insert, Some(InsertOutcome::Unknown(_))) => {
+                    record.last_error = Some(send_gate::unknown_insert_text(&record, &err.text));
+                    OutboxStatus::AuthBlocked
+                }
                 Err(err) => {
-                    record.attempts = record.attempts.saturating_add(1);
-                    let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
-                    record.next_retry_at =
-                        Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                    record.last_error = Some(format!("gws_spawn_failed: {err}"));
-                    OutboxStatus::RetryNeeded
+                    back_off(&mut record, err.text)?;
+                    return Ok(OutboxStatus::RetryNeeded);
                 }
             };
             set_record_status_in_transaction(lease, work, &mut record, next, now_iso)?;
@@ -1437,7 +1456,12 @@ fn drain_record(
         })
     };
     match commit() {
-        Ok(status) => Ok(status),
+        Ok(status) => {
+            if provider_succeeded && status == OutboxStatus::Synced {
+                sent.add(op, inserted);
+            }
+            Ok(status)
+        }
         Err(error) if provider_succeeded => {
             let detail = format!("{PROVIDER_LOCAL_COMMIT_FAILED} {error}");
             // The task/events selection may be stale, while the original outbox
@@ -1470,7 +1494,7 @@ fn drain_record(
                     }
                     stored.last_error = Some(
                         if stored.op.creates_remote() && stored.google_task_id.is_empty() {
-                            send_gate::unknown_insert_text(stored.op, &detail)
+                            send_gate::unknown_insert_text(&stored, &detail)
                         } else {
                             detail.clone()
                         },
@@ -1504,6 +1528,17 @@ pub fn task_integrations_drain(
     now_iso: String,
     gws_path: Option<String>,
 ) -> Result<DrainOutcome, String> {
+    drain_counting(work_path, now_iso, gws_path, |_| true)
+}
+
+/// Send every due record and count those of the given kinds. A sign-in problem
+/// is reported for all of them, as it stops all of them.
+pub(crate) fn drain_counting(
+    work_path: String,
+    now_iso: String,
+    gws_path: Option<String>,
+    counted: impl Fn(OutboxOp) -> bool,
+) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     let now = parse_now(&now_iso)?;
     let mut outcome = DrainOutcome {
@@ -1513,6 +1548,7 @@ pub fn task_integrations_drain(
         sign_in_required: false,
         unconfirmed: 0,
         blocked_reasons: BTreeMap::new(),
+        sent: SentCounts::default(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
@@ -1523,16 +1559,19 @@ pub fn task_integrations_drain(
         |lease| recover_outbox_in_transaction(&workspace, lease, &work),
     )?;
     let mut due = Vec::new();
-    for record in list_records(&work)?
-        .into_iter()
-        .filter(|record| record_due(record, now) || send_gate::released(&work, record))
+    let records = list_records(&work)?;
+    let guard = InsertGuard::new(&work, &records);
+    for record in records
+        .iter()
+        .filter(|record| record_due(record, now) || guard.released(record))
+        .cloned()
     {
         // A local Ready row is evidence for recovery until acknowledgement.
         // Leave its exact bytes alone and never call a provider while held.
         match crate::web_actions::receipt_intent::pending(&work, &record) {
             Ok(false) => due.push(record),
             Ok(true) => {
-                outcome.blocked += 1;
+                outcome.blocked += usize::from(counted(record.op));
                 if let Some(id) = &record.web_action_id {
                     outcome.blocked_reasons.insert(record.id, format!(
                         "Receipt {id}: missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again."
@@ -1540,7 +1579,7 @@ pub fn task_integrations_drain(
                 }
             }
             Err(reason) => {
-                outcome.blocked += 1;
+                outcome.blocked += usize::from(counted(record.op));
                 let id = record.web_action_id.as_deref().unwrap_or_default();
                 outcome
                     .blocked_reasons
@@ -1554,17 +1593,34 @@ pub fn task_integrations_drain(
     }
     let gws_bin = resolve_gws(gws_path.as_deref())?;
     for record in due {
-        match drain_record(&work, &gws_bin, &record, &now_iso, now, &caller_parent)? {
-            OutboxStatus::Synced => outcome.drained += 1,
+        let count = usize::from(counted(record.op));
+        let mut sent = SentCounts::default();
+        let status = drain_record(
+            &work,
+            &gws_bin,
+            &record,
+            &now_iso,
+            now,
+            &caller_parent,
+            if count == 1 {
+                &mut outcome.sent
+            } else {
+                &mut sent
+            },
+        )?;
+        match status {
+            OutboxStatus::Synced => outcome.drained += count,
             OutboxStatus::AuthBlocked => {
-                outcome.blocked += 1;
+                outcome.blocked += count;
                 if let Ok(stored) = read_record(&work, &record.id) {
                     outcome.sign_in_required |= stored.sign_in_required == Some(true);
-                    outcome.unconfirmed += usize::from(send_gate::insert_unconfirmed(&stored));
+                    if send_gate::insert_unconfirmed(&stored) {
+                        outcome.unconfirmed += count;
+                    }
                 }
             }
             OutboxStatus::Syncing => {} // Another drain owns this record.
-            _ => outcome.failed += 1,
+            _ => outcome.failed += count,
         }
     }
     Ok(outcome)
@@ -1597,13 +1653,14 @@ pub(crate) fn task_integrations_retry_in_transaction(
     lease.before_effect()?;
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
     let records = list_records(work)?;
+    let guard = InsertGuard::new(work, &records);
     if records.iter().any(|record| {
         matches!(
             record.status,
             OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
         ) && ids.as_ref().is_none_or(|ids| ids.contains(&record.id))
             && send_gate::insert_unconfirmed(record)
-            && !send_gate::released(work, record)
+            && !guard.released(record)
     }) {
         return Err("provider_outcome_requires_reconciliation: external result is unknown and no safe provider task ID is available".into());
     }
@@ -2580,6 +2637,8 @@ pub(crate) mod tests {
 
     #[test]
     fn an_unwritten_provider_id_keeps_the_record_recoverable() {
+        use std::os::unix::fs::PermissionsExt;
+
         // If the note never receives googleTaskId, a later web upsert would
         // treat the task as new and create a duplicate. The record therefore
         // stays retryable until the write-back lands — and because the id is
@@ -2591,15 +2650,14 @@ pub(crate) mod tests {
             tmp.path(),
             "gws-insert",
             &format!(
-                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"g-new\"}}'\nexit 0\n",
-                log.display()
+                "#!/bin/sh\necho \"$@\" >> {}\nchmod 500 {}\necho '{{\"id\":\"g-new\"}}'\nexit 0\n",
+                log.display(),
+                tmp.path().join("tasks/active").display()
             ),
         );
         upsert_record(tmp.path(), "");
-        // Make the note unwritable by replacing it with a directory.
+        // The note stops being writable while the call runs.
         let note = tmp.path().join("tasks/active/task.md");
-        fs::remove_file(&note).unwrap();
-        fs::create_dir(&note).unwrap();
 
         let outcome = task_integrations_drain(
             work_path.clone(),
@@ -2620,8 +2678,9 @@ pub(crate) mod tests {
             .starts_with("write_back_failed"));
 
         // ...and the retry patches rather than inserting a second task.
-        fs::remove_dir(&note).unwrap();
-        fs::write(&note, "---\nstatus: active\n---\n# Ship it\n").unwrap();
+        fs::set_permissions(note.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+        let logging = fs::read_to_string(&fake).unwrap();
+        fs::write(&fake, logging.replace("chmod 500", "chmod 700")).unwrap();
         let outcome = task_integrations_drain(
             work_path.clone(),
             "2026-07-21T09:05:00+09:00".to_string(),

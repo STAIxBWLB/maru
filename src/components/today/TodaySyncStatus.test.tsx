@@ -540,7 +540,7 @@ describe("TodaySyncStatus", () => {
     });
     const row = container.querySelector(".today-sync-status-row")!;
     expect(row.textContent).toContain(translate("ko", "today.sync.verifyExternalHint"));
-    expect(row.textContent).not.toContain(translate("ko", "today.sync.unconfirmedInsertHint"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1" }));
   });
 
   it("offers neither retry nor repair while Google may already have the item", async () => {
@@ -562,7 +562,7 @@ describe("TodaySyncStatus", () => {
     });
     const row = container.querySelector(".today-sync-status-row")!;
     expect(row.querySelector("button")).toBeNull();
-    expect(row.textContent).toContain(translate("ko", "today.sync.unconfirmedInsertHint"));
+    expect(row.textContent).toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1" }));
     expect(row.textContent).not.toContain(translate("ko", "today.sync.authHint"));
   });
 

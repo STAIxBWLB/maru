@@ -57,6 +57,19 @@ impl Fixture {
         .unwrap()
     }
 
+    fn rename(&self, from: &str, to: &str) {
+        let to = self.work().join(to);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(self.work().join(from), to).unwrap();
+    }
+
+    fn set(&self, rel: &str, key: &str, value: Option<&str>) {
+        let path = self.work().join(rel);
+        let raw = fs::read_to_string(&path).unwrap();
+        let value = value.map(|value| FrontmatterValue::String(value.to_string()));
+        fs::write(&path, update_frontmatter_content(&raw, key, value).unwrap()).unwrap();
+    }
+
     /// A gws that logs its arguments on one line and then runs `body`.
     fn gws(&self, name: &str, body: &str) -> String {
         let bin = self.work().join(name);
@@ -225,22 +238,27 @@ fn an_id_in_the_note_ends_an_unknown_insert_without_a_call() {
 #[test]
 fn a_new_id_that_is_not_in_the_note_yet_holds_the_next_insert() {
     let fx = Fixture::new();
-    // The note is gone when the ID comes back, then appears in another bucket.
-    fx.insert("tasks/active/task.md");
-    let ok = fx.gws("gws", CREATED);
-    fx.drain(&ok, NOW);
-    let first = &list_records(fx.work()).unwrap()[0];
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    // The note moves to another bucket while the call runs.
+    let moving = format!(
+        "cd '{}' && mkdir -p tasks/done && mv tasks/active/task.md tasks/done/task.md\n{CREATED}",
+        fx.work().display()
+    );
+    let gws = fx.gws("gws-move", &moving);
+    assert!(task_integrations_drain(fx.work_path(), NOW.into(), Some(gws)).is_err());
+    let first = fx.record(&id);
     assert_eq!(first.google_task_id, "g-new");
-    assert_eq!(first.status, OutboxStatus::RetryNeeded);
+    assert_eq!(first.link_pending, Some(true));
     // A failed follow-up update replaces the stored error, not the evidence.
+    task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap();
     fx.drain(
         &fx.gws("gws-500", &gws_failure_script(500, "Backend Error")),
         LATER,
     );
 
-    fx.note("tasks/done/task.md", NOTE);
     fx.insert("tasks/done/task.md");
-    fx.drain(&ok, LATER);
+    fx.drain(&fx.gws("gws", CREATED), LATER);
     assert_eq!(fx.calls("insert"), 1);
 }
 
@@ -264,4 +282,220 @@ fn an_unknown_insert_is_not_offered_the_task_list_repair() {
     assert!(has_unusable_task_list_linkage(&record));
     record.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN} no reply"));
     assert!(!has_unusable_task_list_linkage(&record));
+}
+
+const LINE: &str = "googleTaskInsert: ";
+
+#[test]
+fn the_note_carries_the_request_until_its_result_is_known() {
+    for (name, body, left) in [
+        ("created", CREATED.to_string(), false),
+        ("refused", gws_failure_script(429, "Quota"), false),
+        ("dropped", gws_failure_script(404, "List not found"), false),
+        ("unknown", BANNER.to_string(), true),
+    ] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/task.md", NOTE);
+        let id = fx.insert("tasks/active/task.md").id;
+        let note = fx.work().join("tasks/active/task.md");
+        let seen = fx.work().join("seen");
+        let gws = fx.gws(
+            "gws",
+            &format!(
+                "cat '{}' > '{}'\n{}",
+                note.display(),
+                seen.display(),
+                body.trim_start_matches("#!/bin/sh\n")
+            ),
+        );
+        fx.drain(&gws, NOW);
+        let during = fs::read_to_string(seen).unwrap();
+        assert!(during.contains(LINE) && during.contains(&id), "{name}");
+        let after = fs::read_to_string(note).unwrap();
+        assert_eq!(after.contains(LINE), left, "{name}: {after}");
+        assert_eq!(after.contains("googleTaskId: g-new"), name == "created");
+        assert!(after.ends_with("# Ship it\n"), "{name}: {after}");
+    }
+}
+
+#[test]
+fn a_note_moved_or_renamed_by_hand_gets_no_second_insert() {
+    for (moved, old_path_reused) in [
+        ("tasks/done/focus.md", true),
+        ("tasks/active/another-name.md", false),
+    ] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/focus.md", NOTE);
+        fx.insert("tasks/active/focus.md");
+        fx.drain(&fx.gws("gws", BANNER), NOW);
+        fx.rename("tasks/active/focus.md", moved);
+
+        let second = fx.insert(moved).id;
+        let ok = fx.gws("gws-ok", CREATED);
+        if old_path_reused {
+            fx.note("tasks/active/focus.md", NOTE);
+        }
+        fx.drain(&ok, NOW);
+        assert_eq!(fx.calls("insert"), 1, "{moved}");
+        let waiting = fx.record(&second);
+        assert_eq!(waiting.status, OutboxStatus::RetryNeeded, "{moved}");
+        let reason = waiting.last_error.unwrap();
+        assert!(reason.contains(LINE), "{reason}");
+        if old_path_reused {
+            // The new note at the old path is another item.
+            fx.insert("tasks/active/focus.md");
+            assert_eq!(fx.drain(&ok, NOW).drained, 1);
+            assert_eq!(fx.calls("insert"), 2);
+        }
+    }
+}
+
+#[test]
+fn an_id_in_the_moved_note_ends_the_request_next_to_a_note_of_the_same_name() {
+    for moved in ["tasks/done/focus-2.md", "tasks/done/focus-2.MD"] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/focus.md", NOTE);
+        fx.note("tasks/done/focus.md", NOTE);
+        let id = fx.insert("tasks/active/focus.md").id;
+        let gws = fx.gws("gws", BANNER);
+        fx.drain(&gws, NOW);
+        fx.rename("tasks/active/focus.md", moved);
+        fx.set(moved, "googleTaskId", Some("g-found"));
+
+        assert_eq!(fx.drain(&gws, NOW).drained, 1, "{moved}");
+        assert_eq!(fx.record(&id).status, OutboxStatus::Synced, "{moved}");
+        assert_eq!(fx.calls("tasks"), 1, "{moved}");
+        let note = fs::read_to_string(fx.work().join(moved)).unwrap();
+        assert!(!note.contains(LINE), "{note}");
+    }
+}
+
+#[test]
+fn the_id_google_no_longer_has_does_not_end_the_insert_that_replaces_it() {
+    let fx = Fixture::new();
+    fx.note(
+        "tasks/active/task.md",
+        "---\nstatus: active\ngoogleTaskId: g-old\n---\n# Ship it\n",
+    );
+    let mut update = fx.insert("tasks/active/task.md");
+    update.google_task_id = "g-old".into();
+    write_record(fx.work(), &update).unwrap();
+    // With the keyring line every failure is held until the person retries it.
+    let gone = gws_failure_script(404, "Not Found").replace("Using keyring backend: keyring\n", "");
+    fx.drain(&fx.gws("gws-404", &gone), NOW);
+    let note = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert!(!note.contains("g-old"), "{note}");
+
+    let lost = fx.gws("gws-lost", BANNER);
+    assert_eq!(fx.drain(&lost, LATER).unconfirmed, 1);
+    let ok = fx.gws("gws-ok", CREATED);
+    assert_eq!(fx.drain(&ok, LATER).drained, 0);
+    assert_eq!(fx.record(&update.id).status, OutboxStatus::AuthBlocked);
+    assert_eq!(fx.calls("insert"), 1);
+}
+
+#[test]
+fn a_request_without_a_line_in_any_note_is_held_by_its_file_name() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/focus.md", NOTE);
+    let id = fx.insert("tasks/active/focus.md").id;
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    // As left by an older version: no line, and the old path is taken again.
+    fx.note("tasks/active/focus.md", NOTE);
+    fx.note("tasks/done/focus.md", NOTE);
+    let ok = fx.gws("gws-ok", CREATED);
+    fx.insert("tasks/active/focus.md");
+    fx.insert("tasks/done/focus.md");
+    fx.drain(&ok, NOW);
+    assert_eq!(fx.calls("insert"), 1);
+
+    // The line in one note names the request again, so its ID ends it.
+    let message = fx.record(&id).last_error.unwrap();
+    assert!(message.contains(&format!("{LINE}{id}")), "{message}");
+    fx.set("tasks/done/focus.md", "googleTaskInsert", Some(&id));
+    fx.set("tasks/done/focus.md", "googleTaskId", Some("g-found"));
+    fx.drain(&ok, LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 2, "only the other note is sent");
+}
+
+#[test]
+fn a_copied_note_waits_until_the_person_removes_the_line() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    fx.insert("tasks/active/task.md");
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    fs::copy(
+        fx.work().join("tasks/active/task.md"),
+        fx.work().join("tasks/active/copy.md"),
+    )
+    .unwrap();
+    fx.set("tasks/active/task.md", "googleTaskId", Some("g-found"));
+    let ok = fx.gws("gws-ok", CREATED);
+    fx.drain(&ok, NOW);
+
+    let copy = fx.insert("tasks/active/copy.md").id;
+    fx.drain(&ok, NOW);
+    assert_eq!(fx.calls("insert"), 1);
+    let reason = fx.record(&copy).last_error.unwrap();
+    assert!(reason.contains("delete"), "{reason}");
+    fx.set("tasks/active/copy.md", "googleTaskInsert", None);
+    fx.drain(&ok, LATER);
+    assert_eq!(fx.record(&copy).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 2);
+}
+
+#[test]
+fn nothing_is_sent_when_the_note_cannot_carry_the_request() {
+    let fx = Fixture::new();
+    let ok = fx.gws("gws", CREATED);
+    let id = fx.insert("tasks/active/task.md").id;
+    let check = |now: &str, called: usize| {
+        fx.drain(&ok, now);
+        assert_eq!(fx.calls("insert"), called);
+        fx.record(&id)
+    };
+    let missing = check(NOW, 0);
+    assert_eq!(missing.status, OutboxStatus::RetryNeeded);
+    assert!(missing.last_error.unwrap().contains("tasks/active/task.md"));
+
+    fx.note(
+        "tasks/active/task.md",
+        "---\nstatus: [active\n---\n# Ship it\n",
+    );
+    let malformed = check(LATER, 0);
+    assert!(malformed
+        .last_error
+        .unwrap()
+        .contains("tasks/active/task.md"));
+
+    fx.note("tasks/active/task.md", NOTE);
+    let sent = check("2026-07-21T18:00:00+09:00", 1);
+    assert_eq!(sent.status, OutboxStatus::Synced);
+}
+
+#[test]
+fn an_unreadable_outbox_record_holds_inserts_and_names_its_file() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fs::write(outbox_dir_for(fx.work()).join("broken.json"), "{").unwrap();
+    fx.drain(&fx.gws("gws", CREATED), NOW);
+    assert_eq!(fx.calls("insert"), 0);
+    let reason = fx.record(&id).last_error.unwrap();
+    assert!(reason.contains("broken.json"), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reply_maru_could_not_read_is_unknown_because_gws_had_started() {
+    let child = std::process::Command::new("true").spawn().unwrap();
+    // Someone else takes the exit status, so waiting for it fails.
+    // SAFETY: the pid is our own child, and a null status is allowed.
+    unsafe { libc::waitpid(child.id() as i32, std::ptr::null_mut(), 0) };
+    let lost = send_gate::collect(child);
+    assert!(matches!(
+        insert_outcome(&lost),
+        InsertOutcome::Unknown(text) if text.contains("could not read its result")
+    ));
 }
