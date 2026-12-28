@@ -1079,24 +1079,28 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn readiness_probe_reads_the_error_code_of_a_long_response() {
-        let tmp = tempfile::tempdir().unwrap();
-        let bin = tmp.path().join("fake-gws");
-        crate::test_support::write_executable_fixture(
-            &bin,
-            &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(5000)),
-            0o755,
-        )
-        .unwrap();
-        fs::write(
-            tmp.path().join("workspace.config.yaml"),
-            format!(
-                "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
-                bin.display()
-            ),
-        )
-        .unwrap();
-        let status = check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
-        assert_eq!(status.state, "auth_required");
+        // The second one is longer than the output a command keeps by default.
+        for length in [5000, 100_000] {
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("fake-gws");
+            crate::test_support::write_executable_fixture(
+                &bin,
+                &crate::today_outbox::tests::gws_failure_script(401, &"x".repeat(length)),
+                0o755,
+            )
+            .unwrap();
+            fs::write(
+                tmp.path().join("workspace.config.yaml"),
+                format!(
+                    "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                    bin.display()
+                ),
+            )
+            .unwrap();
+            let status =
+                check_gws_auth_now(Some(tmp.path().to_string_lossy().to_string())).unwrap();
+            assert_eq!(status.state, "auth_required", "{length}");
+        }
     }
 
     #[cfg(unix)]

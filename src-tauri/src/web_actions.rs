@@ -2366,6 +2366,30 @@ mod tests {
     }
 
     #[test]
+    fn repair_keeps_an_edit_made_after_it_read_the_note() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let note = tmp
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("tasks/active/task.md");
+        let edited = format!("{raw}A line written meanwhile.\n");
+        let (target, text) = (note.clone(), edited.clone());
+        let _hook = PathTransactionTestHook::new(note.clone(), "task-before-replace", move || {
+            fs::write(&target, &text).unwrap()
+        });
+
+        let error = repair(&tmp, &original, "current-list").unwrap_err();
+        assert!(error.message.contains("expected hash"), "{}", error.message);
+        assert_eq!(fs::read_to_string(&note).unwrap(), edited);
+        assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+    }
+
+    #[test]
     fn repair_is_an_idempotent_local_noop_after_the_linkage_is_fixed() {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();

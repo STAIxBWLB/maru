@@ -1577,6 +1577,62 @@ mod tests {
         );
     }
 
+    /// Every write into the note after a call compares the text it read, so an
+    /// edit that lands in between stays and the next run finishes the write.
+    #[test]
+    fn an_edit_during_the_write_after_a_call_is_kept() {
+        const REL: &str = "tasks/active/focus.md";
+        const EDIT: &str = "A line written meanwhile.\n";
+        let gone = "echo '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        for (name, body, change) in [
+            ("insert", "echo '{\"id\":\"evt-1\"}'\n", None),
+            ("gone", gone, Some(("T11:00", "T12:00"))),
+            (
+                "delete",
+                "exit 0\n",
+                Some(("calendarStart", "earlierStart")),
+            ),
+        ] {
+            let tmp = fixture();
+            let path = tmp.path().canonicalize().unwrap().join(REL);
+            write(&path, FOCUS);
+            let (ok, _) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+            if let Some((from, to)) = change {
+                run(&tmp, &ok, NOW);
+                write(&path, &note(&tmp, REL).replace(from, to));
+            }
+            let gws = tmp.path().join("gws");
+            let called = tmp.path().join("called");
+            let script = format!("#!/bin/sh\n: > '{}'\n{body}", called.display());
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+            let target = path.clone();
+            let hook = crate::atomic_file::PathTransactionTestHook::new(
+                path.clone(),
+                "task-before-replace",
+                move || {
+                    let raw = fs::read_to_string(&target).unwrap();
+                    if called.exists() && !raw.contains(EDIT) {
+                        fs::write(&target, raw + EDIT).unwrap();
+                    }
+                },
+            );
+            let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+            drop(hook);
+            assert_eq!(outcome.failed, 1, "{name}");
+            let text = note(&tmp, REL);
+            assert!(text.contains(EDIT), "{name}: {text}");
+
+            run(&tmp, &ok, "2026-07-21T15:00:00+09:00");
+            let text = note(&tmp, REL);
+            assert!(text.contains(EDIT), "{name}: {text}");
+            assert_eq!(
+                text.contains("calendarEventId: evt-1"),
+                name != "delete",
+                "{name}: {text}"
+            );
+        }
+    }
+
     #[test]
     fn calendar_sync_deletes_when_times_removed_or_note_deleted() {
         let tmp = fixture();

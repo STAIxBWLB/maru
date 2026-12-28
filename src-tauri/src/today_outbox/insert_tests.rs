@@ -808,3 +808,123 @@ fn an_unknown_result_is_reported_although_the_note_changed_during_the_call() {
         "{raw}"
     );
 }
+
+#[test]
+fn a_requeued_request_its_note_has_answered_ends_without_gws() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+    task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
+    assert_eq!(fx.record(&id).status, OutboxStatus::Ready);
+
+    // One row must be sent and one is answered, in whichever order they come.
+    fx.note("tasks/active/next.md", NOTE);
+    let next = fx.insert("tasks/active/next.md");
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+
+    // The row that needs gws is as it was, so it is due as soon as gws is back.
+    assert_eq!(
+        record_revision(&fx.record(&next.id)),
+        record_revision(&next)
+    );
+    let raw = fs::read_to_string(fx.work().join("tasks/active/next.md")).unwrap();
+    assert_eq!(raw, NOTE);
+}
+
+#[test]
+fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    let work = normalize_existing_dir(&fx.work_path()).unwrap();
+    let path = record_path(&work, &id);
+    let _hook = crate::atomic_file::PathTransactionTestHook::new(
+        work,
+        "recorded:task_integrations_drain",
+        move || fs::write(&path, "{").unwrap(),
+    );
+    let outcome = fx.drain(
+        &fx.gws("gws", &gws_failure_script(401, "Invalid Credentials")),
+        NOW,
+    );
+    assert_eq!(outcome.blocked, 1);
+    assert!(outcome.sign_in_required);
+    assert_eq!(outcome.unfinished.len(), 1);
+    assert!(outcome.unfinished[0].1.reason.contains("401"));
+}
+
+#[test]
+fn a_request_another_process_is_sending_is_not_interrupted() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let mut record = fx.insert("tasks/active/task.md");
+    record.status = OutboxStatus::Syncing;
+    write_record(fx.work(), &record).unwrap();
+    // A handle of its own stands for the other process.
+    let other = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(outbox_dir_for(fx.work()).join("send.lock"))
+        .unwrap();
+    other.lock_shared().unwrap();
+    let gws = fx.gws("gws", CREATED);
+
+    fx.drain(&gws, NOW);
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Syncing);
+    assert_eq!(fx.calls("insert"), 0);
+
+    // The other process ended without an answer: now the request is interrupted.
+    drop(other);
+    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
+}
+
+#[test]
+fn a_request_holds_the_send_lock_while_gws_runs() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    fx.insert("tasks/active/task.md");
+    let work = normalize_existing_dir(&fx.work_path()).unwrap();
+    let lock = outbox_dir_for(&work).join("send.lock");
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let seen = held.clone();
+    let probe = lock.clone();
+    let _hook = crate::atomic_file::PathTransactionTestHook::new(
+        work,
+        "provider-return:task_integrations_drain",
+        move || {
+            let file = fs::File::open(&probe).unwrap();
+            seen.lock().unwrap().push(file.try_lock().is_err());
+        },
+    );
+    fx.drain(&fx.gws("gws", CREATED), NOW);
+    assert_eq!(*held.lock().unwrap(), [true]);
+    fs::File::open(&lock).unwrap().try_lock().unwrap();
+}
+
+#[test]
+fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
+    for (name, body) in [("exit", "exit 1\n"), ("signal", "kill -9 $$\n")] {
+        let fx = Fixture::new();
+        fx.note("tasks/active/task.md", NOTE);
+        fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+        let mut record = fx.insert("tasks/active/task.md");
+        record.google_task_id = "g-1".into();
+        write_record(fx.work(), &record).unwrap();
+
+        let outcome = fx.drain(&fx.gws("gws", body), NOW);
+        assert_eq!(fx.calls("patch"), 1, "{name}");
+        assert_eq!(outcome.failed, 1, "{name}");
+        let reason = &outcome.unfinished[0].1.reason;
+        assert!(reason.contains("without any output"), "{name}: {reason}");
+        let stored = fx.record(&record.id);
+        assert_eq!(stored.status, OutboxStatus::RetryNeeded, "{name}");
+        assert_eq!(stored.last_error.as_ref(), Some(reason), "{name}");
+    }
+}
