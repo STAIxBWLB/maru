@@ -53,25 +53,19 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 
 ## Things the agent gets wrong
 
-- **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; do not let a suffix change detach policy. Restrict completion approval grants to native main webview/window labels too. Preserve UI-only policy and reject backend-evidence aliases; retain boundary, scope, restart and one-effect regressions.
-- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable across shipped platforms and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and actual-byte accounting regressions; a final deadline check alone is insufficient.
-
+- **Google sends (2026-12-28)**: every queued request passes `today_outbox/send_gate.rs` against the current note before the provider call; add a new op there, not at the call site. Every insert path, the outbox and `today_calendar.rs`, uses `insert_outcome_unknown`; only the person releases an unknown insert.
+- **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, status-writer moves and format exits before effects; a suffix change must not detach policy. Restrict completion approval grants to native main webview/window labels. Preserve UI-only policy, reject backend-evidence aliases and retain boundary, scope, restart and one-effect regressions.
+- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable across shipped platforms and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and actual-byte regressions; a final deadline check is not enough.
 - **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, preserve the named path and lifecycle with Unix 0700 `DirBuilder` creation. Preserve the child-process umask-022 tests; do not change process-global umask in parallel tests.
-
-- **Semantic apply (2026-11-10)**: preserve the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Diagnostics shown when inspecting an existing dataset are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
-
+- **Semantic apply (2026-11-10)**: preserve the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Dataset diagnostics are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
 - **Iframe source checks (2026-11-05)**: when changing `scripts/check-main-iframes.mjs`, preserve lexical binding, non-call factory-reference and file-discovery regressions in its test file.
-
 - **Sites session state (2026-11-05)**: when changing Sites lifecycle, keep webview open results and page-load progress in `src/lib/siteView.ts` across `SitesPane` unmounts, and test unmount/remount ordering.
-
 - **Error propagation (2026-11-04)**: before adding or changing `?` / `map_err` paths,
   read `REVIEW.md` §Passes, Error messages. Recheck propagated filesystem failures
   when adding failure-injection tests.
 
-- **Radix dialog fixtures (2026-10-05)**: before adding or changing a dialog test,
-  read `README.md` §Verification and CI for the canonical unmount helper.
-- **Executable Rust test fixtures (2026-10-05)**: before adding or changing a generated
-  executable fixture, read `README.md` §Verification and CI for the canonical readiness helper.
+- **Test fixtures (2026-10-05)**: before adding or changing a Radix dialog test or a generated
+  executable Rust fixture, read `README.md` §Verification and CI for the canonical helper.
 - **Stale native-e2e binary**: cargo does not track `dist/` as an input, so `make test-e2e-native`
   touches `src-tauri/build.rs` first. A webview stuck on `about:blank` is this.
 - **`VITE_NATIVE_E2E=1` output is not shippable**: re-run `pnpm build:frontend` before inspecting a

@@ -369,13 +369,21 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     or the correct version is still uncertain, keep the hold and ask the
     workspace owner to reconcile it. Never delete a row or intent, clear the
     ledger or change the expected blob to force a retry.
+  - Before each send, Maru reads the current note. It drops a queued request
+    the note no longer asks for, and it holds one while the note is missing or
+    unreadable. The message names the note to repair.
   - If Google may have created a task or event but the reply was lost, Maru
-    holds the outbox row and never sends the insert again. Check Google Tasks
-    or Calendar for the item first.
+    holds the outbox row and never sends the insert again. Look for the item in
+    Google Tasks or Calendar, and create it there if it is missing. Then write
+    its ID into the note as `googleTaskId` or `calendarEventId` and sync again.
+  - The same rule covers an event published from the day plan. The plan item
+    shows "Check Google Calendar" and cannot be published again until you have
+    checked and pressed "I checked, clear this".
   - If Google answers that a linked event is not found, the event was deleted
     or this account can no longer open its calendar. Maru cannot tell which,
     so it keeps the link and retries. Restore access, or remove
-    `calendarEventId` from the note so that the next sync adds the event again.
+    `calendarEventId` (or `calendar_event_id`) from the note so that the next
+    sync adds the event again.
   - A queued completion or reopen is dropped when the task note already says
     the opposite, and an older queued update is dropped for a newer one.
 - Task execution ownership is opt-in on existing CLI/structured invocation metadata:
