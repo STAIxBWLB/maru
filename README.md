@@ -347,6 +347,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
     is renamed, moved or copied. Maru removes the line once the result is known.
     If it cannot write the line, it sends nothing and names the note.
+  - A calendar sync shows each note that waits for an earlier request with the
+    reason, and each new item Google refused with its answer. It also sends the
+    task requests that are due and reports them on their own.
+    `maru calendar-sync` exits with 1 when any request failed or is held.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". An event

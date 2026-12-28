@@ -119,7 +119,14 @@ describe("TodayCalendarSyncPanel", () => {
       blocked: 1,
       unconfirmed: 1,
       pending: 2,
+      taskFailed: 1,
+      taskBlocked: 2,
       signInRequired: false,
+      changes: [
+        { relPath: "tasks/active/new.md", action: "insert" },
+        { relPath: "tasks/active/copy.md", action: "pending", reason: "Remove the line here" },
+        { relPath: "tasks/active/gone.md", action: "refused", reason: "Not Found" },
+      ],
     } as unknown as CalendarSyncOutcome);
     const container = await renderPanel(SNAPSHOT);
     await act(async () => button(container, translate("ko", "today.calendar.syncNotes"))!.click());
@@ -140,6 +147,14 @@ describe("TodayCalendarSyncPanel", () => {
     expect(outcome.textContent).toContain(
       translate("ko", "today.calendar.syncNotes.pending", { count: 2 }),
     );
+    expect(outcome.textContent).toContain(
+      translate("ko", "today.calendar.syncNotes.tasks", { failed: 1, blocked: 2 }),
+    );
+    const reasons = container.querySelectorAll('[data-testid="today-calendar-sync-reason"]');
+    expect(Array.from(reasons, (reason) => reason.textContent)).toEqual([
+      "tasks/active/copy.md: Remove the line here",
+      "tasks/active/gone.md: Not Found",
+    ]);
     expect(container.textContent).not.toContain(translate("ko", "today.calendar.blocked"));
   });
 });

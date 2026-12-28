@@ -400,9 +400,11 @@ const PROVIDER_OUTCOME_UNKNOWN_PREFIX = "provider_outcome_unknown:";
 const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_failed:";
 
 /** Mirrors `insert_unconfirmed` in today_outbox/send_gate.rs: only an insert
- *  can leave an item behind whose ID the person has to write into the note. */
+ *  can leave an item behind whose ID the person has to write into the note.
+ *  A record being sent carries this mark too, in case the app stops then. */
 export function isInsertUnconfirmed(record: OutboxRecord): boolean {
   return (
+    record.status !== "syncing" &&
     (record.op === "upsert" || record.op === "calendarUpsert") &&
     !record.googleTaskId.trim() &&
     (record.lastError?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
@@ -412,8 +414,9 @@ export function isInsertUnconfirmed(record: OutboxRecord): boolean {
 export function isExternalReconciliation(record: OutboxRecord): boolean {
   const error = record.lastError ?? "";
   return (
-    error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
-    error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX)
+    record.status !== "syncing" &&
+    (error.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ||
+      error.startsWith(PROVIDER_LOCAL_COMMIT_FAILED_PREFIX))
   );
 }
 
@@ -455,11 +458,19 @@ export interface WebActionLinkageRepairOutcome {
   changed: boolean;
 }
 
+/** A new item Google refused for good. Its request is gone; `reason` is the
+ *  answer. */
+export interface RefusedInsert {
+  relPath: string;
+  reason: string;
+}
+
 export interface DrainOutcome {
   drained: number;
   failed: number;
   blocked: number;
   signInRequired?: boolean;
+  refused?: RefusedInsert[];
 }
 
 export interface RetryOutcome {
@@ -489,17 +500,21 @@ export type CalendarSyncAction =
   | "delete"
   | "adopt"
   | "skipForeign"
-  | "pending";
+  | "pending"
+  | "refused";
 
 export interface CalendarSyncChange {
   relPath: string;
   action: CalendarSyncAction;
   eventId?: string | null;
+  /** Why the note waits, or what Google answered. */
+  reason?: string | null;
 }
 
 /** One `calendar_sync_run` (issue #316): timed notes reconciled one-way to
  *  the configured calendar. Planned ops are enqueued into the Google outbox
- *  and drained in the same run; `drained/failed/blocked` count calendar requests only. */
+ *  and drained in the same run; `drained/failed/blocked` count calendar requests only;
+ *  the task requests sent along are in `taskFailed` and `taskBlocked`. */
 export interface CalendarSyncOutcome {
   destination: string;
   dryRun: boolean;
@@ -517,6 +532,8 @@ export interface CalendarSyncOutcome {
   signInRequired?: boolean;
   /** Events whose result nobody knows, included in `blocked`. */
   unconfirmed?: number;
+  taskFailed?: number;
+  taskBlocked?: number;
   /** What Google confirmed; `inserts`, `patches` and `deletes` are the plan. */
   sent: { inserts: number; patches: number; deletes: number };
   changes: CalendarSyncChange[];

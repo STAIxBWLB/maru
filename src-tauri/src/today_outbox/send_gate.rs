@@ -287,6 +287,17 @@ impl<'a> InsertGuard<'a> {
             .collect()
     }
 
+    /// The notes Maru may write once the result of their insert is known. They
+    /// can be outside the folder of the record.
+    pub(super) fn unresolved_carriers(&self) -> Vec<&str> {
+        self.records
+            .iter()
+            .filter(|record| unresolved_insert(record))
+            .flat_map(|record| self.carriers(record))
+            .map(|(rel, _)| rel.as_str())
+            .collect()
+    }
+
     /// Why no insert of this kind may be sent for this note, with the next step.
     pub(crate) fn blocker(
         &self,
@@ -481,41 +492,91 @@ pub(crate) fn without_request(raw: &str, record: &OutboxRecord) -> Result<String
     update_frontmatter_content(raw, request_key(record.op), None)
 }
 
-/// Remove the line after Google refused the insert. A missing note has none.
-pub(super) fn unmark_note(
+fn unmark_note(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     rel_path: &str,
     record: &OutboxRecord,
 ) -> Result<(), String> {
     let path = work.join(rel_path);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Cannot read {rel_path}: {err}")),
+    let write = || -> Result<(), String> {
+        lease.ensure_covered([path.clone()])?;
+        let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+        let updated = without_request(&raw, record)?;
+        if updated == raw {
+            return Ok(());
+        }
+        workspace.replace(&path, &raw, &updated)
     };
-    let updated = without_request(&raw, record)?;
-    if updated == raw {
-        return Ok(());
-    }
-    workspace.replace(&path, &raw, &updated)
+    write().map_err(|err| {
+        format!(
+            "Maru cannot remove the line \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
+            request_key(record.op),
+            record.id,
+        )
+    })
+}
+
+/// Remove the line after Google refused the insert, wherever its note is now.
+pub(super) fn unmark_refused(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    guard
+        .carriers(record)
+        .into_iter()
+        .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
 }
 
 /// Remove the line from every note that has its ID now. A copy without an ID
-/// keeps it: whether that copy is another item is for the person to say. A line
-/// that stays next to an ID holds nothing back, so a failure is not an error.
+/// keeps it: whether that copy is another item is for the person to say.
 pub(super) fn unmark_answered(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
-) {
+) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    for (rel, header) in guard.carriers(record) {
-        if link_in(record.op, header).is_some() && lease.ensure_covered([work.join(rel)]).is_ok() {
-            let _ = unmark_note(workspace, work, rel, record);
-        }
+    guard
+        .carriers(record)
+        .into_iter()
+        .filter(|(_, header)| link_in(record.op, header).is_some())
+        .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
+}
+
+/// The note of a new item is no longer at its recorded path, and the note there
+/// now is another item. True when the moved note already has the ID.
+pub(super) fn settle_moved(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<bool, String> {
+    let header = read_header(&work.join(&record.task_path));
+    if link_in(record.op, &header).is_some() || request_in(record.op, &header).is_some() {
+        return Ok(false);
     }
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    if !guard.carried_by_another(record) {
+        return Ok(false);
+    }
+    let carriers = guard.carriers(record);
+    if carriers.iter().any(|(_, header)| {
+        link_in(record.op, header).is_some_and(|link| link.id == record.google_task_id)
+    }) {
+        unmark_answered(workspace, lease, work, record)?;
+        return Ok(true);
+    }
+    let (app, field) = target(record.op);
+    Err(format!(
+        "note_moved: {app} has this item as {id}, but its note is now {rel}. Write {id} into that note as {field}; the next sync then ends this request",
+        id = record.google_task_id,
+        rel = carriers[0].0,
+    ))
 }
 
 /// Google no longer has the item an update names. Take its ID out of the note

@@ -527,3 +527,117 @@ fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
     assert_eq!(fx.calls("insert"), 1);
     assert_ne!(fx.record(&next).status, OutboxStatus::Synced);
 }
+
+#[test]
+fn an_answered_insert_loses_its_line_wherever_its_note_is() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // Another folder: the record names only the old path.
+    fx.rename("tasks/active/task.md", "calendar/task-2.md");
+    fx.set("calendar/task-2.md", "googleTaskId", Some("g-1"));
+
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    let raw = fs::read_to_string(fx.work().join("calendar/task-2.md")).unwrap();
+    assert!(!raw.contains(&id), "{raw}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_line_that_cannot_be_removed_keeps_the_request_and_names_the_note() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+    let dir = fx.work().join("tasks/active");
+    let gws = fx.gws("gws", CREATED);
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let outcome = fx.drain(&gws, LATER);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((outcome.blocked, outcome.drained), (1, 0));
+    let held = fx.record(&id);
+    assert!(send_gate::insert_unconfirmed(&held));
+    let message = held.last_error.unwrap();
+    assert!(message.contains("from tasks/active/task.md"), "{message}");
+
+    // The next sync ends it. Nothing was sent again.
+    assert_eq!(fx.drain(&gws, LATER).drained, 1);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 1);
+}
+
+#[test]
+fn a_new_item_google_refuses_for_good_counts_as_failed() {
+    // Without the keyring banner, which still holds every request (#790).
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    fx.insert("tasks/active/task.md");
+    let outcome = fx.drain(
+        &fx.gws(
+            "gws",
+            "echo '{\"error\":{\"code\":404,\"message\":\"tasklist not found\"}}'; exit 1\n",
+        ),
+        NOW,
+    );
+    assert_eq!((outcome.failed, outcome.drained), (1, 0));
+    assert_eq!(outcome.refused.len(), 1);
+    assert_eq!(outcome.refused[0].rel_path, "tasks/active/task.md");
+    assert!(outcome.refused[0].reason.contains("tasklist not found"));
+    assert!(list_records(fx.work()).unwrap().is_empty());
+    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert!(!raw.contains("googleTaskInsert"), "{raw}");
+}
+
+#[test]
+fn a_new_id_is_not_written_into_another_note_at_the_old_path() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    // While Google answers, the note moves and another takes its path.
+    let body = format!(
+        "cd '{}' && mv tasks/active/task.md tasks/active/task-2.md && printf -- '---\\nstatus: active\\n---\\n# Other\\n' > tasks/active/task.md\n{CREATED}",
+        fx.work().display()
+    );
+    let outcome = fx.drain(&fx.gws("gws", &body), NOW);
+    assert_eq!(outcome.failed, 1);
+    let read = |rel: &str| fs::read_to_string(fx.work().join(rel)).unwrap();
+    assert!(!read("tasks/active/task.md").contains("g-new"));
+    let held = fx.record(&id);
+    assert_eq!(held.google_task_id, "g-new");
+    let message = held.last_error.unwrap();
+    assert!(message.contains("tasks/active/task-2.md"), "{message}");
+    assert!(message.contains("g-new"), "{message}");
+
+    fx.set("tasks/active/task-2.md", "googleTaskId", Some("g-new"));
+    fx.drain(&fx.gws("gws-ok", CREATED), LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert!(!read("tasks/active/task-2.md").contains(&id));
+    assert!(!read("tasks/active/task.md").contains("g-new"));
+    assert_eq!(fx.calls("tasks insert"), 1);
+}
+
+#[test]
+fn a_refusal_counts_although_the_note_changed_during_the_call() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    let body = format!(
+        "sed -i.bak 's/status: active/status: waiting/' '{}'\n{}",
+        fx.work().join("tasks/active/task.md").display(),
+        gws_failure_script(400, "Invalid Value").trim_start_matches("#!/bin/sh\n")
+    );
+    let outcome = fx.drain(&fx.gws("gws", &body), NOW);
+    assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 0));
+    let held = fx.record(&id);
+    assert!(!send_gate::insert_unconfirmed(&held));
+    let reason = held.last_error.unwrap();
+    assert!(reason.contains("Invalid Value"), "{reason}");
+    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert!(raw.contains("status: waiting"), "{raw}");
+    assert!(!raw.contains("googleTaskInsert"), "{raw}");
+}

@@ -187,7 +187,7 @@ pub struct OutboxRecord {
     pub sign_in_required: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DrainOutcome {
     /// Records of this run that are done, will be tried again, and wait for the
@@ -207,6 +207,31 @@ pub struct DrainOutcome {
     pub blocked_reasons: BTreeMap<String, String>,
     #[serde(skip)]
     pub sent: SentCounts,
+    /// New items Google refused for good. Their records are gone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<RefusedInsert>,
+    /// Requests that failed or are held and that the caller does not count.
+    #[serde(skip)]
+    pub other_failed: usize,
+    #[serde(skip)]
+    pub other_blocked: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RefusedInsert {
+    pub rel_path: String,
+    pub reason: String,
+}
+
+impl DrainOutcome {
+    fn blocked_for(&mut self, counted: bool) -> &mut usize {
+        if counted {
+            &mut self.blocked
+        } else {
+            &mut self.other_blocked
+        }
+    }
 }
 
 /// Changes that Google confirmed in one run.
@@ -275,10 +300,16 @@ fn outbox_transaction_request(work: &Path) -> Result<PathTransactionRequest, Str
             }
         }
     }
-    for record in list_records(work)? {
+    let records = list_records(work)?;
+    let guard = InsertGuard::new(work, &records);
+    for rel in records
+        .iter()
+        .map(|record| record.task_path.as_str())
+        .chain(guard.unresolved_carriers())
+    {
         paths.push(crate::vault::resolve_inside_vault(
             &work.to_string_lossy(),
-            &record.task_path,
+            rel,
         )?);
     }
     PathTransactionRequest::new(paths)?
@@ -901,9 +932,13 @@ fn task_id_from_stdout(stdout: &[u8]) -> Option<String> {
 /// patch that owes nothing leaves the file byte-identical.
 fn write_back_provider_ids(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
 ) -> Result<(), String> {
+    if send_gate::settle_moved(workspace, lease, work, record)? {
+        return Ok(());
+    }
     if record.op.is_calendar() {
         return crate::calendar_sync::write_back_event_id(work, record);
     }
@@ -1079,7 +1114,7 @@ fn drain_record(
     now_iso: &str,
     now: DateTime<chrono::FixedOffset>,
     caller_parent: &PathTransactionParent,
-    sent: &mut SentCounts,
+    run: &mut DrainOutcome,
 ) -> Result<OutboxStatus, String> {
     let workspace = AtaskWorkspaceLock::acquire(work)?;
     let selected_note =
@@ -1165,11 +1200,20 @@ fn drain_record(
             let held = match gate {
                 Gate::Send => None,
                 Gate::Settle => {
-                    send_gate::unmark_answered(&workspace, lease, work, &current);
-                    current.attempts = 0;
-                    current.next_retry_at = None;
-                    current.last_error = None;
-                    Some(OutboxStatus::Synced)
+                    match send_gate::unmark_answered(&workspace, lease, work, &current) {
+                        Ok(()) => {
+                            current.attempts = 0;
+                            current.next_retry_at = None;
+                            current.last_error = None;
+                            Some(OutboxStatus::Synced)
+                        }
+                        // Still an unknown insert, so nothing can send it again.
+                        Err(reason) => {
+                            current.last_error =
+                                Some(send_gate::unknown_insert_text(&current, &reason));
+                            Some(OutboxStatus::AuthBlocked)
+                        }
+                    }
                 }
                 // The stored text already tells the person what to check.
                 Gate::Hold(_) if send_gate::insert_unconfirmed(&current) => {
@@ -1304,18 +1348,19 @@ fn drain_record(
             let selected =
                 crate::vault::resolve_inside_vault(&work.to_string_lossy(), &record.task_path)?;
             lease.ensure_covered([selected.clone()])?;
-            if write_back_revision(&selected, &current)? != note_revision {
-                return Err(crate::atask_lock::conflict("Task changed while the provider was running. Review the provider outcome before retrying"));
-            }
             let insert = (record.op.creates_remote() && record.google_task_id.is_empty())
                 .then(|| insert_outcome(&output));
+            // A refusal writes nothing that a changed note could contradict.
+            let refused = matches!(insert, Some(InsertOutcome::NotCreated(_)));
+            if !refused && write_back_revision(&selected, &current)? != note_revision {
+                return Err(crate::atask_lock::conflict("Task changed while the provider was running. Review the provider outcome before retrying"));
+            }
             // Google holds nothing, so the line has nothing left to say. Should it
             // stay, it names a record that proves the same.
-            let unmarked = match &insert {
-                Some(InsertOutcome::NotCreated(_)) => {
-                    send_gate::unmark_note(&workspace, work, &record.task_path, &record)
-                }
-                _ => Ok(()),
+            let unmarked = if refused {
+                send_gate::unmark_refused(&workspace, lease, work, &record)
+            } else {
+                Ok(())
             };
             let back_off = |record: &mut OutboxRecord, error: String| -> Result<(), String> {
                 record.attempts = record.attempts.saturating_add(1);
@@ -1368,7 +1413,8 @@ fn drain_record(
                         // Staying recoverable is what stops a note that never received
                         // its googleTaskId from being upserted again later as a new
                         // task; the retry patches, so it cannot duplicate.
-                        if let Err(err) = write_back_provider_ids(&workspace, work, &record) {
+                        if let Err(err) = write_back_provider_ids(&workspace, lease, work, &record)
+                        {
                             back_off(&mut record, format!("write_back_failed: {err}"))?;
                             return Ok(OutboxStatus::RetryNeeded);
                         }
@@ -1415,8 +1461,9 @@ fn drain_record(
                         return Ok(OutboxStatus::RetryNeeded);
                     } else if is_terminal_error(&detail) {
                         // Remote task/list is gone: the op is moot. Discharge the
-                        // record (delete + event) instead of retrying forever; count
-                        // it as drained.
+                        // record (delete + event) instead of retrying forever. It
+                        // counts as drained, but a new item was asked for and does
+                        // not exist, so that one counts as failed.
                         let settled = if record.op == OutboxOp::CalendarDelete {
                             crate::calendar_sync::settle_deleted_event(work, &record)
                         } else {
@@ -1436,6 +1483,13 @@ fn drain_record(
                             json!({ "id": record.id, "op": record.op, "error": detail }),
                             now_iso.to_string(),
                         );
+                        if refused {
+                            run.refused.push(RefusedInsert {
+                                rel_path: record.task_path.clone(),
+                                reason: detail,
+                            });
+                            return Ok(OutboxStatus::RetryNeeded);
+                        }
                         return Ok(OutboxStatus::Synced);
                     } else {
                         back_off(&mut record, detail)?;
@@ -1458,7 +1512,7 @@ fn drain_record(
     match commit() {
         Ok(status) => {
             if provider_succeeded && status == OutboxStatus::Synced {
-                sent.add(op, inserted);
+                run.sent.add(op, inserted);
             }
             Ok(status)
         }
@@ -1541,15 +1595,7 @@ pub(crate) fn drain_counting(
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     let now = parse_now(&now_iso)?;
-    let mut outcome = DrainOutcome {
-        drained: 0,
-        failed: 0,
-        blocked: 0,
-        sign_in_required: false,
-        unconfirmed: 0,
-        blocked_reasons: BTreeMap::new(),
-        sent: SentCounts::default(),
-    };
+    let mut outcome = DrainOutcome::default();
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
     let workspace = AtaskWorkspaceLock::acquire(&work)?;
@@ -1571,7 +1617,7 @@ pub(crate) fn drain_counting(
         match crate::web_actions::receipt_intent::pending(&work, &record) {
             Ok(false) => due.push(record),
             Ok(true) => {
-                outcome.blocked += usize::from(counted(record.op));
+                *outcome.blocked_for(counted(record.op)) += 1;
                 if let Some(id) = &record.web_action_id {
                     outcome.blocked_reasons.insert(record.id, format!(
                         "Receipt {id}: missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again."
@@ -1579,7 +1625,7 @@ pub(crate) fn drain_counting(
                 }
             }
             Err(reason) => {
-                outcome.blocked += usize::from(counted(record.op));
+                *outcome.blocked_for(counted(record.op)) += 1;
                 let id = record.web_action_id.as_deref().unwrap_or_default();
                 outcome
                     .blocked_reasons
@@ -1593,8 +1639,8 @@ pub(crate) fn drain_counting(
     }
     let gws_bin = resolve_gws(gws_path.as_deref())?;
     for record in due {
-        let count = usize::from(counted(record.op));
-        let mut sent = SentCounts::default();
+        let counts = counted(record.op);
+        let before = outcome.sent.clone();
         let status = drain_record(
             &work,
             &gws_bin,
@@ -1602,25 +1648,25 @@ pub(crate) fn drain_counting(
             &now_iso,
             now,
             &caller_parent,
-            if count == 1 {
-                &mut outcome.sent
-            } else {
-                &mut sent
-            },
+            &mut outcome,
         )?;
+        if !counts {
+            outcome.sent = before;
+        }
         match status {
-            OutboxStatus::Synced => outcome.drained += count,
+            OutboxStatus::Synced => outcome.drained += usize::from(counts),
             OutboxStatus::AuthBlocked => {
-                outcome.blocked += count;
+                *outcome.blocked_for(counts) += 1;
                 if let Ok(stored) = read_record(&work, &record.id) {
                     outcome.sign_in_required |= stored.sign_in_required == Some(true);
                     if send_gate::insert_unconfirmed(&stored) {
-                        outcome.unconfirmed += count;
+                        outcome.unconfirmed += usize::from(counts);
                     }
                 }
             }
             OutboxStatus::Syncing => {} // Another drain owns this record.
-            _ => outcome.failed += count,
+            _ if counts => outcome.failed += 1,
+            _ => outcome.other_failed += 1,
         }
     }
     Ok(outcome)
@@ -2489,7 +2535,10 @@ pub(crate) mod tests {
             Some(fake.to_string_lossy().to_string()),
         )
         .unwrap();
-        assert_eq!(outcome.drained, 1);
+        // Nothing was created, so the run says so with Google's answer.
+        assert_eq!((outcome.drained, outcome.failed), (0, 1));
+        assert_eq!(outcome.refused[0].rel_path, "tasks/active/task.md");
+        assert!(outcome.refused[0].reason.contains("tasklist not found"));
         assert!(list_records(tmp.path()).unwrap().is_empty());
     }
 
@@ -2681,7 +2730,12 @@ pub(crate) mod tests {
         // ...and the retry patches rather than inserting a second task.
         fs::set_permissions(note.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
         let logging = fs::read_to_string(&fake).unwrap();
-        fs::write(&fake, logging.replace("chmod 500", "chmod 700")).unwrap();
+        crate::test_support::write_executable_fixture(
+            &fake,
+            logging.replace("chmod 500", "chmod 700"),
+            0o755,
+        )
+        .unwrap();
         let outcome = task_integrations_drain(
             work_path.clone(),
             "2026-07-21T09:05:00+09:00".to_string(),

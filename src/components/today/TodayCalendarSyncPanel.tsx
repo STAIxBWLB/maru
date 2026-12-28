@@ -207,8 +207,25 @@ export function TodayCalendarSyncPanel() {
           {lastSync.pending > 0
             ? ` ${t("today.calendar.syncNotes.pending", { count: lastSync.pending })}`
             : null}
+          {lastSync.taskFailed || lastSync.taskBlocked
+            ? ` ${t("today.calendar.syncNotes.tasks", {
+                failed: lastSync.taskFailed ?? 0,
+                blocked: lastSync.taskBlocked ?? 0,
+              })}`
+            : null}
         </p>
       ) : null}
+      {lastSync?.changes
+        .filter((change) => change.reason)
+        .map((change) => (
+          <p
+            key={`${change.action}:${change.relPath}`}
+            className="today-panel-meta"
+            data-testid="today-calendar-sync-reason"
+          >
+            {change.relPath}: {change.reason}
+          </p>
+        ))}
 
       {notice ? (
         <p className="today-notice" role="alert">

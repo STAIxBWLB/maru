@@ -293,6 +293,51 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws");
   });
 
+  it("shows an insert that is being sent as being sent, not as one to create by hand", async () => {
+    const sending = record({
+      op: "upsert",
+      status: "syncing",
+      googleTaskId: "",
+      lastError: "provider_outcome_unknown: ",
+    });
+    const container = await renderSection([sending]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const row = container.querySelector(".today-sync-status-row")!;
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.syncing"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.status.verifyExternal"));
+    expect(row.querySelector(".today-sync-status-hint")).toBeNull();
+  });
+
+  it("names the note and the answer when Google refuses a new item for good", async () => {
+    const container = await renderSection([record({ status: "retryNeeded" })]);
+    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      refused: [{ relPath: "tasks/active/alpha.md", reason: "Not Found" }],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    // The request is gone, so the list is empty after the reload.
+    vi.mocked(readTaskIntegrations).mockResolvedValue([]);
+    const retry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.includes(translate("ko", "today.sync.retry")),
+    )!;
+    await act(async () => {
+      retry.click();
+    });
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      translate("ko", "today.sync.refused", {
+        note: "tasks/active/alpha.md",
+        reason: "Not Found",
+      }),
+    );
+  });
+
   it("retries a repaired auth-blocked row once, drains once, and reloads the one authoritative record", async () => {
     const repaired = record({
       id: "ob-repaired",
