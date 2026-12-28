@@ -186,6 +186,9 @@ pub struct DrainOutcome {
     /// At least one request blocked in this run failed on sign-in.
     #[serde(default)]
     pub sign_in_required: bool,
+    /// Inserts of this run whose result nobody knows, included in `blocked`.
+    #[serde(default)]
+    pub unconfirmed: usize,
     /// Receipt evidence errors by outbox ID. Persisting these in last_error
     /// would change the exact record that a later replay must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -1447,6 +1450,7 @@ pub fn task_integrations_drain(
         failed: 0,
         blocked: 0,
         sign_in_required: false,
+        unconfirmed: 0,
         blocked_reasons: BTreeMap::new(),
     };
     // Legacy interrupted records recover as ready; marked provider calls require
@@ -1622,6 +1626,9 @@ pub mod ipc {
         .map_err(|err| format!("read_task_integrations_task_failed: {err}"))?
     }
 }
+
+#[cfg(test)]
+mod insert_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

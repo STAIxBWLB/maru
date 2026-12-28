@@ -437,6 +437,9 @@ pub struct CalendarSyncOutcome {
     /// At least one request blocked in this run failed on sign-in.
     #[serde(default)]
     pub sign_in_required: bool,
+    /// Events of this run whose result nobody knows, included in `blocked`.
+    #[serde(default)]
+    pub unconfirmed: usize,
     pub changes: Vec<CalendarSyncChange>,
 }
 
@@ -626,6 +629,7 @@ pub fn calendar_sync_run(
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;
     outcome.sign_in_required = drain.sign_in_required;
+    outcome.unconfirmed = drain.unconfirmed;
     Ok(outcome)
 }
 
@@ -956,6 +960,32 @@ mod tests {
 
     const FOCUS: &str =
         "---\ntitle: 집중 작업\ncalendarStart: 2026-07-21T10:00\ncalendarEnd: 2026-07-21T11:00\n---\n# Body\n";
+
+    #[test]
+    fn a_moved_note_waiting_for_an_unknown_insert_counts_as_pending() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus-2.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        assert_eq!(run(&tmp, &lost, NOW).unconfirmed, 1);
+
+        fs::create_dir_all(tmp.path().join("tasks/done")).unwrap();
+        fs::rename(
+            tmp.path().join("tasks/active/focus-2.md"),
+            tmp.path().join("tasks/done/focus-2-2.md"),
+        )
+        .unwrap();
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+        assert_eq!((outcome.pending, outcome.inserts), (1, 0));
+        assert_eq!(count(&log, "events insert"), 0);
+        assert_eq!(
+            read_task_integrations(tmp.path().to_string_lossy().into())
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn calendar_sync_destination_comes_from_config_and_never_guesses() {
