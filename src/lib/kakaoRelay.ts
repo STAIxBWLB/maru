@@ -1,4 +1,4 @@
-// KakaoTalk relay ("maru-kakao-relay") shared types and pure helpers.
+// KakaoTalk relay ("agent-kakao-relay") shared types and pure helpers.
 //
 // The relay daemon runs on a separate Mac: it drops captured KakaoTalk
 // message envelopes into a Dropbox-synced folder and consumes send requests

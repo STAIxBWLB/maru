@@ -1550,7 +1550,7 @@ export const ko: Record<string, string> = {
   "comms.auth.status.paused": "일시중지",
   "comms.auth.status.stale": "하트비트 지연",
   "comms.kakao.title": "카카오톡 릴레이",
-  "comms.kakao.settings.description": "maru-kakao-relay 데몬이 제공하는 운영 콘솔 연결 설정입니다.",
+  "comms.kakao.settings.description": "agent-kakao-relay 데몬이 제공하는 운영 콘솔 연결 설정입니다.",
   "comms.kakao.relayUiUrl": "릴레이 콘솔 URL",
   "comms.kakao.relayUiUrlHelp":
     "릴레이 운영 콘솔의 기본 URL입니다(데몬의 ui.bind). 비워 두면 기본값으로 돌아갑니다.",

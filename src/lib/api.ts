@@ -3823,7 +3823,7 @@ function mockKakaoStageResult(): KakaoStageResult {
 function mockKakaoRelayStatus(): KakaoRelayStatus {
   return {
     configured: true,
-    root: "/mock/Dropbox/maru-kakao-relay",
+    root: "/mock/Dropbox/agent-kakao-relay",
     state: "running",
     heartbeat: new Date(Date.now() - 45 * 1000).toISOString(),
     heartbeatAgeSeconds: 45,

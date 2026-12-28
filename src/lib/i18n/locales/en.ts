@@ -1551,7 +1551,7 @@ export const en: Record<string, string> = {
   "comms.auth.status.stale": "Stale heartbeat",
   "comms.kakao.title": "KakaoTalk relay",
   "comms.kakao.settings.description":
-    "Connection settings for the operator console served by the maru-kakao-relay daemon.",
+    "Connection settings for the operator console served by the agent-kakao-relay daemon.",
   "comms.kakao.relayUiUrl": "Relay console URL",
   "comms.kakao.relayUiUrlHelp":
     "Base URL of the relay operator console (the daemon's ui.bind). Blank restores the default.",
