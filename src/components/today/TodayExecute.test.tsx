@@ -587,6 +587,62 @@ describe("TodayExecute", () => {
     expect(todayCalendarPublish).toHaveBeenCalledWith("/tmp/work", DAY, "rev-2", null, null);
   });
 
+  it("asks for a check instead of a retry when the event may already exist", async () => {
+    const { container, mutate } = await renderExecute(
+      blockSnapshot({
+        status: "error",
+        destination: "cal-1",
+        message: "provider_outcome_unknown: gws gave no answer",
+      }),
+    );
+    const panel = fixedPanel(container);
+    expect(panel.textContent).toContain(translate("ko", "today.calendar.status.unconfirmed"));
+    expect(linkButton(panel, translate("ko", "today.calendar.retry"))).toBeUndefined();
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.calendar.unconfirmed"),
+    );
+    await act(async () => {
+      linkButton(panel, translate("ko", "today.calendar.clearUnconfirmed")).click();
+    });
+    expect(mutate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "setCalendarSync",
+        itemRef: { kind: "task", taskId: "t1" },
+        selected: false,
+      }),
+    );
+    expect(todayCalendarPublish).not.toHaveBeenCalled();
+  });
+
+  it("lists an unconfirmed event whose item left the plan and clears it", async () => {
+    const itemRef = { kind: "task", taskId: "gone" } as const;
+    const { container, mutate } = await renderExecute({
+      ...SNAPSHOT,
+      unconfirmedEvents: [
+        {
+          itemRef,
+          title: "사라진 작업",
+          block: {
+            startIso: `${DAY}T10:00:00+09:00`,
+            endIso: `${DAY}T11:00:00+09:00`,
+          },
+          destination: "cal-1",
+        },
+      ],
+    });
+    const notice = container.querySelector<HTMLElement>(".today-unconfirmed-events")!;
+    expect(notice.textContent).toContain("사라진 작업");
+    await act(async () => {
+      linkButton(notice, translate("ko", "today.calendar.clearUnconfirmed")).click();
+    });
+    expect(mutate).toHaveBeenCalledWith({
+      type: "setCalendarSync",
+      itemRef,
+      selected: false,
+      destination: null,
+    });
+  });
+
   it("surfaces an auth-blocked publish without marking items failed", async () => {
     const { container } = await renderExecute(
       blockSnapshot({ status: "selected", destination: null }),

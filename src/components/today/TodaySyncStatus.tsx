@@ -94,7 +94,9 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
     record.status !== "authBlocked" ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
-    !record.recordRevision?.trim()
+    !record.recordRevision?.trim() ||
+    // Google may already have this item; a repair would insert it again.
+    ordinaryRetryBlocked(record)
   ) {
     return false;
   }
@@ -402,7 +404,7 @@ export function TodaySyncStatus() {
                     </p>
                   ) : null}
                   {retryBlocked ? (
-                    <p className="today-sync-status-hint">{t("today.sync.verifyExternalHint")}</p>
+                    <p className="today-sync-status-hint">{t("today.sync.unconfirmedInsertHint")}</p>
                   ) : null}
                   {repairable ? (
                     <p className="today-sync-status-hint">{t("today.sync.repairTaskListHint")}</p>

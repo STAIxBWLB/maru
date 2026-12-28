@@ -14,6 +14,9 @@ export type TodayCalendarNotice =
   | "syncHeld"
   | null;
 
+/** Marker from today_calendar/inserts.rs. */
+const INSERTS_UNREADABLE = "today_inserts_unreadable:";
+
 export function useTodayCalendarSync() {
   const { workPath, settings, defaultCalendar, gwsBinary, snapshot, mutate, reload } =
     useToday();
@@ -70,6 +73,10 @@ export function useTodayCalendarSync() {
         if (isTodayConflict(err)) {
           setNotice("conflict");
           await reload();
+        } else if (String(err).includes(INSERTS_UNREADABLE)) {
+          // The text names the file and what to do with it.
+          setBlockedError(String(err).split(INSERTS_UNREADABLE)[1].trim());
+          setNotice("publishStopped");
         } else {
           setNotice("error");
         }

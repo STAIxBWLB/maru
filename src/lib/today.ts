@@ -67,6 +67,14 @@ export interface CalendarSyncState {
   destination?: string | null;
 }
 
+/** True when Google Calendar may already have the event. Rust refuses to select
+ *  such an item until the person has checked there and cleared it. */
+export function isCalendarUnconfirmed(sync: CalendarSyncState): boolean {
+  return (
+    sync.status === "error" && (sync.message?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+  );
+}
+
 export interface DailyPlanItem {
   itemRef: PlanItemRef;
   lane: PlanLane;
@@ -196,6 +204,17 @@ export interface TodaySnapshot {
   /** True when rollover carried preparation content across a day boundary
    *  before the user confirmed or skipped it. */
   unconfirmedContent: boolean;
+  /** Events Google Calendar may already have whose item left the plan. Derived
+   *  on every read; absent when there is none. */
+  unconfirmedEvents?: UnconfirmedEvent[];
+}
+
+/** An event as it was sent to Google Calendar. */
+export interface UnconfirmedEvent {
+  itemRef: PlanItemRef;
+  title: string;
+  block: ProposedBlock;
+  destination: string;
 }
 
 /** Append-only event line in `<work>/.maru/today/events/YYYY-MM.jsonl`. */
@@ -431,6 +450,8 @@ export interface DrainOutcome {
   failed: number;
   blocked: number;
   signInRequired?: boolean;
+  /** Inserts whose result nobody knows, included in `blocked`. */
+  unconfirmed?: number;
 }
 
 export interface RetryOutcome {
@@ -451,6 +472,8 @@ export interface CalendarPublishOutcome {
   signInRequired?: boolean;
   /** First line of the failure that stopped the run. */
   blockedError?: string | null;
+  /** Events whose result nobody knows, not included in `failed`. */
+  unconfirmed?: number;
   snapshot: TodaySnapshot;
 }
 
@@ -486,6 +509,8 @@ export interface CalendarSyncOutcome {
   failed: number;
   blocked: number;
   signInRequired?: boolean;
+  /** Events whose result nobody knows, included in `blocked`. */
+  unconfirmed?: number;
   changes: CalendarSyncChange[];
 }
 

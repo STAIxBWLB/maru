@@ -336,6 +336,19 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   web receipts and human approval of protected completions.
   Task and calendar write-back preserve unrelated edits made during a provider call. A changed
   task identity, status or provider binding requires reconciliation.
+  - If Google may have created a task or event but Maru cannot tell, it holds
+    the outbox row and never sends the insert again. A request counts as not
+    created only with proof: gws could not start, there was no connection, or
+    Google answered with a structured 4xx other than 408. Look for the item in
+    Google Tasks or Calendar, and create it there if it is missing. Then write
+    its ID into the note as `googleTaskId` or `calendarEventId` (or
+    `calendar_event_id`) and sync again. Later requests for the note wait.
+  - The same rule covers an event published from the day plan. Maru records it
+    in `.maru/today/<day>.inserts.json` before the call. The plan item shows
+    "Check Google Calendar" until you press "I checked, clear this". An event
+    whose item left the plan is listed with the same button. If that file is
+    unreadable, publishing stops and names it. Check Google Calendar before
+    you delete it.
 - Web actions are applied explicitly on one desktop per workspace. Each receipt
   ID is bound to its contents, excluding the local retry marker. Before changing
   a note or queuing an operation, Maru writes the expected note revisions,
