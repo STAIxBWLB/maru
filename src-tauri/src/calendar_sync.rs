@@ -731,7 +731,7 @@ pub fn calendar_sync_run(
             reason: Some(refused.reason),
         }));
     for (action, request) in drain.unfinished {
-        let reason = Some(request.reason);
+        let reason = Some(request.reason).filter(|reason| !reason.is_empty());
         // The note that waits for this request already shows the reason.
         let shown = outcome.changes.iter().any(|change| {
             change.action == "pending"
@@ -1282,6 +1282,45 @@ mod tests {
         let text = note(&tmp, "tasks/active/focus.md");
         assert!(!text.contains("calendarEventId"), "{text}");
         assert!(text.contains(&format!("calendarId: {CHU_AIO}")), "{text}");
+
+        // A sync to another calendar leaves the note alone.
+        let config = tmp.path().join("workspace.config.yaml");
+        let other = CONFIG
+            .replace("default_calendar: chu_aio", "default_calendar: other")
+            .replace(
+                "      calendars:\n",
+                "      calendars:\n        other: { id: c_other@group.calendar.google.com, label: Other }\n",
+            );
+        write(&config, &other);
+        let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
+        assert_eq!((outcome.skipped_foreign, outcome.inserts), (1, 0));
+        assert_eq!(count(&log, "events insert"), 0);
+        // Its own calendar gets the new event.
+        write(&config, CONFIG);
+        let outcome = run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
+        assert_eq!((outcome.skipped_foreign, outcome.inserts), (0, 1));
+        assert_eq!(count(&log, CHU_AIO), count(&log, "events "));
+        assert_eq!(count(&log, "events insert"), 1);
+    }
+
+    #[test]
+    fn a_new_event_held_by_an_unreadable_record_is_shown_with_its_reason() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        write(&tmp.path().join(".maru/today/outbox/broken.json"), "{");
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-1");
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.inserts, outcome.blocked), (1, 1));
+        assert_eq!(count(&log, "insert"), 0);
+        let held = outcome
+            .changes
+            .iter()
+            .find(|change| change.action == "held" && change.rel_path == "tasks/active/focus.md")
+            .unwrap();
+        let reason = held.reason.as_deref().unwrap();
+        assert!(reason.contains("broken.json"), "{reason}");
     }
 
     #[test]
