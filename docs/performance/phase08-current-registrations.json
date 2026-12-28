@@ -2260,7 +2260,7 @@
     },
     {
       "path": "src-tauri/src/calendar_sync.rs",
-      "sha256": "8af8b7557b8e3608cec4d60222cd8552c5f1c7b549798683dad62074495b1d83"
+      "sha256": "81a88e2b84d9a3484f8cfb032128b72785454468e9a871f872d02c407f98ba03"
     },
     {
       "path": "src-tauri/src/content_search.rs",
@@ -2456,7 +2456,7 @@
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "249aee5004fbb7a06fefbe9a7510f2a85da97b497c12e31abe66c475004821be"
+      "sha256": "518aff20e645e7b4d0fb0297cb49c21dfbd5a3bd94e3c92a0136224108683599"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2480,7 +2480,7 @@
     },
     {
       "path": "src-tauri/src/today.rs",
-      "sha256": "b5fd9797c9bffd18f3af1fdb57a7d453763eb8c22496ba19e84e949c8778c504"
+      "sha256": "654d1b37f658ee676ae4ad860aa826a348093043acbaf68bf6d515e87385c09b"
     },
     {
       "path": "src-tauri/src/today_ai.rs",
@@ -2488,7 +2488,7 @@
     },
     {
       "path": "src-tauri/src/today_calendar.rs",
-      "sha256": "352e3119b839719bf08f8441699d9b5bb161e97afd569ef65d16af487e36c286"
+      "sha256": "406c2e24e9b270ac36f18b29ef34831db3c22914c7b56716404dc1f997921c7f"
     },
     {
       "path": "src-tauri/src/today_lifecycle.rs",
@@ -2500,11 +2500,11 @@
     },
     {
       "path": "src-tauri/src/today_outbox.rs",
-      "sha256": "49d0d7b7f20a347e11c34e2e2391995daabd6b1110a24976ff9516b58459c405"
+      "sha256": "fbd79ad9d2b90c6f1e6abb408dabfbfdaf9615b5faed5fb5634ad9e6183a7a75"
     },
     {
       "path": "src-tauri/src/today_store.rs",
-      "sha256": "e5fb7d95ef2a2e0b581381a9640ca6bd3d64506002f265cfd792b3d11eaffa42"
+      "sha256": "d374ecd522a6249f6ee2a11dd4f6139085ef9fb264aaf7168a194f319c447807"
     },
     {
       "path": "src-tauri/src/usage_log.rs",
@@ -2532,7 +2532,7 @@
     },
     {
       "path": "src-tauri/src/web_actions.rs",
-      "sha256": "8cdfa70a3c1eb9db4983560f8f273c2548465bc84b604888a16d7ebaa742d1b5"
+      "sha256": "cf2d079411c28e497a1f347e04e3423ebdf588cfa8097a5076ea8ccdd5598d1a"
     },
     {
       "path": "src-tauri/src/workspace.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "df3ee53448444eea60c89f332c57a1beab590092"
+  "sourceCommit": "6b4c5287e328a889894a947b926cf194806d66bf"
 }
