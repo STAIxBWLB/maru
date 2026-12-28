@@ -813,8 +813,7 @@ pub(crate) fn today_mutate_in_transaction(
             ),
         });
     }
-    let event_kind: &str;
-    if matches!(mutation, TodayMutation::Undo) {
+    let event_kind = if matches!(mutation, TodayMutation::Undo) {
         // One step only: the previous head is restored, but undoing twice in
         // a row would just ping-pong, so a second undo is rejected until a
         // new mutation lands (tracked via the day's event log).
@@ -837,11 +836,11 @@ pub(crate) fn today_mutate_in_transaction(
                 snapshot.unconfirmed_events.push(item);
             }
         }
-        event_kind = "undo";
+        "undo"
     } else {
         snapshot_revision(&work, &snapshot, &raw)?;
-        event_kind = apply_mutation(&mut snapshot, &mutation)?;
-    }
+        apply_mutation(&mut snapshot, &mutation)?
+    };
     snapshot.hold_unconfirmed_events();
     snapshot.generated_at = Utc::now().to_rfc3339();
     persist_snapshot(&work, &mut snapshot)?;
