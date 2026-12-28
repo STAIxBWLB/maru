@@ -279,6 +279,8 @@ export type TodayMutation =
       itemRef: PlanItemRef;
       selected: boolean;
       destination?: string | null;
+      /** The person checked Google Calendar and lets the item go. */
+      confirmed?: boolean;
     }
   | { type: "undo" };
 

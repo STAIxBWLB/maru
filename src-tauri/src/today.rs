@@ -542,6 +542,10 @@ pub enum TodayMutation {
         selected: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         destination: Option<String>,
+        /// The person checked Google Calendar and lets the item go. Only this
+        /// removes what Maru knows about an event it sent (#788).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        confirmed: bool,
     },
     /// Restore the previous revision snapshot (one step).
     Undo,

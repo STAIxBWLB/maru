@@ -1356,9 +1356,11 @@ fn drain_record(
             lease.ensure_covered([selected.clone()])?;
             let insert = (record.op.creates_remote() && record.google_task_id.is_empty())
                 .then(|| insert_outcome(&output));
-            // A refusal writes nothing that a changed note could contradict.
             let refused = matches!(insert, Some(InsertOutcome::NotCreated(_)));
-            if !refused && write_back_revision(&selected, &current)? != note_revision {
+            // Only an answer with an ID writes into the note, so only that one can
+            // contradict a note that changed.
+            let writes_note = matches!(insert, None | Some(InsertOutcome::Created(_)));
+            if writes_note && write_back_revision(&selected, &current)? != note_revision {
                 return Err(crate::atask_lock::conflict("Task changed while the provider was running. Review the provider outcome before retrying"));
             }
             // Google holds nothing, so the line has nothing left to say. Should it
@@ -1647,13 +1649,18 @@ pub(crate) fn drain_counting(
     if due.is_empty() {
         return Ok(outcome);
     }
-    let gws_bin = resolve_gws(gws_path.as_deref())?;
+    // A row that only its note ends needs no gws, so it cannot wait for one.
+    due.sort_by_key(|record| record_due(record, now));
+    let mut gws_bin = None;
     for record in due {
+        if gws_bin.is_none() && record_due(&record, now) {
+            gws_bin = Some(resolve_gws(gws_path.as_deref())?);
+        }
         let counts = counted(record.op);
         let before = outcome.sent.clone();
         let status = drain_record(
             &work,
-            &gws_bin,
+            gws_bin.as_deref().unwrap_or(Path::new("gws")),
             &record,
             &now_iso,
             now,

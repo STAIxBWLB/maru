@@ -77,6 +77,19 @@ fn selected(tmp: &tempfile::TempDir) -> TodaySnapshot {
     select(tmp, &opened, "a", true).unwrap()
 }
 
+/// The button on an unconfirmed item: "I checked, clear this".
+fn clear(tmp: &tempfile::TempDir, snapshot: &TodaySnapshot) -> TodaySnapshot {
+    let mutation = TodayMutation::SetCalendarSync {
+        item_ref: PlanItemRef::Task {
+            task_id: "a".into(),
+        },
+        selected: false,
+        destination: None,
+        confirmed: true,
+    };
+    mutate(tmp, snapshot, mutation)
+}
+
 fn open(tmp: &tempfile::TempDir) -> TodaySnapshot {
     today_open(
         work(tmp),
@@ -329,11 +342,11 @@ fn a_held_event_is_released_only_when_the_person_clears_it() {
     assert_held(&tmp, &snapshot, &gws);
 
     // Undoing the clear holds it again. Clearing it lets it be published.
-    snapshot = select(&tmp, &snapshot, "a", false).unwrap();
+    snapshot = clear(&tmp, &snapshot);
     assert_eq!(item(&snapshot).calendar_sync, CalendarSyncState::none());
     snapshot = mutate(&tmp, &snapshot, TodayMutation::Undo);
     assert_held(&tmp, &snapshot, &gws);
-    snapshot = select(&tmp, &snapshot, "a", false).unwrap();
+    snapshot = clear(&tmp, &snapshot);
     snapshot = select(&tmp, &snapshot, "a", true).unwrap();
     publish(&tmp, &snapshot, &gws).unwrap();
     assert_eq!(gws.sent(), 2);
@@ -346,7 +359,7 @@ fn a_held_event_no_plan_item_shows_can_be_cleared() {
     let held = publish(&tmp, &selected(&tmp), &gws).unwrap().snapshot;
     let without = replan(&tmp, &held, vec![]);
     assert_eq!(listed(&without), ["Ship a"]);
-    let cleared = select(&tmp, &without, "a", false).unwrap();
+    let cleared = clear(&tmp, &without);
     assert!(listed(&cleared).is_empty());
     assert!(listed(&open(&tmp)).is_empty());
 }
@@ -356,7 +369,7 @@ fn a_published_event_cleared_on_purpose_can_be_published_again() {
     let tmp = tempfile::tempdir().unwrap();
     let gws = Gws::new(&tmp, CREATED, false);
     let published = publish(&tmp, &selected(&tmp), &gws).unwrap().snapshot;
-    let cleared = select(&tmp, &published, "a", false).unwrap();
+    let cleared = clear(&tmp, &published);
     let again = select(&tmp, &cleared, "a", true).unwrap();
     assert_eq!(publish(&tmp, &again, &gws).unwrap().published, 1);
     assert_eq!(gws.sent(), 2);
@@ -436,4 +449,42 @@ fn a_replayed_preparation_still_lists_a_held_event() {
     let replay = finish();
     assert!(replay.replayed);
     assert_eq!(listed(&replay.snapshot).len(), 1);
+}
+
+#[test]
+fn taking_an_item_out_of_the_queue_does_not_forget_the_event_it_sent() {
+    for ending in [CREATED, LOST] {
+        let tmp = tempfile::tempdir().unwrap();
+        let gws = Gws::new(&tmp, ending, false);
+        let before = selected(&tmp);
+        let state = tmp.path().join(".maru/today/2026-07-21.json");
+        let stored = fs::read(&state).unwrap();
+        publish(&tmp, &before, &gws).unwrap();
+        // The entry was saved and the plan was not. The screen still offers
+        // the item as selected.
+        fs::write(&state, stored).unwrap();
+
+        let removed = select(&tmp, &before, "a", false).unwrap();
+        if ending == CREATED {
+            assert_published(&removed);
+            assert_published(&open(&tmp));
+            let again = select(&tmp, &removed, "a", true).unwrap();
+            assert_published(&again);
+            publish(&tmp, &again, &gws).unwrap();
+        } else {
+            assert_held(&tmp, &removed, &gws);
+            assert_held(&tmp, &open(&tmp), &gws);
+        }
+        assert_eq!(gws.sent(), 1, "{ending}");
+    }
+}
+
+#[test]
+fn a_day_that_is_built_again_lists_its_held_event() {
+    let tmp = tempfile::tempdir().unwrap();
+    let gws = Gws::new(&tmp, LOST, false);
+    publish(&tmp, &selected(&tmp), &gws).unwrap();
+    fs::remove_file(tmp.path().join(".maru/today/2026-07-21.json")).unwrap();
+    fs::remove_dir_all(tmp.path().join(".maru/today/revisions")).unwrap();
+    assert_eq!(listed(&open(&tmp)), ["Ship a"]);
 }

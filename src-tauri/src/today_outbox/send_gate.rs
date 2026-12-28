@@ -217,9 +217,22 @@ fn link_in(op: OutboxOp, header: &JsonValue) -> Option<Link> {
     Some(Link { id: id?, container })
 }
 
+/// Why a note waits for an insert that is still being sent. What to do about an
+/// unknown result is said once there is one.
+fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
+    format!(
+        "insert_waits: {rel_path} waits for the request \"{key}: {id}\" of {path}, which has no result yet, so nothing was sent. The next sync tries again",
+        key = request_key(other.op),
+        id = other.id,
+        path = other.task_path,
+    )
+}
+
 struct Notes {
     /// Path and header of every note.
     headers: Vec<(String, JsonValue)>,
+    /// Path and error of every note or folder that could not be read.
+    unread: Vec<(String, String)>,
     /// False when a folder could not be listed.
     complete: bool,
 }
@@ -243,33 +256,56 @@ impl<'a> InsertGuard<'a> {
 
     fn notes(&self) -> &Notes {
         self.notes.get_or_init(|| {
+            // Every caller reads the same folders, also one that asks about a
+            // single record.
+            let stored = list_records(self.work).unwrap_or_default();
             let mut roots = std::collections::BTreeSet::from(["calendar", "tasks"]);
             roots.extend(
                 self.records
                     .iter()
+                    .chain(&stored)
                     .filter(|record| record.op.creates_remote())
                     .filter_map(|record| record.task_path.split('/').next()),
             );
             let mut notes = Notes {
                 headers: Vec::new(),
+                unread: Vec::new(),
                 complete: true,
+            };
+            let rel = |path: &Path| {
+                let rel = path.strip_prefix(self.work).unwrap_or(path);
+                rel.to_string_lossy().replace('\\', "/")
             };
             for root in roots.into_iter().map(|root| self.work.join(root)) {
                 if fs::symlink_metadata(&root).is_err() {
                     continue;
                 }
                 for entry in walkdir::WalkDir::new(root) {
-                    let Ok(entry) = entry else {
-                        notes.complete = false;
-                        continue;
+                    let entry = match entry {
+                        Ok(entry) => entry,
+                        Err(err) => {
+                            notes.complete = false;
+                            let path = err.path().map(rel).unwrap_or_default();
+                            let cause = err.io_error().map(ToString::to_string);
+                            let cause = cause.unwrap_or_else(|| err.to_string());
+                            notes.unread.push((path, cause));
+                            continue;
+                        }
                     };
                     let path = entry.path();
                     if entry.file_type().is_dir() || !crate::tasks::is_markdown(path) {
                         continue;
                     }
-                    let rel = path.strip_prefix(self.work).unwrap_or(path);
-                    let rel = rel.to_string_lossy().replace('\\', "/");
-                    notes.headers.push((rel, read_header(path)));
+                    let header = match fs::read_to_string(path) {
+                        Ok(raw) => header_of(&raw),
+                        Err(err) => {
+                            if err.kind() != std::io::ErrorKind::NotFound {
+                                notes.unread.push((rel(path), err.to_string()));
+                            }
+                            JsonValue::Null
+                        }
+                    };
+                    notes.headers.push((rel(path), header));
                 }
             }
             notes
@@ -315,8 +351,11 @@ impl<'a> InsertGuard<'a> {
             let left_nothing = other.is_some_and(|other| {
                 other.google_task_id.is_empty()
                     && !outcome_unknown(other)
-                    && !matches!(other.status, OutboxStatus::Syncing | OutboxStatus::Synced)
+                    && other.status != OutboxStatus::Synced
             });
+            if let Some(other) = other.filter(|other| other.status == OutboxStatus::Syncing) {
+                return Some(no_result_yet(other, rel_path));
+            }
             if !left_nothing {
                 let (app, field) = target(op);
                 let item = match other.map(|other| other.google_task_id.as_str()) {
@@ -339,6 +378,9 @@ impl<'a> InsertGuard<'a> {
                     && self.carriers(other).is_empty()
             })
             .map(|other| {
+                if other.status == OutboxStatus::Syncing {
+                    return no_result_yet(other, rel_path);
+                }
                 format!(
                     "insert_waits: Google may already have an item for {path}, and no note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
                     path = other.task_path,
@@ -545,8 +587,22 @@ pub(super) fn unmark_refused(
     record: &OutboxRecord,
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    guard
-        .carriers(record)
+    let carriers = guard.carriers(record);
+    if !carriers.iter().any(|(rel, _)| *rel == record.task_path) {
+        // The line was written before the call. While the note that has it cannot
+        // be read, its record is the only proof that nothing was created. A copy
+        // does not stand in for that note.
+        let unread = &guard.notes().unread;
+        let own = unread.iter().find(|(rel, _)| *rel == record.task_path);
+        if let Some((rel, err)) = own.or(unread.first()) {
+            return Err(format!(
+                "{LINE_KEPT} \"{}: {}\", because it cannot read {rel} ({err}). Restore that file or its permissions; the next sync then tries again",
+                request_key(record.op),
+                record.id,
+            ));
+        }
+    }
+    carriers
         .into_iter()
         .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
 }

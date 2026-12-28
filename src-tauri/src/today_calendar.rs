@@ -401,6 +401,7 @@ pub fn task_calendar_set_sync(
             item_ref,
             selected,
             destination,
+            confirmed: false,
         },
     )
 }

@@ -609,6 +609,7 @@ describe("TodayExecute", () => {
         type: "setCalendarSync",
         itemRef: { kind: "task", taskId: "t1" },
         selected: false,
+        confirmed: true,
       }),
     );
     expect(todayCalendarPublish).not.toHaveBeenCalled();
@@ -686,7 +687,22 @@ describe("TodayExecute", () => {
       itemRef,
       selected: false,
       destination: null,
+      confirmed: true,
     });
+  });
+
+  it("reads the day again after a publish that failed, which may have sent events", async () => {
+    vi.mocked(todayCalendarPublish).mockRejectedValue(
+      new Error("calendar_publish_local_commit_failed: remote published=1, failed=0"),
+    );
+    const { container, reload } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".today-notice")).not.toBeNull();
   });
 
   it("surfaces an auth-blocked publish without marking items failed", async () => {

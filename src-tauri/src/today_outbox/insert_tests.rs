@@ -704,3 +704,107 @@ fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
         assert!(text.contains(&format!("from {rel}")), "{label}: {text}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_refusal_whose_note_cannot_be_read_keeps_the_request_until_it_can() {
+    use std::os::unix::fs::PermissionsExt;
+    let rel = "tasks/active/task.md";
+    // A copy that can be read does not stand in for the note itself.
+    for copied in [false, true] {
+        let fx = Fixture::new();
+        fx.note(rel, NOTE);
+        let id = fx.insert(rel).id;
+        let note = fx.work().join(rel);
+        let copy = fx.work().join("tasks/active/copy.md");
+        let body = format!(
+            "{}chmod 000 '{}'\n{}",
+            if copied {
+                format!("cp '{}' '{}'\n", note.display(), copy.display())
+            } else {
+                String::new()
+            },
+            note.display(),
+            gws_failure_script(404, "Not Found").trim_start_matches("#!/bin/sh\n")
+        );
+        fx.drain(&fx.gws("gws", &body), NOW);
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(fs::read_to_string(&note).unwrap().contains(&id));
+        let kept = fx.record(&id);
+        assert!(!send_gate::insert_unconfirmed(&kept));
+        let text = kept.last_error.unwrap();
+        assert!(text.contains("Not Found"), "{copied}: {text}");
+        assert!(
+            text.contains(&format!("cannot read {rel}")),
+            "{copied}: {text}"
+        );
+
+        // The next sync removes the line, and the note can send again.
+        let _ = fs::remove_file(&copy);
+        task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
+        fx.drain(&fx.gws("gws-ok", CREATED), LATER);
+        let raw = fs::read_to_string(&note).unwrap();
+        assert!(!raw.contains("googleTaskInsert"), "{copied}: {raw}");
+    }
+}
+
+#[test]
+fn a_note_in_the_folder_of_another_request_ends_its_own() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // Only the second request makes `projects/` a folder Maru looks in.
+    fx.note("projects/other.md", NOTE);
+    let other = fx.insert("projects/other.md").id;
+    fx.rename("tasks/active/task.md", "projects/task.md");
+    fx.set("projects/task.md", "googleTaskId", Some("g-1"));
+
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert_eq!(fx.record(&other).status, OutboxStatus::Synced);
+    let raw = fs::read_to_string(fx.work().join("projects/task.md")).unwrap();
+    assert!(!raw.contains("googleTaskInsert"), "{raw}");
+}
+
+#[test]
+fn a_request_its_note_has_answered_ends_without_gws() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let drained =
+        task_integrations_drain(fx.work_path(), LATER.into(), Some(missing.clone())).unwrap();
+    assert_eq!((drained.drained, drained.blocked), (1, 0));
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+
+    // With a request to send next to it, the missing gws is still reported.
+    fx.note("tasks/active/next.md", NOTE);
+    fx.insert("tasks/active/next.md");
+    task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+}
+
+#[test]
+fn an_unknown_result_is_reported_although_the_note_changed_during_the_call() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    let body = format!(
+        "sed -i.bak 's/status: active/status: waiting/' '{}'\n{BANNER}",
+        fx.work().join("tasks/active/task.md").display(),
+    );
+    let outcome = fx.drain(&fx.gws("gws", &body), NOW);
+    assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 1));
+    assert_eq!(outcome.unfinished.len(), 1);
+    let held = fx.record(&id);
+    assert_eq!(held.status, OutboxStatus::AuthBlocked);
+    assert!(send_gate::insert_unconfirmed(&held));
+    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert!(
+        raw.contains("status: waiting") && raw.contains(&id),
+        "{raw}"
+    );
+}

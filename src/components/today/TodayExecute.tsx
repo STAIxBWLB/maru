@@ -89,6 +89,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const {
     notice: calendarNotice,
     blockedError,
+    clearUnconfirmed,
     publishing,
     publishSelected,
     retryItem: retryCalendarItem,
@@ -356,7 +357,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
               className="today-panel-link"
               disabled={publishing}
               onClick={() =>
-                void (unconfirmed ? setCalendarSelected(item, false) : retryCalendarItem(item))
+                void (unconfirmed ? clearUnconfirmed(item.itemRef) : retryCalendarItem(item))
               }
             >
               {t(unconfirmed ? "today.calendar.clearUnconfirmed" : "today.calendar.retry")}

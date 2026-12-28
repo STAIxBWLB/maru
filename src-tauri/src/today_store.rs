@@ -19,8 +19,8 @@ use crate::tasks::{
 };
 use crate::today::{
     logical_day, parse_day_start, parse_sleep_start, parse_timezone, validate_plan,
-    CalendarSyncState, CaptureDecisionRecord, CarryoverRef, DayState, MaterializedCapture,
-    PersistedCaptureDecision, PlanItemRef, TaskEvent, TodayFinalizeAction,
+    CalendarSyncState, CalendarSyncStatus, CaptureDecisionRecord, CarryoverRef, DayState,
+    MaterializedCapture, PersistedCaptureDecision, PlanItemRef, TaskEvent, TodayFinalizeAction,
     TodayFinalizeSetupOutcome, TodayFinalizeSetupRequest, TodayMutation, TodaySnapshot, TodayStage,
     UnresolvedPolicy, YesterdayItem, YesterdayResolution,
 };
@@ -700,7 +700,9 @@ pub(crate) fn today_open_in_transaction(
         }
     }
     assert_maru_can_write(&work_path, WorkspaceWriteAction::Create)?;
-    let (_, snapshot) = rollover_inner(&work, &day, now_iso, timezone, day_start, sleep_start)?;
+    let (_, mut snapshot) = rollover_inner(&work, &day, now_iso, timezone, day_start, sleep_start)?;
+    // The entries outlive a state file that was lost.
+    inserts::present(&work, &mut snapshot);
     Ok(snapshot)
 }
 
@@ -851,6 +853,7 @@ pub(crate) fn today_mutate_in_transaction(
         if let TodayMutation::SetCalendarSync {
             item_ref,
             selected: false,
+            confirmed: true,
             ..
         } = &mutation
         {
@@ -1448,6 +1451,7 @@ fn apply_mutation(
             item_ref,
             selected,
             destination,
+            confirmed,
         } => {
             let plan = snapshot
                 .plan
@@ -1459,6 +1463,15 @@ fn apply_mutation(
                 .ok_or_else(|| format!("today_plan_item_missing: {}", item_ref.id()))?;
             if *selected && inserts::is_unconfirmed(&item.calendar_sync) {
                 return Err("today_calendar_unconfirmed: Google Calendar may already have this event. Check it there and clear this item before you publish it again".to_string().into());
+            }
+            // The screen may still offer an item whose publish was not saved in
+            // the plan. Taking it out of the queue is not the person's check.
+            if !*selected
+                && !*confirmed
+                && (item.calendar_sync.status == CalendarSyncStatus::Synced
+                    || inserts::is_unconfirmed(&item.calendar_sync))
+            {
+                return Ok("calendar_sync_set");
             }
             item.calendar_sync = if *selected {
                 CalendarSyncState::selected(destination.clone())
@@ -2661,6 +2674,7 @@ mod tests {
                 },
                 selected: true,
                 destination: None,
+                confirmed: false,
             },
         );
         // Never confirmed: the plan carries over, but re-identified for the
@@ -2710,6 +2724,7 @@ mod tests {
                 },
                 selected: true,
                 destination: Some("work-cal".to_string()),
+                confirmed: false,
             },
         );
         // Replan with the same item+block, but the incoming payload forges a

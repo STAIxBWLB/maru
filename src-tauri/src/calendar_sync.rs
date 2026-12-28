@@ -502,7 +502,7 @@ fn upsert_draft(note: &TimedNote, destination: &str, event_id: Option<&str>) -> 
 }
 
 /// Why this note waits for an earlier request. The text is empty when that
-/// request is only due.
+/// request is only due or still being sent.
 fn waits(
     records: &[OutboxRecord],
     guard: &InsertGuard,
@@ -517,6 +517,8 @@ fn waits(
             && !guard.carried_by_another(record)
     });
     match own {
+        // Stored before the call, for the case that no answer comes.
+        Some(record) if record.status == OutboxStatus::Syncing => Some(String::new()),
         Some(record) => Some(record.last_error.clone().unwrap_or_default()),
         None if linked => None,
         None => guard.blocker(OutboxOp::CalendarUpsert, rel_path, None),
@@ -1200,6 +1202,44 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_note_whose_insert_still_runs_is_not_told_to_repair_anything() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        run(&tmp, &lost, NOW);
+        let text = note(&tmp, "tasks/active/focus.md");
+        write(&tmp.path().join("tasks/active/copy.md"), &text);
+        // What the record looks like while gws runs.
+        let mut record = list_records(tmp.path()).unwrap().remove(0);
+        record.status = OutboxStatus::Syncing;
+        crate::today_outbox::write_record(tmp.path(), &record).unwrap();
+
+        let plan = calendar_sync_run(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            None,
+            NOW.to_string(),
+            true,
+        )
+        .unwrap();
+        assert_eq!(plan.pending, 2);
+        for change in &plan.changes {
+            let reason = change.reason.clone().unwrap_or_default();
+            assert!(!reason.contains("add the line"), "{reason}");
+            assert!(!reason.contains("delete it here"), "{reason}");
+            assert!(!reason.contains("googleEventId"), "{reason}");
+        }
+        let copy = plan
+            .changes
+            .iter()
+            .find(|change| change.rel_path == "tasks/active/copy.md")
+            .unwrap();
+        let reason = copy.reason.as_deref().unwrap();
+        assert!(reason.contains("has no result yet"), "{reason}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import type { CalendarSyncOutcome, DailyPlanItem } from "../../lib/today";
+import type { CalendarSyncOutcome, DailyPlanItem, PlanItemRef } from "../../lib/today";
 import { calendarSyncRun, insertsUnreadable, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { useToday } from "./todayContext";
 
@@ -44,6 +44,19 @@ export function useTodayCalendarSync() {
     [mutate, resolvedDestination],
   );
 
+  /** The person looked in Google Calendar and lets an unconfirmed event go. */
+  const clearUnconfirmed = useCallback(
+    (itemRef: PlanItemRef) =>
+      mutate({
+        type: "setCalendarSync",
+        itemRef,
+        selected: false,
+        destination: null,
+        confirmed: true,
+      }),
+    [mutate],
+  );
+
   const publishSelected = useCallback(
     async (revisionOverride?: string) => {
       if (!workPath || !snapshot || publishing) return;
@@ -70,13 +83,14 @@ export function useTodayCalendarSync() {
         const unreadable = insertsUnreadable(err);
         if (isTodayConflict(err)) {
           setNotice("conflict");
-          await reload();
         } else if (unreadable) {
           setBlockedError(unreadable);
           setNotice("publishStopped");
         } else {
           setNotice("error");
         }
+        // Events may have been sent before the failure.
+        await reload();
       } finally {
         setPublishing(false);
       }
@@ -116,6 +130,7 @@ export function useTodayCalendarSync() {
     destination: resolvedDestination(),
     notice,
     blockedError,
+    clearUnconfirmed,
     publishing,
     publishSelected,
     retryItem,

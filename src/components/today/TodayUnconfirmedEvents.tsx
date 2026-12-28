@@ -58,6 +58,7 @@ export function TodayUnconfirmedEvents({ disabled }: { disabled: boolean }) {
                         itemRef: event.itemRef,
                         selected: false,
                         destination: null,
+                        confirmed: true,
                       })
                     }
                   >

@@ -35,6 +35,7 @@ export function TodayCalendarSyncPanel() {
     destination,
     notice,
     blockedError,
+    clearUnconfirmed,
     publishing,
     publishSelected,
     retryItem,
@@ -117,7 +118,7 @@ export function TodayCalendarSyncPanel() {
               className="today-panel-link"
               disabled={publishing}
               title={item.calendarSync.message ?? undefined}
-              onClick={() => void setSelected(item, false)}
+              onClick={() => void clearUnconfirmed(item.itemRef)}
             >
               <X size={12} aria-hidden="true" />
               {t("today.calendar.clearUnconfirmed")}

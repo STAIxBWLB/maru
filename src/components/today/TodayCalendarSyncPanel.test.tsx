@@ -103,7 +103,23 @@ describe("TodayCalendarSyncPanel", () => {
       button(container, translate("ko", "today.calendar.clearUnconfirmed"))!.click(),
     );
     expect(mutate).toHaveBeenCalledWith(
-      expect.objectContaining({ type: "setCalendarSync", itemRef, selected: false }),
+      expect.objectContaining({
+        type: "setCalendarSync",
+        itemRef,
+        selected: false,
+        confirmed: true,
+      }),
+    );
+  });
+
+  it("does not claim a check when an item only leaves the queue", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot.plan!.top[0].calendarSync = { status: "selected", destination: "cal-1" };
+    const container = await renderPanel(snapshot);
+    await act(async () => button(container, translate("ko", "today.calendar.remove"))!.click());
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith(
+      expect.not.objectContaining({ confirmed: expect.anything() }),
     );
   });
 

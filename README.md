@@ -346,7 +346,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Before each insert Maru writes the ID of the outbox record into the note as
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
     is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
-    an insert record. Maru removes the line once the result is known.
+    an insert record. Maru removes the line once the result is known. If the
+    note cannot be read then, the request stays, names it and tries again.
     If it cannot write the line, it sends nothing and names the note.
   - A calendar sync shows each note that waits for an earlier request and each
     request that failed or was held in this run, with the reason. It also sends
@@ -356,7 +357,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     change the exit code; a note that waits for one counts as pending.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
-    "Check Google Calendar" until you press "I checked, clear this". An event
+    "Check Google Calendar" until you press "I checked, clear this". Taking the
+    item out of the queue does not remove what Maru recorded. An event
     whose item left the plan is listed with the same button. If that file is
     unreadable, publishing stops and names it. Check Google Calendar before
     you delete it.
