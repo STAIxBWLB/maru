@@ -1469,6 +1469,166 @@ mod tests {
         );
     }
 
+    const REL: &str = "tasks/active/focus.md";
+
+    /// A synced note whose next request fails with a 503 and stays queued.
+    fn queued_after(edit: impl Fn(&str) -> String) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = fixture();
+        write(&tmp.path().join(REL), FOCUS);
+        let (first, _) = fake_gws(&tmp.path().join(".maru"), "gws-first", "evt-old");
+        run(&tmp, &first, NOW);
+        let edited = edit(&note(&tmp, REL));
+        write(&tmp.path().join(REL), &edited);
+        let down = crate::today_outbox::tests::gws_failure_script(503, "backend unavailable");
+        let down = failing_gws(&tmp, "gws-down", down);
+        assert_eq!(run(&tmp, &down, "2026-07-21T09:01:00+09:00").failed, 1);
+        let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-new");
+        (tmp, gws, log)
+    }
+
+    #[test]
+    fn a_queued_delete_is_dropped_once_a_note_names_the_event_again() {
+        let untimed = |raw: &str| {
+            raw.lines()
+                .filter(|line| !line.starts_with("calendarStart"))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        for restored in [REL, "calendar/block.md"] {
+            let (tmp, gws, log) = queued_after(untimed);
+            let raw = FOCUS.replacen("---\n", "---\ncalendarEventId: evt-old\n", 1);
+            write(&tmp.path().join(restored), &raw);
+            run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+            run(&tmp, &gws, "2026-07-21T09:40:00+09:00");
+            assert_eq!(count(&log, "events delete"), 0, "{restored}");
+            assert!(note(&tmp, restored).contains("calendarEventId: evt-old"));
+        }
+        // Still unwanted: the delete goes out.
+        let (tmp, gws, log) = queued_after(untimed);
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        assert_eq!(count(&log, "events delete"), 1);
+    }
+
+    #[test]
+    fn a_queued_update_is_sent_only_while_the_note_still_asks_for_it() {
+        let later = |raw: &str| raw.replace("T11:00", "T11:30");
+        let (_tmp, gws, log) = queued_after(later);
+        run(&_tmp, &gws, "2026-07-21T09:30:00+09:00");
+        assert_eq!(count(&log, "events patch"), 1);
+
+        // Changed again: only the newest time is sent.
+        let (tmp, gws, log) = queued_after(later);
+        write(
+            &tmp.path().join(REL),
+            &note(&tmp, REL).replace("T11:30", "T11:45"),
+        );
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        run(&tmp, &gws, "2026-07-21T09:40:00+09:00");
+        assert_eq!((count(&log, "T11:30"), count(&log, "T11:45")), (0, 1));
+
+        // Unlinked by the person: the old ID never comes back.
+        let (tmp, gws, log) = queued_after(later);
+        let unlinked = note(&tmp, REL).replace("calendarEventId: evt-old\n", "");
+        write(&tmp.path().join(REL), &unlinked);
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        assert_eq!(note(&tmp, REL), unlinked);
+        run(&tmp, &gws, "2026-07-21T09:40:00+09:00");
+        assert_eq!(count(&log, "events patch"), 0);
+        assert_eq!(count(&log, "events insert"), 1);
+        assert!(note(&tmp, REL).contains("calendarEventId: evt-new"));
+
+        // Cancelled or moved: the queued text is dropped, and nothing is added.
+        let (tmp, gws, log) = queued_after(later);
+        write(
+            &tmp.path().join(REL),
+            &note(&tmp, REL).replacen("---\n", "---\nstatus: cancelled\n", 1),
+        );
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        assert_eq!(count(&log, "events patch"), 0);
+        let (tmp, gws, log) = queued_after(later);
+        fs::create_dir_all(tmp.path().join("tasks/waiting")).unwrap();
+        fs::rename(
+            tmp.path().join(REL),
+            tmp.path().join("tasks/waiting/focus.md"),
+        )
+        .unwrap();
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        run(&tmp, &gws, "2026-07-21T09:40:00+09:00");
+        assert_eq!(count(&log, "events insert"), 0);
+        assert_eq!(count(&log, "events delete"), 0);
+        assert_eq!(count(&log, "events patch"), 1);
+    }
+
+    #[test]
+    fn hiding_a_note_with_maruignore_keeps_its_event() {
+        let tmp = fixture();
+        let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+        write(&tmp.path().join(REL), FOCUS);
+        run(&tmp, &gws, NOW);
+        write(&tmp.path().join(".maruignore"), &format!("{REL}\n"));
+        let outcome = run(&tmp, &gws, "2026-07-21T09:05:00+09:00");
+        assert_eq!(outcome.deletes, 0);
+        assert_eq!(count(&log, "events delete"), 0);
+        // A hidden note that dropped its time wants no event any more.
+        write(
+            &tmp.path().join(REL),
+            "---\ncalendarEventId: evt-1\n---\n",
+        );
+        run(&tmp, &gws, "2026-07-21T09:10:00+09:00");
+        assert_eq!(count(&log, "events delete"), 1);
+    }
+
+    #[test]
+    fn a_note_that_cannot_be_read_holds_the_delete_and_is_named() {
+        let tmp = fixture();
+        let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
+        write(&tmp.path().join(REL), FOCUS);
+        run(&tmp, &gws, NOW);
+        let good = note(&tmp, REL);
+        write(
+            &tmp.path().join(REL),
+            &good.replacen("---\n", "---\nbroken: [\n", 1),
+        );
+        run(&tmp, &gws, "2026-07-21T09:05:00+09:00");
+        assert_eq!(count(&log, "events delete"), 0);
+        let held = records(&tmp)
+            .into_iter()
+            .find(|record| record.op == OutboxOp::CalendarDelete)
+            .unwrap();
+        assert_eq!(held.status, OutboxStatus::RetryNeeded);
+        let error = held.last_error.unwrap();
+        assert!(error.contains(REL), "{error}");
+
+        write(&tmp.path().join(REL), &good);
+        run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+        assert_eq!(count(&log, "events delete"), 0);
+        assert_eq!(note(&tmp, REL), good);
+    }
+
+    #[test]
+    fn an_event_with_an_unknown_result_is_not_added_again_after_a_move() {
+        let tmp = fixture();
+        write(&tmp.path().join(REL), FOCUS);
+        let lost = crate::today_outbox::tests::gws_failure_script(500, "connection reset")
+            .replace("synthetic", "internalError")
+            .replace("exit 1", "exit 5");
+        let lost = failing_gws(&tmp, "gws-lost", lost);
+        run(&tmp, &lost, NOW);
+        let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-new");
+        for moved in ["tasks/archive/focus.md", "tasks/archive/focus-2.md"] {
+            fs::create_dir_all(tmp.path().join("tasks/archive")).unwrap();
+            let from = if moved.ends_with("-2.md") {
+                "tasks/archive/focus.md"
+            } else {
+                REL
+            };
+            fs::rename(tmp.path().join(from), tmp.path().join(moved)).unwrap();
+            let outcome = run(&tmp, &gws, "2026-07-21T09:30:00+09:00");
+            assert_eq!((outcome.inserts, outcome.pending), (0, 1), "{moved}");
+        }
+        assert!(!log.exists());
+    }
+
     #[test]
     fn calendar_sync_crash_between_insert_and_write_back_repairs_without_duplicate() {
         let tmp = fixture();

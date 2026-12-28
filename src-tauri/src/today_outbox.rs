@@ -2739,6 +2739,139 @@ pub(crate) mod tests {
         }
     }
 
+    /// Drains with a gws that succeeds; returns the calls it received.
+    fn calls_when_google_answers(work: &Path, now: &str) -> String {
+        let log = work.join("calls.log");
+        let _ = fs::remove_file(&log);
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"g-new\"}}'\n",
+            log.display()
+        );
+        let fake = write_fake_gws(work, "gws-ok", &script);
+        task_integrations_drain(
+            work.to_string_lossy().to_string(),
+            now.to_string(),
+            Some(fake.to_string_lossy().to_string()),
+        )
+        .unwrap();
+        fs::read_to_string(&log).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_task_is_added_only_for_a_note_that_still_needs_one() {
+        let note = "tasks/active/task.md";
+        let linked = "---\nstatus: active\ngoogleTaskId: g-other\n---\n";
+        let broken = "---\nstatus: [\n---\n";
+        for (content, status, named) in [
+            (None, OutboxStatus::RetryNeeded, Some("note_missing")),
+            (
+                Some(broken),
+                OutboxStatus::RetryNeeded,
+                Some("note_unreadable"),
+            ),
+            (Some(linked), OutboxStatus::Synced, None),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path();
+            upsert_record(work, "");
+            match content {
+                Some(raw) => fs::write(work.join(note), raw).unwrap(),
+                None => fs::remove_file(work.join(note)).unwrap(),
+            }
+            assert_eq!(calls_when_google_answers(work, NOW), "");
+            let record = &list_records(work).unwrap()[0];
+            assert_eq!(record.status, status);
+            if let Some(named) = named {
+                let error = record.last_error.as_deref().unwrap();
+                assert!(error.starts_with(named) && error.contains(note), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_gone_from_google_is_not_added_again_after_its_note_moved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        upsert_record(work, "g-gone");
+        drain_with(work, &gws_failure_script(404, "gone"));
+        assert_eq!(list_records(work).unwrap()[0].google_task_id, "");
+        let moved = work.join("tasks/archive/task.md");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(work.join("tasks/active/task.md"), &moved).unwrap();
+        assert_eq!(
+            calls_when_google_answers(work, "2026-07-21T10:30:00+09:00"),
+            ""
+        );
+    }
+
+    #[test]
+    fn one_unresolved_insert_holds_every_other_insert_of_its_note() {
+        for unwritten_id in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let work = tmp.path();
+            let mut first = upsert_record(work, "");
+            if unwritten_id {
+                first.google_task_id = "g-first".into();
+                first.link_pending = Some(true);
+                first.next_retry_at = Some("2026-07-22T09:00:00+09:00".into());
+                first.status = OutboxStatus::RetryNeeded;
+            } else {
+                first.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN} lost"));
+                first.status = OutboxStatus::AuthBlocked;
+            }
+            write_record(work, &first).unwrap();
+            // The note moves to another bucket and is edited on the web again.
+            let moved = "tasks/archive/task.md";
+            fs::create_dir_all(work.join("tasks/archive")).unwrap();
+            fs::rename(work.join("tasks/active/task.md"), work.join(moved)).unwrap();
+            let mut second = upsert_record(work, "");
+            fs::remove_file(work.join("tasks/active/task.md")).unwrap();
+            second.task_path = moved.into();
+            second.created_at = "2026-07-21T00:00:30Z".into();
+            write_record(work, &second).unwrap();
+
+            assert_eq!(calls_when_google_answers(work, NOW), "", "{unwritten_id}");
+            let held = list_records(work)
+                .unwrap()
+                .into_iter()
+                .find(|record| record.id == second.id)
+                .unwrap();
+            let error = held.last_error.unwrap();
+            assert!(error.starts_with("insert_waits"), "{error}");
+        }
+    }
+
+    #[test]
+    fn writing_the_id_into_the_note_ends_an_unknown_insert() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        let mut record = upsert_record(work, "");
+        record.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN} lost"));
+        record.status = OutboxStatus::AuthBlocked;
+        write_record(work, &record).unwrap();
+        fs::write(
+            work.join("tasks/active/task.md"),
+            "---\nstatus: active\ngoogleTaskId: g-found\n---\n",
+        )
+        .unwrap();
+        assert_eq!(calls_when_google_answers(work, NOW), "");
+        assert_eq!(list_records(work).unwrap()[0].status, OutboxStatus::Synced);
+    }
+
+    #[test]
+    fn a_task_named_by_a_note_again_is_not_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path();
+        sample_record(work, OutboxOp::Delete, OutboxStatus::Ready);
+        fs::create_dir_all(work.join("tasks/active")).unwrap();
+        fs::write(
+            work.join("tasks/active/task.md"),
+            "---\nstatus: active\ngoogleTaskId: gtask-1\n---\n",
+        )
+        .unwrap();
+        assert_eq!(calls_when_google_answers(work, NOW), "");
+    }
+
     #[test]
     fn a_404_on_the_recreated_insert_still_discharges_the_record() {
         // The tasklist itself is gone: clearing the id cannot help, so the
