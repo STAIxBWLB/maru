@@ -65,13 +65,20 @@ impl Drop for OutboxFlight {
 /// with the process.
 fn open_send_lock(work: &Path) -> Result<fs::File, String> {
     let path = outbox_dir_for(work).join("send.lock");
-    fs::File::options()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|err| send_lock_error(&err))
+    let mut options = fs::File::options();
+    options.read(true).write(true);
+    match options.open(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Create).map_err(
+                |reason| {
+                    format!("Cannot create .maru/today/outbox/send.lock: {reason} Nothing was sent. Allow new files in this workspace, then sync again")
+                },
+            )?;
+            options.create(true).truncate(false).open(&path)
+        }
+        opened => opened,
+    }
+    .map_err(|err| send_lock_error(&err))
 }
 
 fn send_lock_error(err: &std::io::Error) -> String {
@@ -79,8 +86,12 @@ fn send_lock_error(err: &std::io::Error) -> String {
 }
 
 /// Whether any process is sending. The caller holds the workspace lock, which a
-/// sender needs before it takes the send lock.
+/// sender needs before it takes the send lock, so a missing file means "no".
 fn sending_elsewhere(work: &Path) -> Result<bool, String> {
+    let path = outbox_dir_for(work).join("send.lock");
+    if !path.try_exists().map_err(|err| send_lock_error(&err))? {
+        return Ok(false);
+    }
     match open_send_lock(work)?.try_lock() {
         Ok(()) => Ok(false),
         Err(fs::TryLockError::WouldBlock) => Ok(true),
@@ -90,7 +101,7 @@ fn sending_elsewhere(work: &Path) -> Result<bool, String> {
 
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::gmail_gws::{classify_gws_auth_state, legacy_gws_auth_text};
+use crate::gmail_gws::{classify_gws_auth_state, legacy_gws_auth_text, without_gws_banner};
 use crate::today_store::today_dir;
 use crate::vault::{normalize_existing_dir, parse_frontmatter};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
@@ -1235,6 +1246,15 @@ fn drain_record(
             if matches!(gate, Gate::Send) && gws_bin.is_none() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
+            // Before the note or the record changes, so a failure here leaves both.
+            let sending = match gate {
+                Gate::Send => {
+                    let lock = open_send_lock(work)?;
+                    lock.lock_shared().map_err(|err| send_lock_error(&err))?;
+                    Some(lock)
+                }
+                _ => None,
+            };
             let inserts = current.op.creates_remote() && current.google_task_id.is_empty();
             if inserts && matches!(gate, Gate::Send) {
                 lease.ensure_covered([selected_note.clone()])?;
@@ -1279,8 +1299,6 @@ fn drain_record(
                 return Ok(Err((status, Some(current))));
             }
             let note_revision = write_back_revision(&selected_note, &current)?;
-            let sending = open_send_lock(work)?;
-            sending.lock_shared().map_err(|err| send_lock_error(&err))?;
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
             current.last_error = Some(if inserts {
@@ -1759,7 +1777,12 @@ pub(crate) fn drain_counting(
         }
     }
     if needs_gws {
-        gws_bin?;
+        // The error replaces the outcome, so it also names the rows that ended.
+        gws_bin.map_err(|error| {
+            outcome.unfinished.iter().fold(error, |text, (label, row)| {
+                format!("{text}\n{label}: {}: {}", row.rel_path, row.reason)
+            })
+        })?;
     }
     Ok(outcome)
 }

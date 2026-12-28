@@ -171,6 +171,13 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
     ),
     layout!("atask.lock", Workspace, Runtime, "atask_lock", false),
     layout!(
+        "today/outbox/send.lock",
+        Workspace,
+        Runtime,
+        "today_outbox",
+        false
+    ),
+    layout!(
         "task-execution/locks",
         Workspace,
         Runtime,
@@ -2377,6 +2384,7 @@ mod tests {
             "cache/fixture",
             "recovery/fixture",
             "task-execution/locks/fixture",
+            "today/outbox/send.lock",
             "workspace-state.json",
             "secrets/fixture",
             "settings.json",

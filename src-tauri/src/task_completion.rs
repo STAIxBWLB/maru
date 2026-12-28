@@ -300,6 +300,19 @@ fn namespace_guard(work: &Path, path: &Path) -> Result<(), IpcError> {
             "leave .maru/ and .maru/atask.lock in place",
         ));
     }
+    // Two processes agree on "sending" only while both open the same file.
+    let today = state.join("today");
+    let send_lock = today.join("outbox/send.lock");
+    let holds_send_lock = |path: &Path| {
+        path == send_lock
+            || (path.starts_with(&today) && send_lock.starts_with(path) && send_lock.exists())
+    };
+    if holds_send_lock(path) || holds_send_lock(&physical) {
+        return Err(refused(
+            "The Google send lock must remain at its original path",
+            "leave .maru/today/outbox/send.lock and its folders in place",
+        ));
+    }
     let parts = physical
         .components()
         .map(|part| part.as_os_str())

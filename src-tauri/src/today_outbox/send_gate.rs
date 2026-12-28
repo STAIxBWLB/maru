@@ -85,13 +85,21 @@ pub(crate) fn output_detail(output: &Output) -> String {
         .filter(|value| !value.is_empty())
         .collect::<Vec<_>>()
         .join("\n");
-    if detail.is_empty() && !output.status.success() {
-        return format!(
-            "gws ended without any output ({}). Run gws in a terminal to see the cause, then sync again",
-            output.status
-        );
+    if output.status.success() || !without_gws_banner(&detail).trim().is_empty() {
+        return detail;
     }
-    detail
+    let ended = if detail.is_empty() {
+        "gws ended without any output"
+    } else {
+        "gws ended without a reason"
+    };
+    // The banner stays: it holds the request until the person has looked.
+    format!(
+        "{detail}\n{ended} ({}). Run gws in a terminal to see the cause, then sync again",
+        output.status
+    )
+    .trim_start()
+    .to_string()
 }
 
 /// The app that holds the item, and the note field for its ID.

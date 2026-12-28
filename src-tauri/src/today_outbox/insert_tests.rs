@@ -837,6 +837,113 @@ fn a_requeued_request_its_note_has_answered_ends_without_gws() {
 }
 
 #[test]
+fn a_row_held_while_gws_is_missing_is_named_in_the_error() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    fx.insert("tasks/active/task.md");
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // The second insert of the same note waits for the first; the other must be sent.
+    let waiting = fx.insert("tasks/active/task.md");
+    fx.note("tasks/active/next.md", NOTE);
+    fx.insert("tasks/active/next.md");
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let error = task_integrations_drain(fx.work_path(), LATER.into(), Some(missing)).unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    let reason = fx.record(&waiting.id).last_error.unwrap();
+    assert!(
+        error.contains(&format!("failed: tasks/active/task.md: {reason}")),
+        "{error}"
+    );
+}
+
+#[test]
+fn nothing_changes_when_the_send_lock_cannot_be_opened() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let record = fx.insert("tasks/active/task.md");
+    let lock = outbox_dir_for(fx.work()).join("send.lock");
+    fs::create_dir(&lock).unwrap();
+
+    let gws = fx.gws("gws", CREATED);
+    let error = task_integrations_drain(fx.work_path(), NOW.into(), Some(gws)).unwrap_err();
+    assert!(error.contains("send.lock"), "{error}");
+    assert_eq!(fx.calls("insert"), 0);
+    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert_eq!(raw, NOTE);
+    assert_eq!(
+        record_revision(&fx.record(&record.id)),
+        record_revision(&record)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_that_allows_no_new_files_gets_no_send_lock() {
+    let home = crate::atomic_file::phase08_06::Home::new();
+    let mut fx = Fixture::new();
+    fx.tmp = tempfile::tempdir_in(home.root.path()).unwrap();
+    fs::create_dir_all(fx.work().join(".maru")).unwrap();
+    fx.note("tasks/active/task.md", NOTE);
+    let record = fx.insert("tasks/active/task.md");
+    let mut left = fx.insert("tasks/active/left.md");
+    left.status = OutboxStatus::Syncing;
+    write_record(fx.work(), &left).unwrap();
+    let gws = fx.gws("gws", CREATED);
+    // Nextcloud permissions: 1 read + 2 change, without 4 create.
+    let registry = crate::vault_list::workspace_registry_path().unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let set_role = |role: &str| {
+        let entry = json!({"label": "Fixture", "path": fx.work_path(), "visibility": "private",
+            "provider": "nextcloud", "writePolicy": "direct",
+            "permissionSummary": {"role": role, "source": "manual"}});
+        fs::write(&registry, json!({"workspaces": [entry]}).to_string()).unwrap();
+    };
+    set_role("3");
+    let lock = outbox_dir_for(fx.work()).join("send.lock");
+
+    // Recovery needs no lock file: without one, no process is sending.
+    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
+    assert!(!lock.exists());
+    fs::remove_file(record_path(fx.work(), &left.id)).unwrap();
+
+    let error = task_integrations_drain(fx.work_path(), NOW.into(), Some(gws.clone())).unwrap_err();
+    assert!(error.contains("send.lock"), "{error}");
+    assert!(!lock.exists());
+    assert_eq!(fx.calls("insert"), 0);
+    let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
+    assert_eq!(raw, NOTE);
+    assert_eq!(
+        record_revision(&fx.record(&record.id)),
+        record_revision(&record)
+    );
+
+    // With the file in place, changing it is enough.
+    fs::write(&lock, "").unwrap();
+    assert_eq!(fx.drain(&gws, NOW).drained, 1);
+}
+
+#[test]
+fn the_send_lock_cannot_be_moved_or_replaced() {
+    let fx = Fixture::new();
+    let outbox = outbox_dir_for(fx.work());
+    fs::create_dir_all(&outbox).unwrap();
+    let lock = outbox.join("send.lock");
+    let guard = |source: &Path, target: &Path| {
+        crate::task_completion::guard_managed_task_move(fx.work(), source, target)
+    };
+    let elsewhere = fx.work().join("elsewhere");
+    guard(&outbox, &elsewhere).unwrap();
+
+    fs::write(&lock, "").unwrap();
+    for source in [&lock, &outbox, &today_dir(fx.work())] {
+        assert!(guard(source, &elsewhere).is_err(), "{}", source.display());
+    }
+    assert!(guard(&elsewhere, &lock).is_err());
+    guard(&outbox.join("other.json"), &elsewhere).unwrap();
+}
+
+#[test]
 fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
@@ -910,7 +1017,18 @@ fn a_request_holds_the_send_lock_while_gws_runs() {
 
 #[test]
 fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
-    for (name, body) in [("exit", "exit 1\n"), ("signal", "kill -9 $$\n")] {
+    let retry = OutboxStatus::RetryNeeded;
+    for (name, body, text, status) in [
+        ("exit", "exit 1\n", "without any output", retry),
+        ("signal", "kill -9 $$\n", "without any output", retry),
+        // The banner still holds the request for the person.
+        (
+            "banner",
+            BANNER,
+            "exit status: 1",
+            OutboxStatus::AuthBlocked,
+        ),
+    ] {
         let fx = Fixture::new();
         fx.note("tasks/active/task.md", NOTE);
         fx.set("tasks/active/task.md", "googleTaskId", Some("g-1"));
@@ -920,11 +1038,12 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
 
         let outcome = fx.drain(&fx.gws("gws", body), NOW);
         assert_eq!(fx.calls("patch"), 1, "{name}");
-        assert_eq!(outcome.failed, 1, "{name}");
+        assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
         let reason = &outcome.unfinished[0].1.reason;
-        assert!(reason.contains("without any output"), "{name}: {reason}");
+        assert!(reason.contains(text), "{name}: {reason}");
+        assert!(reason.contains("Run gws in a terminal"), "{name}: {reason}");
         let stored = fx.record(&record.id);
-        assert_eq!(stored.status, OutboxStatus::RetryNeeded, "{name}");
+        assert_eq!(stored.status, status, "{name}");
         assert_eq!(stored.last_error.as_ref(), Some(reason), "{name}");
     }
 }
