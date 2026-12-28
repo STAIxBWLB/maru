@@ -1357,8 +1357,12 @@ mod tests {
                 &problem_records(tmp.path()),
                 tmp.path(),
             );
+            // Two requests can fail with the same text, so look at this note only.
             let line = crate::cli_output::sanitize_terminal_text(&event);
-            assert_eq!(report.matches(line.as_str()).count(), 1, "{report}");
+            let listed = format!("{line} (tasks/active/focus.md)");
+            assert_eq!(report.matches(listed.as_str()).count(), 1, "{report}");
+            let again = format!("{action} tasks/active/focus.md: ");
+            assert!(!report.contains(&again), "{report}");
         }
     }
 
