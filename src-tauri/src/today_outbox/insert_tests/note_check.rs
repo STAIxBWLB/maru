@@ -5,7 +5,7 @@ use super::*;
 
 pub(super) const PATH: &str = "tasks/active/task.md";
 const OK: &str = "echo '{\"id\":\"g-1\"}'\n";
-const CONFIG: &str = "task_management:\n  timezone: Asia/Seoul\n  google:\n    calendar:\n      default_calendar: main\n      calendars:\n        main: { id: c-main, label: Main }\n      read_only:\n        shared: { id: c-shared, label: Shared }\n";
+pub(super) const CONFIG: &str = "task_management:\n  timezone: Asia/Seoul\n  google:\n    calendar:\n      default_calendar: main\n      calendars:\n        main: { id: c-main, label: Main }\n      read_only:\n        shared: { id: c-shared, label: Shared }\n";
 
 /// A task note; `extra` holds more header lines.
 pub(super) fn task(status: &str, title: &str, extra: &str) -> String {
@@ -352,17 +352,21 @@ fn an_older_insert_follows_the_title_a_newer_request_names() {
 
 #[test]
 fn a_note_whose_header_maru_would_double_is_held_and_keeps_its_text() {
-    let note = task("active", "Ship it", "");
-    let cases = [
-        (note.replace('\n', "\r\n"), "CRLF"),
-        (format!("\u{feff}{note}"), "byte order mark"),
-    ];
-    for (raw, cause) in cases {
-        let fx = Fixture::new();
-        fx.note(PATH, &raw);
-        held(fx.once(OutboxOp::Upsert, ""), &[PATH, cause, "save it"]);
-        assert_eq!(fs::read_to_string(fx.work().join(PATH)).unwrap(), raw);
-    }
+    let raw = task("active", "Ship it", "").replace('\n', "\r\n");
+    held_untouched(&raw, "CRLF");
+}
+
+#[test]
+fn a_note_with_a_byte_order_mark_is_held_and_keeps_its_text() {
+    let raw = format!("\u{feff}{}", task("active", "Ship it", ""));
+    held_untouched(&raw, "byte order mark");
+}
+
+fn held_untouched(raw: &str, cause: &str) {
+    let fx = Fixture::new();
+    fx.note(PATH, raw);
+    held(fx.once(OutboxOp::Upsert, ""), &[PATH, cause, "save it"]);
+    assert_eq!(fs::read_to_string(fx.work().join(PATH)).unwrap(), raw);
 }
 
 #[test]
@@ -374,8 +378,11 @@ fn a_readable_copy_does_not_hide_a_damaged_note_with_the_same_line() {
     fx.note(PATH, &task("active", "Ship it", &line));
     fx.note(broken, &format!("---\n{line}bad: [\n---\n# Ship it\n"));
     held((fx.drained(&record), fx.log()), &[broken, &record.id]);
+}
 
-    // The same for the ID of an update.
+#[test]
+fn a_readable_copy_does_not_hide_a_damaged_note_with_the_same_id() {
+    let broken = "tasks/active/broken.md";
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship it", "googleTaskId: g-1\n"));
     fx.note(broken, "---\ngoogleTaskId: g-1\nbad: [\n---\n# Other\n");
@@ -401,55 +408,67 @@ fn a_gone_item_is_not_created_while_an_outbox_file_cannot_be_read() {
 
 #[test]
 fn an_event_in_a_calendar_that_is_read_only_now_is_not_deleted() {
-    for with_note in [true, false] {
-        let fx = Fixture::new();
-        fx.config();
-        if with_note {
-            let link = "calendarEventId: g-1\ncalendarId: c-shared\n";
-            fx.note(PATH, &event("Meet", link));
-        }
-        let mut record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
-        record.calendar_id = Some("c-shared".to_string());
-        write_record(fx.work(), &record).unwrap();
-        held(
-            (fx.drained(&record), fx.log()),
-            &["c-shared", "read_only", "g-1", "workspace.config.yaml"],
-        );
-    }
+    let fx = Fixture::new();
+    let link = "status: cancelled\ncalendarEventId: g-1\ncalendarId: c-shared\n";
+    fx.note(PATH, &event("Meet", link));
+    read_only_delete_is_held(&fx);
+}
+
+#[test]
+fn an_event_without_a_note_in_a_read_only_calendar_is_not_deleted() {
+    read_only_delete_is_held(&Fixture::new());
+}
+
+fn read_only_delete_is_held(fx: &Fixture) {
+    fx.config();
+    let mut record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
+    record.calendar_id = Some("c-shared".to_string());
+    write_record(fx.work(), &record).unwrap();
+    held(
+        (fx.drained(&record), fx.log()),
+        &["c-shared", "read_only", "g-1", "workspace.config.yaml"],
+    );
 }
 
 #[test]
 fn a_completion_goes_to_the_list_of_the_insert_whose_line_the_note_has() {
-    for (op, status) in [(OutboxOp::Complete, "done"), (OutboxOp::Reopen, "active")] {
-        let fx = Fixture::new();
-        let insert = fx.queue(OutboxOp::Upsert, "tasks/active/first.md", "");
-        let mut request = fx.queue(op, PATH, "g-1");
-        request.google_task_list_id = None;
-        write_record(fx.work(), &request).unwrap();
-        // The person wrote the ID, and the line of the insert is still there.
-        let link = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
-        fx.note(PATH, &task(status, "Ship it", &link));
-        let ids = [request.id.clone()];
-        let run = || {
-            let gws = Some(fx.gws("gws", OK));
-            drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
-                true
-            })
-            .unwrap()
-        };
-        let file = record_path(fx.work(), &insert.id);
-        let stored = fs::read(&file).unwrap();
-        fs::remove_file(&file).unwrap();
-        // A chosen request that is held is reported, not saved.
-        let reason = run().unfinished[0].reason.clone();
-        for needle in [PATH, &insert.id, "googleTaskListId"] {
-            assert!(reason.contains(needle), "{reason}");
-        }
-        assert_eq!(fx.log(), "");
-        fs::write(&file, stored).unwrap();
-        run();
-        sent((fx.record(&request.id), fx.log()), &["list-7", "g-1"]);
+    goes_to_the_list_of_the_insert(OutboxOp::Complete, "done");
+}
+
+#[test]
+fn a_reopen_goes_to_the_list_of_the_insert_whose_line_the_note_has() {
+    goes_to_the_list_of_the_insert(OutboxOp::Reopen, "active");
+}
+
+fn goes_to_the_list_of_the_insert(op: OutboxOp, status: &str) {
+    let fx = Fixture::new();
+    let insert = fx.queue(OutboxOp::Upsert, "tasks/active/first.md", "");
+    let mut request = fx.queue(op, PATH, "g-1");
+    request.google_task_list_id = None;
+    write_record(fx.work(), &request).unwrap();
+    // The person wrote the ID, and the line of the insert is still there.
+    let link = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
+    fx.note(PATH, &task(status, "Ship it", &link));
+    let ids = [request.id.clone()];
+    let run = || {
+        let gws = Some(fx.gws("gws", OK));
+        drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+            true
+        })
+        .unwrap()
+    };
+    let file = record_path(fx.work(), &insert.id);
+    let stored = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    // A chosen request that is held is reported, not saved.
+    let reason = run().unfinished[0].reason.clone();
+    for needle in [PATH, &insert.id, "googleTaskListId"] {
+        assert!(reason.contains(needle), "{reason}");
     }
+    assert_eq!(fx.log(), "");
+    fs::write(&file, stored).unwrap();
+    run();
+    sent((fx.record(&request.id), fx.log()), &["list-7", "g-1"]);
 }
 
 #[test]
@@ -462,19 +481,72 @@ fn notes_that_name_different_lists_hold_a_completion() {
     held(fx.once(OutboxOp::Complete, "g-1"), &[PATH, copy]);
 }
 
+/// Whether a linked note without a status counts as done at `rel`.
+fn counts_as_done(config: Option<&str>, rel: &str) -> bool {
+    let [complete, reopen] = [OutboxOp::Complete, OutboxOp::Reopen].map(|op| {
+        let fx = Fixture::new();
+        if let Some(config) = config {
+            fx.note("workspace.config.yaml", config);
+        }
+        fx.note(rel, "---\ngoogleTaskId: g-1\n---\n# Ship it\n");
+        let record = fx.queue(op, rel, "g-1");
+        assert_eq!(fx.drained(&record).status, OutboxStatus::Synced);
+        !fx.log().is_empty()
+    });
+    assert_ne!(complete, reopen);
+    complete
+}
+
 #[test]
 fn a_note_without_a_status_has_the_status_of_its_folder() {
+    assert!(counts_as_done(None, "tasks/archive/task.md"));
+    assert!(!counts_as_done(None, PATH));
+}
+
+#[test]
+fn the_folder_of_a_note_counts_from_the_configured_tasks_root() {
+    let config = Some("task_management:\n  root: work/todo\n");
+    assert!(counts_as_done(config, "work/todo/archive/task.md"));
+    assert!(!counts_as_done(config, "work/todo/active/archive/task.md"));
+}
+
+#[test]
+fn a_folder_outside_the_tasks_root_gives_no_status() {
+    assert!(!counts_as_done(None, "calendar/archive/task.md"));
+}
+
+#[test]
+fn a_trashed_note_without_a_status_has_the_status_of_the_folder_it_left() {
     let raw = "---\ngoogleTaskId: g-1\n---\n# Ship it\n";
-    for (rel, done) in [("tasks/archive/task.md", true), (PATH, false)] {
-        for (op, wanted) in [(OutboxOp::Complete, done), (OutboxOp::Reopen, !done)] {
-            let fx = Fixture::new();
-            fx.note(rel, raw);
-            let result = fx.once(op, "g-1");
-            if wanted {
-                sent(result, &["g-1"]);
-            } else {
-                settled(result);
-            }
-        }
+    let trashed = |rel| {
+        let fx = Fixture::new();
+        fx.note(".maru/trash/tasks/task.md", raw);
+        let record = fx.queue(OutboxOp::Complete, rel, "g-1");
+        (fx.drained(&record), fx.log())
+    };
+    sent(trashed("tasks/archive/task.md"), &["completed", "g-1"]);
+    settled(trashed(PATH));
+}
+
+#[test]
+fn renamed_notes_are_searched_for_their_old_title_once() {
+    let fx = Fixture::new();
+    let mut records = Vec::new();
+    for number in 0..5 {
+        let rel = format!("tasks/active/n-{number}.md");
+        fx.note(&rel, &task("active", "New", ""));
+        records.push(fx.queue(OutboxOp::Upsert, &rel, ""));
+        // The newer request shows that the note was renamed.
+        let mut newer = fx.queue(OutboxOp::Upsert, &rel, "");
+        newer.payload.as_mut().unwrap().title = "New".to_string();
+        records.push(newer);
     }
+    let guard = InsertGuard::new(fx.work(), &records);
+    let count = || send_gate::NOTE_READS.with(std::cell::Cell::get);
+    let before = count();
+    for record in &records {
+        guard.decide(record);
+    }
+    // The headers once and the titles once.
+    assert_eq!(count() - before, 2);
 }

@@ -28,17 +28,9 @@ struct Found {
 /// The status of a task note, by the rules of the task list: a note without one
 /// has the status of its folder.
 fn status_of(work: &Path, rel: &str, raw: &str) -> TaskStatus {
-    let path = work.join(rel);
-    let configured = crate::maru_dir::configured_tasks_root(work)
-        .and_then(|root| resolve_tasks_root(work, &root).ok())
-        .and_then(|root| bucket_from_task_path(&root, &path).ok());
-    let bucket = configured.or_else(|| {
-        // The first folder with the name of a bucket, as for a due date.
-        let roots = path.ancestors().take_while(|root| root.starts_with(work));
-        roots
-            .filter_map(|root| bucket_from_task_path(root, &path).ok())
-            .last()
-    });
+    let root = crate::maru_dir::configured_tasks_root(work);
+    let bucket = resolve_tasks_root(work, root.as_deref().unwrap_or("tasks"))
+        .and_then(|root| bucket_from_task_path(&root, &work.join(rel)));
     task_status_from_content(raw, bucket.unwrap_or(TaskBucket::Active))
 }
 
