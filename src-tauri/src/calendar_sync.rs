@@ -224,8 +224,8 @@ fn note_frontmatter(raw: &str) -> JsonValue {
 }
 
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
-/// note (fill only what is missing; a note pointing at a different event is a
-/// conflict, not a winner to pick) and record the payload in the ledger.
+/// note. The caller found the note by the ID or by the line of the insert, so
+/// only what is missing is filled.
 pub(crate) fn write_back_event_id(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
@@ -234,17 +234,8 @@ pub(crate) fn write_back_event_id(
     let path = work.join(&record.task_path);
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
     let frontmatter = note_frontmatter(&raw);
-    let existing = crate::tasks::string_field(&frontmatter, "calendarEventId");
-    if let Some(existing) = &existing {
-        if existing != &record.google_task_id {
-            return Err(format!(
-                "note_relinked: note points at {existing}, record at {}",
-                record.google_task_id
-            ));
-        }
-    }
     let mut updated = crate::today_outbox::without_request(&raw, record)?;
-    if existing.is_none() {
+    if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]).is_none() {
         updated = update_frontmatter_content(
             &updated,
             "calendarEventId",
@@ -252,7 +243,7 @@ pub(crate) fn write_back_event_id(
         )?;
     }
     if let Some(calendar) = &record.calendar_id {
-        if crate::tasks::string_field(&frontmatter, "calendarId").is_none() {
+        if string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none() {
             updated = update_frontmatter_content(
                 &updated,
                 "calendarId",
@@ -260,23 +251,39 @@ pub(crate) fn write_back_event_id(
             )?;
         }
     }
-    if updated != raw {
-        workspace.replace(&path, &raw, &updated)?;
+    if updated == raw {
+        return Ok(());
     }
-    if let Some(payload) = &record.calendar {
-        let mut ledger = load_ledger(work)?;
-        ledger.events.insert(
-            record.google_task_id.clone(),
-            LedgerEntry {
-                rel_path: record.task_path.clone(),
-                calendar_id: record.calendar_id.clone().unwrap_or_default(),
-                payload: payload.clone(),
-                synced_at: record.updated_at.clone(),
-            },
-        );
-        save_ledger(work, &ledger)?;
-    }
-    Ok(())
+    workspace
+        .replace(&path, &raw, &updated)
+        .map_err(|err| name_note(err, &record.task_path))
+}
+
+/// A write conflict tells the person to refresh Tasks, which does not help with
+/// a calendar note.
+pub(crate) fn name_note(err: String, rel_path: &str) -> String {
+    err.replace(
+        "Refresh Tasks and make a new edit",
+        &format!("Check {rel_path}, then run the calendar sync again"),
+    )
+}
+
+/// Record in the ledger what Google has now. Task requests have no event.
+pub(crate) fn remember_event(work: &Path, record: &OutboxRecord) -> Result<(), String> {
+    let Some(payload) = &record.calendar else {
+        return Ok(());
+    };
+    let mut ledger = load_ledger(work)?;
+    ledger.events.insert(
+        record.google_task_id.clone(),
+        LedgerEntry {
+            rel_path: record.task_path.clone(),
+            calendar_id: record.calendar_id.clone().unwrap_or_default(),
+            payload: payload.clone(),
+            synced_at: record.updated_at.clone(),
+        },
+    );
+    save_ledger(work, &ledger)
 }
 
 /// After a successful (or already-gone) delete: clear the note's backref when
@@ -286,40 +293,12 @@ pub(crate) fn settle_deleted_event(
     work: &Path,
     record: &OutboxRecord,
 ) -> Result<(), String> {
-    forget_event(
-        workspace,
-        work,
-        record,
-        &[
-            "calendarEventId",
-            "calendar_event_id",
-            "calendarId",
-            "calendar_id",
-        ],
-    )
-}
-
-/// The event of an update is gone and an insert replaces it. The note keeps its
-/// calendar, so the next sync still checks where the new event may go.
-pub(crate) fn forget_event_id(
-    workspace: &AtaskWorkspaceLock,
-    work: &Path,
-    record: &OutboxRecord,
-) -> Result<(), String> {
-    forget_event(
-        workspace,
-        work,
-        record,
-        &["calendarEventId", "calendar_event_id"],
-    )
-}
-
-fn forget_event(
-    workspace: &AtaskWorkspaceLock,
-    work: &Path,
-    record: &OutboxRecord,
-    keys: &[&str],
-) -> Result<(), String> {
+    let keys = [
+        "calendarEventId",
+        "calendar_event_id",
+        "calendarId",
+        "calendar_id",
+    ];
     let path = work.join(&record.task_path);
     if path.is_file() {
         let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
@@ -333,12 +312,18 @@ fn forget_event(
                 updated = update_frontmatter_content(&updated, key, None)?;
             }
             if updated != raw {
-                workspace.replace(&path, &raw, &updated)?;
+                workspace
+                    .replace(&path, &raw, &updated)
+                    .map_err(|err| name_note(err, &record.task_path))?;
             }
         }
     }
+    forget_ledger_event(work, &record.google_task_id)
+}
+
+pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {
     let mut ledger = load_ledger(work)?;
-    if ledger.events.remove(&record.google_task_id).is_some() {
+    if ledger.events.remove(event_id).is_some() {
         save_ledger(work, &ledger)?;
     }
     Ok(())
@@ -437,7 +422,11 @@ impl EventRules {
         let calendar = self.destinations.resolve(Some(calendar)).ok()?;
         // A run may name a calendar that the settings do not list.
         let allowed = queued == Some(calendar.as_str())
-            || self.destinations.calendars.values().any(|id| *id == calendar);
+            || self
+                .destinations
+                .calendars
+                .values()
+                .any(|id| *id == calendar);
         allowed.then_some((note.payload, Some(calendar)))
     }
 }
@@ -1687,12 +1676,12 @@ mod tests {
             assert!(text.contains(EDIT), "{name}: {text}");
 
             run(&tmp, &ok, "2026-07-21T15:00:00+09:00");
-            // The insert is not repeated; the event it made gets one patch, as any
-            // event the ledger does not know. The refused change is sent again.
+            // The insert is not repeated and its ID is written without a call. The
+            // refused change is sent again.
             assert_eq!(
                 (count(&log, "events insert"), count(&log, "events patch")),
                 match name {
-                    "insert" => (0, 1),
+                    "insert" => (0, 0),
                     "gone" => (1, 1),
                     _ => (1, 0),
                 },
@@ -1894,9 +1883,14 @@ mod tests {
         let mut record = read_task_integrations(work_path.clone()).unwrap().remove(0);
         assert_eq!(record.google_task_id, "evt-1");
         record.status = OutboxStatus::RetryNeeded;
+        record.link_pending = Some(true);
         record.next_retry_at = None;
         crate::today_outbox::write_record(tmp.path(), &record).unwrap();
-        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let line = format!("calendarEventInsert: {}\ncalendarStart", record.id);
+        write(
+            &tmp.path().join("tasks/active/focus.md"),
+            &FOCUS.replace("calendarStart", &line),
+        );
         fs::remove_file(ledger_path(tmp.path())).unwrap();
 
         let outcome = run(&tmp, &gws, "2026-07-21T09:05:00+09:00");
@@ -1906,14 +1900,18 @@ mod tests {
             (0, 0, 1)
         );
         assert_eq!(count(&log, "events insert"), 1);
-        assert_eq!(count(&log, "events patch"), 1);
+        // The ID is written without a call; the next run sends the note once,
+        // because Maru cannot know which text the insert had.
+        assert_eq!(count(&log, "events patch"), 0);
         assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-1"));
         assert!(load_ledger(tmp.path())
             .unwrap()
             .events
             .contains_key("evt-1"));
         let after = run(&tmp, &gws, "2026-07-21T09:10:00+09:00");
-        assert_eq!((after.inserts, after.patches, after.unchanged), (0, 0, 1));
+        assert_eq!((after.inserts, after.patches), (0, 1));
+        let last = run(&tmp, &gws, "2026-07-21T09:15:00+09:00");
+        assert_eq!((last.inserts, last.patches, last.unchanged), (0, 0, 1));
     }
 
     #[test]

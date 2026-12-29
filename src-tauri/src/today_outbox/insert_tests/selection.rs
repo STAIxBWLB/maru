@@ -39,6 +39,22 @@ impl Fixture {
         row
     }
 
+    /// Make `row` an update, and a gws in whose call its note gets another ID.
+    /// The run then stops with an error at this row.
+    fn relinked_during_the_call(&self, row: &mut OutboxRecord) -> String {
+        row.google_task_id = "g-1".into();
+        write_record(self.work(), row).unwrap();
+        self.set(&row.task_path, "googleTaskId", Some("g-1"));
+        let note = self.work().join(&row.task_path);
+        self.gws(
+            "gws-relink",
+            &format!(
+                "case \"$*\" in *patch*) sed -i.bak 's/g-1/g-other/' '{}';; esac\n{CREATED}",
+                note.display()
+            ),
+        )
+    }
+
     fn bytes(&self, id: &str) -> Vec<u8> {
         fs::read(record_path(self.work(), id)).unwrap()
     }
@@ -281,6 +297,7 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
     let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
+    fx.set(&row.task_path, "googleTaskId", Some("g-1"));
     // Without the keyring banner, which still holds every request (#790).
     let gws = fx.gws(
         "gws",
@@ -361,12 +378,9 @@ fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
     assert_eq!(fx.calls(""), 0);
 }
 
-#[cfg(unix)]
 #[test]
 fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
     let reason = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
     let held = fx.row(
         "tasks/active/held.md",
@@ -374,10 +388,7 @@ fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
         Some(&reason),
     );
     let mut broken = fx.row("tasks/active/broken.md", OutboxStatus::Ready, None);
-    broken.google_task_id = "g-1".into();
-    write_record(fx.work(), &broken).unwrap();
-    let note = fx.work().join(&broken.task_path);
-    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    let gws = fx.relinked_during_the_call(&mut broken);
 
     let error = fx
         .drain_ids(&gws, LATER, &[&held.id, &broken.id])
@@ -394,12 +405,9 @@ fn states(outcome: &DrainOutcome) -> Vec<(&str, UnfinishedState)> {
     rows.map(|row| (row.id.as_str(), row.state)).collect()
 }
 
-#[cfg(unix)]
 #[test]
 fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
     let mut rows = ["a", "b", "c"].map(|name| {
         fx.row(
             &format!("tasks/active/{name}.md"),
@@ -409,10 +417,14 @@ fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
     });
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     let [sent, broken, later] = &mut rows;
-    broken.google_task_id = "g-1".into();
-    write_record(fx.work(), broken).unwrap();
-    let note = fx.work().join(&broken.task_path);
-    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    // The call of the first one damages the saved second one.
+    let gws = fx.gws(
+        "gws-damage",
+        &format!(
+            "echo x > '{}'\n{CREATED}",
+            record_path(fx.work(), &broken.id).display()
+        ),
+    );
     let before = fx.bytes(&later.id);
 
     let outcome = fx.report(&gws, &[sent, broken, later]);
@@ -537,6 +549,7 @@ fn a_sign_in_problem_is_named_by_the_request_that_met_it() {
     let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
+    fx.set(&row.task_path, "googleTaskId", Some("g-1"));
     let gws = fx.gws(
         "gws",
         "echo 'Using keyring backend: keyring' >&2; echo '{\"error\":{\"code\":401}}'; exit 1\n",

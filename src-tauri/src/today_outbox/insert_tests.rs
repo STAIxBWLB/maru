@@ -243,13 +243,13 @@ fn a_new_id_that_is_not_in_the_note_yet_holds_the_next_insert() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let id = fx.insert("tasks/active/task.md").id;
-    // The note moves to another bucket while the call runs.
+    // While the call runs, a copy of the note appears, so two notes have the line.
     let moving = format!(
-        "cd '{}' && mkdir -p tasks/done && mv tasks/active/task.md tasks/done/task.md\n{CREATED}",
+        "cd '{}' && mkdir -p tasks/done && cp tasks/active/task.md tasks/done/task.md\n{CREATED}",
         fx.work().display()
     );
     let gws = fx.gws("gws-move", &moving);
-    assert!(task_integrations_drain(fx.work_path(), NOW.into(), Some(gws)).is_err());
+    assert_eq!(fx.drain(&gws, NOW).failed, 1);
     let first = fx.record(&id);
     assert_eq!(first.google_task_id, "g-new");
     assert_eq!(first.link_pending, Some(true));
@@ -378,7 +378,7 @@ fn the_id_google_no_longer_has_does_not_end_the_insert_that_replaces_it() {
     let fx = Fixture::new();
     fx.note(
         "tasks/active/task.md",
-        "---\nstatus: active\ngoogleTaskId: g-old\n---\n# Ship it\n",
+        "---\nstatus: active\ngoogleTaskId: g-old\ngoogleTaskListId: list-7\n---\n# Ship it\n",
     );
     let mut update = fx.insert("tasks/active/task.md");
     update.google_task_id = "g-old".into();
@@ -624,16 +624,9 @@ fn a_new_id_is_not_written_into_another_note_at_the_old_path() {
         fx.work().display()
     );
     let outcome = fx.drain(&fx.gws("gws", &body), NOW);
-    assert_eq!(outcome.failed, 1);
+    assert_eq!((outcome.drained, outcome.failed), (1, 0));
     let read = |rel: &str| fs::read_to_string(fx.work().join(rel)).unwrap();
-    assert!(!read("tasks/active/task.md").contains("g-new"));
-    let held = fx.record(&id);
-    assert_eq!(held.google_task_id, "g-new");
-    let message = held.last_error.unwrap();
-    assert!(message.contains("tasks/active/task-2.md"), "{message}");
-    assert!(message.contains("g-new"), "{message}");
-
-    fx.set("tasks/active/task-2.md", "googleTaskId", Some("g-new"));
+    assert!(read("tasks/active/task-2.md").contains("googleTaskId: g-new"));
     fx.drain(&fx.gws("gws-ok", CREATED), LATER);
     assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
     assert!(!read("tasks/active/task-2.md").contains(&id));
@@ -657,13 +650,20 @@ fn a_new_id_is_not_written_into_a_note_that_waits_for_another_insert() {
             fx.work().display()
         );
         let outcome = fx.drain(&fx.gws("gws", &body), NOW);
-        assert_eq!(outcome.failed, 1, "kept: {kept}");
         let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
         assert!(!raw.contains("g-new"), "kept: {kept}: {raw}");
         let held = fx.record(&id);
         assert_eq!(held.google_task_id, "g-new");
+        if kept {
+            assert_eq!(outcome.drained, 1);
+            let moved = fs::read_to_string(fx.work().join("tasks/active/task-2.md")).unwrap();
+            assert!(moved.contains("googleTaskId: g-new"), "{moved}");
+            continue;
+        }
+        assert_eq!(outcome.failed, 1);
         let message = held.last_error.unwrap();
-        assert!(message.contains("note_moved"), "kept: {kept}: {message}");
+        assert!(message.contains("note_missing"), "{message}");
+        assert!(message.contains("g-new"), "{message}");
     }
 }
 
