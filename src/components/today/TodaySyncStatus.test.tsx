@@ -1183,6 +1183,31 @@ describe("TodaySyncStatus", () => {
     ]);
   });
 
+  it("says once that gws is missing, and names it on each row it stopped", async () => {
+    const container = await renderSection([
+      record({ id: "ob-a", status: "ready" }),
+      record({ id: "ob-b", status: "retryNeeded", lastError: "503" }),
+    ]);
+    const missing = "cli_missing: gws was not found. Set its path in Settings.";
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 0,
+      error: missing,
+      unfinished: ["ob-a", "ob-b"].map((id) =>
+        unfinished({ id, state: "notSent", reason: missing }),
+      ),
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([translate("ko", "today.sync.failed", { reason: missing })]);
+    const rows = [...container.querySelectorAll(".today-sync-status-row")];
+    expect(rows.map((row) => row.getAttribute("title"))).toEqual([missing, missing]);
+  });
+
   it("shows a request from its record again after a later sync changed it", async () => {
     let container = await renderSection([record({ status: "retryNeeded" })]);
     vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
