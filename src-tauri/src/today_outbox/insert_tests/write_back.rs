@@ -1,0 +1,271 @@
+//! What a run writes into the note after an answer from Google, and what it
+//! makes of the requests that older versions stored (#790).
+
+use super::note_check::{event, held, sent, settled, task, PATH};
+use super::*;
+
+const GONE: &str = "case \"$*\" in *patch*) echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1;; esac\necho '{\"id\":\"g-new\"}'\n";
+
+impl Fixture {
+    fn read(&self, rel: &str) -> String {
+        fs::read_to_string(self.work().join(rel)).unwrap()
+    }
+
+    /// Stores a changed request, as an earlier run or version left it.
+    fn stored(&self, mut record: OutboxRecord, change: impl Fn(&mut OutboxRecord)) -> OutboxRecord {
+        change(&mut record);
+        write_record(self.work(), &record).unwrap();
+        record
+    }
+
+    /// An insert that Google answered with `g-9` and whose ID is in no note.
+    fn owed(&self) -> OutboxRecord {
+        self.stored(self.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.google_task_id = "g-9".to_string();
+            record.link_pending = Some(true);
+            record.status = OutboxStatus::RetryNeeded;
+            record.last_error = Some("write_back_failed: disk full".to_string());
+        })
+    }
+
+    fn with_line(&self, record: &OutboxRecord, extra: &str) -> String {
+        let line = format!("googleTaskInsert: {}\n{extra}", record.id);
+        task("active", "Ship it", &line)
+    }
+}
+
+#[test]
+fn an_owed_id_is_written_into_the_note_with_the_line_without_a_call() {
+    // Google made the item in the list of the record, whatever the note says now.
+    for extra in [
+        "",
+        "googleTaskListId: list-own
+",
+    ] {
+        let fx = Fixture::new();
+        let record = fx.owed();
+        fx.note("tasks/done/moved.md", &fx.with_line(&record, extra));
+        fx.note(PATH, &task("active", "Another task", ""));
+        settled((fx.drained(&record), fx.log()));
+        let note = fx.read("tasks/done/moved.md");
+        assert!(note.contains("googleTaskId: g-9"), "{note}");
+        assert!(note.contains("googleTaskListId: list-7"), "{note}");
+        assert!(!note.contains(&record.id), "{note}");
+        assert!(!fx.read(PATH).contains("g-9"));
+    }
+}
+
+#[test]
+fn an_owed_id_is_not_written_while_two_notes_have_the_line() {
+    let fx = Fixture::new();
+    let record = fx.owed();
+    let note = fx.with_line(&record, "");
+    fx.note(PATH, &note);
+    fx.note("tasks/active/copy.md", &note);
+    held(
+        (fx.drained(&record), fx.log()),
+        &[PATH, "tasks/active/copy.md", "g-9"],
+    );
+    assert_eq!(fx.read(PATH), note);
+    assert_eq!(fx.read("tasks/active/copy.md"), note);
+}
+
+#[test]
+fn an_owed_id_that_the_note_has_ends_the_request() {
+    let fx = Fixture::new();
+    let record = fx.owed();
+    fx.note(PATH, &task("active", "Ship it", "googleTaskId: g-9\n"));
+    settled((fx.drained(&record), fx.log()));
+}
+
+#[test]
+fn an_id_that_the_person_removed_after_the_write_is_not_written_again() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    fx.drained(&record);
+    assert_eq!(fx.record(&record.id).link_pending, Some(false));
+    let cleared = task("active", "Ship it", "");
+    fx.note(PATH, &cleared);
+    // As if the ledger write after the note had failed.
+    let record = fx.stored(fx.record(&record.id), |record| {
+        record.status = OutboxStatus::RetryNeeded;
+        record.next_retry_at = None;
+        record.last_error = Some("write_back_failed: ledger".to_string());
+    });
+    settled((fx.drained(&record), fx.log()));
+    assert_eq!(fx.read(PATH), cleared);
+}
+
+#[test]
+fn a_gone_item_is_created_again_only_when_the_note_names_its_list() {
+    let fx = Fixture::new();
+    let note = task("active", "Ship it", "googleTaskId: g-1\n");
+    fx.note(PATH, &note);
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    fx.drain(&fx.gws("gws", GONE), LATER);
+    let row = fx.record(&record.id);
+    assert_eq!(row.google_task_id, "g-1");
+    let reason = row.last_error.unwrap();
+    for needle in ["googleTaskListId", PATH] {
+        assert!(reason.contains(needle), "{reason}");
+    }
+    assert_eq!(fx.calls("tasks insert"), 0);
+    assert_eq!(fx.read(PATH), note);
+
+    fx.set(PATH, "googleTaskListId", Some("list-7"));
+    fx.drain(&fx.gws("gws", GONE), "2026-07-22T12:00:00+09:00");
+    let between = fx.read(PATH);
+    assert!(between.contains(&record.id), "{between}");
+    assert!(!between.contains("g-1"), "{between}");
+    fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("tasks insert"), 1);
+    assert!(fx.read(PATH).contains("googleTaskId: g-new"));
+}
+
+#[test]
+fn a_stop_between_the_note_and_the_record_continues_as_the_new_insert() {
+    let fx = Fixture::new();
+    // The note has lost the gone ID; the record still names it.
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    fx.note(PATH, &fx.with_line(&record, "googleTaskListId: list-7\n"));
+    let row = fx.drained(&record);
+    sent((row, fx.log()), &["tasks insert", "list-7"]);
+    assert!(fx.read(PATH).contains("googleTaskId: g-1"));
+}
+
+#[test]
+fn a_calendar_note_that_changed_names_itself_and_the_calendar_sync() {
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(PATH, &event("Meet", ""));
+    fx.queue(OutboxOp::CalendarUpsert, PATH, "");
+    // While Google answers, the note asks for another calendar.
+    let body = format!(
+        "cd '{}' && sed 's/^title/calendarId: c-other\\ntitle/' {PATH} > n && mv n {PATH}\n{CREATED}",
+        fx.work().display()
+    );
+    let gws = fx.gws("gws", &body);
+    let error = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(gws)).unwrap_err();
+    assert!(error.contains(PATH), "{error}");
+    assert!(error.contains("run the calendar sync again"), "{error}");
+    assert!(!error.contains("Refresh Tasks"), "{error}");
+}
+
+#[test]
+fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
+    type Change = fn(&mut OutboxRecord);
+    let as_queued: Change = |_| {};
+    let refused: Change = |record| {
+        record.status = OutboxStatus::RetryNeeded;
+        record.attempts = 1;
+        record.last_error = Some("{\"error\":{\"code\":400,\"message\":\"Bad\"}}".to_string());
+    };
+    for change in [as_queued, refused] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.link_pending = None;
+            change(record);
+        });
+        sent((fx.drained(&record), fx.log()), &["tasks insert"]);
+    }
+
+    let failed: Change = |record| {
+        record.status = OutboxStatus::RetryNeeded;
+        record.attempts = 1;
+        record.last_error = Some("connection reset".to_string());
+    };
+    let signed_out: Change = |record| {
+        record.status = OutboxStatus::AuthBlocked;
+        record.last_error = Some("the run ended".to_string());
+    };
+    let tried: Change = |record| record.attempts = 1;
+    let touched: Change = |record| record.updated_at = LATER.to_string();
+    for (case, change) in [failed, signed_out, tried, touched].into_iter().enumerate() {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.link_pending = None;
+            change(record);
+        });
+        let ids = [record.id.clone()];
+        let gws = fx.gws("gws", CREATED);
+        fx.drain(&gws, LATER);
+        // Also when the person chooses it.
+        let outcome = drain_counting(
+            fx.work_path(),
+            LATER.to_string(),
+            Some(gws),
+            Some(&ids),
+            |_| true,
+        )
+        .unwrap();
+        assert_eq!(fx.log(), "", "case {case}");
+        let reason = outcome.unfinished[0].reason.clone();
+        assert!(reason.contains("Look for it in Google Tasks"), "{reason}");
+        assert!(reason.contains(&record.id), "{reason}");
+    }
+}
+
+#[test]
+fn a_new_request_says_that_it_owes_nothing_and_keeps_its_revision() {
+    let fx = Fixture::new();
+    let record = fx.insert(PATH);
+    assert_eq!(record.link_pending, Some(false));
+    let mut older = record.clone();
+    older.link_pending = None;
+    assert_eq!(record_revision(&record), record_revision(&older));
+    older.link_pending = Some(true);
+    assert_ne!(record_revision(&record), record_revision(&older));
+}
+
+#[test]
+fn a_request_waits_while_another_one_for_the_same_item_is_being_sent() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("done", "Ship it", "googleTaskId: g-1\n"));
+    let first = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    let second = fx.queue(OutboxOp::Complete, PATH, "g-1");
+    let mut sending = first.clone();
+    sending.status = OutboxStatus::Syncing;
+    let records = [sending, second.clone()];
+    let guard = InsertGuard::new(fx.work(), &records);
+    let Decision::Hold(reason) = guard.decide(&second) else {
+        panic!("the second request must wait");
+    };
+    assert!(reason.contains(&first.id), "{reason}");
+}
+
+#[test]
+fn an_answered_request_ends_in_a_run_that_another_one_stops() {
+    for answered_first in [true, false] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        fx.note(
+            "tasks/active/b.md",
+            &task("active", "Ship it", "googleTaskId: g-2\n"),
+        );
+        let mut ids = [fx.insert(PATH).id, fx.insert(PATH).id];
+        ids.sort();
+        let (answered, stopping) = match answered_first {
+            true => (&ids[0], &ids[1]),
+            false => (&ids[1], &ids[0]),
+        };
+        fx.stored(fx.record(answered), |record| {
+            record.task_path = "tasks/active/b.md".to_string();
+            record.status = OutboxStatus::AuthBlocked;
+            record.last_error = Some(send_gate::unknown_insert_text(record, ""));
+        });
+        // The answer cannot be saved: the call damages its own record.
+        let body = format!(
+            "echo '{{' > '{}'\n{CREATED}",
+            record_path(fx.work(), stopping).display()
+        );
+        let gws = fx.gws("gws", &body);
+        let result = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(gws));
+        assert!(result.is_err(), "the other request stops the run");
+        assert_eq!(fx.record(answered).status, OutboxStatus::Synced);
+    }
+}

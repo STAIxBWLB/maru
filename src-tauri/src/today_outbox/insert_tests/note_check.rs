@@ -3,22 +3,22 @@
 
 use super::*;
 
-const PATH: &str = "tasks/active/task.md";
+pub(super) const PATH: &str = "tasks/active/task.md";
 const OK: &str = "echo '{\"id\":\"g-1\"}'\n";
 const CONFIG: &str = "task_management:\n  timezone: Asia/Seoul\n  google:\n    calendar:\n      default_calendar: main\n      calendars:\n        main: { id: c-main, label: Main }\n      read_only:\n        shared: { id: c-shared, label: Shared }\n";
 
 /// A task note; `extra` holds more header lines.
-fn task(status: &str, title: &str, extra: &str) -> String {
+pub(super) fn task(status: &str, title: &str, extra: &str) -> String {
     format!("---\nstatus: {status}\n{extra}---\n# {title}\n")
 }
 
 /// A note that gives an event.
-fn event(title: &str, extra: &str) -> String {
+pub(super) fn event(title: &str, extra: &str) -> String {
     format!("---\ntitle: {title}\ncalendarStart: 2026-07-22T10:00:00+09:00\n{extra}---\n")
 }
 
 impl Fixture {
-    fn queue(&self, op: OutboxOp, rel: &str, id: &str) -> OutboxRecord {
+    pub(super) fn queue(&self, op: OutboxOp, rel: &str, id: &str) -> OutboxRecord {
         let calendar = op.is_calendar();
         enqueue_record(
             self.work(),
@@ -47,7 +47,7 @@ impl Fixture {
         .unwrap()
     }
 
-    fn config(&self) {
+    pub(super) fn config(&self) {
         self.note("workspace.config.yaml", CONFIG);
     }
 
@@ -58,7 +58,7 @@ impl Fixture {
         (row, self.log())
     }
 
-    fn drained(&self, queued: &OutboxRecord) -> OutboxRecord {
+    pub(super) fn drained(&self, queued: &OutboxRecord) -> OutboxRecord {
         let _ = fs::remove_file(&self.calls);
         self.drain(&self.gws("gws", OK), NOW);
         let row = self.record(&queued.id);
@@ -68,19 +68,19 @@ impl Fixture {
         row
     }
 
-    fn log(&self) -> String {
+    pub(super) fn log(&self) -> String {
         fs::read_to_string(&self.calls).unwrap_or_default()
     }
 }
 
 #[track_caller]
-fn settled((row, log): (OutboxRecord, String)) {
+pub(super) fn settled((row, log): (OutboxRecord, String)) {
     assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
     assert_eq!(log, "", "no call");
 }
 
 #[track_caller]
-fn sent((row, log): (OutboxRecord, String), needles: &[&str]) {
+pub(super) fn sent((row, log): (OutboxRecord, String), needles: &[&str]) {
     assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
     assert_eq!(log.lines().count(), 1, "{log}");
     for needle in needles {
@@ -89,7 +89,7 @@ fn sent((row, log): (OutboxRecord, String), needles: &[&str]) {
 }
 
 #[track_caller]
-fn held((row, log): (OutboxRecord, String), needles: &[&str]) {
+pub(super) fn held((row, log): (OutboxRecord, String), needles: &[&str]) {
     assert_eq!(log, "", "no call");
     assert_ne!(row.status, OutboxStatus::Synced);
     let text = row.last_error.expect("a held row says why");

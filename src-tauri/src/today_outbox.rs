@@ -1074,7 +1074,8 @@ fn task_id_from_stdout(stdout: &[u8]) -> Option<String> {
 /// default list, and unless that list lands in the note a later
 /// complete/reopen falls back to `@default` and touches the wrong list.
 ///
-/// Only missing keys are filled. The record's payload was snapshotted when the
+/// A new ID comes with the list or calendar that Google made the item in. For an
+/// ID the note already has, only missing keys are filled. The record's payload was snapshotted when the
 /// receipt was applied, so the note may have been relinked since; overwriting
 /// would replace a newer linkage with a stale one. A note pointing at a
 /// different task is a conflict a human has to settle, so it errors rather
@@ -1340,8 +1341,9 @@ fn drain_record(
                 }
             }
             // Stored before `last_error`, its only evidence in records from
-            // older versions, is replaced below.
-            if current.op.creates_remote() {
+            // older versions, is replaced below. An insert that may exist keeps
+            // that evidence, or the check below would take it for a new one.
+            if current.op.creates_remote() && !send_gate::needs_check(&current) {
                 current.link_pending = Some(send_gate::link_pending(&current));
             }
             // Checked before the call; from here on the aliases pinned below count.
