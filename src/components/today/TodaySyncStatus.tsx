@@ -1,13 +1,14 @@
 // Maru Today — Execute panel section: Google Tasks integration outbox, plus
 // the web-action receipts the Maru web app commits for the desktop to apply.
 // Lists outbox records with per-row op + status badges (icon + text, never
-// color-only), attempts, and last-error tooltips. Recovery actions: per-row
-// retry (requeue + drain) for retryNeeded/authBlocked rows, and a section-
-// level "refresh all" (requeue failed + drain). Applying web actions is a
-// deliberate, separate button: it never commits or pushes, so the resulting
-// working-tree changes ride the user's normal Git Sync. Renders nothing when
-// both the outbox and the pending receipts are empty; problem rows and
-// pending receipts surface as count badges on the collapsed header.
+// color-only), attempts, and last-error tooltips. Every control sends only the
+// requests it names (#782): Retry sends its row, "Refresh all" sends the rows
+// of the list the person confirmed, and applying web actions sends the requests
+// of the actions it applied. Applying is a deliberate, separate button: it
+// never commits or pushes, so the resulting working-tree changes ride the
+// user's normal Git Sync. Renders nothing when the outbox and the pending
+// receipts are empty and no result is shown; problem rows and pending receipts
+// surface as count badges on the collapsed header.
 
 import {
   Check,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import { ipcErrorMessage } from "../../lib/ipcError";
 import type {
   OutboxRecord,
   RefusedInsert,
@@ -32,12 +34,12 @@ import {
   isInsertUnconfirmed,
   readTaskIntegrations,
   taskIntegrationsDrain,
-  taskIntegrationsRetry,
   webActionRepairTaskListLinkage,
   webActionsApply,
   webActionsImportTop,
   webActionsScan,
 } from "../../lib/today";
+import { refreshIds, TodaySyncRefreshDialog } from "./TodaySyncRefreshDialog";
 import { useToday } from "./todayContext";
 
 const PROBLEM_STATUSES: ReadonlySet<OutboxStatus> = new Set(["retryNeeded", "authBlocked"]);
@@ -48,13 +50,13 @@ function ordinaryRetryBlocked(record: OutboxRecord): boolean {
   return isExternalReconciliation(record) && !record.googleTaskId.trim();
 }
 
-/** File stem of the task note path (no directory, no extension). */
 /** The line Maru leaves in the note of an insert (today_outbox/send_gate.rs). */
 function insertLine(record: OutboxRecord): string {
   const key = record.op === "calendarUpsert" ? "calendarEventInsert" : "googleTaskInsert";
   return `${key}: ${record.id}`;
 }
 
+/** File stem of the task note path (no directory, no extension). */
 function taskStem(taskPath: string): string {
   const fileName = taskPath.split("/").pop() ?? taskPath;
   return fileName.replace(/\.md$/i, "");
@@ -118,7 +120,31 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   );
 }
 
+/** What the last run did, for the message lines below the list. */
+interface RunResult {
+  control: "retry" | "refresh" | "apply";
+  /** The run stopped with this error. */
+  error?: string;
+  /** The error came before anything was sent: the web changes stay pending. */
+  notApplied?: boolean;
+  signInRequired?: boolean;
+  /** Chosen requests that were not sent, or failed. */
+  problems?: { note: string; reason: string }[];
+  /** New items Google refused for good: their rows are gone after the reload. */
+  refused?: RefusedInsert[];
+  drained?: number;
+  /** Requests that failed or are held, with or without a reason above. */
+  unfinished?: number;
+}
+
+/** A new instance per workspace: results and late answers of another workspace
+ *  never reach this one. */
 export function TodaySyncStatus() {
+  const { workPath } = useToday();
+  return <WorkspaceSyncStatus key={workPath ?? ""} />;
+}
+
+function WorkspaceSyncStatus() {
   const { t } = useTranslation();
   const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings } = useToday();
   const topLaneSize = settings.topLaneSize;
@@ -135,17 +161,26 @@ export function TodaySyncStatus() {
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<"success" | "error" | null>(null);
-  const [retryResult, setRetryResult] = useState<"success" | "error" | null>(null);
-  /** New items Google refused for good: their rows are gone after the reload. */
-  const [refused, setRefused] = useState<RefusedInsert[]>([]);
+  const [run, setRun] = useState<RunResult | null>(null);
+  /** The requests listed in the open "Refresh all" question. */
+  const [refreshList, setRefreshList] = useState<OutboxRecord[] | null>(null);
   // State updates do not disable a button until React commits. Keep the
   // provider boundary single-flight across rapid clicks in that short window.
   const busyRef = useRef(false);
+  const shownRef = useRef(false);
+  useEffect(() => {
+    shownRef.current = true;
+    return () => {
+      shownRef.current = false;
+    };
+  }, []);
 
-  const load = useCallback(async () => {
-    if (!workPath) return;
+  const load = useCallback(async (): Promise<OutboxRecord[]> => {
+    if (!workPath) return [];
+    let current: OutboxRecord[] = [];
     try {
-      setRecords(await readTaskIntegrations(workPath));
+      current = await readTaskIntegrations(workPath);
+      setRecords(current);
     } catch {
       // Keep the last known list; the next action retries the load.
     }
@@ -157,7 +192,7 @@ export function TodaySyncStatus() {
     if (!logicalDay) {
       setTopPending(false);
       setTopTruncated(0);
-      return;
+      return current;
     }
     try {
       const preview = await webActionsImportTop(workPath, logicalDay, true, topLaneSize);
@@ -167,6 +202,7 @@ export function TodaySyncStatus() {
       setTopPending(false);
       setTopTruncated(0);
     }
+    return current;
   }, [workPath, logicalDay, topLaneSize]);
 
   useEffect(() => {
@@ -178,41 +214,79 @@ export function TodaySyncStatus() {
     [records],
   );
 
-  const drain = async (work: string) => {
-    setRefused([]);
-    const outcome = await taskIntegrationsDrain(work, new Date().toISOString(), gwsBinary);
-    setRefused(outcome.refused ?? []);
-  };
-
-  /** Per-row recovery: requeue this record, drain, then reload the truth. */
-  const retryRecord = async (id: string) => {
-    if (!workPath || busyRef.current) return;
+  /** Single-flight for every control; a new run clears the last result. */
+  const start = () => {
+    if (!workPath || busyRef.current) return false;
     busyRef.current = true;
     setBusy(true);
-    setRetryResult(null);
+    setRun(null);
+    setRepairResult(null);
+    setWebOutcome(null);
+    return true;
+  };
+  const finish = () => {
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  /** Send these requests and no other. `show` says what happened. */
+  const send = async (
+    control: RunResult["control"],
+    ids: string[],
+  ): Promise<{ result: RunResult; reasons: Record<string, string> }> => {
     try {
-      await taskIntegrationsRetry(workPath, [id], new Date().toISOString());
-      await drain(workPath);
-      setRetryResult("success");
-    } catch {
-      // Never imply that a rejected IPC call reached the provider. Reload the
-      // authoritative row, then make the failed explicit retry visible.
-      setRetryResult("error");
-    } finally {
-      await load();
-      busyRef.current = false;
-      setBusy(false);
+      const outcome = await taskIntegrationsDrain(
+        workPath!,
+        new Date().toISOString(),
+        gwsBinary,
+        ids,
+      );
+      return {
+        result: {
+          control,
+          signInRequired: outcome.signInRequired,
+          refused: outcome.refused,
+          drained: outcome.drained,
+          unfinished: outcome.failed + outcome.blocked,
+        },
+        reasons: outcome.blockedReasons ?? {},
+      };
+    } catch (reason) {
+      return { result: { control, error: ipcErrorMessage(reason) }, reasons: {} };
     }
+  };
+
+  /** Reload, then show the result with the reason of each chosen request that
+   *  was not sent or failed. */
+  const show = async (
+    { result, reasons }: Awaited<ReturnType<typeof send>>,
+    ids: string[],
+  ) => {
+    const current = await load();
+    const problems = ids.flatMap((id) => {
+      const record = current.find((item) => item.id === id);
+      const failed = record?.status === "retryNeeded" && result.unfinished;
+      const reason = reasons[id] ?? (failed ? record.lastError : null);
+      // After a failed reload the old row still names the note, but its own
+      // reason can be of an earlier run.
+      const known = record ?? records.find((item) => item.id === id);
+      return reason ? [{ note: known?.taskPath ?? id, reason }] : [];
+    });
+    setRun({ ...result, problems });
+  };
+
+  /** Per-row recovery: Rust sends this row whatever its next try. */
+  const retryRecord = async (id: string) => {
+    if (!start()) return;
+    await show(await send("retry", [id]), [id]);
+    finish();
   };
 
   /** Local-only repair. A successful repair deliberately stops before Retry:
    * Retry is the single control that can requeue and drain the provider op. */
   const repairTaskListLinkage = async (record: OutboxRecord) => {
     const taskListId = defaultTaskList?.trim();
-    if (!workPath || !taskListId || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
-    setRepairResult(null);
+    if (!workPath || !taskListId || !start()) return;
     try {
       await webActionRepairTaskListLinkage(workPath, record, taskListId);
       setRepairResult("success");
@@ -220,62 +294,72 @@ export function TodaySyncStatus() {
       setRepairResult("error");
     } finally {
       await load();
-      busyRef.current = false;
-      setBusy(false);
+      finish();
     }
   };
 
-  /** Section-level refresh: requeue everything failed, drain, reload. */
-  const refreshAll = async () => {
-    if (!workPath || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
+  /** List what waits and ask. Nothing is written or sent before the answer. */
+  const askRefresh = async () => {
+    if (!workPath || !start()) return;
     try {
-      await taskIntegrationsRetry(workPath, null, new Date().toISOString());
-      await drain(workPath);
-    } catch {
-      // This control remains a best-effort refresh; the authoritative reload
-      // below is what updates its rows.
+      const current = await readTaskIntegrations(workPath);
+      setRecords(current);
+      const waiting = current.filter((record) => record.status !== "synced");
+      if (waiting.length > 0) setRefreshList(waiting);
+      else await show({ result: { control: "refresh" }, reasons: {} }, []);
+    } catch (reason) {
+      setRun({ control: "refresh", error: ipcErrorMessage(reason) });
     } finally {
-      await load();
-      busyRef.current = false;
-      setBusy(false);
+      finish();
     }
+  };
+
+  const confirmRefresh = async (listed: OutboxRecord[]) => {
+    setRefreshList(null);
+    if (!start()) return;
+    const ids = refreshIds(listed);
+    await show(await send("refresh", ids), ids);
+    finish();
   };
 
   /**
    * One "apply what came from the web" action: the pending action receipts,
-   * then a drain so any provider op they queued goes out in the same click,
+   * then a drain of the requests they queued and no other in the same click,
    * then the web-selected Top 3 back into the day snapshot. Never commits or
    * pushes.
    */
   const applyWebActions = async () => {
-    if (!workPath || busyRef.current) return;
-    busyRef.current = true;
-    setBusy(true);
+    if (!workPath || !start()) return;
+    let sent: Awaited<ReturnType<typeof send>> | null = null;
+    let ids: string[] = [];
     try {
-      try {
-        setWebOutcome(
-          await webActionsApply(workPath, new Date().toISOString(), defaultTaskList),
-        );
-        await drain(workPath);
-      } catch {
-        // The authoritative reload below surfaces the current state either way.
-      }
-      if (logicalDay) {
-        try {
-          const top = await webActionsImportTop(workPath, logicalDay, false, topLaneSize);
-          setTopTruncated(top.truncated);
-          if (top.changed) await reload();
-        } catch {
-          // A failed import leaves the snapshot untouched by construction.
-        }
-      }
-    } finally {
-      await load();
-      busyRef.current = false;
-      setBusy(false);
+      const outcome = await webActionsApply(
+        workPath,
+        new Date().toISOString(),
+        defaultTaskList,
+      );
+      setWebOutcome(outcome);
+      ids = outcome.outboxIds;
+      if (ids.length > 0) sent = await send("apply", ids);
+    } catch (reason) {
+      sent = {
+        result: { control: "apply", error: ipcErrorMessage(reason), notApplied: true },
+        reasons: {},
+      };
     }
+    if (logicalDay) {
+      try {
+        const top = await webActionsImportTop(workPath, logicalDay, false, topLaneSize);
+        setTopTruncated(top.truncated);
+        // The snapshot on screen can be of another workspace by now.
+        if (top.changed && shownRef.current) await reload();
+      } catch {
+        // A failed import leaves the snapshot untouched by construction.
+      }
+    }
+    if (sent) await show(sent, ids);
+    else await load();
+    finish();
   };
 
   const webPending = webActions.length > 0 || topPending;
@@ -287,11 +371,18 @@ export function TodaySyncStatus() {
     records.length === 0 &&
     !webPending &&
     webOutcome === null &&
-    topTruncated === 0 &&
-    refused.length === 0
+    run === null &&
+    topTruncated === 0
   ) {
     return null;
   }
+
+  const runSettled =
+    run !== null &&
+    run.error === undefined &&
+    !run.signInRequired &&
+    !run.problems?.length &&
+    !run.refused?.length;
 
   return (
     <section className="today-sync-status" aria-label={t("today.sync.title")}>
@@ -365,17 +456,12 @@ export function TodaySyncStatus() {
               type="button"
               className="today-panel-link"
               disabled={busy}
-              onClick={() => void refreshAll()}
+              onClick={() => void askRefresh()}
             >
               <RefreshCw size={12} strokeWidth={1.9} aria-hidden="true" />
               {t("today.sync.refresh")}
             </button>
           </div>
-          {refused.map((item, index) => (
-            <p key={index} className="today-sync-web-result" role="alert">
-              {t("today.sync.refused", { note: item.relPath, reason: item.reason })}
-            </p>
-          ))}
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
               const problem = PROBLEM_STATUSES.has(record.status);
@@ -454,16 +540,50 @@ export function TodaySyncStatus() {
               )}
             </p>
           ) : null}
-          {retryResult ? (
+          {run?.error !== undefined ? (
+            <p className="today-sync-web-result" role="alert">
+              {t(run.notApplied ? "today.sync.applyFailed" : "today.sync.failed", {
+                reason: run.error,
+              })}
+            </p>
+          ) : null}
+          {run?.signInRequired ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.authHint")}
+            </p>
+          ) : null}
+          {run?.problems?.map((item, index) => (
+            <p key={index} className="today-sync-web-result" role="alert">
+              {t("today.sync.notSent", item)}
+            </p>
+          ))}
+          {run?.refused?.map((item, index) => (
+            <p key={index} className="today-sync-web-result" role="alert">
+              {t("today.sync.refused", { note: item.relPath, reason: item.reason })}
+            </p>
+          ))}
+          {runSettled && run.unfinished ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.unfinished", { count: run.unfinished })}
+            </p>
+          ) : null}
+          {runSettled && !run.unfinished && run.control !== "apply" ? (
             <p className="today-sync-web-result" role="status">
-              {t(
-                retryResult === "success"
-                  ? "today.sync.retrySuccess"
-                  : "today.sync.retryError",
-              )}
+              {run.control === "retry"
+                ? t("today.sync.retrySuccess")
+                : run.drained
+                  ? t("today.sync.refreshSent", { count: run.drained })
+                  : t("today.sync.refreshNothing")}
             </p>
           ) : null}
         </div>
+      ) : null}
+      {refreshList ? (
+        <TodaySyncRefreshDialog
+          records={refreshList}
+          onCancel={() => setRefreshList(null)}
+          onConfirm={() => void confirmRefresh(refreshList)}
+        />
       ) : null}
     </section>
   );

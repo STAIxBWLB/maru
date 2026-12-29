@@ -389,6 +389,31 @@ test("today sidebar width resizes by keyboard and persists across reload", async
     .toBe(252);
 });
 
+test("refresh all asks before it sends, and cancel sends nothing", async ({ page }) => {
+  await installTodayMocks(
+    page,
+    buildTodaySeed({ ...AUTO_OPEN_SEED, dayState: "executing", route: "execute" }),
+  );
+  await page.goto("/");
+  const section = page.locator(".today-sync-status");
+  await section.locator("button").first().click();
+  const drains = async () => callsOf(await readTodayCalls(page), "task_integrations_drain");
+  const before = (await drains()).length;
+
+  await section.getByRole("button", { name: "모두 새로고침" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.locator(".today-sync-refresh-list li")).toHaveCount(1);
+  await dialog.getByRole("button", { name: "취소" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await drains()).toHaveLength(before);
+
+  await section.getByRole("button", { name: "모두 새로고침" }).click();
+  await dialog.locator("button").last().click();
+  await expect.poll(async () => (await drains()).length).toBe(before + 1);
+  expect((await drains())[before].args.ids).toEqual(["obx-1"]);
+  await expect(section.locator(".today-sync-web-result")).toBeVisible();
+});
+
 test("전체 태스크 leaves the planner and opens the standalone tasks mode", async ({ page }) => {
   await installTodayMocks(page, buildTodaySeed(AUTO_OPEN_SEED));
   await gotoTodayPrepare(page);

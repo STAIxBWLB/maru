@@ -3,6 +3,8 @@
 use super::tests::gws_failure_script;
 use super::*;
 
+mod selection;
+
 const NOW: &str = "2026-07-21T09:00:00+09:00";
 const LATER: &str = "2026-07-21T12:00:00+09:00";
 const NOTE: &str = "---\nstatus: active\n---\n# Ship it\n";

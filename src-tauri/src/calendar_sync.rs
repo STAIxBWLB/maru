@@ -715,7 +715,7 @@ pub fn calendar_sync_run(
         enqueue_record_locked(&workspace, &work, draft, &now_iso)?;
     }
     drop(workspace);
-    let drain = drain_counting(work_path, now_iso, gws_path, |op| op.is_calendar())?;
+    let drain = drain_counting(work_path, now_iso, gws_path, None, |op| op.is_calendar())?;
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;

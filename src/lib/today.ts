@@ -453,6 +453,9 @@ export interface WebActionsOutcome {
   stale: number;
   invalid: number;
   items: WebActionSummary[];
+  /** Requests of the accepted actions that have not been sent, for the drain
+   *  that follows. */
+  outboxIds: string[];
 }
 
 /** Result of the narrow local-only repair for one blocked web task upsert. */
@@ -473,6 +476,8 @@ export interface DrainOutcome {
   blocked: number;
   signInRequired?: boolean;
   refused?: RefusedInsert[];
+  /** Why a request was held, by request ID. */
+  blockedReasons?: Record<string, string>;
 }
 
 export interface RetryOutcome {
@@ -637,15 +642,19 @@ export async function taskTrash(
   });
 }
 
+/** Sends waiting requests to Google. `ids` limits the run to those requests,
+ *  and an empty list sends nothing; without `ids`, every due request goes. */
 export async function taskIntegrationsDrain(
   workPath: string,
   nowIso: string,
   gwsPath?: string | null,
+  ids?: string[] | null,
 ): Promise<DrainOutcome> {
   return todayInvoke<DrainOutcome>("task_integrations_drain", {
     workPath,
     nowIso,
     gwsPath: gwsPath ?? null,
+    ids: ids ?? null,
   });
 }
 

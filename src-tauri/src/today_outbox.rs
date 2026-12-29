@@ -204,8 +204,9 @@ pub struct DrainOutcome {
     /// Inserts of this run whose result nobody knows, included in `blocked`.
     #[serde(default)]
     pub unconfirmed: usize,
-    /// Receipt evidence errors by outbox ID. Persisting these in last_error
-    /// would change the exact record that a later replay must verify.
+    /// Why a request was held, by outbox ID. A receipt evidence error or the
+    /// reason of a chosen row is not in its last_error: persisting it would
+    /// change the exact record that a later replay or repair must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blocked_reasons: BTreeMap<String, String>,
     #[serde(skip)]
@@ -237,6 +238,13 @@ impl DrainOutcome {
         } else {
             &mut self.other_blocked
         }
+    }
+
+    /// Report a row that stays as it is.
+    fn hold(&mut self, id: String, rel_path: String, reason: String) {
+        self.blocked_reasons.insert(id, reason.clone());
+        self.unfinished
+            .push(("held", RefusedInsert { rel_path, reason }));
     }
 }
 
@@ -564,6 +572,12 @@ pub(crate) fn has_synced_complete(work: &Path, google_task_id: &str) -> Result<b
     }))
 }
 
+pub(crate) fn belongs_to_web_action(record: &OutboxRecord, id: &str) -> bool {
+    record.web_action_id.as_deref().is_some_and(|saved| {
+        saved == id || uuid::Uuid::parse_str(saved).is_ok_and(|parsed| parsed.to_string() == id)
+    })
+}
+
 /// A best-effort UI listing cannot establish that no prior effect exists.
 pub(crate) fn web_action_record(work: &Path, id: &str) -> Result<Option<OutboxRecord>, String> {
     let files = match fs::read_dir(outbox_dir_for(work)) {
@@ -591,10 +605,7 @@ pub(crate) fn web_action_record(work: &Path, id: &str) -> Result<Option<OutboxRe
             .and_then(|s| s.to_str())
             .ok_or("Invalid outbox filename. Inspect the outbox")?;
         let record = read_record(work, key)?;
-        let matches = record.web_action_id.as_deref().is_some_and(|saved| {
-            saved == id || uuid::Uuid::parse_str(saved).is_ok_and(|parsed| parsed.to_string() == id)
-        });
-        if matches && found.replace(record).is_some() {
+        if belongs_to_web_action(&record, id) && found.replace(record).is_some() {
             return Err(
                 "Multiple outbox records use this receipt ID. Review them before retrying".into(),
             );
@@ -757,6 +768,11 @@ fn task_note_status(work: &Path, task_path: &str) -> Option<String> {
 
 // --- gws spawning -------------------------------------------------------------
 
+/// `setting` names the field that holds the path for this caller.
+pub(crate) fn gws_missing(setting: &str) -> String {
+    format!("cli_missing: gws CLI not found. Install it with `brew install googleworkspace-cli`, or set {setting}")
+}
+
 pub(crate) fn resolve_gws(override_path: Option<&str>) -> Result<PathBuf, String> {
     if let Some(raw) = override_path {
         let trimmed = raw.trim();
@@ -766,14 +782,11 @@ pub(crate) fn resolve_gws(override_path: Option<&str>) -> Result<PathBuf, String
                 return Ok(candidate);
             }
             return Err(format!(
-                "cli_missing: gws override not executable: {trimmed}"
+                "cli_missing: Maru cannot run the configured gws at {trimmed}. Correct or clear \"gws path\" in the Tasks settings"
             ));
         }
     }
-    resolve_program("gws").ok_or_else(|| {
-        "cli_missing: gws CLI not found. Install via `brew install gws` or set the path in inbox settings (https://github.com/googleworkspace/gws)"
-            .to_string()
-    })
+    resolve_program("gws").ok_or_else(|| gws_missing("\"gws path\" in the Tasks settings"))
 }
 
 /// Request body for an `Upsert`: the note's title, a pointer back to the
@@ -1052,6 +1065,15 @@ fn parse_now(now_iso: &str) -> Result<DateTime<chrono::FixedOffset>, String> {
     DateTime::parse_from_rfc3339(now_iso).map_err(|err| format!("now_iso must be RFC3339: {err}"))
 }
 
+/// A person can send this row now, whatever its next try or sign-in state. An
+/// insert with an unknown result never qualifies.
+fn can_be_chosen(record: &OutboxRecord) -> bool {
+    matches!(
+        record.status,
+        OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
+    ) && !send_gate::insert_unconfirmed(record)
+}
+
 fn record_due(record: &OutboxRecord, now: DateTime<chrono::FixedOffset>) -> bool {
     if !matches!(
         record.status,
@@ -1168,8 +1190,10 @@ fn drain_record(
             lease.before_effect()?;
             assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
             let mut current = read_record(work, &record.id)?;
+            // The same revision as the row the caller selected.
             if record_revision(&current) != record_revision(record)
                 || !(record_due(&current, now)
+                    || can_be_chosen(&current)
                     || InsertGuard::new(work, std::slice::from_ref(&current)).released(&current))
             {
                 return Ok(Err((OutboxStatus::Syncing, None)));
@@ -1232,6 +1256,12 @@ fn drain_record(
                 // The stored text already tells the person what to check.
                 Gate::Hold(_) if send_gate::insert_unconfirmed(&current) => {
                     Some(OutboxStatus::AuthBlocked)
+                }
+                // A chosen row keeps its own reason and repair; only the caller
+                // learns why it was not sent.
+                Gate::Hold(reason) if current.status == OutboxStatus::AuthBlocked => {
+                    current.last_error = Some(reason);
+                    return Ok(Err((OutboxStatus::AuthBlocked, Some(current))));
                 }
                 Gate::Hold(reason) => {
                     current.attempts = current.attempts.saturating_add(1);
@@ -1603,15 +1633,20 @@ pub fn task_integrations_drain(
     now_iso: String,
     gws_path: Option<String>,
 ) -> Result<DrainOutcome, String> {
-    drain_counting(work_path, now_iso, gws_path, |_| true)
+    drain_counting(work_path, now_iso, gws_path, None, |_| true)
 }
 
 /// Send every due record and count those of the given kinds. A sign-in problem
 /// is reported for all of them, as it stops all of them.
+///
+/// `ids` limits the run to the rows a person chose: those are sent before their
+/// next try and while blocked, and no other row is touched. A chosen row that
+/// cannot be sent keeps its record, with the reason in `blocked_reasons`.
 pub(crate) fn drain_counting(
     work_path: String,
     now_iso: String,
     gws_path: Option<String>,
+    ids: Option<&[String]>,
     counted: impl Fn(OutboxOp) -> bool,
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
@@ -1630,9 +1665,32 @@ pub(crate) fn drain_counting(
     let guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
-        .filter(|record| record_due(record, now) || guard.released(record))
+        .filter(|record| ids.is_none_or(|ids| ids.contains(&record.id)))
         .cloned()
     {
+        let chosen = ids.is_some();
+        if !(record_due(&record, now)
+            || guard.released(&record)
+            || chosen && can_be_chosen(&record))
+        {
+            // Only an unknown insert stays behind when it was chosen.
+            if chosen
+                && matches!(
+                    record.status,
+                    OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
+                )
+            {
+                let counts = counted(record.op);
+                *outcome.blocked_for(counts) += 1;
+                outcome.unconfirmed += usize::from(counts);
+                outcome.hold(
+                    record.id,
+                    record.task_path,
+                    record.last_error.unwrap_or_default(),
+                );
+            }
+            continue;
+        }
         // A local Ready row is evidence for recovery until acknowledgement.
         // Leave its exact bytes alone and never call a provider while held.
         let cause = match crate::web_actions::receipt_intent::pending(&work, &record) {
@@ -1646,14 +1704,7 @@ pub(crate) fn drain_counting(
         *outcome.blocked_for(counted(record.op)) += 1;
         let id = record.web_action_id.as_deref().unwrap_or_default();
         let reason = format!("Receipt {id}: {cause}");
-        outcome.blocked_reasons.insert(record.id, reason.clone());
-        outcome.unfinished.push((
-            "held",
-            RefusedInsert {
-                rel_path: record.task_path,
-                reason,
-            },
-        ));
+        outcome.hold(record.id, record.task_path, reason);
     }
     drop(workspace);
     if due.is_empty() {
@@ -1713,6 +1764,12 @@ pub(crate) fn drain_counting(
                 *outcome.blocked_for(counts) += 1;
                 if let Some(stored) = stored {
                     outcome.sign_in_required |= stored.sign_in_required == Some(true);
+                    if stored.sign_in_required != Some(true) {
+                        outcome.blocked_reasons.insert(
+                            stored.id.clone(),
+                            stored.last_error.clone().unwrap_or_default(),
+                        );
+                    }
                     if send_gate::insert_unconfirmed(&stored) {
                         outcome.unconfirmed += usize::from(counts);
                     }
@@ -1807,6 +1864,7 @@ pub mod ipc {
         work_path: String,
         now_iso: String,
         gws_path: Option<String>,
+        ids: Option<Vec<String>>,
     ) -> Result<DrainOutcome, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
@@ -1814,7 +1872,7 @@ pub mod ipc {
                 &[PathBuf::from(&work_path)],
                 "worker:task_integrations_drain",
             );
-            super::task_integrations_drain(work_path, now_iso, gws_path)
+            drain_counting(work_path, now_iso, gws_path, ids.as_deref(), |_| true)
         })
         .await
         .map_err(|err| format!("task_integrations_drain_task_failed: {err}"))?
@@ -2664,6 +2722,7 @@ pub(crate) mod tests {
             work_path.clone(),
             NOW.into(),
             Some(fake.to_string_lossy().into_owned()),
+            None,
         ))
         .unwrap();
         assert_eq!(outcome.blocked, 1);
@@ -2687,7 +2746,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 work_path,
                 NOW.into(),
-                Some(fake.to_string_lossy().into_owned())
+                Some(fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .drained,
@@ -2925,6 +2985,7 @@ pub(crate) mod tests {
                 w.clone(),
                 NOW.into(),
                 Some(root.join("never-gws").to_string_lossy().into_owned()),
+                None,
             ),
         );
         boundary(
@@ -2963,7 +3024,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 w,
                 NOW.into(),
-                Some(fake.to_string_lossy().into_owned())
+                Some(fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .drained,
@@ -3002,6 +3064,7 @@ pub(crate) mod tests {
                     first_w,
                     NOW.into(),
                     Some(first_fake.to_string_lossy().into_owned()),
+                    None,
                 )
                 .await,
             )
@@ -3022,6 +3085,7 @@ pub(crate) mod tests {
             duplicate_work,
             NOW.into(),
             Some(fake.to_string_lossy().into_owned()),
+            None,
         ))
         .unwrap();
         assert_eq!(second.drained, 0);
@@ -3125,7 +3189,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 w.clone(),
                 NOW.into(),
-                Some(fake.to_string_lossy().into_owned())
+                Some(fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .failed,
@@ -3174,7 +3239,8 @@ pub(crate) mod tests {
                 assert!(run(ipc::task_integrations_drain(
                     caller.to_string_lossy().into_owned(),
                     NOW.into(),
-                    Some(fake.to_string_lossy().into_owned())
+                    Some(fake.to_string_lossy().into_owned()),
+                    None
                 ))
                 .is_err());
                 assert!(!trace.exists());
@@ -3249,6 +3315,7 @@ pub(crate) mod tests {
                 work_path.clone(),
                 NOW.into(),
                 Some(fake.to_string_lossy().into_owned()),
+                None,
             ))
             .unwrap_err();
             assert!(
@@ -3264,7 +3331,8 @@ pub(crate) mod tests {
                 run(ipc::task_integrations_drain(
                     work_path.clone(),
                     NOW.into(),
-                    Some(fake.to_string_lossy().into_owned())
+                    Some(fake.to_string_lossy().into_owned()),
+                    None
                 ))
                 .unwrap()
                 .drained,
@@ -3304,7 +3372,8 @@ pub(crate) mod tests {
                     run(ipc::task_integrations_drain(
                         work_path.clone(),
                         NOW.into(),
-                        Some(fake.to_string_lossy().into_owned())
+                        Some(fake.to_string_lossy().into_owned()),
+                        None
                     ))
                     .unwrap()
                     .drained,
@@ -3449,6 +3518,7 @@ pub(crate) mod tests {
                 root.to_string_lossy().into_owned(),
                 NOW.into(),
                 Some(fake.to_string_lossy().into_owned()),
+                None,
             ))
             .unwrap_err();
             assert!(
@@ -3496,7 +3566,8 @@ pub(crate) mod tests {
         assert!(run(ipc::task_integrations_drain(
             root.to_string_lossy().into_owned(),
             NOW.into(),
-            Some(fake.to_string_lossy().into_owned())
+            Some(fake.to_string_lossy().into_owned()),
+            None
         ))
         .unwrap_err()
         .contains("task_failed"));
@@ -3515,7 +3586,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 root.to_string_lossy().into_owned(),
                 NOW.into(),
-                Some(fake.to_string_lossy().into_owned())
+                Some(fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .drained,
@@ -3535,7 +3607,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 root.to_string_lossy().into_owned(),
                 NOW.into(),
-                Some(fake.to_string_lossy().into_owned())
+                Some(fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .drained,
@@ -3582,6 +3655,7 @@ pub(crate) mod tests {
             root.to_string_lossy().into_owned(),
             NOW.into(),
             Some(fake.to_string_lossy().into_owned()),
+            None,
         ))
         .unwrap_err();
         assert!(err.starts_with(PROVIDER_LOCAL_COMMIT_FAILED), "{err}");
@@ -3605,7 +3679,8 @@ pub(crate) mod tests {
             run(ipc::task_integrations_drain(
                 moved.to_string_lossy().into_owned(),
                 NOW.into(),
-                Some(moved_fake.to_string_lossy().into_owned())
+                Some(moved_fake.to_string_lossy().into_owned()),
+                None
             ))
             .unwrap()
             .drained,

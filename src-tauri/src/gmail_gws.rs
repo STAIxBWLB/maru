@@ -150,8 +150,7 @@ pub fn fetch_gmail_unread(
         .and_then(configured_gws_path_for_vault);
 
     let gws_bin = resolve_gws_path(override_path.as_deref()).ok_or_else(|| {
-        "cli_missing: gws CLI not found. Install via `brew install gws` or set the path in inbox settings (https://github.com/googleworkspace/gws)"
-            .to_string()
+        crate::today_outbox::gws_missing("\"gws CLI path\" in the Gmail settings")
     })?;
 
     let mut cmd = Command::new(&gws_bin);
@@ -426,10 +425,8 @@ fn decide_gmail_item_now(
 
 fn resolve_gws_for_vault(vault_path: Option<&str>) -> Result<PathBuf, String> {
     let override_path = vault_path.and_then(configured_gws_path_for_vault);
-    resolve_gws_path(override_path.as_deref()).ok_or_else(|| {
-        "cli_missing: gws CLI not found. Install via `brew install gws` or set the path in inbox settings (https://github.com/googleworkspace/gws)"
-            .to_string()
-    })
+    resolve_gws_path(override_path.as_deref())
+        .ok_or_else(|| crate::today_outbox::gws_missing("\"gws CLI path\" in the Gmail settings"))
 }
 
 fn configured_gws_path_for_vault(raw: &str) -> Option<String> {

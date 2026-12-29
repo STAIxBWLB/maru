@@ -761,3 +761,65 @@ fn legacy_id_is_preserved_and_needs_its_original_receipt() {
     assert_eq!(history.lines().next(), Some(row.as_str()));
     assert_eq!(history.lines().count(), 2);
 }
+
+#[test]
+fn apply_names_only_the_requests_of_the_accepted_actions() {
+    let _home = Home::new();
+    let (tmp, first) = setup("upsert", NOTE, CONTENT);
+    let work = tmp.path();
+    let original = fs::read_to_string(&first).unwrap();
+    let stale_note = "tasks/active/other.md";
+    fs::write(work.join(stale_note), "---\nstatus: active\n---\n# Old\n").unwrap();
+    let stale = write_receipt(
+        work,
+        OTHER_ID,
+        &original.replace(ID, OTHER_ID).replace(NOTE, stale_note),
+    );
+    // Someone edited the second note after the web asked for the change.
+    let changed = "---\nstatus: waiting\n---\n# Changed\n";
+    fs::write(work.join(stale_note), changed).unwrap();
+
+    let outcome = apply(&tmp);
+    assert_eq!((outcome.applied, outcome.stale), (1, 1), "{outcome:?}");
+    let rows = list_records(work).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(outcome.outbox_ids, vec![rows[0].id.clone()]);
+    assert_eq!(fs::read_to_string(work.join(stale_note)).unwrap(), changed);
+    assert!(stale.exists());
+    assert!(!receipt_intent::pending(work, &rows[0]).unwrap());
+
+    // A replay names the row again until it was sent, and never a failed one.
+    fs::write(&first, &original).unwrap();
+    assert_eq!(apply(&tmp).outbox_ids, vec![rows[0].id.clone()]);
+    let mut failed = rows[0].clone();
+    failed.status = OutboxStatus::RetryNeeded;
+    crate::today_outbox::write_record(work, &failed).unwrap();
+    fs::write(&first, &original).unwrap();
+    let replay = apply(&tmp);
+    assert_eq!((replay.skipped, replay.outbox_ids.len()), (1, 0));
+}
+
+#[test]
+fn a_chosen_row_keeps_its_record_while_the_approval_log_is_unreadable() {
+    let _home = Home::new();
+    let (tmp, _) = setup("upsert", NOTE, CONTENT);
+    let work = tmp.path();
+    let row = blocked_web_upsert(&tmp);
+    let path = work
+        .join(".maru/today/outbox")
+        .join(format!("{}.json", row.id));
+    let before = fs::read(&path).unwrap();
+    fs::write(applied_ledger_path(work), "{").unwrap();
+
+    let outcome = crate::today_outbox::drain_counting(
+        work_path(&tmp),
+        NOW.into(),
+        Some(work.join("no-provider").to_string_lossy().into_owned()),
+        Some(std::slice::from_ref(&row.id)),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!((outcome.blocked, outcome.drained), (1, 0));
+    assert!(outcome.blocked_reasons[&row.id].contains(ID));
+    assert_eq!(fs::read(&path).unwrap(), before);
+}

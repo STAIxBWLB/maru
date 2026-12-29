@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocaleContext, t as translate } from "../../lib/i18n";
 import "../../lib/i18n/testing";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
-import type { OutboxRecord, TodaySnapshot, WebActionSummary } from "../../lib/today";
+import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
+import type { DrainOutcome, OutboxRecord, TodaySnapshot, WebActionSummary } from "../../lib/today";
 import type { TodayContextValue } from "./todayContext";
 import { TodayContext } from "./todayContext";
 import { TodaySyncStatus } from "./TodaySyncStatus";
@@ -70,6 +71,7 @@ function webAction(overrides: Partial<WebActionSummary> = {}): WebActionSummary 
 }
 
 const contextReload = vi.fn(async () => null);
+const roots: Root[] = [];
 
 async function renderSection(
   records: OutboxRecord[],
@@ -84,8 +86,17 @@ async function renderSection(
       ? { imported: 3, changed: true, truncated: topTruncated, reason: "pending" }
       : { imported: 0, changed: false, truncated: topTruncated, reason: "already_current" },
   );
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  roots.push(root);
+  await renderWorkspace(root, "/tmp/work");
+  return container;
+}
+
+async function renderWorkspace(root: Root, workPath: string): Promise<void> {
   const contextValue: TodayContextValue = {
-    workPath: "/tmp/work",
+    workPath,
     settings: { ...DEFAULT_MARU_SETTINGS.tasks.today, autoPlan: false },
     timezone: "Asia/Seoul",
     gwsBinary: "/opt/gws",
@@ -95,9 +106,6 @@ async function renderSection(
     mutate: vi.fn(async () => null),
     reload: contextReload,
   };
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
   await act(async () => {
     root.render(
       <LocaleContext.Provider
@@ -109,15 +117,35 @@ async function renderSection(
       </LocaleContext.Provider>,
     );
   });
-  return container;
 }
 
 function headerButton(container: HTMLElement): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>(".today-sync-status-header")!;
 }
 
+/** Click the control with this text, also in a dialog. */
+async function press(key: Parameters<typeof translate>[1]): Promise<void> {
+  const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+    (item) => item.textContent?.trim() === translate("ko", key),
+  );
+  expect(button, key).toBeDefined();
+  await act(async () => {
+    button!.click();
+  });
+}
+
+function results(container: HTMLElement): (string | null)[] {
+  return Array.from(container.querySelectorAll(".today-sync-web-result"), (p) => p.textContent);
+}
+
+const dialogRows = () =>
+  Array.from(document.querySelectorAll(".today-sync-refresh-list li"), (li) => li.textContent);
+
+const UNKNOWN = "provider_outcome_unknown: gws gave no answer";
+
 describe("TodaySyncStatus", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await unmountReactRoot(root);
     vi.clearAllMocks();
     document.body.innerHTML = "";
   });
@@ -141,8 +169,8 @@ describe("TodaySyncStatus", () => {
       stale: 0,
       invalid: 0,
       items: [],
+      outboxIds: [],
     });
-    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 0, blocked: 0 });
     await act(async () => {
       headerButton(container).click();
     });
@@ -154,6 +182,8 @@ describe("TodaySyncStatus", () => {
     });
     expect(container.querySelector(".today-sync-status")).not.toBeNull();
     expect(container.querySelector(".today-sync-web-result")?.textContent).toContain("Git Sync");
+    // No request was queued, so no other waiting request goes out either.
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
   it("offers the import when only the Top 3 changed, with no receipts at all", async () => {
@@ -178,8 +208,8 @@ describe("TodaySyncStatus", () => {
       stale: 0,
       invalid: 0,
       items: [],
+      outboxIds: [],
     });
-    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 0, blocked: 0 });
     await act(async () => {
       apply!.click();
     });
@@ -196,6 +226,7 @@ describe("TodaySyncStatus", () => {
       stale: 1,
       invalid: 0,
       items: [],
+      outboxIds: ["ob-web"],
     });
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
     vi.mocked(webActionsImportTop).mockResolvedValue({
@@ -217,11 +248,13 @@ describe("TodaySyncStatus", () => {
       expect.any(String),
       "list-default",
     );
-    // The provider ops the receipts queued go out in the same click.
+    // Only the request of the applied action goes out in the same click.
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(taskIntegrationsDrain).toHaveBeenCalledWith(
       "/tmp/work",
       expect.any(String),
       "/opt/gws",
+      ["ob-web"],
     );
     expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
     // Result line reports every bucket, and points at Git Sync for the push.
@@ -284,13 +317,14 @@ describe("TodaySyncStatus", () => {
     const retry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.includes(translate("ko", "today.sync.retry")),
     );
-    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 0, blocked: 1 });
     await act(async () => {
       retry!.click();
     });
-    expect(taskIntegrationsRetry).toHaveBeenCalledWith("/tmp/work", ["ob-1"], expect.any(String));
-    expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws");
+    expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws", [
+      "ob-1",
+    ]);
+    expect(taskIntegrationsRetry).not.toHaveBeenCalled();
   });
 
   it("shows an insert that is being sent as being sent, not as one to create by hand", async () => {
@@ -313,7 +347,6 @@ describe("TodaySyncStatus", () => {
 
   it("names the note and the answer when Google refuses a new item for good", async () => {
     const container = await renderSection([record({ status: "retryNeeded" })]);
-    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({
       drained: 0,
       failed: 1,
@@ -350,7 +383,6 @@ describe("TodaySyncStatus", () => {
       attempts: 0,
     });
     const container = await renderSection([repaired]);
-    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
     await act(async () => {
       headerButton(container).click();
@@ -362,18 +394,14 @@ describe("TodaySyncStatus", () => {
     await act(async () => {
       retry.click();
     });
-    expect(taskIntegrationsRetry).toHaveBeenCalledTimes(1);
-    expect(taskIntegrationsRetry).toHaveBeenCalledWith(
-      "/tmp/work",
-      ["ob-repaired"],
-      expect.any(String),
-    );
     expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(taskIntegrationsDrain).toHaveBeenCalledWith(
       "/tmp/work",
       expect.any(String),
       "/opt/gws",
+      ["ob-repaired"],
     );
+    expect(taskIntegrationsRetry).not.toHaveBeenCalled();
     expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
     expect(container.querySelectorAll(".today-sync-status-row")).toHaveLength(1);
     expect(container.textContent).toContain(translate("ko", "today.sync.retrySuccess"));
@@ -382,11 +410,10 @@ describe("TodaySyncStatus", () => {
   it("locks a retry against rapid double activation", async () => {
     const failing = record({ id: "ob-double", status: "authBlocked", attempts: 0 });
     const container = await renderSection([failing]);
-    let finishRetry: ((value: { requeued: number }) => void) | undefined;
-    vi.mocked(taskIntegrationsRetry).mockImplementation(
-      () => new Promise((resolve) => { finishRetry = resolve; }),
+    let finishDrain: ((value: DrainOutcome) => void) | undefined;
+    vi.mocked(taskIntegrationsDrain).mockImplementation(
+      () => new Promise((resolve) => { finishDrain = resolve; }),
     );
-    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
     await act(async () => {
       headerButton(container).click();
     });
@@ -397,18 +424,19 @@ describe("TodaySyncStatus", () => {
       await Promise.resolve();
     });
     expect(retry.disabled).toBe(true);
-    expect(taskIntegrationsRetry).toHaveBeenCalledTimes(1);
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     await act(async () => {
-      finishRetry?.({ requeued: 1 });
+      finishDrain?.({ drained: 1, failed: 0, blocked: 0 });
       await Promise.resolve();
     });
     expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
+    expect(retry.disabled).toBe(false);
   });
 
-  it("shows a retry IPC failure, reloads the row, and does not drain", async () => {
+  it("shows the error of a refused retry and reloads the row", async () => {
     const failing = record({ id: "ob-error", status: "authBlocked", attempts: 0 });
     const container = await renderSection([failing]);
-    vi.mocked(taskIntegrationsRetry).mockRejectedValue(new Error("write denied"));
+    vi.mocked(taskIntegrationsDrain).mockRejectedValue(new Error("workspace is read-only"));
     await act(async () => {
       headerButton(container).click();
     });
@@ -417,10 +445,11 @@ describe("TodaySyncStatus", () => {
     await act(async () => {
       retry.click();
     });
-    expect(taskIntegrationsRetry).toHaveBeenCalledWith("/tmp/work", ["ob-error"], expect.any(String));
-    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
-    expect(container.textContent).toContain(translate("ko", "today.sync.retryError"));
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: "workspace is read-only" }),
+    ]);
   });
 
   it("disables the guarded repair and Retry while the local repair is busy", async () => {
@@ -510,10 +539,10 @@ describe("TodaySyncStatus", () => {
     expect(badge?.textContent).toContain("2");
   });
 
-  it("retry button requeues, drains, then reloads", async () => {
+  it("retry sends its own row and no other, then reloads", async () => {
     const failing = record({ id: "ob-9", status: "retryNeeded", attempts: 3 });
-    const container = await renderSection([failing]);
-    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 1 });
+    const other = record({ id: "ob-10", status: "retryNeeded" });
+    const container = await renderSection([failing, other]);
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
     await act(async () => {
       headerButton(container).click();
@@ -526,12 +555,13 @@ describe("TodaySyncStatus", () => {
     await act(async () => {
       retry.click();
     });
-    expect(taskIntegrationsRetry).toHaveBeenCalledWith("/tmp/work", ["ob-9"], expect.any(String));
     // The configured gws binary reaches the drain; PATH lookup is a fallback.
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(taskIntegrationsDrain).toHaveBeenCalledWith(
       "/tmp/work",
       expect.any(String),
       "/opt/gws",
+      ["ob-9"],
     );
     expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
   });
@@ -612,24 +642,200 @@ describe("TodaySyncStatus", () => {
     expect(row.textContent).not.toContain(translate("ko", "today.sync.authHint"));
   });
 
-  it("refresh-all requeues everything failed, drains, and reloads", async () => {
-    const container = await renderSection([record({ id: "ob-1", status: "synced" })]);
-    vi.mocked(taskIntegrationsRetry).mockResolvedValue({ requeued: 0 });
-    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
+  it("refresh-all lists what waits and sends exactly that after the answer", async () => {
+    const waiting = [
+      record({ id: "ob-done", status: "synced", taskPath: "tasks/active/done.md" }),
+      record({ id: "ob-ready", status: "ready", taskPath: "tasks/active/ready.md" }),
+      record({ id: "ob-failed", status: "retryNeeded", taskPath: "tasks/active/failed.md" }),
+      record({ id: "ob-held", op: "upsert", status: "authBlocked", googleTaskId: "", lastError: UNKNOWN }),
+      record({ id: "ob-verify", status: "authBlocked", googleTaskId: "", lastError: UNKNOWN }),
+      record({ id: "ob-sending", status: "syncing" }),
+      record({ id: "ob-web", status: "prepared", webActionId: "wa-1" }),
+    ];
+    const container = await renderSection(waiting);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({
+      drained: 2,
+      failed: 0,
+      blocked: 1,
+      blockedReasons: { "ob-held": UNKNOWN },
+    });
     await act(async () => {
       headerButton(container).click();
     });
-    const refresh = container.querySelector<HTMLButtonElement>(
-      ".today-sync-status-toolbar .today-panel-link",
-    )!;
-    const loadsBefore = vi.mocked(readTaskIntegrations).mock.calls.length;
-    await act(async () => {
-      refresh.click();
-    });
-    expect(taskIntegrationsRetry).toHaveBeenCalledWith("/tmp/work", null, expect.any(String));
-    expect(taskIntegrationsDrain).toHaveBeenCalled();
-    expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
+    await press("today.sync.refresh");
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    const effect = (key: string) =>
+      translate("ko", `today.sync.refreshEffect.${key}` as Parameters<typeof translate>[1]);
+    const rows = dialogRows();
+    expect(rows).toHaveLength(6);
+    ["send", "send", "held", "verify", "check", "apply"].forEach((key, index) =>
+      expect(rows[index]).toContain(effect(key)),
+    );
+    expect(rows[0]).toContain("tasks/active/ready.md");
+
+    // A request that arrives while the question is open is not sent.
+    vi.mocked(readTaskIntegrations).mockResolvedValue([
+      ...waiting,
+      record({ id: "ob-late", status: "ready" }),
+    ]);
+    await press("today.sync.refreshConfirm");
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
+    expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws", [
+      "ob-ready",
+      "ob-failed",
+      "ob-held",
+    ]);
+    expect(taskIntegrationsRetry).not.toHaveBeenCalled();
+    expect(dialogRows()).toEqual([]);
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.notSent", { note: "tasks/active/alpha.md", reason: UNKNOWN }),
+    ]);
   });
+
+  it("cancelling refresh-all sends and changes nothing", async () => {
+    const container = await renderSection([record({ status: "retryNeeded" })]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    expect(dialogRows()).toHaveLength(1);
+    await press("dialog.cancel");
+    expect(dialogRows()).toEqual([]);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(taskIntegrationsRetry).not.toHaveBeenCalled();
+    expect(webActionsApply).not.toHaveBeenCalled();
+  });
+
+  it("refresh-all asks nothing when nothing waits, and says so", async () => {
+    const container = await renderSection([record({ status: "synced" })]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    expect(dialogRows()).toEqual([]);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
+  });
+
+  it("shows why refresh-all sent nothing when gws is missing", async () => {
+    const container = await renderSection([record({ status: "retryNeeded" })]);
+    vi.mocked(taskIntegrationsDrain).mockRejectedValue("cli_missing: gws CLI not found.");
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: "cli_missing: gws CLI not found." }),
+    ]);
+  });
+
+  it("shows the reason of a failed send and the sign-in notice, until the next run", async () => {
+    const container = await renderSection([
+      record({ status: "retryNeeded", lastError: "error[api]: Backend Error" }),
+    ]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 0, failed: 1, blocked: 0 });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.notSent", {
+        note: "tasks/active/alpha.md",
+        reason: "error[api]: Backend Error",
+      }),
+    ]);
+
+    // Google refused the sign-in, and the record could not be read again.
+    vi.mocked(readTaskIntegrations).mockRejectedValue(new Error("unreadable"));
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      signInRequired: true,
+    });
+    await press("today.sync.retry");
+    expect(results(container)).toContain(translate("ko", "today.sync.authHint"));
+    expect(results(container)).not.toContain(translate("ko", "today.sync.retrySuccess"));
+
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 1, failed: 0, blocked: 0 });
+    await press("today.sync.retry");
+    expect(results(container)).toEqual([translate("ko", "today.sync.retrySuccess")]);
+  });
+
+  it("says that a request did not finish when its reason cannot be read", async () => {
+    const container = await renderSection([
+      record({ status: "retryNeeded", lastError: "error of an earlier run" }),
+    ]);
+    vi.mocked(readTaskIntegrations).mockRejectedValue(new Error("unreadable"));
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 1, blocked: 0 });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    expect(results(container)).toEqual([translate("ko", "today.sync.unfinished", { count: 1 })]);
+  });
+
+  it("tells a failed apply from a failed send after it", async () => {
+    const container = await renderSection([], [webAction()]);
+    vi.mocked(webActionsApply).mockRejectedValueOnce(new Error("lock busy"));
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.web.apply");
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.applyFailed", { reason: "lock busy" }),
+    ]);
+
+    vi.mocked(webActionsApply).mockResolvedValueOnce({
+      applied: 1,
+      skipped: 0,
+      stale: 0,
+      invalid: 0,
+      items: [],
+      outboxIds: ["ob-web"],
+    });
+    vi.mocked(taskIntegrationsDrain).mockRejectedValue("cli_missing: gws CLI not found.");
+    await press("today.sync.web.apply");
+    const shown = results(container);
+    expect(shown).toHaveLength(2);
+    expect(shown[0]).toContain("Git Sync");
+    expect(shown[1]).toBe(
+      translate("ko", "today.sync.failed", { reason: "cli_missing: gws CLI not found." }),
+    );
+  });
+
+  it("never shows a result or a question of another workspace", async () => {
+    const failing = record({ status: "retryNeeded" });
+    const container = await renderSection([failing]);
+    const root = roots[0];
+    let reject: ((reason: unknown) => void) | undefined;
+    vi.mocked(taskIntegrationsDrain).mockImplementationOnce(
+      () => new Promise((_, fail) => { reject = fail; }),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    await renderWorkspace(root, "/tmp/other");
+    await act(async () => {
+      reject?.(new Error("late answer"));
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    expect(results(container)).toEqual([]);
+
+    // The other workspace is not held up by the first one, and its open
+    // question goes away with it.
+    await press("today.sync.refresh");
+    expect(dialogRows()).toHaveLength(1);
+    await renderWorkspace(root, "/tmp/work");
+    expect(dialogRows()).toEqual([]);
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
+  });
+
   it("shows the truncation notice even when nothing is pending", async () => {
     // The worst case: the plan already holds what fits, so `changed` is false
     // and there is nothing to apply, yet entries are dropped on every poll.
