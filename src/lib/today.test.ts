@@ -122,13 +122,22 @@ describe("today command wrappers", () => {
     });
   });
 
-  it("taskIntegrationsDrain defaults gwsPath to null", async () => {
+  it("taskIntegrationsDrain defaults gwsPath and ids to null", async () => {
     await taskIntegrationsDrain("/work", "2026-07-21T10:00:00+09:00");
     expect(invokeMock).toHaveBeenCalledWith("task_integrations_drain", {
       workPath: "/work",
       nowIso: "2026-07-21T10:00:00+09:00",
       gwsPath: null,
+      ids: null,
     });
+  });
+
+  it("taskIntegrationsDrain keeps an empty selection empty", async () => {
+    await taskIntegrationsDrain("/work", "2026-07-21T10:00:00+09:00", null, []);
+    expect(invokeMock).toHaveBeenCalledWith(
+      "task_integrations_drain",
+      expect.objectContaining({ ids: [] }),
+    );
   });
 
   it("taskIntegrationsRetry defaults ids to null", async () => {

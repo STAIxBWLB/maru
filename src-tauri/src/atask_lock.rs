@@ -9,7 +9,7 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-const ATASK_VERSION: &str = "0.2.0";
+const ATASK_VERSION: &str = "0.3.0";
 
 pub(crate) struct AtaskWorkspaceLock {
     work: PathBuf,

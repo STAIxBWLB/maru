@@ -792,6 +792,25 @@
   font-size: var(--type-meta-size);
 }
 
+.today-sync-refresh-dialog {
+  width: min(560px, calc(100vw - 32px));
+}
+
+.today-sync-refresh-list {
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.today-sync-refresh-effect {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--type-meta-size);
+}
+
 .today-spin {
   animation: today-spin 1s linear infinite;
 }

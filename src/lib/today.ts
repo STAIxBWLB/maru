@@ -406,10 +406,9 @@ const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_fai
  *  A record being sent carries this mark too, in case the app stops then. */
 export function isInsertUnconfirmed(record: OutboxRecord): boolean {
   return (
-    record.status !== "syncing" &&
     (record.op === "upsert" || record.op === "calendarUpsert") &&
     !record.googleTaskId.trim() &&
-    (record.lastError?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+    isExternalReconciliation(record)
   );
 }
 
@@ -453,6 +452,9 @@ export interface WebActionsOutcome {
   stale: number;
   invalid: number;
   items: WebActionSummary[];
+  /** Requests of the accepted actions that have not been sent, for the drain
+   *  that follows. */
+  outboxIds: string[];
 }
 
 /** Result of the narrow local-only repair for one blocked web task upsert. */
@@ -467,12 +469,27 @@ export interface RefusedInsert {
   reason: string;
 }
 
+/** A request that a run chose and did not finish. */
+export interface UnfinishedRequest {
+  id: string;
+  relPath: string;
+  /** `held`: Maru did not send it. `failed`: the send did not succeed.
+   *  `notSent`: the run did not get to it. */
+  state: "held" | "failed" | "notSent";
+  reason: string;
+  signInRequired: boolean;
+}
+
 export interface DrainOutcome {
   drained: number;
   failed: number;
   blocked: number;
   signInRequired?: boolean;
   refused?: RefusedInsert[];
+  /** One entry per request that the run did not finish. */
+  unfinished?: UnfinishedRequest[];
+  /** The error that stopped the run. */
+  error?: string;
 }
 
 export interface RetryOutcome {
@@ -637,15 +654,19 @@ export async function taskTrash(
   });
 }
 
+/** Sends waiting requests to Google. `ids` limits the run to those requests,
+ *  and an empty list sends nothing; without `ids`, every due request goes. */
 export async function taskIntegrationsDrain(
   workPath: string,
   nowIso: string,
   gwsPath?: string | null,
+  ids?: string[] | null,
 ): Promise<DrainOutcome> {
   return todayInvoke<DrainOutcome>("task_integrations_drain", {
     workPath,
     nowIso,
     gwsPath: gwsPath ?? null,
+    ids: ids ?? null,
   });
 }
 

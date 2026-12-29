@@ -17,6 +17,17 @@ vi.mock("../../lib/today", async (importOriginal) => {
   };
 });
 
+const syncPanel = vi.hoisted(() => ({ reload: null as null | (() => Promise<unknown>) }));
+vi.mock("./TodaySyncStatus", async () => {
+  const { useToday } = await import("./todayContext");
+  return {
+    TodaySyncStatus: () => {
+      syncPanel.reload = useToday().reload;
+      return null;
+    },
+  };
+});
+
 import { todayMutate, todayOpen } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -329,6 +340,37 @@ describe("TodayPane", () => {
 
     expect(vi.mocked(todayOpen)).toHaveBeenCalledTimes(2);
     expect(onRouteChange).toHaveBeenCalledWith("prepare");
+  });
+
+  it("does not open the workspace of an old reload after a change of workspace", async () => {
+    vi.mocked(todayOpen).mockResolvedValue({ ...SNAPSHOT, dayState: "executing", route: "execute" });
+    const { root } = await renderPane({ route: "execute", workPath: "/tmp/work" });
+    const reloadOfFirst = syncPanel.reload!;
+    await act(async () => {
+      root.render(
+        <LocaleContext.Provider
+          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+        >
+          <TodayPane
+            route="execute"
+            onRouteChange={() => {}}
+            workPath="/tmp/other"
+            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+            onOpenTasksMode={() => {}}
+          />
+        </LocaleContext.Provider>,
+      );
+    });
+    vi.mocked(todayOpen).mockClear();
+    await act(async () => {
+      expect(await reloadOfFirst()).toBeNull();
+    });
+    expect(todayOpen).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await syncPanel.reload!();
+    });
+    expect(vi.mocked(todayOpen).mock.calls.map(([path]) => path)).toEqual(["/tmp/other"]);
   });
 
   it("does not re-route on a fresh mount after an earlier rollover", async () => {

@@ -3,6 +3,8 @@
 use super::tests::gws_failure_script;
 use super::*;
 
+mod selection;
+
 const NOW: &str = "2026-07-21T09:00:00+09:00";
 const LATER: &str = "2026-07-21T12:00:00+09:00";
 const NOTE: &str = "---\nstatus: active\n---\n# Ship it\n";
@@ -529,6 +531,23 @@ fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
 }
 
 #[test]
+fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    fx.note(rel, NOTE);
+    let first = fx.insert(rel).id;
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    let second = fx.insert(rel).id;
+    // Google refused it before, and its line could not be removed.
+    fx.set(rel, "googleTaskInsert", Some(&second));
+
+    assert_eq!(fx.drain(&fx.gws("gws-ok", CREATED), LATER).drained, 0);
+    assert_eq!(fx.calls("insert"), 1);
+    let reason = fx.record(&second).last_error.unwrap();
+    assert!(reason.contains(&first), "{reason}");
+}
+
+#[test]
 fn an_answered_insert_loses_its_line_wherever_its_note_is() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
@@ -876,7 +895,7 @@ fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
     assert_eq!(outcome.blocked, 1);
     assert!(outcome.sign_in_required);
     assert_eq!(outcome.unfinished.len(), 1);
-    assert!(outcome.unfinished[0].1.reason.contains("401"));
+    assert!(outcome.unfinished[0].reason.contains("401"));
 }
 
 #[test]
@@ -907,7 +926,7 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
         let outcome = fx.drain(&fx.gws("gws", body), NOW);
         assert_eq!(fx.calls("patch"), 1, "{name}");
         assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
-        let reason = &outcome.unfinished[0].1.reason;
+        let reason = &outcome.unfinished[0].reason;
         assert!(reason.contains(text), "{name}: {reason}");
         assert!(reason.contains("`gws auth status`"), "{name}: {reason}");
         let stored = fx.record(&record.id);

@@ -317,7 +317,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   themes and remembered layout.
 - Claude Code, Codex, Kimi, and Kiro are first-class runtimes. Each named agent
   binds a skill, runtime, permission mode, and optional schedule.
-- Maru shares the **atask 0.2.0** workspace lock for task edits. Unix writers
+- Maru shares the **atask 0.3.0** workspace lock for task edits. Unix writers
   lock the existing `.maru/` directory. Other platforms open `.maru/atask.lock`
   for reading and writing without truncating or replacing it. Use an initialized
   workspace with a real state directory and a filesystem that supports local
@@ -355,6 +355,22 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     `maru calendar-sync` exits with 1 when a request failed or was held in this
     run, with and without `--json`. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
+  - Each control in **Today > Sync status** sends only its own requests.
+    **Retry** sends the request on that row. **Apply web changes** sends the
+    requests of the web changes it just applied; a change that was applied
+    before sends nothing again. **Refresh all** first lists
+    every waiting request and what will happen to it. It sends nothing until
+    you confirm, and then only what it listed. A request that may already be in
+    Google stays held and does not stop the others. A request that Maru holds
+    before the call keeps its record, and only the listed requests are checked
+    for an interrupted send. Opening Today or a sync checks all of them, and so
+    does **Apply web changes** when it changes the plan, because it opens Today
+    again. If gws is missing, a request that needs it keeps its state; one that
+    its note already settles is finished without it. The section shows why each
+    request was not sent or failed, also when an error stopped the run. It keeps
+    that answer for the workspace until its next run, also when you leave Today
+    or change the workspace, and says so when it cannot read the requests. Only
+    one run at a time goes out for a workspace.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". Taking the
@@ -370,7 +386,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   effect. If the first atomic write fails, Maru clears its unchanged intent
   so the receipt can be retried. The outbox cannot send a web operation until
   it is acknowledged. A ledger read error blocks only dependent operations.
-  The drain reports the reason by outbox ID in `blockedReasons`.
+  The drain reports the reason by outbox ID in `unfinished`.
   An older ledger row needs its matching archived receipt to prove a
   replay. For each new receipt, Maru scans every archived receipt under
   `shared/web/task-actions/applied/` while holding the workspace lock. Larger
@@ -383,8 +399,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     attempt under the workspace lock. Normal desktop approval still applies.
     This also handles older pending receipts without an intent. An exact
     queued upsert or a proven archived completion needs only acknowledgement.
-    Recovery works from local evidence. The button also runs the usual sync
-    for eligible records after applying web changes.
+    Recovery works from local evidence.
   - For a remaining hold, find the receipt ID and blocking evidence in the
     apply result. Compare `shared/web/task-actions/pending/` and `applied/`
     with the source note, archive destination, `.maru/today/outbox/` and

@@ -141,7 +141,17 @@ pub(super) fn outcome_unknown(record: &OutboxRecord) -> bool {
 
 /// An insert Google may have carried out, without an ID to prove it.
 pub(super) fn insert_unconfirmed(record: &OutboxRecord) -> bool {
-    record.op.creates_remote() && record.google_task_id.is_empty() && outcome_unknown(record)
+    record.op.creates_remote() && needs_check(record)
+}
+
+/// Google may have carried out this request, and no ID says which item it is.
+/// Older versions stored a failed local save this way as well.
+pub(super) fn needs_check(record: &OutboxRecord) -> bool {
+    record.google_task_id.trim().is_empty()
+        && record.last_error.as_deref().is_some_and(|error| {
+            error.starts_with(PROVIDER_OUTCOME_UNKNOWN)
+                || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
+        })
 }
 
 /// The new ID of an insert is not in the note yet. Records from versions
@@ -354,16 +364,16 @@ impl<'a> InsertGuard<'a> {
         rel_path: &str,
         own_id: Option<&str>,
     ) -> Option<String> {
-        if let Some(id) = request_in(op, &read_header(&self.work.join(rel_path))) {
-            if Some(id.as_str()) == own_id {
-                return None;
-            }
+        // Its own line allows the insert, but an older one can still be unknown.
+        let line = request_in(op, &read_header(&self.work.join(rel_path)))
+            .filter(|id| Some(id.as_str()) != own_id);
+        if let Some(id) = line {
             let other = self.records.iter().find(|other| other.id == id);
             // A line is written before the call, so it proves nothing about a
             // record that Google refused or that was never sent.
             let left_nothing = other.is_some_and(|other| {
                 other.google_task_id.is_empty()
-                    && !outcome_unknown(other)
+                    && !needs_check(other)
                     && other.status != OutboxStatus::Synced
             });
             if let Some(other) = other.filter(|other| other.status == OutboxStatus::Syncing) {
@@ -423,11 +433,15 @@ impl<'a> InsertGuard<'a> {
             && candidates.all(|(_, header)| linked(header))
     }
 
-    /// A held insert that the next drain settles without a call.
+    /// An unknown insert whose note has the ID now: a drain settles it without
+    /// a call.
+    pub(super) fn settled_by_note(&self, record: &OutboxRecord) -> bool {
+        insert_unconfirmed(record) && self.answered(record)
+    }
+
+    /// The same for a held row, which has no next try to wait for.
     pub(super) fn released(&self, record: &OutboxRecord) -> bool {
-        record.status == OutboxStatus::AuthBlocked
-            && insert_unconfirmed(record)
-            && self.answered(record)
+        record.status == OutboxStatus::AuthBlocked && self.settled_by_note(record)
     }
 
     /// The note of this request is no longer at its recorded path.
@@ -476,7 +490,7 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// Decide one record. Call it under the workspace lock, right before the claim.
 /// An insert whose note got an ID from another record becomes an update of it.
 pub(super) fn check(work: &Path, record: &mut OutboxRecord) -> Gate {
-    if !record.op.creates_remote() || !record.google_task_id.is_empty() {
+    if !record.op.creates_remote() {
         return Gate::Send;
     }
     if insert_unconfirmed(record) {
@@ -485,6 +499,9 @@ pub(super) fn check(work: &Path, record: &mut OutboxRecord) -> Gate {
         } else {
             Gate::Hold(record.last_error.clone().unwrap_or_default())
         };
+    }
+    if !record.google_task_id.is_empty() {
+        return Gate::Send;
     }
     if let Some(link) = link_in(record.op, &read_header(&work.join(&record.task_path))) {
         record.google_task_id = link.id;

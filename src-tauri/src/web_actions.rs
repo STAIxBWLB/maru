@@ -39,8 +39,9 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    has_unusable_task_list_linkage, new_record, read_record, record_revision, web_action_record,
-    write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
+    belongs_to_web_action, has_unusable_task_list_linkage, list_records, new_record, read_record,
+    record_revision, web_action_record, write_record_in_transaction, OutboxOp, OutboxRecordDraft,
+    OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -116,6 +117,10 @@ pub struct WebActionsOutcome {
     pub stale: usize,
     pub invalid: usize,
     pub items: Vec<WebActionSummary>,
+    /// Requests of the actions this run applied, for the drain that follows. An
+    /// action that was applied before names none.
+    #[serde(default)]
+    pub outbox_ids: Vec<String>,
 }
 
 // --- Receipt parsing + validation --------------------------------------------
@@ -1386,6 +1391,7 @@ pub(crate) fn web_actions_apply_in_transaction(
         .map_err(|err| format!("now_iso must be RFC3339: {err}"))?;
     let work = normalize_existing_dir(&work_path)?;
     let mut outcome = WebActionsOutcome::default();
+    let mut accepted = Vec::new();
     let pending = pending_receipt_files(&work);
     // Reject both sides of a conflicting batch before the first effect.
     let mut by_id = std::collections::HashMap::new();
@@ -1443,6 +1449,9 @@ pub(crate) fn web_actions_apply_in_transaction(
                 outcome
                     .items
                     .push(summary_for(&work, &path, &receipt, state, None));
+                if state != WebActionState::Skipped {
+                    accepted.push(receipt.id);
+                }
             }
             Err(reason) => {
                 mark_retry_needed(&path)?;
@@ -1465,6 +1474,15 @@ pub(crate) fn web_actions_apply_in_transaction(
             }
         }
     }
+    // The actions are applied; an unreadable listing only leaves their requests
+    // waiting in the outbox.
+    outcome.outbox_ids = list_records(&work)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row.status == OutboxStatus::Ready)
+        .filter(|row| accepted.iter().any(|id| belongs_to_web_action(row, id)))
+        .map(|row| row.id)
+        .collect();
     Ok(outcome)
 }
 

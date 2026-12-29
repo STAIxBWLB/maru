@@ -1,0 +1,588 @@
+//! The sync sends only the requests the person chose (#782).
+
+use super::*;
+
+const HOUR_LATER: &str = "2026-07-21T10:00:00+09:00";
+
+impl Fixture {
+    fn drain_ids(&self, gws: &str, now: &str, ids: &[&str]) -> Result<DrainOutcome, String> {
+        let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        drain_counting(
+            self.work_path(),
+            now.to_string(),
+            Some(gws.to_string()),
+            Some(&ids),
+            |_| true,
+        )
+    }
+
+    /// The answer of the panel, which has an entry for each unfinished row.
+    fn report(&self, gws: &str, rows: &[&OutboxRecord]) -> DrainOutcome {
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        drain_reporting(
+            self.work_path(),
+            LATER.to_string(),
+            Some(gws.to_string()),
+            Some(&ids),
+            |_| true,
+        )
+        .unwrap()
+    }
+
+    /// A saved request in the given state, with its note.
+    fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
+        self.note(rel, NOTE);
+        let mut row = self.insert(rel);
+        row.status = status;
+        row.last_error = error.map(ToString::to_string);
+        write_record(self.work(), &row).unwrap();
+        row
+    }
+
+    fn bytes(&self, id: &str) -> Vec<u8> {
+        fs::read(record_path(self.work(), id)).unwrap()
+    }
+}
+
+#[test]
+fn a_chosen_request_is_sent_without_the_others() {
+    let fx = Fixture::new();
+    let due = OutboxStatus::RetryNeeded;
+    let chosen = fx.row("tasks/active/chosen.md", due, Some("HTTP 503"));
+    let failed = fx.row("tasks/active/failed.md", due, Some("HTTP 503"));
+    let ready = fx.row("tasks/active/ready.md", OutboxStatus::Ready, None);
+    let before = (fx.bytes(&failed.id), fx.bytes(&ready.id));
+
+    let outcome = fx
+        .drain_ids(&fx.gws("gws", CREATED), LATER, &[&chosen.id])
+        .unwrap();
+    assert_eq!((outcome.drained, outcome.failed), (1, 0));
+    assert_eq!(fx.calls("insert"), 1);
+    assert_eq!(fx.record(&chosen.id).status, OutboxStatus::Synced);
+    assert_eq!((fx.bytes(&failed.id), fx.bytes(&ready.id)), before);
+}
+
+#[test]
+fn an_empty_or_unknown_choice_sends_nothing() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    let before = fx.bytes(&row.id);
+    let gws = fx.gws("gws", CREATED);
+
+    assert_eq!(fx.drain_ids(&gws, LATER, &[]).unwrap().drained, 0);
+    assert_eq!(fx.drain_ids(&gws, LATER, &["gone"]).unwrap().drained, 0);
+    assert_eq!((fx.calls(""), fx.bytes(&row.id)), (0, before));
+
+    // An ID that is gone does not stop the others.
+    let outcome = fx.drain_ids(&gws, LATER, &["gone", &row.id]).unwrap();
+    assert_eq!(outcome.drained, 1);
+}
+
+#[test]
+fn a_chosen_request_is_sent_although_it_is_blocked_or_waits_for_its_next_try() {
+    let fx = Fixture::new();
+    let blocked = fx.row(
+        "tasks/active/list.md",
+        OutboxStatus::AuthBlocked,
+        Some("invalid task list"),
+    );
+    let mut waiting = fx.row(
+        "tasks/active/later.md",
+        OutboxStatus::RetryNeeded,
+        Some("HTTP 503"),
+    );
+    waiting.next_retry_at = Some(LATER.to_string());
+    write_record(fx.work(), &waiting).unwrap();
+    let gws = fx.gws("gws", CREATED);
+
+    assert_eq!(fx.drain(&gws, HOUR_LATER).drained, 0);
+    let ids = [blocked.id.as_str(), &waiting.id];
+    assert_eq!(fx.drain_ids(&gws, HOUR_LATER, &ids).unwrap().drained, 2);
+
+    // A synced request is not sent again.
+    assert_eq!(fx.drain_ids(&gws, HOUR_LATER, &ids).unwrap().drained, 0);
+    assert_eq!(fx.calls("insert"), 2);
+}
+
+#[test]
+fn a_held_request_stays_as_it_is_and_does_not_stop_the_others() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/held.md", NOTE);
+    let held = fx.insert("tasks/active/held.md").id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    let next = fx.row(
+        "tasks/active/next.md",
+        OutboxStatus::RetryNeeded,
+        Some("HTTP 503"),
+    );
+    let before = fx.bytes(&held);
+    let reason = fx.record(&held).last_error.unwrap();
+    let gws = fx.gws("gws", CREATED);
+
+    let outcome = fx.drain_ids(&gws, LATER, &[&held, &next.id]).unwrap();
+    assert_eq!(
+        (outcome.drained, outcome.blocked, outcome.unconfirmed),
+        (1, 1, 1)
+    );
+    assert_eq!(outcome.reason_of(&held), Some(&reason));
+    assert_eq!(fx.record(&next.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.bytes(&held), before);
+    assert_eq!(fx.calls("insert"), 2, "the unknown result and the new one");
+
+    // The note has the ID now, so the request ends without a call.
+    fx.set("tasks/active/held.md", "googleTaskId", Some("g-1"));
+    assert_eq!(fx.drain_ids(&gws, LATER, &[&held]).unwrap().drained, 1);
+    assert_eq!(fx.calls("insert"), 2);
+}
+
+#[test]
+fn a_chosen_request_without_an_id_is_not_sent_after_google_may_have_done_it() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    for (rel, error) in [
+        ("tasks/active/old.md", PROVIDER_LOCAL_COMMIT_FAILED),
+        ("tasks/active/new.md", PROVIDER_OUTCOME_UNKNOWN),
+    ] {
+        let error = format!("{error} the note changed");
+        let row = fx.row(rel, OutboxStatus::AuthBlocked, Some(&error));
+        let before = fx.bytes(&row.id);
+
+        let outcome = fx.drain_ids(&gws, HOUR_LATER, &[&row.id]).unwrap();
+        assert_eq!((outcome.drained, outcome.blocked), (0, 1), "{error}");
+        assert_eq!(outcome.reason_of(&row.id), Some(&error));
+        assert_eq!((fx.calls(""), fx.bytes(&row.id)), (0, before), "{error}");
+    }
+}
+
+#[test]
+fn a_chosen_request_that_must_wait_keeps_its_record() {
+    // "author" must not read as a sign-in problem.
+    let rel = "tasks/active/author.md";
+    for (status, error) in [
+        (OutboxStatus::AuthBlocked, Some("invalid task list")),
+        (OutboxStatus::RetryNeeded, Some("HTTP 503")),
+        (OutboxStatus::Ready, None),
+    ] {
+        let fx = Fixture::new();
+        fx.note(rel, NOTE);
+        fx.insert(rel);
+        fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+        // The earlier insert of this note was not chosen, and still counts.
+        let mut row = fx.insert(rel);
+        row.status = status;
+        row.last_error = error.map(ToString::to_string);
+        write_record(fx.work(), &row).unwrap();
+        let before = fx.bytes(&row.id);
+
+        let outcome = fx
+            .drain_ids(&fx.gws("gws", CREATED), LATER, &[&row.id])
+            .unwrap();
+        assert_eq!(
+            (outcome.drained, outcome.blocked, outcome.failed),
+            (0, 1, 0),
+            "{status:?}"
+        );
+        assert!(!outcome.sign_in_required, "{status:?}");
+        let reason = outcome.reason_of(&row.id).unwrap();
+        assert!(reason.starts_with("insert_waits"), "{status:?}: {reason}");
+        assert!(reason.contains(rel), "{status:?}: {reason}");
+        assert_eq!(fx.calls("insert"), 1, "{status:?}");
+        assert_eq!(fx.bytes(&row.id), before, "{status:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_chosen_request_keeps_its_record_when_its_line_cannot_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    fx.note(rel, NOTE);
+    let id = fx.insert(rel).id;
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    fx.set(rel, "googleTaskId", Some("g-1"));
+    let before = fx.bytes(&id);
+    let dir = fx.work().join("tasks/active");
+    let gws = fx.gws("gws", CREATED);
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let outcome = fx.drain_ids(&gws, LATER, &[&id]).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 1));
+    let reason = outcome.reason_of(&id).unwrap();
+    assert!(reason.contains("from tasks/active/task.md"), "{reason}");
+    assert_eq!(fx.bytes(&id), before);
+}
+
+#[test]
+fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
+    let error = format!("{PROVIDER_LOCAL_COMMIT_FAILED} the note changed");
+    let rel = "tasks/active/task.md";
+    for status in [
+        OutboxStatus::Ready,
+        OutboxStatus::RetryNeeded,
+        OutboxStatus::AuthBlocked,
+    ] {
+        let fx = Fixture::new();
+        let gws = fx.gws("gws", CREATED);
+        let row = fx.row(rel, status, Some(&error));
+        let before = fx.bytes(&row.id);
+
+        let chosen = fx.drain_ids(&gws, LATER, &[&row.id]).unwrap();
+        assert_eq!((chosen.blocked, chosen.unconfirmed), (1, 1), "{status:?}");
+        assert_eq!(chosen.reason_of(&row.id), Some(&error), "{status:?}");
+        assert_eq!(fx.bytes(&row.id), before, "{status:?}");
+
+        fx.drain(&gws, LATER);
+        let held = fx.record(&row.id);
+        assert_eq!(held.status, OutboxStatus::AuthBlocked, "{status:?}");
+        assert_eq!(held.last_error.as_deref(), Some(error.as_str()));
+        let refused = task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap_err();
+        assert!(refused.contains("reconciliation"), "{status:?}: {refused}");
+
+        // A later insert of the same note waits for it.
+        let second = fx.insert(rel);
+        assert_eq!(fx.drain(&gws, LATER).drained, 0, "{status:?}");
+        fs::remove_file(record_path(fx.work(), &second.id)).unwrap();
+
+        fx.set(rel, "googleTaskId", Some("g-1"));
+        assert_eq!(fx.drain(&gws, LATER).drained, 1, "{status:?}");
+        assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+        assert_eq!(fx.calls(""), 0, "{status:?}");
+    }
+}
+
+#[test]
+fn a_run_with_ids_leaves_interrupted_requests_of_others_alone() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let chosen = fx.row("tasks/active/chosen.md", OutboxStatus::Ready, None);
+    let syncing = fx.row("tasks/active/syncing.md", OutboxStatus::Syncing, None);
+    let mut prepared = fx.row("tasks/active/prepared.md", OutboxStatus::Prepared, None);
+    prepared.op = OutboxOp::Complete;
+    prepared.google_task_id = "g-1".into();
+    write_record(fx.work(), &prepared).unwrap();
+    let before = (fx.bytes(&syncing.id), fx.bytes(&prepared.id));
+
+    fx.drain_ids(&gws, LATER, &[]).unwrap();
+    let outcome = fx.drain_ids(&gws, LATER, &[&chosen.id]).unwrap();
+    assert_eq!(outcome.drained, 1);
+    assert_eq!((fx.bytes(&syncing.id), fx.bytes(&prepared.id)), before);
+
+    // A run without IDs recovers both, as before.
+    fx.drain(&gws, LATER);
+    assert_eq!(fx.record(&syncing.id).status, OutboxStatus::Synced);
+    assert!(!record_path(fx.work(), &prepared.id).exists());
+}
+
+#[test]
+fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
+    let fx = Fixture::new();
+    let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    row.google_task_id = "g-1".into();
+    write_record(fx.work(), &row).unwrap();
+    // Without the keyring banner, which still holds every request (#790).
+    let gws = fx.gws(
+        "gws",
+        "echo '{\"error\":{\"code\":503,\"message\":\"Backend Error\"}}'; exit 1\n",
+    );
+
+    let outcome = fx.drain_ids(&gws, LATER, &[&row.id]).unwrap();
+    assert_eq!((outcome.failed, outcome.blocked), (1, 0));
+    assert_eq!(
+        outcome.reason_of(&row.id),
+        fx.record(&row.id).last_error.as_ref()
+    );
+}
+
+#[test]
+fn an_outbox_that_cannot_be_read_is_not_an_empty_one() {
+    let fx = Fixture::new();
+    assert!(read_task_integrations(fx.work_path()).unwrap().is_empty());
+    let dir = outbox_dir_for(fx.work());
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    fs::write(&dir, "not a folder").unwrap();
+    let error = read_task_integrations(fx.work_path()).unwrap_err();
+    assert!(error.contains("outbox"), "{error}");
+    // A run does not take it for an empty one either.
+    let gws = fx.gws("gws", CREATED);
+    let error = fx.drain_ids(&gws, LATER, &["ob-1"]).unwrap_err();
+    assert!(error.contains("Cannot read the outbox"), "{error}");
+    assert_eq!(fx.calls(""), 0);
+}
+
+#[test]
+fn chosen_requests_keep_their_records_while_gws_is_missing() {
+    let fx = Fixture::new();
+    let blocked = fx.row(
+        "tasks/active/list.md",
+        OutboxStatus::AuthBlocked,
+        Some("invalid task list"),
+    );
+    let failed = fx.row(
+        "tasks/active/later.md",
+        OutboxStatus::RetryNeeded,
+        Some("HTTP 503"),
+    );
+    let before = (fx.bytes(&blocked.id), fx.bytes(&failed.id));
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+
+    let error = fx
+        .drain_ids(&missing, LATER, &[&blocked.id, &failed.id])
+        .unwrap_err();
+    assert!(error.starts_with("cli_missing"), "{error}");
+    assert!(
+        error.contains(&missing) && error.contains("gws path"),
+        "{error}"
+    );
+    assert_eq!((fx.bytes(&blocked.id), fx.bytes(&failed.id)), before);
+}
+
+#[test]
+fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let rel = "tasks/active/task.md";
+    let error = format!("{PROVIDER_LOCAL_COMMIT_FAILED} the note changed");
+    let mut row = fx.row(rel, OutboxStatus::RetryNeeded, Some(&error));
+    row.next_retry_at = Some(HOUR_LATER.into());
+    write_record(fx.work(), &row).unwrap();
+    fx.set(rel, "googleTaskId", Some("g-1"));
+    let before = fx.bytes(&row.id);
+
+    // A run without IDs keeps the backoff.
+    assert_eq!(fx.drain(&gws, NOW).drained, 0);
+    assert_eq!(fx.bytes(&row.id), before);
+
+    let chosen = fx.drain_ids(&gws, NOW, &[&row.id]).unwrap();
+    assert_eq!((chosen.drained, chosen.blocked), (1, 0));
+    assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls(""), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let reason = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
+    let held = fx.row(
+        "tasks/active/held.md",
+        OutboxStatus::AuthBlocked,
+        Some(&reason),
+    );
+    let mut broken = fx.row("tasks/active/broken.md", OutboxStatus::Ready, None);
+    broken.google_task_id = "g-1".into();
+    write_record(fx.work(), &broken).unwrap();
+    let note = fx.work().join(&broken.task_path);
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = fx
+        .drain_ids(&gws, LATER, &[&held.id, &broken.id])
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("\nheld: tasks/active/held.md: {reason}")),
+        "{error}"
+    );
+    assert!(!error.starts_with('\n'), "{error}");
+}
+
+fn states(outcome: &DrainOutcome) -> Vec<(&str, UnfinishedState)> {
+    let rows = outcome.unfinished.iter();
+    rows.map(|row| (row.id.as_str(), row.state)).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let mut rows = ["a", "b", "c"].map(|name| {
+        fx.row(
+            &format!("tasks/active/{name}.md"),
+            OutboxStatus::Ready,
+            None,
+        )
+    });
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let [sent, broken, later] = &mut rows;
+    broken.google_task_id = "g-1".into();
+    write_record(fx.work(), broken).unwrap();
+    let note = fx.work().join(&broken.task_path);
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    let before = fx.bytes(&later.id);
+
+    let outcome = fx.report(&gws, &[sent, broken, later]);
+    let error = outcome.error.clone().unwrap();
+    assert_eq!((outcome.drained, outcome.failed), (1, 1));
+    assert_eq!(
+        states(&outcome),
+        [
+            (broken.id.as_str(), UnfinishedState::Failed),
+            (later.id.as_str(), UnfinishedState::NotSent),
+        ]
+    );
+    assert_eq!(outcome.reason_of(&broken.id), Some(&error));
+    let reason = outcome.reason_of(&later.id).unwrap();
+    assert!(reason.contains(&broken.task_path), "{reason}");
+    assert!(reason.contains(&error), "{reason}");
+    assert_eq!(fx.bytes(&later.id), before);
+    // The text form for the other callers does not repeat them.
+    assert_eq!(outcome.named_in(error.clone()), error);
+}
+
+#[test]
+fn a_run_without_gws_says_so_for_each_request_that_needs_it() {
+    let fx = Fixture::new();
+    let error = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
+    let blocked = OutboxStatus::AuthBlocked;
+    let held = fx.row("tasks/active/held.md", blocked, Some(&error));
+    let ready = fx.row("tasks/active/ready.md", OutboxStatus::Ready, None);
+    let failed = fx.row(
+        "tasks/active/failed.md",
+        OutboxStatus::RetryNeeded,
+        Some("503"),
+    );
+    let before = [&held, &ready, &failed].map(|row| fx.bytes(&row.id));
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let outcome = fx.report(&missing, &[&held, &ready, &failed]);
+    let stopped = outcome.error.clone().unwrap();
+    assert!(stopped.starts_with("cli_missing"), "{stopped}");
+    assert_eq!(outcome.reason_of(&held.id), Some(&error));
+    for row in [&ready, &failed] {
+        assert_eq!(outcome.reason_of(&row.id), Some(&stopped));
+    }
+    assert_eq!(outcome.unfinished.len(), 3);
+    assert_eq!((outcome.blocked, outcome.sign_in_required), (1, false));
+    assert_eq!(
+        [&held, &ready, &failed].map(|row| fx.bytes(&row.id)),
+        before
+    );
+}
+
+#[test]
+fn a_recovered_request_keeps_the_time_of_the_run_that_left_it() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/cut.md", OutboxStatus::Syncing, None);
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let outcome = fx.report(&missing, &[&row]);
+    assert_eq!(
+        states(&outcome),
+        [(row.id.as_str(), UnfinishedState::NotSent)]
+    );
+    // The panel takes a later time for the change of another sync.
+    let stored = fx.record(&row.id);
+    assert_eq!(
+        (stored.status, stored.updated_at.as_str()),
+        (OutboxStatus::Ready, LATER)
+    );
+}
+
+#[test]
+fn a_failed_recovery_still_answers_for_every_request() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let unknown = format!("{PROVIDER_OUTCOME_UNKNOWN}: the app was closed");
+    let sent = fx.row(
+        "tasks/active/sent.md",
+        OutboxStatus::Syncing,
+        Some(&unknown),
+    );
+    let ready = fx.row("tasks/active/ready.md", OutboxStatus::Ready, None);
+    // The last row by ID; its file has another name, so it cannot be dropped.
+    let mut lost = fx.row("tasks/active/lost.md", OutboxStatus::Prepared, None);
+    let file = record_path(fx.work(), &lost.id);
+    lost.id = "zz-lost".into();
+    lost.op = OutboxOp::Complete;
+    fs::write(&file, serde_json::to_string(&lost).unwrap()).unwrap();
+
+    let outcome = fx.report(&gws, &[&sent, &ready, &lost]);
+    let error = outcome.error.clone().unwrap();
+    assert!(error.starts_with("Cannot drop prepared"), "{error}");
+    let mut left = states(&outcome);
+    left.sort_by_key(|(id, _)| *id);
+    let mut all = [&sent, &ready, &lost].map(|row| (row.id.as_str(), UnfinishedState::NotSent));
+    all.sort_by_key(|(id, _)| *id);
+    assert_eq!(left, all);
+    // The first row was saved before the failure and may be in Google.
+    let stored = fx.record(&sent.id);
+    assert_eq!(
+        (stored.status, stored.updated_at.as_str()),
+        (OutboxStatus::AuthBlocked, LATER)
+    );
+    assert_eq!(outcome.reason_of(&sent.id), Some(&unknown));
+    for row in [&ready, &lost] {
+        let reason = outcome.reason_of(&row.id).unwrap();
+        assert!(reason.contains(&error), "{reason}");
+        assert!(reason.contains("send this request again"), "{reason}");
+    }
+    assert_eq!(fx.calls(""), 0);
+    // The other callers get the error as before.
+    assert_eq!(fx.drain_ids(&gws, LATER, &[&ready.id]).unwrap().drained, 1);
+    let all = task_integrations_drain(fx.work_path(), LATER.into(), Some(gws)).unwrap_err();
+    assert_eq!(all, error);
+}
+
+#[test]
+fn a_sign_in_problem_is_named_by_the_request_that_met_it() {
+    let fx = Fixture::new();
+    let error = format!("{PROVIDER_OUTCOME_UNKNOWN}: 401 is in this note");
+    let blocked = OutboxStatus::AuthBlocked;
+    let held = fx.row("tasks/active/401.md", blocked, Some(&error));
+    let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    row.google_task_id = "g-1".into();
+    write_record(fx.work(), &row).unwrap();
+    let gws = fx.gws(
+        "gws",
+        "echo 'Using keyring backend: keyring' >&2; echo '{\"error\":{\"code\":401}}'; exit 1\n",
+    );
+
+    let outcome = fx.report(&gws, &[&held, &row]);
+    assert!(outcome.sign_in_required && outcome.error.is_none());
+    for entry in &outcome.unfinished {
+        // Maru holds the first; Google answered the second.
+        let sent = entry.id == row.id;
+        let state = if sent {
+            UnfinishedState::Failed
+        } else {
+            UnfinishedState::Held
+        };
+        assert_eq!((entry.state, entry.sign_in_required), (state, sent));
+    }
+    assert_eq!(outcome.unfinished.len(), 2);
+}
+
+#[test]
+fn a_chosen_request_that_another_sync_is_sending_says_so() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let owned = fx.row("tasks/active/owned.md", OutboxStatus::Syncing, None);
+    let before = fx.bytes(&owned.id);
+    let flight = OutboxFlight(Arc::new(()));
+    let key = record_path(fx.work(), &owned.id).canonicalize().unwrap();
+    ACTIVE_OUTBOX
+        .lock()
+        .unwrap()
+        .push((key, Arc::downgrade(&flight.0)));
+
+    let outcome = fx.report(&gws, &[&owned]);
+    assert_eq!(
+        states(&outcome),
+        [(owned.id.as_str(), UnfinishedState::NotSent)]
+    );
+    assert_eq!(outcome.unfinished[0].reason, OTHER_SYNC);
+    assert_eq!(
+        (outcome.drained, outcome.failed, outcome.blocked),
+        (0, 0, 0)
+    );
+    assert_eq!((fx.calls("insert"), fx.bytes(&owned.id)), (0, before));
+
+    // When that sync is gone, its interrupted request is one to send again.
+    drop(flight);
+    assert_eq!(fx.report(&gws, &[&owned]).drained, 1);
+}

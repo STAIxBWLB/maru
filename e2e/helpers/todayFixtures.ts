@@ -930,7 +930,17 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
         };
       },
       task_trash: (args) => ({ trashedPath: String(args.taskPath ?? "") }),
-      task_integrations_drain: () => ({ drained: 0, failed: 0, blocked: 0 }),
+      // Like the backend: with `ids`, only those requests are sent.
+      task_integrations_drain: (args) => {
+        const ids = args.ids as string[] | null | undefined;
+        const sent = (state.outbox as { id: string; status: string }[]).filter(
+          (record) =>
+            ["ready", "retryNeeded", "authBlocked"].includes(record.status) &&
+            (ids?.includes(record.id) ?? record.status !== "authBlocked"),
+        );
+        for (const record of sent) record.status = "synced";
+        return { drained: sent.length, failed: 0, blocked: 0 };
+      },
       task_integrations_retry: () => ({ requeued: 0 }),
       read_task_integrations: () => clone(state.outbox),
       today_calendar_commitments: () => clone(state.commitments),
