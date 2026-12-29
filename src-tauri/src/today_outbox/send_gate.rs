@@ -353,8 +353,8 @@ pub(super) struct Note {
     pub(super) rel: String,
     /// Its other names, which links in the workspace give it.
     also: Vec<String>,
-    /// `rel` is the name of a link to the file.
-    by_link: bool,
+    /// The names that are a link to the file. Tasks does not list these.
+    links: Vec<String>,
     /// The name under which the calendar scan reads it. A note without one gives
     /// no event.
     scanned_as: Option<String>,
@@ -406,6 +406,10 @@ impl Note {
         std::iter::once(&self.rel)
             .chain(&self.also)
             .map(String::as_str)
+    }
+
+    fn is_link(&self, name: &str) -> bool {
+        self.links.iter().any(|link| link == name)
     }
 
     fn has_name(&self, rel: &str) -> bool {
@@ -479,10 +483,9 @@ impl Notes {
                 let at = match seen.get(&real) {
                     Some(at) => *at,
                     None => {
-                        let Some(mut note) = Note::read(path, name.clone()) else {
+                        let Some(note) = Note::read(path, name.clone()) else {
                             continue;
                         };
-                        note.by_link = !entry.file_type().is_file();
                         notes.all.push(note);
                         seen.insert(real, notes.all.len() - 1);
                         notes.all.len() - 1
@@ -492,11 +495,12 @@ impl Notes {
                 if scanned && entry.file_type().is_file() {
                     note.scanned_as.get_or_insert_with(|| name.clone());
                 }
+                if !entry.file_type().is_file() {
+                    note.links.push(name.clone());
+                }
                 if !note.has_name(&name) {
                     note.also.push(name);
-                    if note.by_link && entry.file_type().is_file() {
-                        // Tasks does not list a file that is a link.
-                        note.by_link = false;
+                    if note.links.contains(&note.rel) && entry.file_type().is_file() {
                         let own = note.also.len() - 1;
                         std::mem::swap(&mut note.rel, &mut note.also[own]);
                     }

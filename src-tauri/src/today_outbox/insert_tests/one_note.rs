@@ -568,17 +568,17 @@ fn a_new_id_leaves_no_other_list_or_calendar_next_to_it() {
 
 #[test]
 fn text_below_another_key_is_not_the_field_of_the_note() {
-    let below = "about: |\n  calendar_id: example\n  google_task_list_id: example\n  calendarId: example\n  googleTaskListId: example\n  kept\nmeta:\n  calendar_id: inner\n  google_task_list_id: inner\n";
-    for (op, raw) in [
-        (OutboxOp::Upsert, task("active", "Ship it", below)),
-        (OutboxOp::CalendarUpsert, event("Meet", below)),
+    let below = "about: |\n  calendar_id: example\n  google_task_list_id: example\n  calendarId: example\n  googleTaskListId: example\n  kept\nmeta:\n  calendar_id: inner\n  google_task_list_id: inner\n  googleTaskId: inner\n  calendarEventId: inner\n  googleTaskInsert: inner\n  calendarEventInsert: inner\n";
+    for (op, raw, container) in [
+        (OutboxOp::Upsert, task("active", "Ship it", below), "list-7"),
+        (OutboxOp::CalendarUpsert, event("Meet", below), "c-main"),
     ] {
         let fx = Fixture::new();
         fx.config();
         fx.note(PATH, &raw);
         let record = fx.queue(op, PATH, "");
         let row = fx.drained(&record);
-        assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
+        sent((row, fx.log()), &["insert", container]);
         let note = fx.read(PATH);
         assert!(note.contains(below) && note.contains("g-1"), "{note}");
     }
@@ -624,6 +624,18 @@ fn a_task_has_the_status_of_the_folder_tasks_shows_it_in() {
     settled(run(OutboxOp::Reopen));
     sent(run(OutboxOp::Complete), &["completed"]);
     sent(run(OutboxOp::Upsert), &["File: work/todo/archive/task.md"]);
+
+    // Tasks does not list a file that is a link.
+    let fx = Fixture::new();
+    fx.note("tasks/archive/task.md", raw);
+    fs::create_dir_all(fx.work().join("tasks/active")).unwrap();
+    symlink(
+        fx.work().join("tasks/archive/task.md"),
+        fx.work().join(PATH),
+    )
+    .unwrap();
+    let record = fx.queue(OutboxOp::Complete, PATH, "g-1");
+    sent((fx.drained(&record), fx.log()), &["completed"]);
 
     // Tasks shows it in two folders with different states.
     for op in [OutboxOp::Reopen, OutboxOp::Complete] {

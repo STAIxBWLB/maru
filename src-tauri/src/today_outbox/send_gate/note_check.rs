@@ -392,7 +392,8 @@ impl InsertGuard<'_> {
     /// The status of a task note. One without its own has that of its folder, which
     /// is not clear when Tasks shows it in several.
     fn status_in_tasks(&self, note: &Note) -> Result<TaskStatus, String> {
-        let shown = note.names().filter_map(|name| {
+        let listed = note.names().filter(|name| !note.is_link(name));
+        let shown = listed.filter_map(|name| {
             let bucket = bucket_of(self.work, name)?;
             Some((name, task_status_from_content(&note.raw, bucket)))
         });
