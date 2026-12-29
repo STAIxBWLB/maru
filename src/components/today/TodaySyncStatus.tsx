@@ -125,8 +125,9 @@ interface RunResult {
   control: "retry" | "refresh" | "apply";
   /** The run stopped with this error. */
   error?: string;
-  /** The error came before anything was sent: the web changes stay pending. */
-  notApplied?: boolean;
+  /** The error came from the apply: nothing was sent, and some web changes may
+   *  be applied already. */
+  applyFailed?: boolean;
   signInRequired?: boolean;
   /** Chosen requests that were not sent, or failed. */
   problems?: { note: string; reason: string }[];
@@ -343,7 +344,7 @@ function WorkspaceSyncStatus() {
       if (ids.length > 0) sent = await send("apply", ids);
     } catch (reason) {
       sent = {
-        result: { control: "apply", error: ipcErrorMessage(reason), notApplied: true },
+        result: { control: "apply", error: ipcErrorMessage(reason), applyFailed: true },
         reasons: {},
       };
     }
@@ -542,7 +543,7 @@ function WorkspaceSyncStatus() {
           ) : null}
           {run?.error !== undefined ? (
             <p className="today-sync-web-result" role="alert">
-              {t(run.notApplied ? "today.sync.applyFailed" : "today.sync.failed", {
+              {t(run.applyFailed ? "today.sync.applyFailed" : "today.sync.failed", {
                 reason: run.error,
               })}
             </p>
@@ -572,7 +573,7 @@ function WorkspaceSyncStatus() {
               {run.control === "retry"
                 ? t("today.sync.retrySuccess")
                 : run.drained
-                  ? t("today.sync.refreshSent", { count: run.drained })
+                  ? t("today.sync.refreshDone", { count: run.drained })
                   : t("today.sync.refreshNothing")}
             </p>
           ) : null}

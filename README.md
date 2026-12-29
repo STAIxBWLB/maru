@@ -357,11 +357,14 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     change the exit code; a note that waits for one counts as pending.
   - Each control in **Today > Sync status** sends only its own requests.
     **Retry** sends the request on that row. **Apply web changes** sends the
-    requests of the web changes it just applied. **Refresh all** first lists
+    requests of the web changes it just applied; a change that was applied
+    before sends nothing again. **Refresh all** first lists
     every waiting request and what will happen to it. It sends nothing until
     you confirm, and then only what it listed. A request that may already be in
-    Google stays held and does not stop the others. If gws is missing, every
-    request keeps its state. The section shows why a request was not sent or
+    Google stays held and does not stop the others. A request that Maru holds
+    before the call keeps its record, and only the listed requests are checked
+    for an interrupted send. Opening Today or a sync checks all of them. If gws
+    is missing, every request keeps its state. The section shows why a request was not sent or
     failed until the next run or a change of workspace.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows

@@ -204,9 +204,10 @@ pub struct DrainOutcome {
     /// Inserts of this run whose result nobody knows, included in `blocked`.
     #[serde(default)]
     pub unconfirmed: usize,
-    /// Why a request was held, by outbox ID. A receipt evidence error or the
-    /// reason of a chosen row is not in its last_error: persisting it would
-    /// change the exact record that a later replay or repair must verify.
+    /// Why a request was held, by outbox ID, and in a run with IDs also why it
+    /// failed. A receipt evidence error or the hold of a chosen row is not in
+    /// its last_error: persisting it would change the exact record that a later
+    /// replay or repair must verify.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub blocked_reasons: BTreeMap<String, String>,
     #[serde(skip)]
@@ -222,6 +223,9 @@ pub struct DrainOutcome {
     pub other_failed: usize,
     #[serde(skip)]
     pub other_blocked: usize,
+    /// The person chose the rows of this run, so a hold writes none of them.
+    #[serde(skip)]
+    chosen: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -660,7 +664,7 @@ pub(crate) fn discard_unsent_web_record(
 pub fn recover_outbox(work: &Path) -> Result<OutboxRecovery, String> {
     let workspace = AtaskWorkspaceLock::acquire(work)?;
     with_path_transactions(outbox_transaction_request(work)?, |lease| {
-        recover_outbox_in_transaction(&workspace, lease, work)
+        recover_outbox_in_transaction(&workspace, lease, work, None)
     })
 }
 
@@ -668,6 +672,7 @@ pub(crate) fn recover_outbox_in_transaction(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
+    ids: Option<&[String]>,
 ) -> Result<OutboxRecovery, String> {
     workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
     lease.ensure_covered([outbox_dir_for(work), work.join("tasks")])?;
@@ -679,7 +684,10 @@ pub(crate) fn recover_outbox_in_transaction(
         recovered: 0,
         dropped: 0,
     };
-    for mut record in list_records(work)? {
+    for mut record in list_records(work)?
+        .into_iter()
+        .filter(|r| is_chosen(ids, r))
+    {
         lease.ensure_covered([record_path(work, &record.id)])?;
         match record.status {
             OutboxStatus::Syncing => {
@@ -782,11 +790,11 @@ pub(crate) fn resolve_gws(override_path: Option<&str>) -> Result<PathBuf, String
                 return Ok(candidate);
             }
             return Err(format!(
-                "cli_missing: Maru cannot run the configured gws at {trimmed}. Correct or clear \"gws path\" in the Tasks settings"
+                "cli_missing: Maru cannot run the configured gws at {trimmed}. Correct or clear \"gws path\" in the Tasks settings, or --gws of `maru calendar-sync`"
             ));
         }
     }
-    resolve_program("gws").ok_or_else(|| gws_missing("\"gws path\" in the Tasks settings"))
+    resolve_program("gws").ok_or_else(|| gws_missing("\"gws path\" in the Tasks settings (for `maru calendar-sync`: add it to PATH or pass --gws)"))
 }
 
 /// Request body for an `Upsert`: the note's title, a pointer back to the
@@ -1065,6 +1073,11 @@ fn parse_now(now_iso: &str) -> Result<DateTime<chrono::FixedOffset>, String> {
     DateTime::parse_from_rfc3339(now_iso).map_err(|err| format!("now_iso must be RFC3339: {err}"))
 }
 
+/// Whether this run is for the record. No IDs means every record.
+fn is_chosen(ids: Option<&[String]>, record: &OutboxRecord) -> bool {
+    ids.is_none_or(|ids| ids.contains(&record.id))
+}
+
 /// A person can send this row now, whatever its next try or sign-in state. A
 /// row that Google may have carried out without an ID never qualifies.
 fn can_be_chosen(record: &OutboxRecord) -> bool {
@@ -1235,33 +1248,31 @@ fn drain_record(
                     gate = Gate::Hold(reason);
                 }
             }
+            if matches!(gate, Gate::Settle) {
+                // Still an unknown insert, so nothing can send it again.
+                if let Err(reason) = send_gate::unmark_answered(&workspace, lease, work, &current) {
+                    let text = send_gate::unknown_insert_text(&current, &reason);
+                    current.last_error = Some(text.clone());
+                    gate = Gate::Hold(text);
+                }
+            }
             let held = match gate {
                 Gate::Send => None,
                 Gate::Settle => {
-                    match send_gate::unmark_answered(&workspace, lease, work, &current) {
-                        Ok(()) => {
-                            current.attempts = 0;
-                            current.next_retry_at = None;
-                            current.last_error = None;
-                            Some(OutboxStatus::Synced)
-                        }
-                        // Still an unknown insert, so nothing can send it again.
-                        Err(reason) => {
-                            current.last_error =
-                                Some(send_gate::unknown_insert_text(&current, &reason));
-                            Some(OutboxStatus::AuthBlocked)
-                        }
-                    }
+                    current.attempts = 0;
+                    current.next_retry_at = None;
+                    current.last_error = None;
+                    Some(OutboxStatus::Synced)
+                }
+                // A chosen row keeps its own state, reason and repair; only the
+                // caller learns why it was not sent.
+                Gate::Hold(reason) if run.chosen => {
+                    run.hold(current.id, current.task_path, reason);
+                    return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }
                 // The stored text already tells the person what to check.
                 Gate::Hold(_) if send_gate::insert_unconfirmed(&current) => {
                     Some(OutboxStatus::AuthBlocked)
-                }
-                // A chosen row keeps its own reason and repair; only the caller
-                // learns why it was not sent.
-                Gate::Hold(reason) if current.status == OutboxStatus::AuthBlocked => {
-                    current.last_error = Some(reason);
-                    return Ok(Err((OutboxStatus::AuthBlocked, Some(current))));
                 }
                 Gate::Hold(reason) => {
                     current.attempts = current.attempts.saturating_add(1);
@@ -1651,24 +1662,27 @@ pub(crate) fn drain_counting(
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     let now = parse_now(&now_iso)?;
-    let mut outcome = DrainOutcome::default();
+    let mut outcome = DrainOutcome {
+        chosen: ids.is_some(),
+        ..DrainOutcome::default()
+    };
     // Legacy interrupted records recover as ready; marked provider calls require
     // manual settlement and cannot be automatically replayed.
     let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let caller_parent = PathTransactionParent::capture(Path::new(&work_path))?;
     with_path_transactions(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
-        |lease| recover_outbox_in_transaction(&workspace, lease, &work),
+        |lease| recover_outbox_in_transaction(&workspace, lease, &work, ids),
     )?;
     let mut due = Vec::new();
     let records = list_records(&work)?;
     let guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
-        .filter(|record| ids.is_none_or(|ids| ids.contains(&record.id)))
+        .filter(|record| is_chosen(ids, record))
         .cloned()
     {
-        let chosen = ids.is_some();
+        let chosen = outcome.chosen;
         if !(record_due(&record, now)
             || guard.released(&record)
             || chosen && can_be_chosen(&record))
@@ -1764,22 +1778,33 @@ pub(crate) fn drain_counting(
             OutboxStatus::Synced => outcome.drained += usize::from(counts),
             OutboxStatus::AuthBlocked => {
                 *outcome.blocked_for(counts) += 1;
+                // A held chosen row was not saved and is still what it was.
+                if send_gate::insert_unconfirmed(stored.as_ref().unwrap_or(&record)) {
+                    outcome.unconfirmed += usize::from(counts);
+                }
                 if let Some(stored) = stored {
-                    outcome.sign_in_required |= stored.sign_in_required == Some(true);
-                    if stored.sign_in_required != Some(true) {
-                        outcome.blocked_reasons.insert(
-                            stored.id.clone(),
-                            stored.last_error.clone().unwrap_or_default(),
-                        );
-                    }
-                    if send_gate::insert_unconfirmed(&stored) {
-                        outcome.unconfirmed += usize::from(counts);
+                    if stored.sign_in_required == Some(true) {
+                        outcome.sign_in_required = true;
+                    } else {
+                        outcome
+                            .blocked_reasons
+                            .insert(stored.id, stored.last_error.unwrap_or_default());
                     }
                 }
             }
             OutboxStatus::Syncing => {} // Another drain owns this record.
-            _ if counts => outcome.failed += 1,
-            _ => outcome.other_failed += 1,
+            _ => {
+                if counts {
+                    outcome.failed += 1;
+                } else {
+                    outcome.other_failed += 1;
+                }
+                if let Some(stored) = stored.filter(|_| outcome.chosen) {
+                    outcome
+                        .blocked_reasons
+                        .insert(stored.id, stored.last_error.unwrap_or_default());
+                }
+            }
         }
     }
     if needs_gws {
@@ -1854,7 +1879,14 @@ pub(crate) fn task_integrations_retry_in_transaction(
 /// All outbox records, for the frontend sync-status surface.
 pub fn read_task_integrations(work_path: String) -> Result<Vec<OutboxRecord>, String> {
     let work = normalize_existing_dir(&work_path)?;
-    list_records(&work)
+    let dir = outbox_dir_for(&work);
+    match fs::read_dir(&dir) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "Cannot read the outbox {}: {err}. Restore the folder or its permissions, then open Today again",
+            dir.display()
+        )),
+        _ => list_records(&work),
+    }
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run

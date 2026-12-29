@@ -141,7 +141,7 @@ pub(super) fn outcome_unknown(record: &OutboxRecord) -> bool {
 
 /// An insert Google may have carried out, without an ID to prove it.
 pub(super) fn insert_unconfirmed(record: &OutboxRecord) -> bool {
-    record.op.creates_remote() && record.google_task_id.is_empty() && outcome_unknown(record)
+    record.op.creates_remote() && needs_check(record)
 }
 
 /// Google may have carried out this request, and no ID says which item it is.
@@ -373,7 +373,7 @@ impl<'a> InsertGuard<'a> {
             // record that Google refused or that was never sent.
             let left_nothing = other.is_some_and(|other| {
                 other.google_task_id.is_empty()
-                    && !outcome_unknown(other)
+                    && !needs_check(other)
                     && other.status != OutboxStatus::Synced
             });
             if let Some(other) = other.filter(|other| other.status == OutboxStatus::Syncing) {
@@ -486,7 +486,7 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// Decide one record. Call it under the workspace lock, right before the claim.
 /// An insert whose note got an ID from another record becomes an update of it.
 pub(super) fn check(work: &Path, record: &mut OutboxRecord) -> Gate {
-    if !record.op.creates_remote() || !record.google_task_id.is_empty() {
+    if !record.op.creates_remote() {
         return Gate::Send;
     }
     if insert_unconfirmed(record) {
@@ -495,6 +495,9 @@ pub(super) fn check(work: &Path, record: &mut OutboxRecord) -> Gate {
         } else {
             Gate::Hold(record.last_error.clone().unwrap_or_default())
         };
+    }
+    if !record.google_task_id.is_empty() {
+        return Gate::Send;
     }
     if let Some(link) = link_in(record.op, &read_header(&work.join(&record.task_path))) {
         record.google_task_id = link.id;

@@ -117,8 +117,8 @@ pub struct WebActionsOutcome {
     pub stale: usize,
     pub invalid: usize,
     pub items: Vec<WebActionSummary>,
-    /// Requests of the accepted actions that have not been sent, for the drain
-    /// that follows.
+    /// Requests of the actions this run applied, for the drain that follows. An
+    /// action that was applied before names none.
     #[serde(default)]
     pub outbox_ids: Vec<String>,
 }
@@ -1449,7 +1449,9 @@ pub(crate) fn web_actions_apply_in_transaction(
                 outcome
                     .items
                     .push(summary_for(&work, &path, &receipt, state, None));
-                accepted.push(receipt.id);
+                if state != WebActionState::Skipped {
+                    accepted.push(receipt.id);
+                }
             }
             Err(reason) => {
                 mark_retry_needed(&path)?;

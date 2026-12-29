@@ -643,11 +643,19 @@ describe("TodaySyncStatus", () => {
   });
 
   it("refresh-all lists what waits and sends exactly that after the answer", async () => {
+    const UNSAVED = "provider_succeeded_local_commit_failed: the note changed";
     const waiting = [
       record({ id: "ob-done", status: "synced", taskPath: "tasks/active/done.md" }),
       record({ id: "ob-ready", status: "ready", taskPath: "tasks/active/ready.md" }),
       record({ id: "ob-failed", status: "retryNeeded", taskPath: "tasks/active/failed.md" }),
       record({ id: "ob-held", op: "upsert", status: "authBlocked", googleTaskId: "", lastError: UNKNOWN }),
+      record({
+        id: "ob-unsaved",
+        op: "upsert",
+        status: "retryNeeded",
+        googleTaskId: "",
+        lastError: UNSAVED,
+      }),
       record({ id: "ob-verify", status: "authBlocked", googleTaskId: "", lastError: UNKNOWN }),
       record({ id: "ob-sending", status: "syncing" }),
       record({ id: "ob-web", status: "prepared", webActionId: "wa-1" }),
@@ -656,8 +664,8 @@ describe("TodaySyncStatus", () => {
     vi.mocked(taskIntegrationsDrain).mockResolvedValue({
       drained: 2,
       failed: 0,
-      blocked: 1,
-      blockedReasons: { "ob-held": UNKNOWN },
+      blocked: 2,
+      blockedReasons: { "ob-held": UNKNOWN, "ob-unsaved": UNSAVED },
     });
     await act(async () => {
       headerButton(container).click();
@@ -667,8 +675,8 @@ describe("TodaySyncStatus", () => {
     const effect = (key: string) =>
       translate("ko", `today.sync.refreshEffect.${key}` as Parameters<typeof translate>[1]);
     const rows = dialogRows();
-    expect(rows).toHaveLength(6);
-    ["send", "send", "held", "verify", "check", "apply"].forEach((key, index) =>
+    expect(rows).toHaveLength(7);
+    ["send", "send", "held", "held", "verify", "check", "apply"].forEach((key, index) =>
       expect(rows[index]).toContain(effect(key)),
     );
     expect(rows[0]).toContain("tasks/active/ready.md");
@@ -684,11 +692,13 @@ describe("TodaySyncStatus", () => {
       "ob-ready",
       "ob-failed",
       "ob-held",
+      "ob-unsaved",
     ]);
     expect(taskIntegrationsRetry).not.toHaveBeenCalled();
     expect(dialogRows()).toEqual([]);
     expect(results(container)).toEqual([
       translate("ko", "today.sync.notSent", { note: "tasks/active/alpha.md", reason: UNKNOWN }),
+      translate("ko", "today.sync.notSent", { note: "tasks/active/alpha.md", reason: UNSAVED }),
     ]);
   });
 
@@ -775,6 +785,35 @@ describe("TodaySyncStatus", () => {
     vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 1, failed: 0, blocked: 0 });
     await press("today.sync.retry");
     expect(results(container)).toEqual([translate("ko", "today.sync.retrySuccess")]);
+  });
+
+  it("shows the reason of a held and of a failed request when the list cannot be read", async () => {
+    const container = await renderSection([
+      record({ id: "held", status: "authBlocked", taskPath: "tasks/active/held.md" }),
+      record({ id: "failed", status: "retryNeeded", taskPath: "tasks/active/failed.md" }),
+    ]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    vi.mocked(readTaskIntegrations).mockRejectedValue(new Error("unreadable"));
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 1,
+      blocked: 1,
+      blockedReasons: { held: "insert_waits: check the note.", failed: "Backend Error" },
+    });
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.notSent", {
+        note: "tasks/active/held.md",
+        reason: "insert_waits: check the note.",
+      }),
+      translate("ko", "today.sync.notSent", {
+        note: "tasks/active/failed.md",
+        reason: "Backend Error",
+      }),
+    ]);
   });
 
   it("says that a request did not finish when its reason cannot be read", async () => {

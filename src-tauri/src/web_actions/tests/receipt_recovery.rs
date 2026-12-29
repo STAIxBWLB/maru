@@ -788,15 +788,89 @@ fn apply_names_only_the_requests_of_the_accepted_actions() {
     assert!(stale.exists());
     assert!(!receipt_intent::pending(work, &rows[0]).unwrap());
 
-    // A replay names the row again until it was sent, and never a failed one.
-    fs::write(&first, &original).unwrap();
-    assert_eq!(apply(&tmp).outbox_ids, vec![rows[0].id.clone()]);
-    let mut failed = rows[0].clone();
-    failed.status = OutboxStatus::RetryNeeded;
-    crate::today_outbox::write_record(work, &failed).unwrap();
+    // The action was accepted before, so applying it again names nothing: its
+    // row waits for a run that lists it.
     fs::write(&first, &original).unwrap();
     let replay = apply(&tmp);
     assert_eq!((replay.skipped, replay.outbox_ids.len()), (1, 0));
+    assert_eq!(list_records(work).unwrap(), rows);
+}
+
+#[test]
+fn the_drain_after_an_apply_leaves_a_stale_action_and_older_rows_alone() {
+    let _home = Home::new();
+    let (tmp, stale) = setup("upsert", NOTE, CONTENT);
+    let work = tmp.path();
+    let original = fs::read_to_string(&stale).unwrap();
+    // Stopped between its row and its acknowledgement, then the note changed.
+    interrupt(&tmp, "upsert");
+    fs::write(work.join(NOTE), "---\nstatus: waiting\n---\n# Changed\n").unwrap();
+    let mut older = list_records(work).unwrap().pop().unwrap();
+    older.id = "older".into();
+    older.web_action_id = None;
+    older.task_path = "tasks/active/older.md".into();
+    write_record(work, &older).unwrap();
+    let applied_note = "tasks/active/other.md";
+    fs::write(work.join(applied_note), CONTENT).unwrap();
+    let applied = write_receipt(
+        work,
+        OTHER_ID,
+        &original.replace(ID, OTHER_ID).replace(NOTE, applied_note),
+    );
+    let intent = applied_ledger_path(work).with_file_name(format!("{ID}.json"));
+    let row = |id: &str| work.join(".maru/today/outbox").join(format!("{id}.json"));
+    let stale_row = list_records(work)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.web_action_id.as_deref() == Some(ID))
+        .unwrap();
+    assert!(intent.exists());
+
+    let outcome = apply(&tmp);
+    assert_eq!((outcome.applied, outcome.stale), (1, 1), "{outcome:?}");
+    assert!(!applied.exists());
+    assert_eq!(outcome.outbox_ids.len(), 1);
+    let watched = [
+        work.join(NOTE),
+        intent,
+        stale,
+        row(&stale_row.id),
+        row(&older.id),
+    ];
+    let read = || {
+        watched
+            .iter()
+            .map(|path| fs::read(path).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let before = read();
+    let calls = work.join("calls.log");
+    let gws = work.join("gws");
+    crate::test_support::write_executable_fixture(
+        &gws,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\necho '{{\"id\":\"g-new\"}}'\n",
+            calls.display()
+        ),
+        0o755,
+    )
+    .unwrap();
+
+    let sent = crate::today_outbox::drain_counting(
+        work_path(&tmp),
+        NOW.into(),
+        Some(gws.to_string_lossy().into_owned()),
+        Some(&outcome.outbox_ids),
+        |_| true,
+    )
+    .unwrap();
+    assert_eq!(
+        (sent.drained, sent.blocked, sent.failed),
+        (1, 0, 0),
+        "{sent:?}"
+    );
+    assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+    assert_eq!(read(), before);
 }
 
 #[test]

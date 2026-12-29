@@ -406,10 +406,9 @@ const PROVIDER_LOCAL_COMMIT_FAILED_PREFIX = "provider_succeeded_local_commit_fai
  *  A record being sent carries this mark too, in case the app stops then. */
 export function isInsertUnconfirmed(record: OutboxRecord): boolean {
   return (
-    record.status !== "syncing" &&
     (record.op === "upsert" || record.op === "calendarUpsert") &&
     !record.googleTaskId.trim() &&
-    (record.lastError?.startsWith(PROVIDER_OUTCOME_UNKNOWN_PREFIX) ?? false)
+    isExternalReconciliation(record)
   );
 }
 
