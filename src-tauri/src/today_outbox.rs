@@ -770,11 +770,30 @@ pub(crate) fn recover_outbox_in_transaction(
     ids: Option<&[String]>,
     now: &str,
 ) -> Result<OutboxRecovery, String> {
+    admit_recovery(workspace, lease, work)?;
+    recover_admitted(lease, work, ids, now)
+}
+
+/// Every reason to refuse a recovery before it changes a row.
+fn admit_recovery(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+) -> Result<(), String> {
     workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
     lease.ensure_covered([outbox_dir_for(work), work.join("tasks")])?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
-    assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+    assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)
+}
+
+/// Only after `admit_recovery`. A failure can leave rows that it saved before.
+fn recover_admitted(
+    lease: &PathTransactionLease,
+    work: &Path,
+    ids: Option<&[String]>,
+    now: &str,
+) -> Result<OutboxRecovery, String> {
     let mut outcome = OutboxRecovery {
         recovered: 0,
         dropped: 0,
@@ -1792,11 +1811,8 @@ fn drain_reporting(
     let recovery = with_path_transactions(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
         |lease| {
-            // A workspace that must not be written refuses the call itself.
-            assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
-            Ok(recover_outbox_in_transaction(
-                &workspace, lease, &work, ids, &now_iso,
-            ))
+            admit_recovery(&workspace, lease, &work)?;
+            Ok(recover_admitted(lease, &work, ids, &now_iso))
         },
     )?;
     let mut due = Vec::new();

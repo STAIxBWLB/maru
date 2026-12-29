@@ -1228,6 +1228,19 @@ describe("TodaySyncStatus", () => {
     ]);
   });
 
+  it("does not call a request unsent that another sync finished before a rejected run", async () => {
+    const container = await renderSection([record({ status: "retryNeeded", lastError: "503" })]);
+    vi.mocked(taskIntegrationsDrain).mockRejectedValueOnce("workspace is read-only");
+    vi.mocked(readTaskIntegrations).mockResolvedValue([record({ status: "synced" })]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    const row = container.querySelector(".today-sync-status-row");
+    expect(row?.textContent).toContain(translate("ko", "today.sync.status.synced"));
+    expect(row?.textContent).not.toContain(translate("ko", "today.sync.status.notSent"));
+  });
+
   it("says an error of the run once when a request names it", async () => {
     const container = await renderSection([record({ status: "retryNeeded", lastError: "503" })]);
     const error = "The disk is full.";

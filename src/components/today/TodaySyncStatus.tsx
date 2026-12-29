@@ -255,7 +255,7 @@ function WorkspaceSyncStatus() {
         unfinished: outcome.unfinished ?? [],
       };
     } catch (reason) {
-      // Maru rejects the call only before it sends anything.
+      // Maru rejects the call only when it sent nothing.
       const error = ipcErrorMessage(reason);
       const unfinished = ids.map((id) => ({
         id,

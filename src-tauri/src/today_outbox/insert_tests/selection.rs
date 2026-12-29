@@ -308,7 +308,7 @@ fn an_outbox_that_cannot_be_read_is_not_an_empty_one() {
     // A run does not take it for an empty one either.
     let gws = fx.gws("gws", CREATED);
     let error = fx.drain_ids(&gws, LATER, &["ob-1"]).unwrap_err();
-    assert!(error.contains("outbox"), "{error}");
+    assert!(error.contains("Cannot read the outbox"), "{error}");
     assert_eq!(fx.calls(""), 0);
 }
 
