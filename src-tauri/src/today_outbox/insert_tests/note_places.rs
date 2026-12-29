@@ -223,6 +223,27 @@ fn a_note_that_names_another_item_by_now_keeps_its_link() {
 }
 
 #[test]
+fn a_link_is_removed_only_from_text_that_names_the_item_of_the_call() {
+    let fx = Fixture::new();
+    fx.config();
+    let call = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    let is_link = |call: &OutboxRecord, raw: &str| {
+        send_gate::link_to_item(fx.work(), call, raw)
+            .unwrap()
+            .is_some()
+    };
+    let raw = task("active", "Ship it", LINK);
+    assert!(is_link(&call, &raw));
+    // The same list with another item, and the same item in another list.
+    assert!(!is_link(&call, &raw.replace("g-1", "g-2")));
+    assert!(!is_link(&call, &raw.replace("list-7", "list-8")));
+    let call = fx.queue(OutboxOp::CalendarUpsert, PATH, "g-1");
+    let raw = event("Meet", "calendarEventId: g-1\ncalendarId: main\n");
+    assert!(is_link(&call, &raw));
+    assert!(!is_link(&call, &raw.replace("g-1", "g-2")));
+}
+
+#[test]
 fn a_refusal_stays_in_front_of_the_newest_reason_while_its_line_may_be_there() {
     let broken = "tasks/active/broken.md";
     let fx = Fixture::new();

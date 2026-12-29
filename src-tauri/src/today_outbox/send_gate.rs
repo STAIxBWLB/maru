@@ -269,7 +269,7 @@ thread_local! {
 }
 
 /// The Google ID a note names, with the list or calendar it is in.
-struct Link {
+pub(super) struct Link {
     id: String,
     container: Option<String>,
 }
@@ -1022,7 +1022,11 @@ pub(super) fn finish_without_call(
 /// The link of this text to the item of the call. None when it names another
 /// item by now, or the same ID in another list or calendar. Every removal of a
 /// link asks this about the text that it replaces.
-fn link_to_item(work: &Path, call: &OutboxRecord, raw: &str) -> Result<Option<Link>, String> {
+pub(super) fn link_to_item(
+    work: &Path,
+    call: &OutboxRecord,
+    raw: &str,
+) -> Result<Option<Link>, String> {
     let Some(link) = link_in(call.op, &header_of(raw)) else {
         return Ok(None);
     };
