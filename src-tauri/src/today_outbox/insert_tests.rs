@@ -895,7 +895,7 @@ fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
     assert_eq!(outcome.blocked, 1);
     assert!(outcome.sign_in_required);
     assert_eq!(outcome.unfinished.len(), 1);
-    assert!(outcome.unfinished[0].1.reason.contains("401"));
+    assert!(outcome.unfinished[0].reason.contains("401"));
 }
 
 #[test]
@@ -926,7 +926,7 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
         let outcome = fx.drain(&fx.gws("gws", body), NOW);
         assert_eq!(fx.calls("patch"), 1, "{name}");
         assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
-        let reason = &outcome.unfinished[0].1.reason;
+        let reason = &outcome.unfinished[0].reason;
         assert!(reason.contains(text), "{name}: {reason}");
         assert!(reason.contains("`gws auth status`"), "{name}: {reason}");
         let stored = fx.record(&record.id);

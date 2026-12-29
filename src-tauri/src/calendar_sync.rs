@@ -751,7 +751,7 @@ pub fn calendar_sync_run(
             event_id: None,
             reason: Some(refused.reason),
         }));
-    for (action, request) in drain.unfinished {
+    for request in drain.unfinished {
         let reason = Some(request.reason).filter(|reason| !reason.is_empty());
         // The note that waits for this request already shows the reason.
         let shown = outcome.changes.iter().any(|change| {
@@ -762,7 +762,7 @@ pub fn calendar_sync_run(
         if !shown {
             outcome.changes.push(CalendarSyncChange {
                 rel_path: request.rel_path,
-                action: action.into(),
+                action: request.state.label().into(),
                 event_id: None,
                 reason,
             });

@@ -71,7 +71,6 @@ use crate::win_process::NoWindow;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -204,20 +203,20 @@ pub struct DrainOutcome {
     /// Inserts of this run whose result nobody knows, included in `blocked`.
     #[serde(default)]
     pub unconfirmed: usize,
-    /// Why a request was held, by outbox ID, and in a run with IDs also why it
-    /// failed. A receipt evidence error or the hold of a chosen row is not in
-    /// its last_error: persisting it would change the exact record that a later
-    /// replay or repair must verify.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub blocked_reasons: BTreeMap<String, String>,
     #[serde(skip)]
     pub sent: SentCounts,
     /// New items Google refused for good. Their records are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<RefusedInsert>,
-    /// Every other request of this run that is `held` or `failed`.
-    #[serde(skip)]
-    pub unfinished: Vec<(&'static str, RefusedInsert)>,
+    /// Every other request that this run did not finish. The only source of
+    /// what happened to it: a receipt evidence error or the hold of a chosen row
+    /// is not in its last_error, because persisting it would change the exact
+    /// record that a later replay or repair must verify.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfinished: Vec<UnfinishedRequest>,
+    /// What stopped the run after it had started on its requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     /// Requests that failed or are held and that the caller does not count.
     #[serde(skip)]
     pub other_failed: usize,
@@ -235,6 +234,37 @@ pub struct RefusedInsert {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UnfinishedState {
+    /// It waits for the person.
+    Held,
+    /// It is tried again.
+    Failed,
+    /// The run stopped before it, or it needs a gws that is missing.
+    NotSent,
+}
+
+impl UnfinishedState {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Failed => "failed",
+            Self::NotSent => "not sent",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnfinishedRequest {
+    pub id: String,
+    pub rel_path: String,
+    pub state: UnfinishedState,
+    pub reason: String,
+    pub sign_in_required: bool,
+}
+
 impl DrainOutcome {
     fn blocked_for(&mut self, counted: bool) -> &mut usize {
         if counted {
@@ -244,24 +274,45 @@ impl DrainOutcome {
         }
     }
 
-    /// Report a row that stays as it is.
-    fn hold(&mut self, id: String, rel_path: String, reason: String) {
-        self.blocked_reasons.insert(id, reason.clone());
-        self.unfinished
-            .push(("held", RefusedInsert { rel_path, reason }));
+    fn failed_for(&mut self, counted: bool) -> &mut usize {
+        if counted {
+            &mut self.failed
+        } else {
+            &mut self.other_failed
+        }
+    }
+
+    fn leave(&mut self, record: &OutboxRecord, state: UnfinishedState, reason: String) {
+        self.unfinished.push(UnfinishedRequest {
+            id: record.id.clone(),
+            rel_path: record.task_path.clone(),
+            state,
+            reason,
+            sign_in_required: false,
+        });
     }
 
     /// An error replaces the outcome, so it also names the rows that ended
-    /// before it.
+    /// before it. The row that raised it and those after it only repeat it.
     fn named_in(&self, error: String) -> String {
-        let refused = self.refused.iter().map(|row| ("refused", row));
+        let refused = self
+            .refused
+            .iter()
+            .map(|row| ("refused", &row.rel_path, &row.reason));
         self.unfinished
             .iter()
-            .map(|(label, row)| (*label, row))
+            .filter(|row| row.state != UnfinishedState::NotSent && row.reason != error)
+            .map(|row| (row.state.label(), &row.rel_path, &row.reason))
             .chain(refused)
-            .fold(error, |text, (label, row)| {
-                format!("{text}\n{label}: {}: {}", row.rel_path, row.reason)
+            .fold(error.clone(), |text, (label, rel_path, reason)| {
+                format!("{text}\n{label}: {rel_path}: {reason}")
             })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reason_of(&self, id: &str) -> Option<&String> {
+        let row = self.unfinished.iter().find(|row| row.id == id);
+        row.map(|row| &row.reason)
     }
 }
 
@@ -1281,7 +1332,7 @@ fn drain_record(
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
                 Gate::Hold(reason) if run.chosen => {
-                    run.hold(current.id, current.task_path, reason);
+                    run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }
                 // The stored text already tells the person what to check.
@@ -1666,8 +1717,28 @@ pub fn task_integrations_drain(
 ///
 /// `ids` limits the run to the rows a person chose: those are sent before their
 /// next try and while blocked, and no other row is touched. A chosen row that
-/// cannot be sent keeps its record, with the reason in `blocked_reasons`.
+/// cannot be sent keeps its record, with the reason in `unfinished`.
+///
+/// An error that stops the run is returned as text with the rows before it.
 pub(crate) fn drain_counting(
+    work_path: String,
+    now_iso: String,
+    gws_path: Option<String>,
+    ids: Option<&[String]>,
+    counted: impl Fn(OutboxOp) -> bool,
+) -> Result<DrainOutcome, String> {
+    let mut outcome = drain_reporting(work_path, now_iso, gws_path, ids, counted)?;
+    match outcome.error.take() {
+        Some(error) => Err(outcome.named_in(error)),
+        None => Ok(outcome),
+    }
+}
+
+const OTHER_SYNC: &str = "Another sync is sending this request or has just changed it, so it was not sent here. Open Today again to check its state";
+
+/// The same run, but an error that stops it is part of the outcome and every
+/// row it leaves behind has its entry. `Err` means that no row was touched.
+fn drain_reporting(
     work_path: String,
     now_iso: String,
     gws_path: Option<String>,
@@ -1701,7 +1772,8 @@ pub(crate) fn drain_counting(
             || guard.released(&record)
             || chosen && (can_be_chosen(&record) || guard.settled_by_note(&record)))
         {
-            // Only a row to check in Google stays behind when it was chosen.
+            // Only a row to check in Google stays behind when it was chosen, or
+            // one that another sync has.
             if chosen
                 && matches!(
                     record.status,
@@ -1713,11 +1785,10 @@ pub(crate) fn drain_counting(
                 if send_gate::insert_unconfirmed(&record) {
                     outcome.unconfirmed += usize::from(counts);
                 }
-                outcome.hold(
-                    record.id,
-                    record.task_path,
-                    record.last_error.unwrap_or_default(),
-                );
+                let reason = record.last_error.clone().unwrap_or_default();
+                outcome.leave(&record, UnfinishedState::Held, reason);
+            } else if chosen && record.status != OutboxStatus::Synced {
+                outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
             }
             continue;
         }
@@ -1734,7 +1805,7 @@ pub(crate) fn drain_counting(
         *outcome.blocked_for(counted(record.op)) += 1;
         let id = record.web_action_id.as_deref().unwrap_or_default();
         let reason = format!("Receipt {id}: {cause}");
-        outcome.hold(record.id, record.task_path, reason);
+        outcome.leave(&record, UnfinishedState::Held, reason);
     }
     drop(workspace);
     if due.is_empty() {
@@ -1742,11 +1813,11 @@ pub(crate) fn drain_counting(
     }
     // A row that only its note ends needs no gws, so it cannot wait for one.
     let gws_bin = resolve_gws(gws_path.as_deref());
-    let mut needs_gws = false;
-    for record in due {
+    let mut due = due.into_iter();
+    while let Some(record) = due.next() {
         let counts = counted(record.op);
         let before = outcome.sent.clone();
-        let (status, saved) = drain_record(
+        let drained = drain_record(
             &work,
             gws_bin.as_deref().ok(),
             &record,
@@ -1754,8 +1825,29 @@ pub(crate) fn drain_counting(
             now,
             &caller_parent,
             &mut outcome,
-        )
-        .map_err(|error| outcome.named_in(error))?;
+        );
+        let (status, saved) = match drained {
+            Ok(drained) => drained,
+            Err(error) => {
+                // Google has the change, so the person must look before a retry.
+                if error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED) {
+                    *outcome.blocked_for(counts) += 1;
+                    outcome.leave(&record, UnfinishedState::Held, error.clone());
+                } else {
+                    *outcome.failed_for(counts) += 1;
+                    outcome.leave(&record, UnfinishedState::Failed, error.clone());
+                }
+                for later in due {
+                    let reason = format!(
+                        "The run stopped at {} before this request, so it was not sent: {error}. Settle that one, then choose Retry here",
+                        record.task_path
+                    );
+                    outcome.leave(&later, UnfinishedState::NotSent, reason);
+                }
+                outcome.error = Some(error);
+                return Ok(outcome);
+            }
+        };
         #[cfg(test)]
         PathTransactionLease::test_stage(
             std::slice::from_ref(&work),
@@ -1763,7 +1855,9 @@ pub(crate) fn drain_counting(
         );
         // Only an untouched record has nothing saved and is still ready.
         if status == OutboxStatus::Ready && saved.is_none() {
-            needs_gws = true;
+            let error = gws_bin.clone().err().unwrap_or_default();
+            outcome.leave(&record, UnfinishedState::NotSent, error.clone());
+            outcome.error = Some(error);
             continue;
         }
         if !counts {
@@ -1780,14 +1874,20 @@ pub(crate) fn drain_counting(
             saved
         });
         if let Some(stored) = &stored {
-            let held = status == OutboxStatus::AuthBlocked;
-            outcome.unfinished.push((
-                if held { "held" } else { "failed" },
-                RefusedInsert {
-                    rel_path: stored.task_path.clone(),
-                    reason: stored.last_error.clone().unwrap_or_default(),
+            let sign_in_required = stored.sign_in_required == Some(true);
+            outcome.sign_in_required |= sign_in_required;
+            outcome.unfinished.push(UnfinishedRequest {
+                id: stored.id.clone(),
+                rel_path: stored.task_path.clone(),
+                // A chosen row that Maru holds is not saved, so this is Google's.
+                state: if status == OutboxStatus::AuthBlocked && !outcome.chosen {
+                    UnfinishedState::Held
+                } else {
+                    UnfinishedState::Failed
                 },
-            ));
+                reason: stored.last_error.clone().unwrap_or_default(),
+                sign_in_required,
+            });
         }
         match status {
             OutboxStatus::Synced => outcome.drained += usize::from(counts),
@@ -1797,33 +1897,15 @@ pub(crate) fn drain_counting(
                 if send_gate::insert_unconfirmed(stored.as_ref().unwrap_or(&record)) {
                     outcome.unconfirmed += usize::from(counts);
                 }
-                if let Some(stored) = stored {
-                    if stored.sign_in_required == Some(true) {
-                        outcome.sign_in_required = true;
-                    } else {
-                        outcome
-                            .blocked_reasons
-                            .insert(stored.id, stored.last_error.unwrap_or_default());
-                    }
+            }
+            // Another drain owns this record.
+            OutboxStatus::Syncing => {
+                if outcome.chosen {
+                    outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
                 }
             }
-            OutboxStatus::Syncing => {} // Another drain owns this record.
-            _ => {
-                if counts {
-                    outcome.failed += 1;
-                } else {
-                    outcome.other_failed += 1;
-                }
-                if let Some(stored) = stored.filter(|_| outcome.chosen) {
-                    outcome
-                        .blocked_reasons
-                        .insert(stored.id, stored.last_error.unwrap_or_default());
-                }
-            }
+            _ => *outcome.failed_for(counts) += 1,
         }
-    }
-    if needs_gws {
-        gws_bin.map_err(|error| outcome.named_in(error))?;
     }
     Ok(outcome)
 }
@@ -1890,13 +1972,22 @@ pub(crate) fn task_integrations_retry_in_transaction(
 pub fn read_task_integrations(work_path: String) -> Result<Vec<OutboxRecord>, String> {
     let work = normalize_existing_dir(&work_path)?;
     let dir = outbox_dir_for(&work);
-    match fs::read_dir(&dir) {
+    match fs::read_dir(&dir).and_then(all_listed) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!(
             "Cannot read the outbox {}: {err}. Restore the folder or its permissions, then open Today again",
             dir.display()
         )),
         _ => list_records(&work),
     }
+}
+
+/// `list_records` skips an entry it cannot list, which would look like a
+/// shorter list. An entry that is gone by now is not one of them.
+fn all_listed<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> std::io::Result<()> {
+    entries
+        .filter_map(Result::err)
+        .find(|err| err.kind() != std::io::ErrorKind::NotFound)
+        .map_or(Ok(()), Err)
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run
@@ -1916,7 +2007,7 @@ pub mod ipc {
                 &[PathBuf::from(&work_path)],
                 "worker:task_integrations_drain",
             );
-            drain_counting(work_path, now_iso, gws_path, ids.as_deref(), |_| true)
+            drain_reporting(work_path, now_iso, gws_path, ids.as_deref(), |_| true)
         })
         .await
         .map_err(|err| format!("task_integrations_drain_task_failed: {err}"))?
@@ -1961,6 +2052,17 @@ pub(crate) mod tests {
     use super::*;
 
     const NOW: &str = "2026-07-21T09:00:00+09:00";
+
+    #[test]
+    fn an_entry_that_cannot_be_listed_is_an_error() {
+        use std::io::{Error, ErrorKind};
+        let list = |kind| all_listed(vec![Ok(1), Err(Error::from(kind)), Ok(2)].into_iter());
+        assert_eq!(
+            list(ErrorKind::PermissionDenied).unwrap_err().kind(),
+            ErrorKind::PermissionDenied
+        );
+        assert!(list(ErrorKind::NotFound).is_ok());
+    }
 
     fn write_fake_gws(dir: &Path, name: &str, body: &str) -> PathBuf {
         let bin = dir.join(name);
@@ -2079,8 +2181,11 @@ pub(crate) mod tests {
             (1, 1, 0)
         );
         assert_eq!(fs::read(record_path(work, &web.id)).unwrap(), original);
-        assert_eq!(outcome.blocked_reasons.len(), 1);
-        assert!(outcome.blocked_reasons[&web.id].contains("Web action held"));
+        assert_eq!(outcome.unfinished.len(), 1);
+        assert!(outcome
+            .reason_of(&web.id)
+            .unwrap()
+            .contains("Web action held"));
         assert_eq!(
             read_record(work, &local.id).unwrap().status,
             OutboxStatus::Synced
@@ -2091,7 +2196,7 @@ pub(crate) mod tests {
         fs::write(ledger, format!("{ack}\n")).unwrap();
         let resumed = drain();
         assert_eq!((resumed.drained, resumed.blocked), (1, 0));
-        assert!(resumed.blocked_reasons.is_empty());
+        assert!(resumed.unfinished.is_empty());
         assert_eq!(fs::read_to_string(log).unwrap().lines().count(), 2);
     }
 
@@ -3361,7 +3466,9 @@ pub(crate) mod tests {
                 Some(fake.to_string_lossy().into_owned()),
                 None,
             ))
-            .unwrap_err();
+            .unwrap()
+            .error
+            .unwrap();
             assert!(
                 err.starts_with(PROVIDER_LOCAL_COMMIT_FAILED),
                 "{rejection}: {err}"
@@ -3564,7 +3671,9 @@ pub(crate) mod tests {
                 Some(fake.to_string_lossy().into_owned()),
                 None,
             ))
-            .unwrap_err();
+            .unwrap()
+            .error
+            .unwrap();
             assert!(
                 err.starts_with("provider_succeeded_local_commit_failed:"),
                 "{err}"
@@ -3701,7 +3810,9 @@ pub(crate) mod tests {
             Some(fake.to_string_lossy().into_owned()),
             None,
         ))
-        .unwrap_err();
+        .unwrap()
+        .error
+        .unwrap();
         assert!(err.starts_with(PROVIDER_LOCAL_COMMIT_FAILED), "{err}");
         assert!(!root.exists());
         drop(hook);

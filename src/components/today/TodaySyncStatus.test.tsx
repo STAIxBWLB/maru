@@ -7,7 +7,14 @@ import { LocaleContext, t as translate } from "../../lib/i18n";
 import "../../lib/i18n/testing";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
-import type { DrainOutcome, OutboxRecord, TodaySnapshot, WebActionSummary } from "../../lib/today";
+import type {
+  DrainOutcome,
+  OutboxRecord,
+  TodaySnapshot,
+  UnfinishedRequest,
+  WebActionSummary,
+} from "../../lib/today";
+import { resetSyncStateForTests } from "../../lib/todaySyncStore";
 import type { TodayContextValue } from "./todayContext";
 import { TodayContext } from "./todayContext";
 import { TodaySyncStatus } from "./TodaySyncStatus";
@@ -52,6 +59,17 @@ function record(overrides: Partial<OutboxRecord>): OutboxRecord {
     createdAt: "2026-07-21T00:00:00Z",
     updatedAt: "2026-07-21T00:01:00Z",
     recordRevision: "record-revision-1",
+    ...overrides,
+  };
+}
+
+function unfinished(overrides: Partial<UnfinishedRequest>): UnfinishedRequest {
+  return {
+    id: "ob-1",
+    relPath: "tasks/active/alpha.md",
+    state: "failed",
+    reason: "",
+    signInRequired: false,
     ...overrides,
   };
 }
@@ -119,6 +137,23 @@ async function renderWorkspace(root: Root, workPath: string): Promise<void> {
   });
 }
 
+/** Close the panel, as a change of the stage does, and open it again. */
+async function closePanel(): Promise<void> {
+  await unmountReactRoot(roots.pop()!);
+  document.body.innerHTML = "";
+}
+
+async function reopenPanel(): Promise<HTMLElement> {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  roots.push(createRoot(container));
+  await renderWorkspace(roots[roots.length - 1], "/tmp/work");
+  await act(async () => {
+    headerButton(container).click();
+  });
+  return container;
+}
+
 function headerButton(container: HTMLElement): HTMLButtonElement {
   return container.querySelector<HTMLButtonElement>(".today-sync-status-header")!;
 }
@@ -147,6 +182,7 @@ describe("TodaySyncStatus", () => {
   afterEach(async () => {
     for (const root of roots.splice(0)) await unmountReactRoot(root);
     vi.clearAllMocks();
+    resetSyncStateForTests();
     document.body.innerHTML = "";
   });
 
@@ -616,7 +652,7 @@ describe("TodaySyncStatus", () => {
     });
     const row = container.querySelector(".today-sync-status-row")!;
     expect(row.textContent).toContain(translate("ko", "today.sync.verifyExternalHint"));
-    expect(row.textContent).not.toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1" }));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1", field: "googleTaskId" }));
   });
 
   it("offers neither retry nor repair while Google may already have the item", async () => {
@@ -638,7 +674,7 @@ describe("TodaySyncStatus", () => {
     });
     const row = container.querySelector(".today-sync-status-row")!;
     expect(row.querySelector("button")).toBeNull();
-    expect(row.textContent).toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1" }));
+    expect(row.textContent).toContain(translate("ko", "today.sync.unconfirmedInsertHint", { line: "googleTaskInsert: ob-1", field: "googleTaskId" }));
     expect(row.textContent).not.toContain(translate("ko", "today.sync.authHint"));
   });
 
@@ -665,7 +701,10 @@ describe("TodaySyncStatus", () => {
       drained: 2,
       failed: 0,
       blocked: 2,
-      blockedReasons: { "ob-held": UNKNOWN, "ob-unsaved": UNSAVED },
+      unfinished: [
+        unfinished({ id: "ob-held", state: "held", reason: UNKNOWN }),
+        unfinished({ id: "ob-unsaved", state: "held", reason: UNSAVED }),
+      ],
     });
     await act(async () => {
       headerButton(container).click();
@@ -737,7 +776,7 @@ describe("TodaySyncStatus", () => {
     expect(dialogRows()).toEqual([]);
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
     expect(results(container)).toEqual([
-      translate("ko", "today.sync.failed", { reason: "Cannot read the outbox." }),
+      translate("ko", "today.sync.listUnreadable", { reason: "Cannot read the outbox." }),
     ]);
   });
 
@@ -758,7 +797,12 @@ describe("TodaySyncStatus", () => {
     const container = await renderSection([
       record({ status: "retryNeeded", lastError: "error[api]: Backend Error" }),
     ]);
-    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 0, failed: 1, blocked: 0 });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      unfinished: [unfinished({ reason: "error[api]: Backend Error" })],
+    });
     await act(async () => {
       headerButton(container).click();
     });
@@ -777,6 +821,7 @@ describe("TodaySyncStatus", () => {
       failed: 0,
       blocked: 1,
       signInRequired: true,
+      unfinished: [unfinished({ reason: "error[auth]: 401", signInRequired: true })],
     });
     await press("today.sync.retry");
     expect(results(container)).toContain(translate("ko", "today.sync.authHint"));
@@ -804,7 +849,15 @@ describe("TodaySyncStatus", () => {
       drained: 0,
       failed: 1,
       blocked: 1,
-      blockedReasons: { held: "insert_waits: check the note.", failed: "Backend Error" },
+      unfinished: [
+        unfinished({
+          id: "held",
+          relPath: "tasks/active/held.md",
+          state: "held",
+          reason: "insert_waits: check the note.",
+        }),
+        unfinished({ id: "failed", relPath: "tasks/active/failed.md", reason: "Backend Error" }),
+      ],
     });
     await press("today.sync.refreshConfirm");
     expect(results(container)).toEqual([
@@ -825,7 +878,12 @@ describe("TodaySyncStatus", () => {
       record({ status: "retryNeeded", lastError: "error of an earlier run" }),
     ]);
     vi.mocked(readTaskIntegrations).mockRejectedValue(new Error("unreadable"));
-    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 1, blocked: 0 });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      unfinished: [unfinished({})],
+    });
     await act(async () => {
       headerButton(container).click();
     });
@@ -879,11 +937,11 @@ describe("TodaySyncStatus", () => {
       drained: 0,
       failed: 0,
       blocked: 1,
-      blockedReasons: { held: reason },
+      unfinished: [unfinished({ id: "held", state: "held", reason })],
     });
     await press("today.sync.retry");
     const [held, other] = container.querySelectorAll(".today-sync-status-row");
-    expect(held.textContent).toContain(translate("ko", "today.sync.status.requestFailed"));
+    expect(held.textContent).toContain(translate("ko", "today.sync.status.notSent"));
     expect(held.querySelector(".today-sync-status-hint")).toBeNull();
     expect(held.getAttribute("title")).toBe(reason);
     expect(other.textContent).toContain(translate("ko", "today.sync.authHint"));
@@ -894,6 +952,7 @@ describe("TodaySyncStatus", () => {
       failed: 0,
       blocked: 1,
       signInRequired: true,
+      unfinished: [unfinished({ id: "held", reason: "401", signInRequired: true })],
     });
     await press("today.sync.retry");
     expect(container.querySelector(".today-sync-status-row")!.textContent).toContain(
@@ -924,7 +983,12 @@ describe("TodaySyncStatus", () => {
 
   it("keeps the last result while refresh-all asks, and when it is cancelled", async () => {
     const container = await renderSection([record({ status: "retryNeeded", lastError: "busy" })]);
-    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 0, failed: 1, blocked: 0 });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      unfinished: [unfinished({ reason: "busy" })],
+    });
     await act(async () => {
       headerButton(container).click();
     });
@@ -935,6 +999,15 @@ describe("TodaySyncStatus", () => {
     expect(results(container)).toEqual(shown);
     await press("dialog.cancel");
     expect(results(container)).toEqual(shown);
+
+    // Also when there is no question, because the list cannot be read.
+    vi.mocked(readTaskIntegrations).mockRejectedValueOnce("Cannot read the outbox.");
+    await press("today.sync.refresh");
+    expect(dialogRows()).toEqual([]);
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.listUnreadable", { reason: "Cannot read the outbox." }),
+      ...shown,
+    ]);
   });
 
   it("refresh-all sends an interrupted request of a note and says it can be removed", async () => {
@@ -999,6 +1072,213 @@ describe("TodaySyncStatus", () => {
     await renderWorkspace(root, "/tmp/work");
     expect(dialogRows()).toEqual([]);
     expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
+
+    // The late answer is where its run was started.
+    await act(async () => {
+      headerButton(container).click();
+    });
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: "late answer" }),
+    ]);
+  });
+
+  it.each([
+    "run finished",
+    "run stopped by an error",
+    "panel closed and opened after the answer",
+    "panel closed and opened before the answer",
+  ])("shows each request of the last run from its answer: %s", async (variant) => {
+    const stopped = variant === "run stopped by an error";
+    const notes = ["ready", "blocked", "late"].map((name) => `tasks/active/${name}.md`);
+    let container = await renderSection([
+      record({ id: "ob-ready", status: "ready", taskPath: notes[0] }),
+      record({
+        id: "ob-blocked",
+        status: "authBlocked",
+        taskPath: notes[1],
+        signInRequired: true,
+        lastError: "401 of an earlier run",
+      }),
+      record({ id: "ob-late", status: "retryNeeded", taskPath: notes[2], lastError: "old" }),
+    ]);
+    let answer: (outcome: DrainOutcome) => void = () => {};
+    vi.mocked(taskIntegrationsDrain).mockImplementationOnce(
+      () => new Promise((resolve) => { answer = resolve; }),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    const before = variant.endsWith("before the answer");
+    if (before) {
+      await closePanel();
+      container = await reopenPanel();
+      // The run still goes on, so nothing can start another one.
+      const controls = container.querySelectorAll<HTMLButtonElement>(
+        ".today-sync-status-body button",
+      );
+      expect(controls.length).toBeGreaterThan(1);
+      controls.forEach((button) => expect(button.disabled).toBe(true));
+    }
+    const reasons = ["The note asks for something else.", "Receipt wa-1 is unfinished.", "Not reached."];
+    await act(async () => {
+      answer({
+        drained: 0,
+        failed: 0,
+        blocked: 2,
+        error: stopped ? "The disk is full." : undefined,
+        unfinished: ["ob-ready", "ob-blocked", "ob-late"].map((id, index) => ({
+          id,
+          relPath: notes[index],
+          state: index < 2 ? "held" : "notSent",
+          reason: reasons[index],
+          signInRequired: false,
+        })),
+      });
+    });
+    if (variant.endsWith("after the answer")) {
+      await closePanel();
+      container = await reopenPanel();
+    }
+    const rows = [...container.querySelectorAll(".today-sync-status-row")];
+    expect(rows.map((row) => row.querySelector(".today-sync-badge")?.textContent)).toEqual(
+      Array(3).fill(translate("ko", "today.sync.status.notSent")),
+    );
+    expect(rows.map((row) => row.getAttribute("title"))).toEqual(reasons);
+    rows.forEach((row) => expect(row.querySelector("button")?.disabled).toBe(false));
+    expect(container.querySelector(".today-spin")).toBeNull();
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.authHint"));
+    expect(headerButton(container).textContent).toContain(
+      translate("ko", "today.sync.problemCount", { count: 3 }),
+    );
+    expect(results(container)).toEqual([
+      ...(stopped ? [translate("ko", "today.sync.failed", { reason: "The disk is full." })] : []),
+      ...reasons.map((reason, index) =>
+        translate("ko", "today.sync.notSent", { note: notes[index], reason }),
+      ),
+    ]);
+    expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the request that stopped the run once, with its note", async () => {
+    const container = await renderSection([record({ status: "ready" })]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      error: "The disk is full.",
+      unfinished: [unfinished({ reason: "The disk is full." })],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.notSent", {
+        note: "tasks/active/alpha.md",
+        reason: "The disk is full.",
+      }),
+    ]);
+  });
+
+  it("shows a request from its record again after a later sync changed it", async () => {
+    let container = await renderSection([record({ status: "retryNeeded" })]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      unfinished: [unfinished({ state: "held", reason: "The note is open elsewhere." })],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    expect(results(container)).toHaveLength(1);
+
+    vi.mocked(readTaskIntegrations).mockResolvedValue([
+      record({ status: "retryNeeded", lastError: "Backend Error", updatedAt: "2099-01-01T00:00:00Z" }),
+    ]);
+    await closePanel();
+    container = await reopenPanel();
+    const row = container.querySelector(".today-sync-status-row")!;
+    expect(row.getAttribute("title")).toBe("Backend Error");
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.retryNeeded"));
+    expect(results(container)).toEqual([]);
+  });
+
+  it("does not let an older read replace the list of a later one", async () => {
+    const container = await renderSection([record({ status: "retryNeeded" })]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 1, failed: 0, blocked: 0 });
+    let older: (records: OutboxRecord[]) => void = () => {};
+    vi.mocked(readTaskIntegrations).mockImplementationOnce(
+      () => new Promise((resolve) => { older = resolve; }),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    vi.mocked(readTaskIntegrations).mockResolvedValue([record({ status: "synced" })]);
+    await press("today.sync.refresh");
+    await act(async () => {
+      older([record({ status: "retryNeeded" })]);
+    });
+    expect(container.querySelector(".today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.synced"),
+    );
+  });
+
+  it("says that the plan changed while the top priorities were applied", async () => {
+    const container = await renderSection([], [], true);
+    vi.mocked(webActionsApply).mockResolvedValue({
+      applied: 0,
+      skipped: 0,
+      stale: 0,
+      invalid: 0,
+      items: [],
+      outboxIds: [],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(webActionsImportTop).mockResolvedValueOnce({
+      imported: 0,
+      changed: false,
+      truncated: 0,
+      reason: "conflict",
+    });
+    await press("today.sync.web.apply");
+    expect(results(container)).toContain(translate("ko", "today.sync.web.topConflict"));
+    expect(contextReload).not.toHaveBeenCalled();
+  });
+
+  it("opens the changed plan also when the panel was closed during the apply", async () => {
+    const container = await renderSection([], [], true);
+    vi.mocked(webActionsApply).mockResolvedValue({
+      applied: 0,
+      skipped: 0,
+      stale: 0,
+      invalid: 0,
+      items: [],
+      outboxIds: [],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    let answer: () => void = () => {};
+    vi.mocked(webActionsImportTop).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ imported: 3, changed: true, truncated: 0, reason: "imported" });
+        }),
+    );
+    await press("today.sync.web.apply");
+    await closePanel();
+    await act(async () => {
+      answer();
+    });
+    expect(contextReload).toHaveBeenCalledTimes(1);
   });
 
   it("shows the truncation notice even when nothing is pending", async () => {

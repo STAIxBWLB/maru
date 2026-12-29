@@ -706,7 +706,7 @@ fn ready_record_without_acknowledgement_cannot_drain_even_if_intent_was_lost() {
     )
     .unwrap();
     assert_eq!((held.blocked, held.drained), (1, 0));
-    assert!(held.blocked_reasons[&before[0].id].contains(ID));
+    assert!(held.reason_of(&before[0].id).unwrap().contains(ID));
     fs::write(work.join(NOTE), "Changed after the intent disappeared").unwrap();
     assert_held(&tmp, &pending);
     let result = crate::today_outbox::task_integrations_drain(
@@ -894,6 +894,6 @@ fn a_chosen_row_keeps_its_record_while_the_approval_log_is_unreadable() {
     )
     .unwrap();
     assert_eq!((outcome.blocked, outcome.drained), (1, 0));
-    assert!(outcome.blocked_reasons[&row.id].contains(ID));
+    assert!(outcome.reason_of(&row.id).unwrap().contains(ID));
     assert_eq!(fs::read(&path).unwrap(), before);
 }

@@ -16,6 +16,19 @@ impl Fixture {
         )
     }
 
+    /// The answer of the panel, which has an entry for each unfinished row.
+    fn report(&self, gws: &str, rows: &[&OutboxRecord]) -> DrainOutcome {
+        let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
+        drain_reporting(
+            self.work_path(),
+            LATER.to_string(),
+            Some(gws.to_string()),
+            Some(&ids),
+            |_| true,
+        )
+        .unwrap()
+    }
+
     /// A saved request in the given state, with its note.
     fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
         self.note(rel, NOTE);
@@ -111,7 +124,7 @@ fn a_held_request_stays_as_it_is_and_does_not_stop_the_others() {
         (outcome.drained, outcome.blocked, outcome.unconfirmed),
         (1, 1, 1)
     );
-    assert_eq!(outcome.blocked_reasons.get(&held), Some(&reason));
+    assert_eq!(outcome.reason_of(&held), Some(&reason));
     assert_eq!(fx.record(&next.id).status, OutboxStatus::Synced);
     assert_eq!(fx.bytes(&held), before);
     assert_eq!(fx.calls("insert"), 2, "the unknown result and the new one");
@@ -136,7 +149,7 @@ fn a_chosen_request_without_an_id_is_not_sent_after_google_may_have_done_it() {
 
         let outcome = fx.drain_ids(&gws, HOUR_LATER, &[&row.id]).unwrap();
         assert_eq!((outcome.drained, outcome.blocked), (0, 1), "{error}");
-        assert_eq!(outcome.blocked_reasons.get(&row.id), Some(&error));
+        assert_eq!(outcome.reason_of(&row.id), Some(&error));
         assert_eq!((fx.calls(""), fx.bytes(&row.id)), (0, before), "{error}");
     }
 }
@@ -170,7 +183,7 @@ fn a_chosen_request_that_must_wait_keeps_its_record() {
             "{status:?}"
         );
         assert!(!outcome.sign_in_required, "{status:?}");
-        let reason = &outcome.blocked_reasons[&row.id];
+        let reason = outcome.reason_of(&row.id).unwrap();
         assert!(reason.starts_with("insert_waits"), "{status:?}: {reason}");
         assert!(reason.contains(rel), "{status:?}: {reason}");
         assert_eq!(fx.calls("insert"), 1, "{status:?}");
@@ -196,7 +209,7 @@ fn a_chosen_request_keeps_its_record_when_its_line_cannot_be_removed() {
     let outcome = fx.drain_ids(&gws, LATER, &[&id]).unwrap();
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 1));
-    let reason = &outcome.blocked_reasons[&id];
+    let reason = outcome.reason_of(&id).unwrap();
     assert!(reason.contains("from tasks/active/task.md"), "{reason}");
     assert_eq!(fx.bytes(&id), before);
 }
@@ -217,7 +230,7 @@ fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
 
         let chosen = fx.drain_ids(&gws, LATER, &[&row.id]).unwrap();
         assert_eq!((chosen.blocked, chosen.unconfirmed), (1, 1), "{status:?}");
-        assert_eq!(chosen.blocked_reasons[&row.id], error, "{status:?}");
+        assert_eq!(chosen.reason_of(&row.id), Some(&error), "{status:?}");
         assert_eq!(fx.bytes(&row.id), before, "{status:?}");
 
         fx.drain(&gws, LATER);
@@ -277,7 +290,7 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
     let outcome = fx.drain_ids(&gws, LATER, &[&row.id]).unwrap();
     assert_eq!((outcome.failed, outcome.blocked), (1, 0));
     assert_eq!(
-        outcome.blocked_reasons.get(&row.id),
+        outcome.reason_of(&row.id),
         fx.record(&row.id).last_error.as_ref()
     );
 }
@@ -369,4 +382,138 @@ fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
         "{error}"
     );
     assert!(!error.starts_with('\n'), "{error}");
+}
+
+fn states(outcome: &DrainOutcome) -> Vec<(&str, UnfinishedState)> {
+    let rows = outcome.unfinished.iter();
+    rows.map(|row| (row.id.as_str(), row.state)).collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let mut rows = ["a", "b", "c"].map(|name| {
+        fx.row(
+            &format!("tasks/active/{name}.md"),
+            OutboxStatus::Ready,
+            None,
+        )
+    });
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    let [sent, broken, later] = &mut rows;
+    broken.google_task_id = "g-1".into();
+    write_record(fx.work(), broken).unwrap();
+    let note = fx.work().join(&broken.task_path);
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    let before = fx.bytes(&later.id);
+
+    let outcome = fx.report(&gws, &[sent, broken, later]);
+    let error = outcome.error.clone().unwrap();
+    assert_eq!((outcome.drained, outcome.failed), (1, 1));
+    assert_eq!(
+        states(&outcome),
+        [
+            (broken.id.as_str(), UnfinishedState::Failed),
+            (later.id.as_str(), UnfinishedState::NotSent),
+        ]
+    );
+    assert_eq!(outcome.reason_of(&broken.id), Some(&error));
+    let reason = outcome.reason_of(&later.id).unwrap();
+    assert!(reason.contains(&broken.task_path), "{reason}");
+    assert!(reason.contains(&error), "{reason}");
+    assert_eq!(fx.bytes(&later.id), before);
+    // The text form for the other callers does not repeat them.
+    assert_eq!(outcome.named_in(error.clone()), error);
+}
+
+#[test]
+fn a_run_without_gws_says_so_for_each_request_that_needs_it() {
+    let fx = Fixture::new();
+    let error = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
+    let blocked = OutboxStatus::AuthBlocked;
+    let held = fx.row("tasks/active/held.md", blocked, Some(&error));
+    let ready = fx.row("tasks/active/ready.md", OutboxStatus::Ready, None);
+    let failed = fx.row(
+        "tasks/active/failed.md",
+        OutboxStatus::RetryNeeded,
+        Some("503"),
+    );
+    let before = [&held, &ready, &failed].map(|row| fx.bytes(&row.id));
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let outcome = fx.report(&missing, &[&held, &ready, &failed]);
+    let stopped = outcome.error.clone().unwrap();
+    assert!(stopped.starts_with("cli_missing"), "{stopped}");
+    assert_eq!(outcome.reason_of(&held.id), Some(&error));
+    for row in [&ready, &failed] {
+        assert_eq!(outcome.reason_of(&row.id), Some(&stopped));
+    }
+    assert_eq!(outcome.unfinished.len(), 3);
+    assert_eq!((outcome.blocked, outcome.sign_in_required), (1, false));
+    assert_eq!(
+        [&held, &ready, &failed].map(|row| fx.bytes(&row.id)),
+        before
+    );
+}
+
+#[test]
+fn a_sign_in_problem_is_named_by_the_request_that_met_it() {
+    let fx = Fixture::new();
+    let error = format!("{PROVIDER_OUTCOME_UNKNOWN}: 401 is in this note");
+    let blocked = OutboxStatus::AuthBlocked;
+    let held = fx.row("tasks/active/401.md", blocked, Some(&error));
+    let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    row.google_task_id = "g-1".into();
+    write_record(fx.work(), &row).unwrap();
+    let gws = fx.gws(
+        "gws",
+        "echo 'Using keyring backend: keyring' >&2; echo '{\"error\":{\"code\":401}}'; exit 1\n",
+    );
+
+    let outcome = fx.report(&gws, &[&held, &row]);
+    assert!(outcome.sign_in_required && outcome.error.is_none());
+    for entry in &outcome.unfinished {
+        // Maru holds the first; Google answered the second.
+        let sent = entry.id == row.id;
+        let state = if sent {
+            UnfinishedState::Failed
+        } else {
+            UnfinishedState::Held
+        };
+        assert_eq!((entry.state, entry.sign_in_required), (state, sent));
+    }
+    assert_eq!(outcome.unfinished.len(), 2);
+}
+
+#[test]
+fn a_chosen_request_that_another_sync_is_sending_says_so() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let owned = fx.row("tasks/active/owned.md", OutboxStatus::Syncing, None);
+    let before = fx.bytes(&owned.id);
+    let flight = OutboxFlight(Arc::new(()));
+    let key = record_path(fx.work(), &owned.id).canonicalize().unwrap();
+    ACTIVE_OUTBOX
+        .lock()
+        .unwrap()
+        .push((key, Arc::downgrade(&flight.0)));
+
+    let outcome = fx.report(&gws, &[&owned]);
+    assert_eq!(
+        states(&outcome),
+        [(owned.id.as_str(), UnfinishedState::NotSent)]
+    );
+    assert_eq!(outcome.unfinished[0].reason, OTHER_SYNC);
+    assert_eq!(
+        (outcome.drained, outcome.failed, outcome.blocked),
+        (0, 0, 0)
+    );
+    assert_eq!((fx.calls("insert"), fx.bytes(&owned.id)), (0, before));
+
+    // When that sync is gone, its interrupted request is one to send again.
+    drop(flight);
+    assert_eq!(fx.report(&gws, &[&owned]).drained, 1);
 }

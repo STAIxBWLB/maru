@@ -469,14 +469,27 @@ export interface RefusedInsert {
   reason: string;
 }
 
+/** A request that a run chose and did not finish. */
+export interface UnfinishedRequest {
+  id: string;
+  relPath: string;
+  /** `held`: Maru did not send it. `failed`: the send did not succeed.
+   *  `notSent`: the run did not get to it. */
+  state: "held" | "failed" | "notSent";
+  reason: string;
+  signInRequired: boolean;
+}
+
 export interface DrainOutcome {
   drained: number;
   failed: number;
   blocked: number;
   signInRequired?: boolean;
   refused?: RefusedInsert[];
-  /** Why a request was held, by request ID. */
-  blockedReasons?: Record<string, string>;
+  /** One entry per request that the run did not finish. */
+  unfinished?: UnfinishedRequest[];
+  /** The error that stopped the run. */
+  error?: string;
 }
 
 export interface RetryOutcome {

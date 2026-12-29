@@ -124,6 +124,7 @@ export const TodayPane = memo(function TodayPane({
   const snapshotRef = useRef<TodaySnapshot | null>(null);
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const paneIdentityRef = useRef(0);
+  const workPathRef = useRef(workPath);
   const refreshGenerationRef = useRef(0);
   // Seeded with the mount-time epoch: only rollovers that happen while this
   // pane is mounted re-route; a remount after an earlier rollover keeps the
@@ -139,6 +140,7 @@ export const TodayPane = memo(function TodayPane({
   const availableRoute = availableTodayRoute(route, snapshot?.dayState ?? null);
 
   useEffect(() => {
+    workPathRef.current = workPath;
     paneIdentityRef.current += 1;
     refreshGenerationRef.current += 1;
     mutationQueueRef.current = Promise.resolve();
@@ -149,6 +151,9 @@ export const TodayPane = memo(function TodayPane({
   }, [applySnapshot, workPath]);
 
   const reload = useCallback(async () => {
+    // A sync that outlived a change of workspace still holds the old reload,
+    // which must not open that workspace here.
+    if (workPathRef.current !== workPath) return null;
     const identity = paneIdentityRef.current;
     const generation = ++refreshGenerationRef.current;
     if (!workPath || !todaySettings.enabled) {

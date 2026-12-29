@@ -6,7 +6,9 @@
 // of the list the person confirmed, and applying web actions sends the requests
 // of the actions it applied. Applying is a deliberate, separate button: it
 // never commits or pushes, so the resulting working-tree changes ride the
-// user's normal Git Sync. Renders nothing when the outbox and the pending
+// user's normal Git Sync. What a run did is kept per workspace in
+// todaySyncStore; a request that the last run names shows the answer of that
+// run, not a guess from its stored status. Renders nothing when the outbox and the pending
 // receipts are empty and no result is shown; problem rows, pending receipts
 // and a failed read of the outbox surface as badges on the collapsed header.
 
@@ -24,10 +26,9 @@ import { useTranslation } from "../../lib/i18n";
 import { ipcErrorMessage } from "../../lib/ipcError";
 import type {
   OutboxRecord,
-  RefusedInsert,
   OutboxStatus,
+  UnfinishedRequest,
   WebActionSummary,
-  WebActionsOutcome,
 } from "../../lib/today";
 import {
   isExternalReconciliation,
@@ -39,6 +40,15 @@ import {
   webActionsImportTop,
   webActionsScan,
 } from "../../lib/today";
+import {
+  claimSync,
+  finishSyncRun,
+  releaseSync,
+  startSyncRun,
+  type SyncRun,
+  updateSync,
+  useSyncState,
+} from "../../lib/todaySyncStore";
 import { refreshIds, TodaySyncRefreshDialog } from "./TodaySyncRefreshDialog";
 import { useToday } from "./todayContext";
 
@@ -50,10 +60,29 @@ function ordinaryRetryBlocked(record: OutboxRecord): boolean {
   return isExternalReconciliation(record) && !record.googleTaskId.trim();
 }
 
-/** The line Maru leaves in the note of an insert (today_outbox/send_gate.rs). */
-function insertLine(record: OutboxRecord): string {
-  const key = record.op === "calendarUpsert" ? "calendarEventInsert" : "googleTaskInsert";
-  return `${key}: ${record.id}`;
+/** The line Maru leaves in the note of an insert, and the field for the ID
+ *  (today_outbox/send_gate.rs). */
+function insertNames(record: OutboxRecord): { line: string; field: string } {
+  return record.op === "calendarUpsert"
+    ? { line: `calendarEventInsert: ${record.id}`, field: "calendarEventId" }
+    : { line: `googleTaskInsert: ${record.id}`, field: "googleTaskId" };
+}
+
+/** A later sync has changed the row, so the answer of the run is out of date.
+ *  The run's own writes carry its start time. */
+function changedSince(record: OutboxRecord, run: SyncRun): boolean {
+  return Date.parse(record.updatedAt) > Date.parse(run.at);
+}
+
+/** The messages of a run, with the notes that share one. */
+function reasonLines(entries: UnfinishedRequest[], error: string | undefined) {
+  const lines = new Map<string, string[]>();
+  for (const { state, reason, relPath, signInRequired } of entries) {
+    // The sign-in notice and the error line of the run say these.
+    if (!reason || signInRequired || (state === "notSent" && reason === error)) continue;
+    lines.set(reason, [...(lines.get(reason) ?? []), relPath]);
+  }
+  return Array.from(lines, ([reason, notes]) => ({ reason, note: notes.join(", ") }));
 }
 
 /** File stem of the task note path (no directory, no extension). */
@@ -82,7 +111,7 @@ function StatusBadge({ status, labelOverride }: { status: OutboxStatus; labelOve
   const warn = badge === "retryNeeded" || badge === "authBlocked" || Boolean(labelOverride);
   return (
     <span className={warn ? "today-sync-badge warn" : "today-sync-badge"} role="status">
-      {badge === "syncing" ? (
+      {badge === "syncing" && !labelOverride ? (
         <Loader2 size={12} strokeWidth={1.9} className="today-spin" aria-hidden="true" />
       ) : badge === "synced" && !labelOverride ? (
         <Check size={12} strokeWidth={2.2} aria-hidden="true" />
@@ -120,29 +149,8 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   );
 }
 
-/** What the last run did, for the message lines below the list. */
-interface RunResult {
-  control: "retry" | "refresh" | "apply";
-  /** The run stopped with this error. */
-  error?: string;
-  /** The error came from the apply: nothing was sent, and some web changes may
-   *  be applied already. */
-  applyFailed?: boolean;
-  signInRequired?: boolean;
-  /** Chosen requests that were not sent, or failed. */
-  problems?: { note: string; reason: string }[];
-  /** Why this run held or failed a request, by ID. A hold is not saved, so the
-   *  row can still carry the error of an earlier run. */
-  reasons?: Record<string, string>;
-  /** New items Google refused for good: their rows are gone after the reload. */
-  refused?: RefusedInsert[];
-  drained?: number;
-  /** Requests that failed or are held, with or without a reason above. */
-  unfinished?: number;
-}
-
-/** A new instance per workspace: results and late answers of another workspace
- *  never reach this one. */
+/** A new instance per workspace: lists, late reads and the open question of
+ *  another workspace never reach this one. */
 export function TodaySyncStatus() {
   const { workPath } = useToday();
   return <WorkspaceSyncStatus key={workPath ?? ""} />;
@@ -156,195 +164,139 @@ function WorkspaceSyncStatus() {
 
   const [records, setRecords] = useState<OutboxRecord[]>([]);
   const [webActions, setWebActions] = useState<WebActionSummary[]>([]);
-  const [webOutcome, setWebOutcome] = useState<WebActionsOutcome | null>(null);
   /** True when the day plan's Top lane differs from the snapshot's, i.e. the
    *  web rewrote it. A Top-3 reorder carries no action receipt, so this is the
    *  only signal that there is web work to apply. */
   const [topPending, setTopPending] = useState(false);
   const [topTruncated, setTopTruncated] = useState(0);
-  /** The apply could not take over the Top lane of the web. */
-  const [topError, setTopError] = useState<string | null>(null);
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [repairResult, setRepairResult] = useState<"success" | "error" | null>(null);
-  const [run, setRun] = useState<RunResult | null>(null);
   /** The requests listed in the open "Refresh all" question. */
   const [refreshList, setRefreshList] = useState<OutboxRecord[] | null>(null);
-  // State updates do not disable a button until React commits. Keep the
-  // provider boundary single-flight across rapid clicks in that short window.
-  const busyRef = useRef(false);
-  const shownRef = useRef(false);
-  useEffect(() => {
-    shownRef.current = true;
-    return () => {
-      shownRef.current = false;
-    };
-  }, []);
+  const { busy, ended, run, webOutcome, topProblem, repairResult } =
+    useSyncState(workPath);
 
-  const load = useCallback(async (): Promise<OutboxRecord[]> => {
-    if (!workPath) return [];
-    let current: OutboxRecord[] = [];
+  // A read that was overtaken by a later one must not replace its answer.
+  const readSeq = useRef(0);
+  const loadSeq = useRef(0);
+
+  /** The requests, or null when they cannot be read: the last known list stays. */
+  const readRequests = useCallback(async (): Promise<OutboxRecord[] | null> => {
+    if (!workPath) return null;
+    const seq = ++readSeq.current;
     try {
-      current = await readTaskIntegrations(workPath);
-      setRecords(current);
-      setListError(null);
-    } catch (reason) {
-      // Keep the last known list; the next action retries the load.
-      setListError(ipcErrorMessage(reason));
-    }
-    try {
-      setWebActions(await webActionsScan(workPath));
-    } catch {
-      // Same: a failed scan keeps the last known receipts.
-    }
-    if (!logicalDay) {
-      setTopPending(false);
-      setTopTruncated(0);
+      const current = await readTaskIntegrations(workPath);
+      if (seq === readSeq.current) {
+        setRecords(current);
+        setListError(null);
+      }
       return current;
+    } catch (reason) {
+      if (seq === readSeq.current) setListError(ipcErrorMessage(reason));
+      return null;
     }
-    try {
-      const preview = await webActionsImportTop(workPath, logicalDay, true, topLaneSize);
-      setTopPending(preview.changed);
-      setTopTruncated(preview.truncated);
-    } catch {
-      setTopPending(false);
-      setTopTruncated(0);
-    }
-    return current;
-  }, [workPath, logicalDay, topLaneSize]);
+  }, [workPath]);
 
+  const load = useCallback(async () => {
+    if (!workPath) return;
+    const seq = ++loadSeq.current;
+    const overtaken = () => seq !== loadSeq.current;
+    await readRequests();
+    try {
+      const actions = await webActionsScan(workPath);
+      if (!overtaken()) setWebActions(actions);
+    } catch {
+      // A failed scan keeps the last known receipts.
+    }
+    let preview = { changed: false, truncated: 0 };
+    try {
+      if (logicalDay) preview = await webActionsImportTop(workPath, logicalDay, true, topLaneSize);
+    } catch {
+      // Without a preview there is nothing to offer.
+    }
+    if (overtaken()) return;
+    setTopPending(preview.changed);
+    setTopTruncated(preview.truncated);
+  }, [workPath, logicalDay, topLaneSize, readRequests]);
+
+  // Also after each run, whichever panel started it.
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, ended]);
+
+  /** What the last run says about each request, unless a later sync changed it. */
+  const entries = useMemo(() => {
+    const byId = new Map(run?.unfinished.map((entry) => [entry.id, entry]));
+    for (const record of records) {
+      if (run && changedSince(record, run)) byId.delete(record.id);
+    }
+    return byId;
+  }, [records, run]);
 
   const problemCount = useMemo(
-    () => records.filter((record) => PROBLEM_STATUSES.has(record.status)).length,
-    [records],
+    () =>
+      records.filter((record) => PROBLEM_STATUSES.has(record.status) || entries.has(record.id))
+        .length,
+    [records, entries],
   );
 
-  /** Single-flight for every control. */
-  const claim = () => {
-    if (!workPath || busyRef.current) return false;
-    busyRef.current = true;
-    setBusy(true);
-    return true;
-  };
-  const clearResult = () => {
-    setRun(null);
-    setRepairResult(null);
-    setWebOutcome(null);
-    setTopError(null);
-  };
-  /** A new run clears the last result. */
-  const start = () => {
-    if (!claim()) return false;
-    clearResult();
-    return true;
-  };
-  const finish = () => {
-    busyRef.current = false;
-    setBusy(false);
-  };
-
-  /** Send these requests and no other. `show` says what happened. */
-  const send = async (
-    control: RunResult["control"],
-    ids: string[],
-  ): Promise<{ result: RunResult; reasons: Record<string, string> }> => {
+  /** Send these requests and no other. */
+  const send = async (control: SyncRun["control"], ids: string[]): Promise<SyncRun> => {
+    const at = new Date().toISOString();
+    const nothing = { control, at, refused: [], drained: 0, unfinished: [] };
     try {
-      const outcome = await taskIntegrationsDrain(
-        workPath!,
-        new Date().toISOString(),
-        gwsBinary,
-        ids,
-      );
+      const outcome = await taskIntegrationsDrain(workPath!, at, gwsBinary, ids);
       return {
-        result: {
-          control,
-          signInRequired: outcome.signInRequired,
-          refused: outcome.refused,
-          drained: outcome.drained,
-          unfinished: outcome.failed + outcome.blocked,
-        },
-        reasons: outcome.blockedReasons ?? {},
+        ...nothing,
+        error: outcome.error,
+        refused: outcome.refused ?? [],
+        drained: outcome.drained,
+        unfinished: outcome.unfinished ?? [],
       };
     } catch (reason) {
-      return { result: { control, error: ipcErrorMessage(reason) }, reasons: {} };
+      return { ...nothing, error: ipcErrorMessage(reason) };
     }
-  };
-
-  /** Reload, then show the result with the reason of each chosen request that
-   *  was not sent or failed. */
-  const show = async (
-    { result, reasons }: Awaited<ReturnType<typeof send>>,
-    ids: string[],
-  ) => {
-    const current = await load();
-    const problems = ids.flatMap((id) => {
-      const record = current.find((item) => item.id === id);
-      const failed = record?.status === "retryNeeded" && result.unfinished;
-      const reason = reasons[id] ?? (failed ? record.lastError : null);
-      // After a failed reload the old row still names the note, but its own
-      // reason can be of an earlier run.
-      const known = record ?? records.find((item) => item.id === id);
-      return reason ? [{ note: known?.taskPath ?? id, reason }] : [];
-    });
-    setRun({ ...result, problems, reasons });
   };
 
   /** Per-row recovery: Rust sends this row whatever its next try. */
   const retryRecord = async (id: string) => {
-    if (!start()) return;
-    await show(await send("retry", [id]), [id]);
-    finish();
+    if (!workPath || !startSyncRun(workPath)) return;
+    finishSyncRun(workPath, { run: await send("retry", [id]) });
   };
 
   /** Local-only repair. A successful repair deliberately stops before Retry:
    * Retry is the single control that can requeue and drain the provider op. */
   const repairTaskListLinkage = async (record: OutboxRecord) => {
     const taskListId = defaultTaskList?.trim();
-    if (!workPath || !taskListId || !start()) return;
+    if (!workPath || !taskListId || !startSyncRun(workPath)) return;
     try {
       await webActionRepairTaskListLinkage(workPath, record, taskListId);
-      setRepairResult("success");
+      finishSyncRun(workPath, { repairResult: "success" });
     } catch {
-      setRepairResult("error");
-    } finally {
-      await load();
-      finish();
+      finishSyncRun(workPath, { repairResult: "error" });
     }
   };
 
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
-    if (!workPath || !claim()) return;
-    try {
-      const current = await readTaskIntegrations(workPath);
-      setRecords(current);
-      setListError(null);
-      const waiting = current.filter((record) => record.status !== "synced");
-      if (waiting.length > 0) setRefreshList(waiting);
-      else {
-        clearResult();
-        await show({ result: { control: "refresh" }, reasons: {} }, []);
-      }
-    } catch (reason) {
-      clearResult();
-      setRun({ control: "refresh", error: ipcErrorMessage(reason) });
-    } finally {
-      finish();
+    if (!workPath || !claimSync(workPath)) return;
+    const waiting = (await readRequests())?.filter((record) => record.status !== "synced");
+    releaseSync(workPath);
+    if (waiting?.length) setRefreshList(waiting);
+    else if (waiting && startSyncRun(workPath)) {
+      const at = new Date().toISOString();
+      finishSyncRun(workPath, {
+        run: { control: "refresh", at, refused: [], drained: 0, unfinished: [] },
+      });
     }
   };
 
   const confirmRefresh = async (listed: OutboxRecord[]) => {
     setRefreshList(null);
-    if (!start()) return;
-    const ids = refreshIds(listed);
-    await show(await send("refresh", ids), ids);
-    finish();
+    if (!workPath || !startSyncRun(workPath)) return;
+    finishSyncRun(workPath, { run: await send("refresh", refreshIds(listed)) });
   };
 
   /**
@@ -354,38 +306,36 @@ function WorkspaceSyncStatus() {
    * pushes.
    */
   const applyWebActions = async () => {
-    if (!workPath || !start()) return;
-    let sent: Awaited<ReturnType<typeof send>> | null = null;
-    let ids: string[] = [];
+    if (!workPath || !startSyncRun(workPath)) return;
+    const at = new Date().toISOString();
+    let sent: SyncRun | null = null;
     try {
-      const outcome = await webActionsApply(
-        workPath,
-        new Date().toISOString(),
-        defaultTaskList,
-      );
-      setWebOutcome(outcome);
-      ids = outcome.outboxIds;
-      if (ids.length > 0) sent = await send("apply", ids);
+      const outcome = await webActionsApply(workPath, at, defaultTaskList);
+      updateSync(workPath, { webOutcome: outcome });
+      if (outcome.outboxIds.length > 0) sent = await send("apply", outcome.outboxIds);
     } catch (reason) {
+      const error = ipcErrorMessage(reason);
       sent = {
-        result: { control: "apply", error: ipcErrorMessage(reason), applyFailed: true },
-        reasons: {},
+        control: "apply",
+        at,
+        error,
+        applyFailed: true,
+        refused: [],
+        drained: 0,
+        unfinished: [],
       };
     }
     if (logicalDay) {
       try {
         const top = await webActionsImportTop(workPath, logicalDay, false, topLaneSize);
-        setTopTruncated(top.truncated);
-        // The snapshot on screen can be of another workspace by now.
-        if (top.changed && shownRef.current) await reload();
+        if (top.reason === "conflict") updateSync(workPath, { topProblem: "conflict" });
+        if (top.changed) void reload();
       } catch (reason) {
         // A failed import leaves the snapshot untouched by construction.
-        setTopError(ipcErrorMessage(reason));
+        updateSync(workPath, { topProblem: { reason: ipcErrorMessage(reason) } });
       }
     }
-    if (sent) await show(sent, ids);
-    else await load();
-    finish();
+    finishSyncRun(workPath, { run: sent });
   };
 
   const webPending = webActions.length > 0 || topPending;
@@ -399,18 +349,20 @@ function WorkspaceSyncStatus() {
     webOutcome === null &&
     run === null &&
     topTruncated === 0 &&
-    topError === null &&
+    topProblem === null &&
+    repairResult === null &&
     listError === null
   ) {
     return null;
   }
 
-  const runSettled =
-    run !== null &&
-    run.error === undefined &&
-    !run.signInRequired &&
-    !run.problems?.length &&
-    !run.refused?.length;
+  const live = [...entries.values()];
+  const problems = reasonLines(live, run?.error);
+  const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
+  // The request that stopped the run says the error with its note.
+  const errorNamed = live.some((entry) => entry.state !== "notSent" && entry.reason === run?.error);
+  const succeeded =
+    run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;
 
   return (
     <section className="today-sync-status" aria-label={t("today.sync.title")}>
@@ -485,9 +437,11 @@ function WorkspaceSyncStatus() {
               })}
             </p>
           ) : null}
-          {topError !== null ? (
+          {topProblem !== null ? (
             <p className="today-sync-web-result" role="alert">
-              {t("today.sync.web.topFailed", { reason: topError })}
+              {topProblem === "conflict"
+                ? t("today.sync.web.topConflict")
+                : t("today.sync.web.topFailed", topProblem)}
             </p>
           ) : null}
           {listError !== null ? (
@@ -508,39 +462,50 @@ function WorkspaceSyncStatus() {
           </div>
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
+              const entry = entries.get(record.id);
               const problem = PROBLEM_STATUSES.has(record.status);
               const repairable = canRepairTaskListLinkage(record, defaultTaskList);
-              const externalReconciliation = isExternalReconciliation(record);
-              const retryBlocked = ordinaryRetryBlocked(record);
-              const reason = problem ? run?.reasons?.[record.id] : undefined;
-              // The last run held this row for a cause of its own, never for
-              // the sign-in, whatever the saved error says.
-              const held = Boolean(reason) && reason !== record.lastError;
-              const requestFailed =
-                record.status === "authBlocked" && (held || record.signInRequired === false);
+              // Either text means that Google may have the change.
+              const unverified =
+                [record, entry && { ...record, lastError: entry.reason }].find(
+                  (item) => item && isExternalReconciliation(item),
+                ) ?? null;
+              const retryBlocked = unverified !== null && ordinaryRetryBlocked(unverified);
+              const signIn = entry
+                ? entry.signInRequired
+                : record.status === "authBlocked" && record.signInRequired !== false;
+              const requestFailed = entry
+                ? entry.state === "failed" && !signIn
+                : record.status === "authBlocked" && !signIn;
+              const label = unverified
+                ? "verifyExternal"
+                : requestFailed
+                  ? "requestFailed"
+                  : entry
+                    ? signIn
+                      ? "authBlocked"
+                      : "notSent"
+                    : null;
               return (
                 <li
                   key={record.id}
                   className="today-sync-status-row"
                   // While a request is sent, the text is only for a crash.
-                  title={record.status === "syncing" ? undefined : (reason || record.lastError || undefined)}
+                  title={
+                    entry?.reason ||
+                    (record.status === "syncing" ? undefined : record.lastError || undefined)
+                  }
                 >
                   <span className="today-sync-status-task">{taskStem(record.taskPath)}</span>
                   <span className="today-sync-status-op">{t(`today.sync.op.${record.op}`)}</span>
                   <StatusBadge
                     status={record.status}
-                    labelOverride={
-                      externalReconciliation
-                        ? t("today.sync.status.verifyExternal")
-                        : requestFailed
-                          ? t("today.sync.status.requestFailed")
-                          : undefined
-                    }
+                    labelOverride={label ? t(`today.sync.status.${label}`) : undefined}
                   />
                   <span className="today-sync-status-attempts">
                     {t("today.sync.attempts", { count: record.attempts })}
                   </span>
-                  {problem && !retryBlocked ? (
+                  {(problem || (entry && record.status !== "syncing")) && !retryBlocked ? (
                     <button
                       type="button"
                       className="today-panel-link"
@@ -560,15 +525,15 @@ function WorkspaceSyncStatus() {
                       {t("today.sync.repairTaskList")}
                     </button>
                   ) : null}
-                  {record.status === "authBlocked" && !externalReconciliation && !held ? (
+                  {!unverified && (signIn || requestFailed) ? (
                     <p className="today-sync-status-hint">
-                      {t(requestFailed ? "today.sync.requestFailedHint" : "today.sync.authHint")}
+                      {t(signIn ? "today.sync.authHint" : "today.sync.requestFailedHint")}
                     </p>
                   ) : null}
                   {retryBlocked ? (
                     <p className="today-sync-status-hint">
-                      {isInsertUnconfirmed(record)
-                        ? t("today.sync.unconfirmedInsertHint", { line: insertLine(record) })
+                      {isInsertUnconfirmed(unverified)
+                        ? t("today.sync.unconfirmedInsertHint", insertNames(record))
                         : t("today.sync.verifyExternalHint")}
                     </p>
                   ) : null}
@@ -588,34 +553,34 @@ function WorkspaceSyncStatus() {
               )}
             </p>
           ) : null}
-          {run?.error !== undefined ? (
+          {run?.error !== undefined && !errorNamed ? (
             <p className="today-sync-web-result" role="alert">
               {t(run.applyFailed ? "today.sync.applyFailed" : "today.sync.failed", {
                 reason: run.error,
               })}
             </p>
           ) : null}
-          {run?.signInRequired ? (
+          {live.some((entry) => entry.signInRequired) ? (
             <p className="today-sync-web-result" role="alert">
               {t("today.sync.authHint")}
             </p>
           ) : null}
-          {run?.problems?.map((item, index) => (
-            <p key={index} className="today-sync-web-result" role="alert">
+          {problems.map((item) => (
+            <p key={item.reason} className="today-sync-web-result" role="alert">
               {t("today.sync.notSent", item)}
             </p>
           ))}
-          {run?.refused?.map((item, index) => (
+          {run?.refused.map((item, index) => (
             <p key={index} className="today-sync-web-result" role="alert">
               {t("today.sync.refused", { note: item.relPath, reason: item.reason })}
             </p>
           ))}
-          {runSettled && run.unfinished ? (
+          {unexplained > 0 ? (
             <p className="today-sync-web-result" role="alert">
-              {t("today.sync.unfinished", { count: run.unfinished })}
+              {t("today.sync.unfinished", { count: unexplained })}
             </p>
           ) : null}
-          {runSettled && !run.unfinished && run.control !== "apply" ? (
+          {succeeded && run.control !== "apply" ? (
             <p className="today-sync-web-result" role="status">
               {run.control === "retry"
                 ? t("today.sync.retrySuccess")
