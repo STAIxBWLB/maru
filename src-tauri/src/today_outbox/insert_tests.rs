@@ -6,6 +6,8 @@ use super::*;
 mod note_check;
 #[cfg(unix)]
 mod note_places;
+#[cfg(unix)]
+mod one_note;
 mod selection;
 mod write_back;
 

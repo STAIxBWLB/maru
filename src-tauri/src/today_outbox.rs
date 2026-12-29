@@ -1109,15 +1109,15 @@ fn write_back_provider_ids(
     work: &Path,
     call: &mut OutboxRecord,
 ) -> Result<(), String> {
-    let Some(rel_path) = send_gate::note_to_link(work, call)? else {
+    let Some((rel_path, raw)) = send_gate::note_to_link(work, call)? else {
         return Ok(());
     };
     call.task_path = rel_path;
     lease.ensure_covered([work.join(&call.task_path)])?;
     if call.op.is_calendar() {
-        crate::calendar_sync::write_back_event_id(workspace, work, call)?;
+        crate::calendar_sync::write_back_event_id(workspace, work, call, &raw)?;
     } else {
-        write_back_task_id(workspace, work, call)?;
+        write_back_task_id(workspace, work, call, &raw)?;
     }
     send_gate::unmark_answered(workspace, lease, work, call)
 }
@@ -1126,11 +1126,10 @@ fn write_back_task_id(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
+    raw: &str,
 ) -> Result<(), String> {
-    let path = work.join(&record.task_path);
-    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read task note: {err}"))?;
-    let (note_task_id, note_list) = send_gate::link_of(record.op, &raw);
-    let mut updated = without_request(&raw, record)?;
+    let (note_task_id, note_list) = send_gate::link_of(record.op, raw);
+    let mut updated = without_request(raw, record)?;
     if note_task_id.is_none() {
         updated = update_frontmatter_content(
             &updated,
@@ -1151,14 +1150,7 @@ fn write_back_task_id(
     if updated == raw {
         return Ok(());
     }
-    send_gate::replace_note(
-        workspace,
-        work,
-        record.op,
-        &record.task_path,
-        &raw,
-        &updated,
-    )
+    send_gate::replace_note(workspace, work, record.op, &record.task_path, raw, &updated)
 }
 
 /// True when a terminal provider failure should recreate the task rather than
@@ -1349,10 +1341,10 @@ fn drain_record(
             let mut current = read_record(work, &record.id)?;
             // The same revision as the row the caller selected.
             if record_revision(&current) != record_revision(record)
-                || !(record_due(&current, now)
-                    || can_be_chosen(&current)
-                    || InsertGuard::new(work, std::slice::from_ref(&current))
-                        .needs_no_call(&current))
+                || !(record_due(&current, now) || can_be_chosen(&current) || {
+                    let guard = InsertGuard::new(work, std::slice::from_ref(&current));
+                    guard.needs_no_call(&current) || guard.reason_changed(&current)
+                })
             {
                 return Ok(Err((OutboxStatus::Syncing, None)));
             }
@@ -1383,17 +1375,19 @@ fn drain_record(
                 return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
             }
             let mut decision = send_gate::decide(work, &current);
-            if matches!(decision, Decision::Send(_)) && gws_bin.is_none() {
+            if matches!(decision, Decision::Send(..)) && gws_bin.is_none() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
-            if let Decision::Send(call) = &decision {
+            if let Decision::Send(call, raw) = &decision {
                 current.google_task_id = call.google_task_id.clone();
                 current.google_task_list_id = call.google_task_list_id.clone();
                 current.calendar_id = call.calendar_id.clone();
-                if call.op.creates_remote() && call.google_task_id.is_empty() {
+                if let Some(reason) = send_gate::note_changed(work, call, raw) {
+                    decision = Decision::Hold(reason);
+                } else if call.op.creates_remote() && call.google_task_id.is_empty() {
                     lease.ensure_covered([work.join(&call.task_path)])?;
                     // The line is in the note before the record can become Syncing.
-                    if let Err(reason) = send_gate::mark_note(&workspace, work, call) {
+                    if let Err(reason) = send_gate::mark_note(&workspace, work, call, raw) {
                         decision = Decision::Hold(reason);
                     }
                 }
@@ -1406,11 +1400,16 @@ fn drain_record(
             }
             let mut sending = None;
             let held = match decision {
-                Decision::Send(call) => {
+                Decision::Send(call, _) => {
                     sending = Some(*call);
                     None
                 }
                 Decision::Settle | Decision::WriteBack => {
+                    if current.op == OutboxOp::Complete {
+                        // Google did not complete this item. With its ID, the row
+                        // would let a reopen be queued.
+                        current.google_task_id.clear();
+                    }
                     current.attempts = 0;
                     current.next_retry_at = None;
                     current.last_error = None;
@@ -1928,6 +1927,7 @@ fn drain_reporting(
         let chosen = outcome.chosen;
         if !(record_due(&record, now)
             || guard.released(&record)
+            || guard.reason_changed(&record)
             || chosen && (can_be_chosen(&record) || guard.needs_no_call(&record)))
         {
             // Only a row to check in Google stays behind when it was chosen, or
@@ -1943,7 +1943,7 @@ fn drain_reporting(
                 if send_gate::insert_unconfirmed(&record) {
                     outcome.unconfirmed += usize::from(counts);
                 }
-                let reason = send_gate::held_reason(&record);
+                let reason = guard.held_now(&record);
                 outcome.leave(&record, UnfinishedState::Held, reason);
             } else if chosen && record.status != OutboxStatus::Synced {
                 outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
@@ -1956,7 +1956,7 @@ fn drain_reporting(
             Ok(false) => {
                 // One reading of the notes tells for every row what needs gws.
                 match &gws_bin {
-                    Err(error) if matches!(guard.decide(&record), Decision::Send(_)) => {
+                    Err(error) if matches!(guard.decide(&record), Decision::Send(..)) => {
                         outcome.leave(&record, UnfinishedState::NotSent, error.clone());
                         outcome.error = Some(error.clone());
                     }

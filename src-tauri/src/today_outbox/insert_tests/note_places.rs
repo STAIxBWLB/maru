@@ -327,7 +327,8 @@ fn notes_with_different_lists_do_not_hide_which_one_has_the_item() {
     );
     let row = fx.drained(&record);
     let text = row.last_error.unwrap_or_default();
-    for needle in [PATH, other, "googleTaskListId: list-9"] {
+    let line = format!("googleTaskInsert: {}", record.id);
+    for needle in [PATH, other, &format!("have the line \"{line}\"")] {
         assert!(text.contains(needle), "{needle}: {text}");
     }
     for rel in [PATH, other] {
@@ -370,9 +371,12 @@ fn a_kept_and_a_cancelled_event_hold_the_update_and_name_both_notes() {
         run(OutboxOp::CalendarUpsert, calendar, "calendar/copy.md"),
         &[calendar, "calendar/copy.md"],
     );
-    // The task note decides about an event that a calendar note also names.
-    sent(run(OutboxOp::CalendarUpsert, PATH, calendar), &["Meet"]);
-    settled(run(OutboxOp::CalendarDelete, PATH, copy));
+    // A note in `tasks` and its copy in `calendar` are two notes as well.
+    held(
+        run(OutboxOp::CalendarUpsert, PATH, calendar),
+        &[PATH, calendar],
+    );
+    held(run(OutboxOp::CalendarDelete, PATH, copy), &[PATH, copy]);
 }
 
 #[test]

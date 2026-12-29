@@ -209,7 +209,7 @@ fn a_note_that_cannot_be_read_holds_the_request_by_its_name() {
 }
 
 #[test]
-fn notes_that_ask_for_different_things_hold_the_request() {
+fn two_notes_with_the_id_hold_the_request() {
     let two = |op, first: &str, second: &str| {
         let fx = Fixture::new();
         fx.note(PATH, first);
@@ -231,13 +231,14 @@ fn notes_that_ask_for_different_things_hold_the_request() {
         two(OutboxOp::Reopen, &note("done", "A"), &note("active", "A")),
         &names,
     );
-    sent(
+    // Also when they ask for the same thing.
+    held(
         two(OutboxOp::Upsert, &note("active", "A"), &note("active", "A")),
-        &[&format!("File: {PATH}")],
+        &names,
     );
-    sent(
+    held(
         two(OutboxOp::Complete, &note("done", "A"), &note("done", "B")),
-        &["completed"],
+        &names,
     );
 }
 
@@ -631,8 +632,15 @@ fn a_deleted_event_leaves_the_link_of_a_note_in_another_calendar() {
     let other = "calendar/other.md";
     let other_raw = event("Meet", &format!("{link}calendarId: c-foreign\n"));
     fx.note(PATH, &event("Meet", &format!("{link}calendarId: main\n")));
-    fx.note(other, &other_raw);
-    sent(fx.once(OutboxOp::CalendarDelete, "g-1"), &["delete", "g-1"]);
+    // Two notes with the ID hold the delete, so the other one appears meanwhile.
+    fx.note("other.txt", &other_raw);
+    let record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
+    let body = format!(
+        "cd '{}' && mkdir -p calendar && cp other.txt {other}\n{OK}",
+        fx.work().display()
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
     let read = |rel| fs::read_to_string(fx.work().join(rel)).unwrap();
     assert!(!read(PATH).contains("calendarEventId"));
     assert_eq!(read(other), other_raw);

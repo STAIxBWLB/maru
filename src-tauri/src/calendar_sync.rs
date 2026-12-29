@@ -224,17 +224,16 @@ fn note_frontmatter(raw: &str) -> JsonValue {
 }
 
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
-/// note. The caller found the note by the ID or by the line of the insert, so
-/// only what is missing is filled.
+/// note. The caller found the note by the ID or by the line of the insert in
+/// `raw`, so only what is missing is filled.
 pub(crate) fn write_back_event_id(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
+    raw: &str,
 ) -> Result<(), String> {
-    let path = work.join(&record.task_path);
-    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
-    let frontmatter = note_frontmatter(&raw);
-    let mut updated = crate::today_outbox::without_request(&raw, record)?;
+    let frontmatter = note_frontmatter(raw);
+    let mut updated = crate::today_outbox::without_request(raw, record)?;
     let new_id = string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]).is_none();
     if new_id {
         updated = update_frontmatter_content(
@@ -257,14 +256,7 @@ pub(crate) fn write_back_event_id(
     if updated == raw {
         return Ok(());
     }
-    crate::today_outbox::replace_note(
-        workspace,
-        work,
-        record.op,
-        &record.task_path,
-        &raw,
-        &updated,
-    )
+    crate::today_outbox::replace_note(workspace, work, record.op, &record.task_path, raw, &updated)
 }
 
 /// A write conflict tells the person to refresh Tasks, which does not help with
@@ -388,6 +380,12 @@ pub(crate) fn calendar_named(work: &Path, key_or_id: &str) -> Result<Option<Stri
         .ok())
 }
 
+/// Whether the settings forbid Maru to write into the calendar with this ID.
+pub(crate) fn calendar_read_only(work: &Path, id: &str) -> Result<bool, String> {
+    let settings = CalendarDestinations::load(work)?;
+    Ok(settings.read_only.values().any(|listed| listed == id))
+}
+
 /// The settings that decide whether a note gives an event, for the check right
 /// before a queued request is sent (#790).
 pub(crate) struct EventRules {
@@ -430,12 +428,6 @@ impl EventRules {
                 .values()
                 .any(|id| *id == calendar);
         allowed.then_some((note.payload, Some(calendar)))
-    }
-
-    /// The scan reads this note and it takes its event back.
-    pub(crate) fn cancelled(&self, rel_path: &str, header: &JsonValue) -> bool {
-        !matches_maruignore(Path::new(rel_path), &self.ignored)
-            && timed_note(rel_path, header, self.default_tz).is_some_and(|note| note.cancelled)
     }
 }
 

@@ -19,7 +19,7 @@ impl Fixture {
     }
 
     /// An insert that Google answered with `g-9` and whose ID is in no note.
-    fn owed(&self) -> OutboxRecord {
+    pub(super) fn owed(&self) -> OutboxRecord {
         self.stored(self.queue(OutboxOp::Upsert, PATH, ""), |record| {
             record.google_task_id = "g-9".to_string();
             record.link_pending = Some(true);
@@ -28,7 +28,7 @@ impl Fixture {
         })
     }
 
-    fn with_line(&self, record: &OutboxRecord, extra: &str) -> String {
+    pub(super) fn with_line(&self, record: &OutboxRecord, extra: &str) -> String {
         let line = format!("googleTaskInsert: {}\n{extra}", record.id);
         task("active", "Ship it", &line)
     }
@@ -267,7 +267,7 @@ fn an_answered_request_ends_in_a_run_that_another_one_stops() {
 }
 
 #[test]
-fn the_task_note_decides_about_an_event_that_a_calendar_note_also_names() {
+fn a_task_note_and_its_calendar_copy_hold_the_event_they_name() {
     let link = "calendarEventId: g-1\n";
     for recorded in [PATH, "calendar/copy.md"] {
         let fx = Fixture::new();
@@ -275,7 +275,7 @@ fn the_task_note_decides_about_an_event_that_a_calendar_note_also_names() {
         fx.note(PATH, &event("From the task", link));
         fx.note("calendar/copy.md", &event("From the copy", link));
         let record = fx.queue(OutboxOp::CalendarUpsert, recorded, "g-1");
-        sent((fx.drained(&record), fx.log()), &["From the task"]);
+        held((fx.drained(&record), fx.log()), &[PATH, "calendar/copy.md"]);
     }
 }
 
@@ -335,7 +335,7 @@ fn an_id_written_by_hand_gets_the_list_or_calendar_of_the_request() {
 }
 
 #[test]
-fn an_id_in_two_notes_asks_which_one_has_the_list_of_the_request() {
+fn two_possible_notes_of_an_unknown_insert_ask_for_its_line() {
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship it", ""));
     let record = unknown(&fx, OutboxOp::Upsert);
@@ -344,14 +344,16 @@ fn an_id_in_two_notes_asks_which_one_has_the_list_of_the_request() {
     fx.note(other, &task("active", "Ship it too", "googleTaskId: g-8\n"));
     let row = fx.drained(&record);
     let reason = row.last_error.clone().unwrap();
-    for needle in [PATH, other, "googleTaskListId: list-9"] {
+    let line = format!("Write the line \"googleTaskInsert: {}\"", record.id);
+    for needle in [PATH, other, &line] {
         assert!(reason.contains(needle), "{reason}");
     }
     assert_eq!(row.status, OutboxStatus::AuthBlocked);
     assert!(!fx.read(PATH).contains("list-9") && !fx.read(other).contains("list-9"));
 
-    fx.set(PATH, "googleTaskListId", Some("list-9"));
+    fx.set(PATH, "googleTaskInsert", Some(&record.id));
     settled((fx.drained(&record), fx.log()));
+    assert!(fx.read(PATH).contains("list-9"));
     assert!(!fx.read(other).contains("list-9"));
 }
 
@@ -557,7 +559,7 @@ fn a_refused_insert_takes_its_line_out_of_a_copy_made_during_the_call() {
 }
 
 #[test]
-fn the_line_of_an_unknown_insert_stays_in_a_copy_without_an_id() {
+fn the_line_of_an_unknown_insert_in_two_notes_holds_it() {
     let copy = "tasks/active/copy.md";
     let fx = Fixture::new();
     let record = unknown(&fx, OutboxOp::Upsert);
@@ -565,9 +567,9 @@ fn the_line_of_an_unknown_insert_stays_in_a_copy_without_an_id() {
     fx.note(PATH, &fx.with_line(&record, link));
     fx.note(copy, &fx.with_line(&record, ""));
     let row = fx.drained(&record);
-    assert_eq!(row.status, OutboxStatus::Synced, "{row:?}");
-    assert!(!fx.read(PATH).contains(&record.id), "{}", fx.read(PATH));
-    assert!(fx.read(copy).contains(&record.id));
+    held((row, fx.log()), &[PATH, copy, &record.id]);
+    assert_eq!(fx.read(PATH), fx.with_line(&record, link));
+    assert_eq!(fx.read(copy), fx.with_line(&record, ""));
 }
 
 #[test]
