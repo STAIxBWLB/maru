@@ -1208,6 +1208,136 @@ describe("TodaySyncStatus", () => {
     expect(rows.map((row) => row.getAttribute("title"))).toEqual([missing, missing]);
   });
 
+  it("shows the requests of a rejected run as not sent and not with their older error", async () => {
+    const container = await renderSection([
+      record({ id: "ob-1", status: "authBlocked", signInRequired: true, lastError: "401" }),
+      record({ id: "ob-2", status: "authBlocked", signInRequired: true, lastError: "401" }),
+    ]);
+    vi.mocked(taskIntegrationsDrain).mockRejectedValueOnce("workspace is read-only");
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    const [sent, other] = container.querySelectorAll(".today-sync-status-row");
+    expect(sent.textContent).toContain(translate("ko", "today.sync.status.notSent"));
+    expect(sent.textContent).not.toContain(translate("ko", "today.sync.authHint"));
+    expect(sent.getAttribute("title")).toBe("workspace is read-only");
+    expect(other.textContent).toContain(translate("ko", "today.sync.authHint"));
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: "workspace is read-only" }),
+    ]);
+  });
+
+  it("says an error of the run once when a request names it", async () => {
+    const container = await renderSection([record({ status: "retryNeeded", lastError: "503" })]);
+    const error = "The disk is full.";
+    const reason = `The run stopped before it sent anything: ${error} Settle that.`;
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 0,
+      error,
+      unfinished: [unfinished({ state: "notSent", reason })],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    const shown = results(container);
+    expect(shown.filter((line) => line?.includes(error))).toHaveLength(1);
+    expect(shown[0]).toContain(reason);
+  });
+
+  /** Retry one row and return it as the run left it. */
+  async function rowAfterRun(
+    before: Partial<OutboxRecord>,
+    entry: Partial<UnfinishedRequest>,
+    after: (at: string) => Partial<OutboxRecord> = () => ({}),
+  ) {
+    const container = await renderSection([record(before)]);
+    vi.mocked(taskIntegrationsDrain).mockImplementationOnce(async (_work, at) => {
+      vi.mocked(readTaskIntegrations).mockResolvedValue([
+        record({ ...before, updatedAt: at, ...after(at) }),
+      ]);
+      return { drained: 0, failed: 0, blocked: 0, unfinished: [unfinished(entry)] };
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    return container.querySelector(".today-sync-status-row")!;
+  }
+
+  it("shows the entry of a request that the same run recovered", async () => {
+    const reason = "The run stopped before it sent anything: disk full. Settle that.";
+    const row = await rowAfterRun(
+      { status: "retryNeeded", lastError: "503" },
+      { state: "notSent", reason },
+      () => ({ status: "ready" }),
+    );
+    expect(row.getAttribute("title")).toBe(reason);
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.notSent"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.status.syncing"));
+  });
+
+  it("takes the state from the entry and not from an older unknown result", async () => {
+    const reason = "cli_missing: gws was not found. Set its path in Settings.";
+    const row = await rowAfterRun(
+      { op: "complete", status: "authBlocked", googleTaskId: "g-1", lastError: UNKNOWN },
+      { state: "notSent", reason },
+    );
+    expect(row.getAttribute("title")).toBe(reason);
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.notSent"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.status.verifyExternal"));
+    expect(row.querySelector("button")!.textContent).toBe(translate("ko", "today.sync.retry"));
+  });
+
+  it("offers no control for an insert whose result became unknown in this run", async () => {
+    const row = await rowAfterRun(
+      {
+        op: "upsert",
+        status: "authBlocked",
+        googleTaskId: "",
+        googleTaskListId: null,
+        webActionId: "wa-1",
+        recordRevision: "rev-1",
+        lastError: "invalid task list",
+      },
+      { state: "failed", reason: UNKNOWN },
+    );
+    expect(row.querySelector("button")).toBeNull();
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.verifyExternal"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.repairTaskListHint"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.requestFailedHint"));
+  });
+
+  it("offers no control for an insert with a stored unknown result, whatever the entry says", async () => {
+    const container = await renderSection([
+      record({ id: "ob-1", status: "retryNeeded", lastError: "503" }),
+      record({ id: "ob-2", op: "upsert", status: "authBlocked", googleTaskId: "", lastError: UNKNOWN }),
+    ]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 1,
+      blocked: 0,
+      unfinished: [unfinished({ id: "ob-2", state: "failed", reason: "The note cannot be read." })],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    const row = container.querySelectorAll(".today-sync-status-row")[1];
+    expect(row.querySelector("button")).toBeNull();
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.requestFailed"));
+    expect(row.textContent).toContain(
+      translate("ko", "today.sync.unconfirmedInsertHint", {
+        line: "googleTaskInsert: ob-2",
+        field: "googleTaskId",
+      }),
+    );
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.requestFailedHint"));
+  });
+
   it("shows a request from its record again after a later sync changed it", async () => {
     let container = await renderSection([record({ status: "retryNeeded" })]);
     vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({

@@ -474,13 +474,44 @@ fn fill_wire_fields(record: &mut OutboxRecord) {
 }
 
 pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
+    let paths = fs::read_dir(outbox_dir_for(work)).map_or_else(
+        |_| Vec::new(),
+        |entries| {
+            entries
+                .filter_map(|entry| Some(entry.ok()?.path()))
+                .collect()
+        },
+    );
+    Ok(records_in(paths))
+}
+
+/// `list_records` for a caller that must not take a folder it cannot list for a
+/// shorter list.
+fn list_all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
     let dir = outbox_dir_for(work);
+    match fs::read_dir(&dir).and_then(all_listed) {
+        Ok(entries) => Ok(records_in(
+            entries.iter().map(fs::DirEntry::path).collect(),
+        )),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) => Err(format!(
+            "Cannot read the outbox {}: {err}. Restore the folder or its permissions, then open Today again",
+            dir.display()
+        )),
+    }
+}
+
+/// The entries, unless one cannot be listed. One that is gone by now is no
+/// failure.
+fn all_listed<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> std::io::Result<Vec<T>> {
+    entries
+        .filter(|entry| !matches!(entry, Err(err) if err.kind() == std::io::ErrorKind::NotFound))
+        .collect()
+}
+
+fn records_in(paths: Vec<PathBuf>) -> Vec<OutboxRecord> {
     let mut records = Vec::new();
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Ok(records);
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
+    for path in paths {
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
@@ -493,7 +524,7 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
         }
     }
     records.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(records)
+    records
 }
 
 /// The record content `enqueue_record` writes, everything except the
@@ -728,7 +759,7 @@ pub(crate) fn discard_unsent_web_record(
 pub fn recover_outbox(work: &Path) -> Result<OutboxRecovery, String> {
     let workspace = AtaskWorkspaceLock::acquire(work)?;
     with_path_transactions(outbox_transaction_request(work)?, |lease| {
-        recover_outbox_in_transaction(&workspace, lease, work, None)
+        recover_outbox_in_transaction(&workspace, lease, work, None, &Utc::now().to_rfc3339())
     })
 }
 
@@ -737,13 +768,13 @@ pub(crate) fn recover_outbox_in_transaction(
     lease: &PathTransactionLease,
     work: &Path,
     ids: Option<&[String]>,
+    now: &str,
 ) -> Result<OutboxRecovery, String> {
     workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
     lease.ensure_covered([outbox_dir_for(work), work.join("tasks")])?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
-    let now = Utc::now().to_rfc3339();
     let mut outcome = OutboxRecovery {
         recovered: 0,
         dropped: 0,
@@ -780,7 +811,7 @@ pub(crate) fn recover_outbox_in_transaction(
                 } else {
                     OutboxStatus::Ready
                 };
-                set_record_status_in_transaction(lease, work, &mut record, recovered_status, &now)?;
+                set_record_status_in_transaction(lease, work, &mut record, recovered_status, now)?;
                 outcome.recovered += 1;
             }
             // A web note may already say done before desktop acceptance.
@@ -793,7 +824,7 @@ pub(crate) fn recover_outbox_in_transaction(
                         work,
                         &mut record,
                         OutboxStatus::Ready,
-                        &now,
+                        now,
                     )?;
                     outcome.recovered += 1;
                 } else {
@@ -1737,7 +1768,8 @@ pub(crate) fn drain_counting(
 const OTHER_SYNC: &str = "Another sync is sending this request or has just changed it, so it was not sent here. Open Today again to check its state";
 
 /// The same run, but an error that stops it is part of the outcome and every
-/// row it leaves behind has its entry. `Err` means that no row was touched.
+/// row it leaves behind has its entry. `Err` means that nothing was sent; the
+/// panel then shows every request it asked for as not sent.
 fn drain_reporting(
     work_path: String,
     now_iso: String,
@@ -1752,15 +1784,42 @@ fn drain_reporting(
         ..DrainOutcome::default()
     };
     // Legacy interrupted records recover as ready; marked provider calls require
-    // manual settlement and cannot be automatically replayed.
+    // manual settlement and cannot be automatically replayed. The recovery may
+    // have written some of the rows when it fails, so it writes the time of this
+    // run, and its error is a part of the outcome.
     let workspace = AtaskWorkspaceLock::acquire(&work)?;
     let caller_parent = PathTransactionParent::capture(Path::new(&work_path))?;
-    with_path_transactions(
+    let recovery = with_path_transactions(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
-        |lease| recover_outbox_in_transaction(&workspace, lease, &work, ids),
+        |lease| {
+            // A workspace that must not be written refuses the call itself.
+            assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+            Ok(recover_outbox_in_transaction(
+                &workspace, lease, &work, ids, &now_iso,
+            ))
+        },
     )?;
     let mut due = Vec::new();
-    let records = list_records(&work)?;
+    let records = list_all_records(&work)?;
+    if let Err(error) = recovery {
+        for record in records
+            .iter()
+            .filter(|r| is_chosen(ids, r) && r.status != OutboxStatus::Synced)
+        {
+            // Google may have this one, which no answer may hide. A row that
+            // is still being sent has the same text only for a crash.
+            let unknown = record.status != OutboxStatus::Syncing && send_gate::needs_check(record);
+            let reason = match &record.last_error {
+                Some(text) if unknown => text.clone(),
+                _ => format!(
+                    "The run stopped before it sent anything: {error}. Settle that, then send this request again"
+                ),
+            };
+            outcome.leave(record, UnfinishedState::NotSent, reason);
+        }
+        outcome.error = Some(error);
+        return Ok(outcome);
+    }
     let guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
@@ -1970,24 +2029,7 @@ pub(crate) fn task_integrations_retry_in_transaction(
 
 /// All outbox records, for the frontend sync-status surface.
 pub fn read_task_integrations(work_path: String) -> Result<Vec<OutboxRecord>, String> {
-    let work = normalize_existing_dir(&work_path)?;
-    let dir = outbox_dir_for(&work);
-    match fs::read_dir(&dir).and_then(all_listed) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "Cannot read the outbox {}: {err}. Restore the folder or its permissions, then open Today again",
-            dir.display()
-        )),
-        _ => list_records(&work),
-    }
-}
-
-/// `list_records` skips an entry it cannot list, which would look like a
-/// shorter list. An entry that is gone by now is not one of them.
-fn all_listed<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> std::io::Result<()> {
-    entries
-        .filter_map(Result::err)
-        .find(|err| err.kind() != std::io::ErrorKind::NotFound)
-        .map_or(Ok(()), Err)
+    list_all_records(&normalize_existing_dir(&work_path)?)
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run
@@ -2061,7 +2103,7 @@ pub(crate) mod tests {
             list(ErrorKind::PermissionDenied).unwrap_err().kind(),
             ErrorKind::PermissionDenied
         );
-        assert!(list(ErrorKind::NotFound).is_ok());
+        assert_eq!(list(ErrorKind::NotFound).unwrap(), [1, 2]);
     }
 
     fn write_fake_gws(dir: &Path, name: &str, body: &str) -> PathBuf {

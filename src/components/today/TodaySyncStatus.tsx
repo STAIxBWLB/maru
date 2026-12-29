@@ -229,7 +229,7 @@ function WorkspaceSyncStatus() {
   const entries = useMemo(() => {
     const byId = new Map(run?.unfinished.map((entry) => [entry.id, entry]));
     for (const record of records) {
-      if (run && changedSince(record, run)) byId.delete(record.id);
+      if (run && (record.status === "synced" || changedSince(record, run))) byId.delete(record.id);
     }
     return byId;
   }, [records, run]);
@@ -255,7 +255,16 @@ function WorkspaceSyncStatus() {
         unfinished: outcome.unfinished ?? [],
       };
     } catch (reason) {
-      return { ...nothing, error: ipcErrorMessage(reason) };
+      // Maru rejects the call only before it sends anything.
+      const error = ipcErrorMessage(reason);
+      const unfinished = ids.map((id) => ({
+        id,
+        relPath: "",
+        state: "notSent" as const,
+        reason: error,
+        signInRequired: false,
+      }));
+      return { ...nothing, error, unfinished };
     }
   };
 
@@ -359,8 +368,10 @@ function WorkspaceSyncStatus() {
   const live = [...entries.values()];
   const problems = reasonLines(live, run?.error);
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
-  // The request that stopped the run says the error with its note.
-  const errorNamed = live.some((entry) => entry.state !== "notSent" && entry.reason === run?.error);
+  // A request that names the error says it with its note.
+  const error = run?.error;
+  const errorNamed =
+    error !== undefined && problems.some((problem) => problem.reason.includes(error));
   const succeeded =
     run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;
 
@@ -464,13 +475,16 @@ function WorkspaceSyncStatus() {
             {records.map((record) => {
               const entry = entries.get(record.id);
               const problem = PROBLEM_STATUSES.has(record.status);
-              const repairable = canRepairTaskListLinkage(record, defaultTaskList);
-              // Either text means that Google may have the change.
-              const unverified =
-                [record, entry && { ...record, lastError: entry.reason }].find(
-                  (item) => item && isExternalReconciliation(item),
-                ) ?? null;
-              const retryBlocked = unverified !== null && ordinaryRetryBlocked(unverified);
+              // The last run says what the row is; its stored status and text may
+              // be older.
+              const shown: OutboxRecord = entry
+                ? { ...record, status: "authBlocked", lastError: entry.reason }
+                : record;
+              const unverified = isExternalReconciliation(shown);
+              // Either text means that Google may have the item, so neither
+              // control may send it again.
+              const unconfirmed = [shown, record].find(ordinaryRetryBlocked);
+              const repairable = !unconfirmed && canRepairTaskListLinkage(record, defaultTaskList);
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;
@@ -492,8 +506,7 @@ function WorkspaceSyncStatus() {
                   className="today-sync-status-row"
                   // While a request is sent, the text is only for a crash.
                   title={
-                    entry?.reason ||
-                    (record.status === "syncing" ? undefined : record.lastError || undefined)
+                    (entry || record.status !== "syncing" ? shown.lastError : null) || undefined
                   }
                 >
                   <span className="today-sync-status-task">{taskStem(record.taskPath)}</span>
@@ -505,7 +518,7 @@ function WorkspaceSyncStatus() {
                   <span className="today-sync-status-attempts">
                     {t("today.sync.attempts", { count: record.attempts })}
                   </span>
-                  {(problem || (entry && record.status !== "syncing")) && !retryBlocked ? (
+                  {(problem || (entry && record.status !== "syncing")) && !unconfirmed ? (
                     <button
                       type="button"
                       className="today-panel-link"
@@ -525,14 +538,14 @@ function WorkspaceSyncStatus() {
                       {t("today.sync.repairTaskList")}
                     </button>
                   ) : null}
-                  {!unverified && (signIn || requestFailed) ? (
+                  {!unverified && !unconfirmed && (signIn || requestFailed) ? (
                     <p className="today-sync-status-hint">
                       {t(signIn ? "today.sync.authHint" : "today.sync.requestFailedHint")}
                     </p>
                   ) : null}
-                  {retryBlocked ? (
+                  {unconfirmed ? (
                     <p className="today-sync-status-hint">
-                      {isInsertUnconfirmed(unverified)
+                      {isInsertUnconfirmed(unconfirmed)
                         ? t("today.sync.unconfirmedInsertHint", insertNames(record))
                         : t("today.sync.verifyExternalHint")}
                     </p>

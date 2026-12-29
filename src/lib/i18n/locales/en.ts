@@ -2254,7 +2254,7 @@ export const en: Record<string, string> = {
   "today.sync.repairTaskListSuccess": "Task-list link repaired locally. Choose Retry when you are ready to retry Google sync.",
   "today.sync.repairTaskListError": "The task-list link was not repaired because this blocked record changed. Refresh Today and try again.",
   "today.sync.authHint": "Google sign-in is required. Re-run the gws CLI auth flow, then retry.",
-  "today.sync.requestFailedHint": "Google did not complete this request, and signing in again will not help. Hover over this row to read the saved error, fix its cause, then retry.",
+  "today.sync.requestFailedHint": "This request did not finish, and signing in again will not help. Hover over this row to read the error, fix its cause, then retry.",
   "today.sync.verifyExternalHint": "The provider result is unknown or the local commit failed. Verify the external task before retrying.",
   "today.sync.unconfirmedInsertHint": "Google may already have this item, so Maru does not send it again. Find it in Google, or create it there, write its ID into the field {field} of the note with the line \"{line}\", then refresh. If no note has that line, add the line to the note of this item too.",
   "today.sync.op.complete": "Complete",

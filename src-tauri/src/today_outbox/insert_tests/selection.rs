@@ -305,6 +305,11 @@ fn an_outbox_that_cannot_be_read_is_not_an_empty_one() {
     fs::write(&dir, "not a folder").unwrap();
     let error = read_task_integrations(fx.work_path()).unwrap_err();
     assert!(error.contains("outbox"), "{error}");
+    // A run does not take it for an empty one either.
+    let gws = fx.gws("gws", CREATED);
+    let error = fx.drain_ids(&gws, LATER, &["ob-1"]).unwrap_err();
+    assert!(error.contains("outbox"), "{error}");
+    assert_eq!(fx.calls(""), 0);
 }
 
 #[test]
@@ -457,6 +462,70 @@ fn a_run_without_gws_says_so_for_each_request_that_needs_it() {
         [&held, &ready, &failed].map(|row| fx.bytes(&row.id)),
         before
     );
+}
+
+#[test]
+fn a_recovered_request_keeps_the_time_of_the_run_that_left_it() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/cut.md", OutboxStatus::Syncing, None);
+
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let outcome = fx.report(&missing, &[&row]);
+    assert_eq!(
+        states(&outcome),
+        [(row.id.as_str(), UnfinishedState::NotSent)]
+    );
+    // The panel takes a later time for the change of another sync.
+    let stored = fx.record(&row.id);
+    assert_eq!(
+        (stored.status, stored.updated_at.as_str()),
+        (OutboxStatus::Ready, LATER)
+    );
+}
+
+#[test]
+fn a_failed_recovery_still_answers_for_every_request() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let unknown = format!("{PROVIDER_OUTCOME_UNKNOWN}: the app was closed");
+    let sent = fx.row(
+        "tasks/active/sent.md",
+        OutboxStatus::Syncing,
+        Some(&unknown),
+    );
+    let ready = fx.row("tasks/active/ready.md", OutboxStatus::Ready, None);
+    // The last row by ID; its file has another name, so it cannot be dropped.
+    let mut lost = fx.row("tasks/active/lost.md", OutboxStatus::Prepared, None);
+    let file = record_path(fx.work(), &lost.id);
+    lost.id = "zz-lost".into();
+    lost.op = OutboxOp::Complete;
+    fs::write(&file, serde_json::to_string(&lost).unwrap()).unwrap();
+
+    let outcome = fx.report(&gws, &[&sent, &ready, &lost]);
+    let error = outcome.error.clone().unwrap();
+    assert!(error.starts_with("Cannot drop prepared"), "{error}");
+    let mut left = states(&outcome);
+    left.sort_by_key(|(id, _)| *id);
+    let mut all = [&sent, &ready, &lost].map(|row| (row.id.as_str(), UnfinishedState::NotSent));
+    all.sort_by_key(|(id, _)| *id);
+    assert_eq!(left, all);
+    // The first row was saved before the failure and may be in Google.
+    let stored = fx.record(&sent.id);
+    assert_eq!(
+        (stored.status, stored.updated_at.as_str()),
+        (OutboxStatus::AuthBlocked, LATER)
+    );
+    assert_eq!(outcome.reason_of(&sent.id), Some(&unknown));
+    for row in [&ready, &lost] {
+        let reason = outcome.reason_of(&row.id).unwrap();
+        assert!(reason.contains(&error), "{reason}");
+        assert!(reason.contains("send this request again"), "{reason}");
+    }
+    assert_eq!(fx.calls(""), 0);
+    // The other callers get the error as before.
+    assert_eq!(fx.drain_ids(&gws, LATER, &[&ready.id]).unwrap().drained, 1);
+    let all = task_integrations_drain(fx.work_path(), LATER.into(), Some(gws)).unwrap_err();
+    assert_eq!(all, error);
 }
 
 #[test]

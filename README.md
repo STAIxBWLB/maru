@@ -386,7 +386,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   effect. If the first atomic write fails, Maru clears its unchanged intent
   so the receipt can be retried. The outbox cannot send a web operation until
   it is acknowledged. A ledger read error blocks only dependent operations.
-  The drain reports the reason by outbox ID in `blockedReasons`.
+  The drain reports the reason by outbox ID in `unfinished`.
   An older ledger row needs its matching archived receipt to prove a
   replay. For each new receipt, Maru scans every archived receipt under
   `shared/web/task-actions/applied/` while holding the workspace lock. Larger
