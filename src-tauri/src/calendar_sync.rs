@@ -257,9 +257,14 @@ pub(crate) fn write_back_event_id(
     if updated == raw {
         return Ok(());
     }
-    workspace
-        .replace(&path, &raw, &updated)
-        .map_err(|err| name_note(err, &record.task_path))
+    crate::today_outbox::replace_note(
+        workspace,
+        work,
+        record.op,
+        &record.task_path,
+        &raw,
+        &updated,
+    )
 }
 
 /// A write conflict tells the person to refresh Tasks, which does not help with
@@ -313,9 +318,8 @@ pub(crate) fn forget_event(
     ] {
         updated = update_frontmatter_content(&updated, key, None)?;
     }
-    workspace
-        .replace(&path, &raw, &updated)
-        .map_err(|err| name_note(err, rel_path))
+    let op = crate::today_outbox::OutboxOp::CalendarDelete;
+    crate::today_outbox::replace_note(workspace, work, op, rel_path, &raw, &updated)
 }
 
 pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {

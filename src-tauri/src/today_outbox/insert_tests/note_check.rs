@@ -550,3 +550,102 @@ fn renamed_notes_are_searched_for_their_old_title_once() {
     // The headers once and the titles once.
     assert_eq!(count() - before, 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_note_that_names_the_item_does_not_stand_in_for_an_unreadable_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let other = "calendar/other.md";
+    for op in [OutboxOp::Complete, OutboxOp::CalendarUpsert] {
+        let fx = Fixture::new();
+        fx.config();
+        let raw = if op.is_calendar() {
+            event("Meet v2", "calendarEventId: g-1\n")
+        } else {
+            task("done", "Ship it", "googleTaskId: g-1\n")
+        };
+        fx.note(PATH, &raw);
+        fx.note(other, &raw);
+        let path = fx.work().join(other);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+        held(fx.once(op, "g-1"), &[other, "g-1", "nothing was sent"]);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_note_in_the_trash_holds_the_request_by_its_name() {
+    let trash = ".maru/trash/tasks/task.md";
+    for op in [OutboxOp::Upsert, OutboxOp::Complete, OutboxOp::Reopen] {
+        let fx = Fixture::new();
+        fx.note(trash, "---\ngoogleTaskId: g-1\nbad: [\n---\n");
+        held(fx.once(op, "g-1"), &[trash, "g-1"]);
+    }
+}
+
+#[test]
+fn a_header_that_cannot_take_the_line_holds_the_insert_and_keeps_its_text() {
+    let raw = "---\n{status: active}\n---\n# Ship it\n";
+    let fx = Fixture::new();
+    fx.note(PATH, raw);
+    held(
+        fx.once(OutboxOp::Upsert, ""),
+        &[PATH, "googleTaskInsert", "on each line"],
+    );
+    assert_eq!(fs::read_to_string(fx.work().join(PATH)).unwrap(), raw);
+}
+
+/// The stored list is the default one; the insert went to another list.
+fn linked_by_an_insert_elsewhere(op: OutboxOp, status: &str, rel: &str) -> (OutboxRecord, String) {
+    let fx = Fixture::new();
+    let mut insert = fx.queue(OutboxOp::Upsert, "tasks/active/first.md", "");
+    insert.google_task_list_id = Some("list-insert".to_string());
+    insert.status = OutboxStatus::AuthBlocked;
+    write_record(fx.work(), &insert).unwrap();
+    let link = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
+    fx.note(rel, &task(status, "Ship v2", &link));
+    fx.once(op, "g-1")
+}
+
+#[test]
+fn a_task_request_goes_to_the_list_of_the_insert_before_its_stored_one() {
+    let trash = ".maru/trash/tasks/task.md";
+    for (op, status, rel) in [
+        (OutboxOp::Upsert, "active", PATH),
+        (OutboxOp::Complete, "done", PATH),
+        (OutboxOp::Reopen, "active", PATH),
+        (OutboxOp::Complete, "done", trash),
+    ] {
+        sent(
+            linked_by_an_insert_elsewhere(op, status, rel),
+            &["list-insert", "g-1"],
+        );
+    }
+}
+
+#[test]
+fn a_deleted_event_leaves_the_link_of_a_note_in_another_calendar() {
+    let fx = Fixture::new();
+    fx.config();
+    let link = "status: cancelled\ncalendarEventId: g-1\n";
+    let other = "calendar/other.md";
+    let other_raw = event("Meet", &format!("{link}calendarId: c-foreign\n"));
+    fx.note(PATH, &event("Meet", &format!("{link}calendarId: main\n")));
+    fx.note(other, &other_raw);
+    sent(fx.once(OutboxOp::CalendarDelete, "g-1"), &["delete", "g-1"]);
+    let read = |rel| fs::read_to_string(fx.work().join(rel)).unwrap();
+    assert!(!read(PATH).contains("calendarEventId"));
+    assert_eq!(read(other), other_raw);
+}
+
+#[test]
+fn a_new_request_reads_no_note() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", "googleTaskId: g-1\n"));
+    fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    let count = || send_gate::NOTE_READS.with(std::cell::Cell::get);
+    let before = count();
+    fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    fx.queue(OutboxOp::CalendarUpsert, PATH, "g-2");
+    assert_eq!(count(), before);
+}

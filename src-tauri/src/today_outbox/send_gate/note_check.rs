@@ -34,8 +34,21 @@ fn status_of(work: &Path, rel: &str, raw: &str) -> TaskStatus {
     task_status_from_content(raw, bucket.unwrap_or(TaskBucket::Active))
 }
 
-fn may_have(rel: &str, needle: &str, cause: &str) -> String {
-    format!("note_unreadable: {rel} may be the note with {needle}, but Maru cannot read it ({cause}), so nothing was sent. Repair that file or its permissions; the next sync then tries again")
+/// What a search before a call says when it could not read every note.
+const NOT_SENT: &str = "nothing was sent";
+
+fn may_have(rel: &str, needle: &str, cause: &str, so: &str) -> String {
+    format!("note_unreadable: Maru cannot read {rel} ({cause}). It may be the note with {needle}, so {so}. Repair that file or its permissions; the next sync then tries again")
+}
+
+/// Why Maru cannot say that none of these files, whose headers cannot be read,
+/// has this ID or line.
+fn intact(damaged: &[(String, String)], needle: &str, so: &str) -> Result<(), String> {
+    let hit = damaged.iter().find(|(_, raw)| raw.contains(needle));
+    hit.map_or(Ok(()), |(rel, raw)| {
+        let cause = strict_header(raw).err().unwrap_or("it is not UTF-8");
+        Err(may_have(rel, needle, cause, so))
+    })
 }
 
 fn joined<'n>(rels: impl IntoIterator<Item = &'n str>) -> String {
@@ -70,27 +83,16 @@ impl InsertGuard<'_> {
             .collect()
     }
 
-    /// Why Maru cannot say that no other note has this ID or line.
-    pub(super) fn sure_of_none(&self, needle: &str) -> Result<(), String> {
-        self.no_damaged_note(needle)?;
+    /// Why Maru cannot say that no other note has this ID or line. `so` is what
+    /// that means for the request.
+    pub(super) fn sure_of_none(&self, needle: &str, so: &str) -> Result<(), String> {
         let notes = self.notes();
+        intact(&notes.damaged, needle, so)?;
         let unread = notes
             .unread
             .iter()
             .find(|(rel, _)| !notes.damaged.iter().any(|(damaged, _)| damaged == rel));
-        unread.map_or(Ok(()), |(rel, err)| Err(may_have(rel, needle, err)))
-    }
-
-    /// The same for the files that have this text and whose header cannot be read.
-    fn no_damaged_note(&self, needle: &str) -> Result<(), String> {
-        let damaged = &self.notes().damaged;
-        damaged
-            .iter()
-            .find(|(_, raw)| raw.contains(needle))
-            .map_or(Ok(()), |(rel, raw)| {
-                let cause = strict_header(raw).err();
-                Err(may_have(rel, needle, cause.unwrap_or("it is not UTF-8")))
-            })
+        unread.map_or(Ok(()), |(rel, err)| Err(may_have(rel, needle, err, so)))
     }
 
     /// The text of a note that the scan found. A note that changed since then is
@@ -121,6 +123,10 @@ impl InsertGuard<'_> {
                 _ => self.linked(record),
             };
         }
+        if record.link_pending.is_none() {
+            // An older version stored the same error for an update.
+            self.sure_of_none(id, NOT_SENT)?;
+        }
         self.note_with_line(record).map(|_| Decision::WriteBack)
     }
 
@@ -129,9 +135,10 @@ impl InsertGuard<'_> {
         let id = &record.google_task_id;
         let (app, field) = target(record.op);
         let line = format!("{}: {}", request_key(record.op), record.id);
+        let so = format!("{id}, the ID that {app} gave this item, is not in a note yet");
         let carriers = self.carriers(record);
         if carriers.len() < 2 {
-            self.sure_of_none(&record.id)?;
+            self.sure_of_none(&record.id, &so)?;
         }
         match carriers.as_slice() {
             [(rel, header)] => match link_in(record.op, header) {
@@ -142,7 +149,7 @@ impl InsertGuard<'_> {
                 )),
             },
             [] => {
-                self.sure_of_none(id)?;
+                self.sure_of_none(id, &so)?;
                 Err(format!(
                     "note_missing: {app} has this item as {id}, but no note has the line \"{line}\" of its request. Write {id} into its note as {field}; the next sync then ends this request"
                 ))
@@ -162,7 +169,7 @@ impl InsertGuard<'_> {
         };
         let carriers = self.carriers(record);
         if carriers.len() < 2 {
-            self.sure_of_none(&record.id)?;
+            self.sure_of_none(&record.id, NOT_SENT)?;
         }
         let rel = match carriers.as_slice() {
             [(rel, _)] => rel.as_str(),
@@ -292,27 +299,27 @@ impl InsertGuard<'_> {
         let mut naming = self.naming(op, id);
         // The recorded path is only a preference between notes that agree.
         naming.sort_by_key(|rel| *rel != record.task_path);
-        if naming.is_empty() {
-            if op.creates_remote() && !self.carriers(record).is_empty() {
-                // Maru took the gone ID out of the note and stopped before it
-                // cleared the record.
-                let mut again = record.clone();
-                again.google_task_id.clear();
-                return self.never_sent(&again);
-            }
-            self.sure_of_none(id)?;
-        } else {
-            self.no_damaged_note(id)?;
+        // One note is not all of them: the unread one may ask for something else.
+        self.sure_of_none(id, NOT_SENT)?;
+        if naming.is_empty() && op.creates_remote() && !self.carriers(record).is_empty() {
+            // Maru took the gone ID out of the note and stopped before it cleared
+            // the record.
+            let mut again = record.clone();
+            again.google_task_id.clear();
+            return self.never_sent(&again);
         }
         if op.is_calendar() {
             return self.linked_event(record, &naming);
         }
         if op == OutboxOp::Delete {
-            return Ok(if naming.is_empty() {
-                Decision::Send(Box::new(record.clone()))
-            } else {
-                Decision::Settle
-            });
+            if !naming.is_empty() {
+                return Ok(Decision::Settle);
+            }
+            let mut call = record.clone();
+            if call.google_task_list_id.is_none() {
+                call.google_task_list_id = self.container(record, &self.trashed(id)?)?;
+            }
+            return Ok(Decision::Send(Box::new(call)));
         }
         if naming.is_empty() {
             return self.unnamed_task(record);
@@ -353,13 +360,12 @@ impl InsertGuard<'_> {
                 return Err(differ());
             }
         }
+        let texts: Vec<_> = notes
+            .iter()
+            .map(|found| (found.rel.as_str(), found.raw.as_str()))
+            .collect();
         let mut record = record.clone();
-        if op != OutboxOp::Upsert
-            && record.google_task_list_id.is_none()
-            && list_in(&notes[0]).is_none()
-        {
-            record.google_task_list_id = self.list_of_insert(&notes)?;
-        }
+        record.google_task_list_id = self.container(&record, &texts)?;
         let found = notes.into_iter().next().ok_or("note_missing")?;
         let header = header_of(&found.raw);
         let now = task_payload(&found.raw, &found.rel);
@@ -368,48 +374,86 @@ impl InsertGuard<'_> {
         ))))
     }
 
-    /// The list of the request that made this task, for notes that have only its
-    /// ID and still have the line. None is the default list.
-    fn list_of_insert(&self, notes: &[Found]) -> Result<Option<String>, String> {
-        let line = |found: &Found| {
-            Some((
-                request_in(OutboxOp::Upsert, &header_of(&found.raw))?,
-                found.rel.clone(),
-            ))
-        };
-        let Some((id, rel)) = notes.iter().find_map(line) else {
-            return Ok(None);
-        };
-        match self.records.iter().find(|other| other.id == id) {
-            Some(insert) => Ok(insert.google_task_list_id.clone()),
-            None => Err(format!(
-                "list_unknown: {rel} names no task list, and Maru cannot read the request \"{key}: {id}\" that made this task, so nothing was sent. Write the googleTaskListId of the task into the note; the next sync then tries again",
-                key = request_key(OutboxOp::Upsert),
+    /// The list or calendar of an item for the notes that have its ID: the one
+    /// they name, else the one of the request that made the item, while they still
+    /// have its line, else the one of this request. An update stores the default
+    /// one when its note names none, so that one alone proves nothing.
+    fn container(
+        &self,
+        record: &OutboxRecord,
+        notes: &[(&str, &str)],
+    ) -> Result<Option<String>, String> {
+        let (_, field) = container_of(record);
+        let mut found: Vec<(&str, Option<String>)> = Vec::new();
+        for (rel, raw) in notes {
+            let header = header_of(raw);
+            let named = link_in(record.op, &header).and_then(|link| link.container);
+            if named.is_some() {
+                found.push((rel, named));
+                continue;
+            }
+            let Some(id) = request_in(record.op, &header) else {
+                continue;
+            };
+            match self.records.iter().find(|other| other.id == id) {
+                Some(insert) => found.push((rel, container_of(insert).0.clone())),
+                None if !record.op.creates_remote() && container_of(record).0.is_some() => {}
+                None => return Err(format!(
+                    "container_unknown: {rel} names no {field}, and Maru cannot read the request \"{key}: {id}\" that made this item, so nothing was sent. Write the {field} of the item into the note; the next sync then tries again",
+                    key = request_key(record.op),
+                )),
+            }
+        }
+        match found.split_first() {
+            None => Ok(container_of(record).0.clone()),
+            Some(((_, first), rest)) if rest.iter().all(|(_, other)| other == first) => {
+                Ok(first.clone())
+            }
+            Some(_) => Err(format!(
+                "note_ambiguous: {} name the same Google item {} and another {field}, so nothing was sent. Correct the {field} or remove the ID from the note that is not this item; the next sync then tries again",
+                joined(found.iter().map(|(rel, _)| *rel)),
+                record.google_task_id,
             )),
         }
+    }
+
+    /// The deleted task notes that name this ID.
+    fn trashed(&self, id: &str) -> Result<Vec<(&str, &str)>, String> {
+        let notes = self.notes();
+        if let Some((rel, err)) = notes.trash_unread.first() {
+            return Err(may_have(rel, id, err, NOT_SENT));
+        }
+        intact(&notes.trash_damaged, id, NOT_SENT)?;
+        let texts = notes.trash.iter();
+        Ok(texts
+            .map(|(rel, raw)| (rel.as_str(), raw.as_str()))
+            .filter(|(_, raw)| {
+                link_in(OutboxOp::Upsert, &header_of(raw)).is_some_and(|link| link.id == id)
+            })
+            .collect())
     }
 
     /// An update, a completion or a reopen of a task that no note names.
     fn unnamed_task(&self, record: &OutboxRecord) -> Result<Decision, String> {
         let id = record.google_task_id.as_str();
-        let trashed = |(_, raw): &&(String, String)| {
-            link_in(record.op, &header_of(raw)).is_some_and(|link| link.id == id)
-        };
-        let mut trash = self.notes().trash.iter().filter(trashed).peekable();
-        if trash.peek().is_some() {
-            let done = trash.any(|(_, raw)| {
-                // The trash keeps no bucket; the request has the folder of the note.
-                status_of(self.work, &record.task_path, raw) == TaskStatus::Done
-            });
-            return Ok(if done && record.op == OutboxOp::Complete {
-                Decision::Send(Box::new(record.clone()))
-            } else {
-                Decision::Settle
-            });
+        let trashed = self.trashed(id)?;
+        if record.op == OutboxOp::Complete {
+            // The trash keeps no bucket; the request has the folder of the note.
+            let done: Vec<_> = trashed
+                .iter()
+                .copied()
+                .filter(|(_, raw)| status_of(self.work, &record.task_path, raw) == TaskStatus::Done)
+                .collect();
+            if !done.is_empty() {
+                let mut call = record.clone();
+                call.google_task_list_id = self.container(record, &done)?;
+                return Ok(Decision::Send(Box::new(call)));
+            }
         }
-        // The person removed the link.
-        if !record.task_path.is_empty()
-            && fs::read_to_string(self.work.join(&record.task_path)).is_ok()
+        // The person deleted the note or removed the link.
+        if !trashed.is_empty()
+            || (!record.task_path.is_empty()
+                && fs::read_to_string(self.work.join(&record.task_path)).is_ok())
         {
             return Ok(Decision::Settle);
         }
@@ -425,8 +469,17 @@ impl InsertGuard<'_> {
         if !naming.is_empty() {
             let rules = EventRules::load(self.work).map_err(settings_unreadable)?;
             for rel in naming {
-                let header = header_of(&self.read(rel)?.raw);
-                if let Some(event) = rules.event(rel, &header, record.calendar_id.as_deref()) {
+                let raw = self.read(rel)?.raw;
+                let header = header_of(&raw);
+                // The calendar of a delete is the one that has the event, and the
+                // rules decide about a calendar that the note names itself.
+                let named = link_in(record.op, &header).and_then(|link| link.container);
+                let queued = if record.op == OutboxOp::CalendarDelete || named.is_some() {
+                    record.calendar_id.clone()
+                } else {
+                    self.container(record, &[(rel, &raw)])?
+                };
+                if let Some(event) = rules.event(rel, &header, queued.as_deref()) {
                     wanted.push((*rel, event));
                 }
             }

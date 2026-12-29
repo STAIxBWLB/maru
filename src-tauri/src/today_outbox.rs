@@ -28,7 +28,9 @@
 mod send_gate;
 
 use send_gate::Decision;
-pub(crate) use send_gate::{insert_outcome, run_gws, without_request, InsertGuard, InsertOutcome};
+pub(crate) use send_gate::{
+    insert_outcome, replace_note, run_gws, without_request, InsertGuard, InsertOutcome,
+};
 
 use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
@@ -368,11 +370,10 @@ fn validate_record_id(id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Complete local mutation set, including symlink endpoints. Recovery reads task
-/// state; provider completion may write it and append a Today event.
-fn outbox_transaction_request(work: &Path) -> Result<PathTransactionRequest, String> {
-    let mut paths = vec![today_dir(work), work.join("tasks")];
-    for root in [today_dir(work), work.join("tasks")] {
+/// These folders and the symlinks in them.
+fn with_symlinks(roots: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut paths = roots.to_vec();
+    for root in roots {
         if root.is_dir() {
             for entry in walkdir::WalkDir::new(root).follow_links(true) {
                 let entry = entry.map_err(|err| format!("Cannot inspect outbox paths: {err}"))?;
@@ -382,12 +383,29 @@ fn outbox_transaction_request(work: &Path) -> Result<PathTransactionRequest, Str
             }
         }
     }
+    Ok(paths)
+}
+
+/// Complete local mutation set, including symlink endpoints. Recovery reads task
+/// state; provider completion may write it and append a Today event.
+fn outbox_transaction_request(work: &Path) -> Result<PathTransactionRequest, String> {
+    transaction_request_with(work, None)
+}
+
+/// The same with the note that a call was made for, which may have moved or lost
+/// its link since.
+fn transaction_request_with(
+    work: &Path,
+    sent: Option<&str>,
+) -> Result<PathTransactionRequest, String> {
+    let mut paths = with_symlinks(&[today_dir(work), work.join("tasks")])?;
     let records = list_records(work)?;
     let guard = InsertGuard::new(work, &records);
     for rel in records
         .iter()
         .map(|record| record.task_path.as_str())
         .chain(guard.own_notes())
+        .chain(sent)
     {
         paths.push(crate::vault::resolve_inside_vault(
             &work.to_string_lossy(),
@@ -562,7 +580,11 @@ pub(crate) fn enqueue_record_locked(
     now_iso: &str,
 ) -> Result<OutboxRecord, String> {
     workspace.ensure_workspace(&normalize_existing_dir(&work.to_string_lossy())?)?;
-    with_path_transactions(outbox_transaction_request(work)?, |lease| {
+    // A new record is the only write, so the notes are not read for each draft.
+    let request = PathTransactionRequest::new(with_symlinks(&[today_dir(work)])?)?
+        .require_parent(work)?
+        .with_workspace_registry()?;
+    with_path_transactions(request, |lease| {
         enqueue_record_in_transaction(lease, work, draft, now_iso)
     })
 }
@@ -1129,7 +1151,14 @@ fn write_back_task_id(
     if updated == raw {
         return Ok(());
     }
-    workspace.replace(&path, &raw, &updated)
+    send_gate::replace_note(
+        workspace,
+        work,
+        record.op,
+        &record.task_path,
+        &raw,
+        &updated,
+    )
 }
 
 /// True when a terminal provider failure should recreate the task rather than
@@ -1347,7 +1376,7 @@ fn drain_record(
             // older versions, is replaced below. An insert that may exist keeps
             // that evidence, or the check below would take it for a new one.
             if current.op.creates_remote() && !send_gate::needs_check(&current) {
-                current.link_pending = Some(send_gate::owes_id(work, &current));
+                current.link_pending = send_gate::owes_id(work, &current);
             }
             // Checked before the call; from here on the aliases pinned below count.
             if alias_for(&selected_note)? != selected_alias {
@@ -1397,7 +1426,11 @@ fn drain_record(
                     current.last_error = Some(reason);
                     Some(OutboxStatus::AuthBlocked)
                 }
-                Decision::Hold(reason) => {
+                Decision::Hold(mut reason) => {
+                    if current.link_pending.is_none() && send_gate::link_pending(&current) {
+                        // Still the only evidence that this record owes its ID.
+                        reason = format!("write_back_failed: {reason}");
+                    }
                     current.attempts = current.attempts.saturating_add(1);
                     let retry_at = now + Duration::minutes(backoff_minutes(current.attempts));
                     current.next_retry_at =
@@ -1509,7 +1542,7 @@ fn drain_record(
     };
     let commit = || {
         let workspace = AtaskWorkspaceLock::acquire(work)?;
-        let mut request = outbox_transaction_request(work)?;
+        let mut request = transaction_request_with(work, Some(&call.task_path))?;
         for snapshot in &originals {
             request = request.require_parent_snapshot(snapshot)?;
         }

@@ -585,3 +585,88 @@ fn a_write_conflict_names_the_next_step_for_its_kind_of_note() {
     assert!(calendar.contains(PATH), "{calendar}");
     assert!(conflict(OutboxOp::Upsert).contains("Refresh Tasks"));
 }
+
+/// An older version stored the same error for a finished insert and an update.
+fn failed_write_back(fx: &Fixture) -> OutboxRecord {
+    fx.stored(fx.queue(OutboxOp::Upsert, PATH, "g-1"), |record| {
+        record.link_pending = None;
+        record.status = OutboxStatus::RetryNeeded;
+        record.last_error = Some("write_back_failed: disk full".to_string());
+    })
+}
+
+#[test]
+fn an_older_write_back_error_stays_until_every_note_is_read() {
+    let broken = "tasks/active/broken.md";
+    let damaged = |header: &str| format!("---\nstatus: active\n{header}bad: [\n---\n# Ship v2\n");
+    let retry = |fx: &Fixture, id: &str| {
+        let row = fx.stored(fx.record(id), |record| record.next_retry_at = None);
+        (fx.drained(&row), fx.log())
+    };
+
+    // The unread note has the ID: the request is an update that is still to send.
+    let fx = Fixture::new();
+    let record = failed_write_back(&fx);
+    let id = &record.id;
+    fx.note(broken, &damaged("googleTaskId: g-1\n"));
+    for _ in 0..2 {
+        let (row, log) = retry(&fx, id);
+        assert_eq!(row.link_pending, None);
+        held((row, log), &["write_back_failed", broken]);
+    }
+    fx.note(broken, &task("active", "Ship v2", "googleTaskId: g-1\n"));
+    sent(retry(&fx, id), &["patch", "Ship v2", "g-1"]);
+
+    // It has only the line: the insert is done and owes its ID.
+    let fx = Fixture::new();
+    let record = failed_write_back(&fx);
+    let id = &record.id;
+    let line = format!("googleTaskInsert: {id}\n");
+    fx.note(broken, &damaged(&line));
+    let (row, log) = retry(&fx, id);
+    let text = row.last_error.clone().unwrap();
+    assert!(!text.contains("nothing was sent"), "{text}");
+    assert_eq!(row.link_pending, Some(true));
+    held((row, log), &[broken, "g-1"]);
+    fx.note(broken, &task("active", "Ship v2", &line));
+    settled(retry(&fx, id));
+    assert!(fx.read(broken).contains("googleTaskId: g-1"));
+}
+
+#[test]
+fn a_refused_insert_stays_while_a_damaged_note_may_have_its_line() {
+    let broken = "tasks/active/broken.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let body = format!(
+        "cd '{}' && sed 's/^status.*/bad: [/' {PATH} > {broken}\necho '{{\"error\":{{\"code\":400,\"message\":\"Invalid Value\"}}}}'; exit 1\n",
+        fx.work().display(),
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    let text = fx.record(&record.id).last_error.unwrap();
+    for needle in ["Invalid Value", "cannot remove the line", broken] {
+        assert!(text.contains(needle), "{needle} is not in {text}");
+    }
+    assert!(fx.read(broken).contains(&record.id));
+}
+
+#[test]
+fn a_refused_update_says_why_although_its_note_lost_the_link_meanwhile() {
+    let moved = "calendar/moved.md";
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(moved, &event("Meet v2", "calendarEventId: g-1\n"));
+    let record = fx.queue(OutboxOp::CalendarUpsert, "calendar/first.md", "g-1");
+    let failure = gws_failure_script(401, "Request had invalid authentication credentials.");
+    let body = format!(
+        "cd '{}' && sed 's/g-1/g-2/' {moved} > new && mv new {moved}\n{}",
+        fx.work().display(),
+        failure.trim_start_matches("#!/bin/sh\n")
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    let row = fx.record(&record.id);
+    let text = row.last_error.unwrap_or_default();
+    assert!(text.contains("invalid authentication"), "{text}");
+    assert!(fx.read(moved).contains("g-2"));
+}

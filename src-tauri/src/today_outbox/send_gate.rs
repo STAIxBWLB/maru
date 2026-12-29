@@ -115,6 +115,15 @@ fn target(op: OutboxOp) -> (&'static str, &'static str) {
     }
 }
 
+/// The list or calendar of a request, and the note field for it.
+fn container_of(record: &OutboxRecord) -> (&Option<String>, &'static str) {
+    if record.op.is_calendar() {
+        (&record.calendar_id, "calendarId")
+    } else {
+        (&record.google_task_list_id, "googleTaskListId")
+    }
+}
+
 /// The note field that carries the record ID of an insert.
 fn request_key(op: OutboxOp) -> &'static str {
     if op.is_calendar() {
@@ -207,13 +216,18 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
 
 /// `link_pending`, as it is stored from now on. A record of an older version
 /// owes nothing when a note has its ID already; it may still have an update to
-/// send.
-pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> bool {
-    let named = || {
-        let guard = InsertGuard::new(work, std::slice::from_ref(record));
-        !guard.naming(record.op, &record.google_task_id).is_empty()
-    };
-    link_pending(record) && (record.link_pending.is_some() || !named())
+/// send. None while a note that cannot be read may be the one with the ID.
+pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
+    let owes = link_pending(record);
+    if record.link_pending.is_some() || !owes {
+        return Some(owes);
+    }
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    let id = &record.google_task_id;
+    if !guard.naming(record.op, id).is_empty() {
+        return Some(false);
+    }
+    guard.sure_of_none(id, "").is_ok().then_some(true)
 }
 
 /// Google may hold an item for this record that no note names yet.
@@ -333,8 +347,11 @@ struct Notes {
     unread: Vec<(String, String)>,
     /// Path and text of every note whose header cannot be read.
     damaged: Vec<(String, String)>,
-    /// Path and text of the deleted task notes.
+    /// The same three for the deleted task notes: path and text, header not
+    /// readable, not read.
     trash: Vec<(String, String)>,
+    trash_damaged: Vec<(String, String)>,
+    trash_unread: Vec<(String, String)>,
     /// False when a folder could not be listed.
     complete: bool,
 }
@@ -379,6 +396,8 @@ impl<'a> InsertGuard<'a> {
                 unread: Vec::new(),
                 damaged: Vec::new(),
                 trash: Vec::new(),
+                trash_damaged: Vec::new(),
+                trash_unread: Vec::new(),
                 complete: true,
             };
             let rel = |path: &Path| {
@@ -428,12 +447,30 @@ impl<'a> InsertGuard<'a> {
                     notes.headers.push((rel(path), header));
                 }
             }
-            let trash = self.work.join(".maru/trash/tasks");
-            for entry in walkdir::WalkDir::new(trash).into_iter().flatten() {
-                if crate::tasks::is_markdown(entry.path()) {
-                    if let Ok(raw) = fs::read_to_string(entry.path()) {
-                        notes.trash.push((rel(entry.path()), raw));
+            for entry in walkdir::WalkDir::new(self.work.join(".maru/trash/tasks")) {
+                let text = entry.map_err(|err| {
+                    let path = err.path().map(rel).unwrap_or_default();
+                    (path, std::io::Error::from(err))
+                });
+                let text = text.and_then(|entry| {
+                    let path = entry.path();
+                    if entry.file_type().is_dir() || !crate::tasks::is_markdown(path) {
+                        return Ok(None);
                     }
+                    let bytes = fs::read(path).map_err(|err| (rel(path), err))?;
+                    Ok(Some((
+                        rel(path),
+                        String::from_utf8_lossy(&bytes).into_owned(),
+                    )))
+                });
+                match text {
+                    Ok(None) => {}
+                    Ok(Some(text)) if strict_header(&text.1).is_err() => {
+                        notes.trash_damaged.push(text)
+                    }
+                    Ok(Some(text)) => notes.trash.push(text),
+                    Err((_, err)) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err((path, err)) => notes.trash_unread.push((path, err.to_string())),
                 }
             }
             notes
@@ -621,7 +658,7 @@ pub(super) fn decide(work: &Path, record: &OutboxRecord) -> Decision {
 
 /// Every write into a note goes through here, so that a conflict names what to do
 /// next for this kind of request.
-pub(super) fn replace_note(
+pub(crate) fn replace_note(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     op: OutboxOp,
@@ -629,6 +666,9 @@ pub(super) fn replace_note(
     raw: &str,
     updated: &str,
 ) -> Result<(), String> {
+    if let (Ok(_), Err(cause)) = (strict_header(raw), strict_header(updated)) {
+        return Err(format!("Maru cannot change the header of {rel_path} without damage ({cause}). Write the header with one \"key: value\" on each line"));
+    }
     let written = workspace.replace(&work.join(rel_path), raw, updated);
     written.map_err(|err| {
         if op.is_calendar() {
@@ -650,11 +690,7 @@ pub(super) fn mark_note(
     let write = || -> Result<(), String> {
         let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
         strict_header(&raw)?;
-        let marked = update_frontmatter_content(
-            &raw,
-            request_key(record.op),
-            Some(FrontmatterValue::String(record.id.clone())),
-        )?;
+        let marked = with_request(&raw, record)?;
         if marked == raw {
             return Ok(());
         }
@@ -666,6 +702,23 @@ pub(super) fn mark_note(
             record.task_path
         )
     })
+}
+
+/// The note with the line of this record, which must be readable there: only the
+/// line binds the request to its note.
+fn with_request(raw: &str, record: &OutboxRecord) -> Result<String, String> {
+    let key = request_key(record.op);
+    let line = FrontmatterValue::String(record.id.clone());
+    let marked = update_frontmatter_content(raw, key, Some(line))?;
+    let read = strict_header(&marked).map(|header| request_in(record.op, &header));
+    match read {
+        Ok(Some(id)) if id == record.id => Ok(marked),
+        read => Err(format!(
+            "the header cannot take the line \"{key}: {}\" ({}). Write the header with one \"key: value\" on each line",
+            record.id,
+            read.err().unwrap_or("Maru cannot read the line back"),
+        )),
+    }
 }
 
 /// The note without the line of this record. The line of another record stays.
@@ -732,20 +785,14 @@ pub(super) fn unmark_refused(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let carriers = guard.carriers(record);
-    if !carriers.iter().any(|(rel, _)| *rel == record.task_path) {
-        // The line was written before the call. While the note that has it cannot
-        // be read, its record is the only proof that nothing was created. A copy
-        // does not stand in for that note.
-        let unread = &guard.notes().unread;
-        let own = unread.iter().find(|(rel, _)| *rel == record.task_path);
-        if let Some((rel, err)) = own.or(unread.first()) {
-            return Err(format!(
-                "{LINE_KEPT} \"{}: {}\", because it cannot read {rel} ({err}). Restore that file or its permissions; the next sync then tries again",
-                request_key(record.op),
-                record.id,
-            ));
-        }
-    }
+    // While a note that may have the line cannot be read, its record is the only
+    // proof that nothing was created. A copy does not stand in for that note.
+    let kept = "the line may still be there and Maru keeps this request";
+    guard.sure_of_none(&record.id, kept).map_err(|reason| {
+        let key = request_key(record.op);
+        let reason = reason.trim_start_matches("note_unreadable: ");
+        format!("{LINE_KEPT} \"{key}: {}\". {reason}", record.id)
+    })?;
     carriers
         .into_iter()
         .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
@@ -776,11 +823,7 @@ fn keep_container(
     work: &Path,
     record: &OutboxRecord,
 ) -> Result<(), String> {
-    let (key, container) = if record.op.is_calendar() {
-        ("calendarId", &record.calendar_id)
-    } else {
-        ("googleTaskListId", &record.google_task_list_id)
-    };
+    let (container, key) = container_of(record);
     let Some(container) = container else {
         return Ok(());
     };
@@ -803,7 +846,8 @@ fn keep_container(
             answers.iter().map(|(rel, _)| *rel).collect::<Vec<_>>().join(" or "),
         ));
     }
-    guard.sure_of_none(&record.id)?;
+    let so = format!("\"{key}: {container}\" is not in the note yet");
+    guard.sure_of_none(&record.id, &so)?;
     let rel = open[0];
     let path = work.join(rel);
     lease.ensure_covered([path.clone()])?;
@@ -918,8 +962,16 @@ pub(super) fn finish_without_call(
         .map_err(|err| format!("write_back_failed: {err}"))
 }
 
+/// Whether a note that names this calendar, by its key or its ID, means the
+/// calendar of the request.
+fn is_calendar_of(work: &Path, call: &OutboxRecord, named: &str) -> Result<bool, String> {
+    let calendar = call.calendar_id.as_deref();
+    Ok(calendar == Some(named)
+        || calendar == crate::calendar_sync::calendar_named(work, named)?.as_deref())
+}
+
 /// The event is gone. Every note that names it loses its ID, wherever that note
-/// is now.
+/// is now. A note that names another calendar by now has another event.
 pub(super) fn settle_deleted_event(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -928,6 +980,13 @@ pub(super) fn settle_deleted_event(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(call));
     for rel in guard.naming(call.op, &call.google_task_id) {
+        let raw = fs::read_to_string(work.join(rel))
+            .map_err(|err| format!("Cannot read {rel}: {err}"))?;
+        if let Some(named) = link_of(call.op, &raw).1 {
+            if !is_calendar_of(work, call, &named)? {
+                continue;
+            }
+        }
         lease.ensure_covered([work.join(rel)])?;
         crate::calendar_sync::forget_event(workspace, work, rel, &call.google_task_id)?;
     }
@@ -955,10 +1014,11 @@ pub(super) fn forget_item(
     let raw = fs::read_to_string(&path)
         .map_err(|err| format!("write_back_failed: Cannot read {rel}: {err}"))?;
     let (app, field) = target(call.op);
-    let (container, keys): (_, &[&str]) = if call.op.is_calendar() {
-        ("calendarId", &["calendarEventId", "calendar_event_id"])
+    let (_, container) = container_of(call);
+    let keys: &[&str] = if call.op.is_calendar() {
+        &["calendarEventId", "calendar_event_id"]
     } else {
-        ("googleTaskListId", &["googleTaskId", "google_task_id"])
+        &["googleTaskId", "google_task_id"]
     };
     let Some(named) = link_of(call.op, &raw).1 else {
         return Err(format!(
@@ -967,18 +1027,18 @@ pub(super) fn forget_item(
         ));
     };
     let asked = if call.op.is_calendar() {
-        call.calendar_id == crate::calendar_sync::calendar_named(work, &named)?
+        is_calendar_of(work, call, &named)?
     } else {
         call.google_task_list_id.as_ref() == Some(&named)
     };
     if !asked {
         return Ok(false);
     }
-    let mut updated = update_frontmatter_content(
-        &raw,
-        request_key(call.op),
-        Some(FrontmatterValue::String(call.id.clone())),
-    )?;
+    let mut updated = with_request(&raw, call).map_err(|err| {
+        format!(
+            "write_back_failed: Maru cannot change {rel}: {err}; the next sync then tries again"
+        )
+    })?;
     for key in keys {
         updated = update_frontmatter_content(&updated, key, None)?;
     }
