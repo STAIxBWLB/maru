@@ -1347,7 +1347,7 @@ fn drain_record(
             // older versions, is replaced below. An insert that may exist keeps
             // that evidence, or the check below would take it for a new one.
             if current.op.creates_remote() && !send_gate::needs_check(&current) {
-                current.link_pending = Some(send_gate::link_pending(&current));
+                current.link_pending = Some(send_gate::owes_id(work, &current));
             }
             // Checked before the call; from here on the aliases pinned below count.
             if alias_for(&selected_note)? != selected_alias {
@@ -1634,7 +1634,7 @@ fn drain_record(
                     }
                     if record.op == OutboxOp::CalendarDelete {
                         if let Err(err) =
-                            crate::calendar_sync::settle_deleted_event(&workspace, work, &call)
+                            send_gate::settle_deleted_event(&workspace, lease, work, &call)
                         {
                             back_off(&mut record, format!("write_back_failed: {err}"))?;
                             return Ok(OutboxStatus::RetryNeeded);
@@ -1663,7 +1663,8 @@ fn drain_record(
                         if matches!(crate::gmail_gws::gws_error_code(&detail), Some(404 | 410)) {
                             match send_gate::forget_item(&workspace, lease, work, &call) {
                                 Ok(true) => record.google_task_id = String::new(),
-                                // The note lost the ID meanwhile; the retry decides.
+                                // The note lost the ID meanwhile or names another list
+                                // or calendar; the retry decides.
                                 Ok(false) => {}
                                 Err(err) => {
                                     back_off(&mut record, format!("{err}\n{detail}"))?;
@@ -1684,7 +1685,7 @@ fn drain_record(
                         }
                         if record.op == OutboxOp::CalendarDelete {
                             if let Err(err) =
-                                crate::calendar_sync::settle_deleted_event(&workspace, work, &call)
+                                send_gate::settle_deleted_event(&workspace, lease, work, &call)
                             {
                                 back_off(&mut record, format!("write_back_failed: {err}"))?;
                                 return Ok(OutboxStatus::RetryNeeded);

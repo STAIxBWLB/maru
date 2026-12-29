@@ -205,6 +205,17 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
     })
 }
 
+/// `link_pending`, as it is stored from now on. A record of an older version
+/// owes nothing when a note has its ID already; it may still have an update to
+/// send.
+pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> bool {
+    let named = || {
+        let guard = InsertGuard::new(work, std::slice::from_ref(record));
+        !guard.naming(record.op, &record.google_task_id).is_empty()
+    };
+    link_pending(record) && (record.link_pending.is_some() || !named())
+}
+
 /// Google may hold an item for this record that no note names yet.
 fn unresolved_insert(record: &OutboxRecord) -> bool {
     record.op.creates_remote()
@@ -253,17 +264,25 @@ fn header_of(raw: &str) -> JsonValue {
     crate::tasks::yaml_to_json(&parse_frontmatter(raw).meta)
 }
 
-/// The header of a note, empty without one and `None` when it cannot be read.
-/// `header_of` gives an empty header for both.
-fn strict_header(raw: &str) -> Option<JsonValue> {
+/// The header of a note, empty without one. The error is why it cannot be read;
+/// `header_of` gives an empty header for that too. A write into such a note
+/// would put a second header before the first.
+fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
     let text = raw.trim_start_matches('\u{feff}');
     if !text.starts_with("---") {
-        return Some(json!({}));
+        return Ok(json!({}));
     }
-    let text = text.replace("\r\n", "\n");
-    let (yaml, _) = crate::frontmatter::split_yaml(&text).ok()?;
-    let meta = crate::frontmatter::parse_yaml_mapping(yaml).ok()?;
-    Some(crate::tasks::yaml_to_json(&meta))
+    if text.len() != raw.len() {
+        return Err("it starts with a byte order mark; save it as UTF-8 without one");
+    }
+    if text.starts_with("---\r\n") {
+        return Err("it has CRLF line endings; save it with LF line endings");
+    }
+    crate::frontmatter::split_yaml(raw)
+        .ok()
+        .and_then(|(yaml, _)| crate::frontmatter::parse_yaml_mapping(yaml).ok())
+        .map(|meta| crate::tasks::yaml_to_json(&meta))
+        .ok_or("its header is not valid YAML")
 }
 
 /// The header of a note, null when it cannot be read.
@@ -326,6 +345,8 @@ pub(crate) struct InsertGuard<'a> {
     work: &'a Path,
     records: &'a [OutboxRecord],
     notes: OnceCell<Notes>,
+    /// Path and title of every task note, read once when a renamed note needs it.
+    titles: OnceCell<Vec<(String, String)>>,
 }
 
 impl<'a> InsertGuard<'a> {
@@ -334,6 +355,7 @@ impl<'a> InsertGuard<'a> {
             work,
             records,
             notes: OnceCell::new(),
+            titles: OnceCell::new(),
         }
     }
 
@@ -386,7 +408,7 @@ impl<'a> InsertGuard<'a> {
                     let header = match fs::read_to_string(path) {
                         Ok(raw) => {
                             let header = header_of(&raw);
-                            if strict_header(&raw).is_none() {
+                            if strict_header(&raw).is_err() {
                                 notes.damaged.push((rel(path), raw));
                             }
                             header
@@ -429,7 +451,8 @@ impl<'a> InsertGuard<'a> {
             .collect()
     }
 
-    /// Every note that an open record names by its line or its ID.
+    /// Every note that an open record names by its line or its ID, or that answers
+    /// an unknown insert.
     pub(super) fn own_notes(&self) -> Vec<&str> {
         let open = |record: &&OutboxRecord| record.status != OutboxStatus::Synced;
         self.records
@@ -440,6 +463,8 @@ impl<'a> InsertGuard<'a> {
                 let mut rels: Vec<_> = carriers.iter().map(|(rel, _)| rel.as_str()).collect();
                 if !record.google_task_id.is_empty() {
                     rels.extend(self.naming(record.op, &record.google_task_id));
+                } else if insert_unconfirmed(record) {
+                    rels.extend(self.answers(record).into_iter().map(|(rel, _)| rel));
                 }
                 rels
             })
@@ -580,15 +605,38 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// ponytail: each row reads the notes again; share one reading per run if large
 /// workspaces make a sync slow.
 pub(super) fn decide(work: &Path, record: &OutboxRecord) -> Decision {
-    let never_sent = record.op.creates_remote()
-        && record.google_task_id.is_empty()
-        && !insert_unconfirmed(record);
-    let records = match all_records(work) {
-        Ok(records) => records,
-        Err(reason) if never_sent => return Decision::Hold(reason),
-        Err(_) => list_records(work).unwrap_or_default(),
+    let (records, unread) = match all_records(work) {
+        Ok(records) => (records, None),
+        Err(reason) => (list_records(work).unwrap_or_default(), Some(reason)),
     };
-    InsertGuard::new(work, &records).decide(record)
+    match (InsertGuard::new(work, &records).decide(record), unread) {
+        (Decision::Send(call), Some(reason))
+            if call.op.creates_remote() && call.google_task_id.is_empty() =>
+        {
+            Decision::Hold(reason)
+        }
+        (decision, _) => decision,
+    }
+}
+
+/// Every write into a note goes through here, so that a conflict names what to do
+/// next for this kind of request.
+pub(super) fn replace_note(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    op: OutboxOp,
+    rel_path: &str,
+    raw: &str,
+    updated: &str,
+) -> Result<(), String> {
+    let written = workspace.replace(&work.join(rel_path), raw, updated);
+    written.map_err(|err| {
+        if op.is_calendar() {
+            crate::calendar_sync::name_note(err, rel_path)
+        } else {
+            err
+        }
+    })
 }
 
 /// Write the line of an insert into its note, before the call. The error is the
@@ -601,19 +649,16 @@ pub(super) fn mark_note(
     let path = work.join(&record.task_path);
     let write = || -> Result<(), String> {
         let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
+        strict_header(&raw)?;
         let marked = update_frontmatter_content(
             &raw,
             request_key(record.op),
             Some(FrontmatterValue::String(record.id.clone())),
         )?;
-        // A malformed header takes the line and still cannot be read.
-        if request_in(record.op, &header_of(&marked)).as_deref() != Some(record.id.as_str()) {
-            return Err("its header is not valid YAML".into());
-        }
         if marked == raw {
             return Ok(());
         }
-        workspace.replace(&path, &raw, &marked)
+        replace_note(workspace, work, record.op, &record.task_path, &raw, &marked)
     };
     write().map_err(|err| {
         format!(
@@ -664,7 +709,7 @@ fn unmark_note(
         if updated == raw {
             return Ok(());
         }
-        workspace.replace(&path, &raw, &updated)
+        replace_note(workspace, work, record.op, rel_path, &raw, &updated)
     };
     write().map_err(|err| line_kept(record, rel_path, &err))
 }
@@ -758,6 +803,7 @@ fn keep_container(
             answers.iter().map(|(rel, _)| *rel).collect::<Vec<_>>().join(" or "),
         ));
     }
+    guard.sure_of_none(&record.id)?;
     let rel = open[0];
     let path = work.join(rel);
     lease.ensure_covered([path.clone()])?;
@@ -768,7 +814,7 @@ fn keep_container(
         key,
         Some(FrontmatterValue::String(container.clone())),
     )?;
-    workspace.replace(&path, &raw, &updated).map_err(|err| {
+    replace_note(workspace, work, record.op, rel, &raw, &updated).map_err(|err| {
         if unmarked != raw {
             return line_kept(record, rel, &err);
         }
@@ -814,6 +860,16 @@ pub(super) fn note_stayed(work: &Path, call: &OutboxRecord) -> bool {
     rels.is_empty() || rels.contains(&call.task_path.as_str())
 }
 
+/// Google has no item for this insert, or no longer has the one it replaces, so
+/// its line says nothing once the record ends.
+fn made_nothing(work: &Path, record: &OutboxRecord) -> bool {
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    record.op.creates_remote()
+        && !insert_unconfirmed(record)
+        && (record.google_task_id.is_empty()
+            || guard.naming(record.op, &record.google_task_id).is_empty())
+}
+
 /// End a record that needs no call: write an ID that a note still lacks, and
 /// remove the line from the notes that have theirs.
 pub(super) fn finish_without_call(
@@ -828,7 +884,13 @@ pub(super) fn finish_without_call(
         } else {
             Ok(())
         };
-        let ended = kept.and_then(|()| unmark_answered(workspace, lease, work, record));
+        let ended = kept.and_then(|()| {
+            if made_nothing(work, record) {
+                unmark_refused(workspace, lease, work, record)
+            } else {
+                unmark_answered(workspace, lease, work, record)
+            }
+        });
         return ended.map_err(|reason| {
             if insert_unconfirmed(record) {
                 // Still an unknown insert, so nothing can send it again.
@@ -856,9 +918,26 @@ pub(super) fn finish_without_call(
         .map_err(|err| format!("write_back_failed: {err}"))
 }
 
+/// The event is gone. Every note that names it loses its ID, wherever that note
+/// is now.
+pub(super) fn settle_deleted_event(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    call: &OutboxRecord,
+) -> Result<(), String> {
+    let guard = InsertGuard::new(work, std::slice::from_ref(call));
+    for rel in guard.naming(call.op, &call.google_task_id) {
+        lease.ensure_covered([work.join(rel)])?;
+        crate::calendar_sync::forget_event(workspace, work, rel, &call.google_task_id)?;
+    }
+    crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
+}
+
 /// Google no longer has the item an update names. Its note takes the line of the
 /// insert that replaces it and loses the ID in one write. False when no note
-/// names the ID any more.
+/// names the ID any more, or when the note names another list or calendar than
+/// the one Google answered for: the next try goes there.
 pub(super) fn forget_item(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -881,11 +960,19 @@ pub(super) fn forget_item(
     } else {
         ("googleTaskListId", &["googleTaskId", "google_task_id"])
     };
-    if link_of(call.op, &raw).1.is_none() {
+    let Some(named) = link_of(call.op, &raw).1 else {
         return Err(format!(
             "item_not_found: {app} does not have {id} where Maru looked, and {rel} has no {container}, so the item may be somewhere else and was not created again. Write its {container} into the note, or remove {field} from it if the item is gone; the next sync then tries again",
             id = call.google_task_id,
         ));
+    };
+    let asked = if call.op.is_calendar() {
+        call.calendar_id == crate::calendar_sync::calendar_named(work, &named)?
+    } else {
+        call.google_task_list_id.as_ref() == Some(&named)
+    };
+    if !asked {
+        return Ok(false);
     }
     let mut updated = update_frontmatter_content(
         &raw,
@@ -895,8 +982,7 @@ pub(super) fn forget_item(
     for key in keys {
         updated = update_frontmatter_content(&updated, key, None)?;
     }
-    workspace
-        .replace(&path, &raw, &updated)
+    replace_note(workspace, work, call.op, rel, &raw, &updated)
         .map_err(|err| format!("write_back_failed: {err}"))?;
     if call.op.is_calendar() {
         crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)

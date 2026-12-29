@@ -394,3 +394,146 @@ fn a_run_without_gws_does_not_read_the_notes_again_for_each_request() {
     assert!(one > 0);
     assert_eq!(reads(5), one);
 }
+
+#[test]
+fn a_note_that_names_another_list_or_calendar_by_now_is_not_created_again() {
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(
+        PATH,
+        &task(
+            "active",
+            "Ship it",
+            "googleTaskId: g-1\ngoogleTaskListId: list-7\n",
+        ),
+    );
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    // While Google answers, the person moves the task to another list.
+    let body = format!(
+        "sed 's/list-7/list-8/' '{0}' > n && mv n '{0}'\n{GONE}",
+        fx.work().join(PATH).display()
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    let note = fx.read(PATH);
+    assert!(note.contains("googleTaskId: g-1"), "{note}");
+    assert!(!note.contains(&record.id), "{note}");
+    let _ = fs::remove_file(&fx.calls);
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert!(fx.log().contains("list-8"), "{}", fx.log());
+    assert_eq!(fx.calls("tasks insert"), 0);
+
+    let fx = Fixture::new();
+    fx.config();
+    let link = "calendarEventId: e-1\ncalendarId: main\n";
+    fx.note(PATH, &event("Meet", link));
+    fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
+    let body = format!(
+        "sed 's/: main/: c-8/' '{0}' > n && mv n '{0}'\n{GONE}",
+        fx.work().join(PATH).display()
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    assert!(fx.read(PATH).contains("calendarEventId: e-1"));
+
+    // The key of the settings is the calendar that Google answered for.
+    fx.note(PATH, &event("Meet", link));
+    fx.drain(&fx.gws("gws", GONE), LATER);
+    assert!(!fx.read(PATH).contains("e-1"), "{}", fx.read(PATH));
+}
+
+#[test]
+fn an_update_of_an_older_version_is_sent_although_the_note_has_the_id() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship v2", "googleTaskId: g-1\n"));
+    let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, "g-1"), |record| {
+        record.link_pending = None;
+        record.status = OutboxStatus::RetryNeeded;
+        record.attempts = 1;
+        record.last_error = Some("write_back_failed: disk full".to_string());
+    });
+    // A first try without gws stores what the record owes.
+    let missing = fx.work().join("no-gws").display().to_string();
+    let _ = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(missing));
+    let retry = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    sent((fx.drained(&retry), fx.log()), &["Ship v2", "g-1"]);
+}
+
+#[test]
+fn a_deleted_event_leaves_the_note_that_moved_during_the_call() {
+    for answer in ["echo '{}'\n", "echo '{\"error\":{\"code\":410}}'; exit 1\n"] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &task("active", "Meet", "calendarEventId: e-1\n"));
+        fx.queue(OutboxOp::CalendarDelete, PATH, "e-1");
+        let body = format!(
+            "cd '{}' && mkdir -p tasks/done && mv {PATH} tasks/done/task.md\n{answer}",
+            fx.work().display()
+        );
+        fx.drain(&fx.gws("gws", &body), NOW);
+        // Google's 404 or 410 removes the request, an answer keeps it as sent.
+        let left = list_records(fx.work()).unwrap();
+        assert!(left.iter().all(|row| row.status == OutboxStatus::Synced));
+        let note = fx.read("tasks/done/task.md");
+        assert!(!note.contains("e-1"), "{note}");
+    }
+}
+
+#[test]
+fn an_id_written_by_hand_into_a_note_outside_the_tasks_folder_is_completed() {
+    let fx = Fixture::new();
+    let record = unknown(&fx, OutboxOp::Upsert);
+    let moved = "calendar/task.md";
+    fx.note(moved, &task("active", "Ship it", "googleTaskId: g-9\n"));
+    settled((fx.drained(&record), fx.log()));
+    assert!(fx.read(moved).contains("googleTaskListId: list-9"));
+}
+
+#[test]
+fn an_insert_that_ends_unsent_takes_its_line_out_of_the_note() {
+    let fx = Fixture::new();
+    fx.config();
+    let link = "calendarEventId: e-1\ncalendarId: main\n";
+    fx.note(PATH, &event("Meet", link));
+    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
+    // Google no longer has the event, so the next try would create it again.
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    let raw = fx.read(PATH);
+    assert!(raw.contains(&record.id), "{raw}");
+    // The person cancels it before that try.
+    let raw = raw.replacen("---\n", "---\nstatus: cancelled\n", 1);
+    fx.note(PATH, &raw);
+    let _ = fs::remove_file(&fx.calls);
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.log(), "");
+    let row = fx.record(&record.id);
+    assert_eq!(row.status, OutboxStatus::Synced, "{row:?}");
+    assert!(!fx.read(PATH).contains(&record.id), "{}", fx.read(PATH));
+
+    // Google may have the item of an unknown insert, so a note without an ID
+    // keeps the line.
+    let copy = "tasks/active/copy.md";
+    let fx = Fixture::new();
+    let record = unknown(&fx, OutboxOp::Upsert);
+    fx.note(
+        PATH,
+        &fx.with_line(&record, "googleTaskId: g-9\ngoogleTaskListId: list-9\n"),
+    );
+    fx.note(copy, &fx.with_line(&record, ""));
+    fx.drained(&record);
+    assert!(fx.read(copy).contains(&record.id));
+}
+
+#[test]
+fn a_write_conflict_names_the_next_step_for_its_kind_of_note() {
+    let fx = Fixture::new();
+    fx.note(PATH, &event("Meet", ""));
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(fx.work()).unwrap();
+    let conflict =
+        |op| send_gate::replace_note(&workspace, fx.work(), op, PATH, "older", "new").unwrap_err();
+    let calendar = conflict(OutboxOp::CalendarUpsert);
+    assert!(
+        calendar.contains("run the calendar sync again"),
+        "{calendar}"
+    );
+    assert!(calendar.contains(PATH), "{calendar}");
+    assert!(conflict(OutboxOp::Upsert).contains("Refresh Tasks"));
+}

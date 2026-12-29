@@ -289,39 +289,33 @@ pub(crate) fn remember_event(work: &Path, record: &OutboxRecord) -> Result<(), S
     save_ledger(work, &ledger)
 }
 
-/// After a successful (or already-gone) delete: clear the note's backref when
-/// the note still exists and still points at this event, and forget the event.
-pub(crate) fn settle_deleted_event(
+/// After a successful (or already-gone) delete: clear the backref of a note that
+/// still points at this event.
+pub(crate) fn forget_event(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
-    record: &OutboxRecord,
+    rel_path: &str,
+    event_id: &str,
 ) -> Result<(), String> {
-    let keys = [
+    let path = work.join(rel_path);
+    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
+    let frontmatter = note_frontmatter(&raw);
+    // The same names the scan reads the event from.
+    if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]) != Some(event_id) {
+        return Ok(());
+    }
+    let mut updated = raw.clone();
+    for key in [
         "calendarEventId",
         "calendar_event_id",
         "calendarId",
         "calendar_id",
-    ];
-    let path = work.join(&record.task_path);
-    if path.is_file() {
-        let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
-        let frontmatter = note_frontmatter(&raw);
-        // The same names the scan reads the event from.
-        if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"])
-            == Some(record.google_task_id.as_str())
-        {
-            let mut updated = raw.clone();
-            for key in keys {
-                updated = update_frontmatter_content(&updated, key, None)?;
-            }
-            if updated != raw {
-                workspace
-                    .replace(&path, &raw, &updated)
-                    .map_err(|err| name_note(err, &record.task_path))?;
-            }
-        }
+    ] {
+        updated = update_frontmatter_content(&updated, key, None)?;
     }
-    forget_ledger_event(work, &record.google_task_id)
+    workspace
+        .replace(&path, &raw, &updated)
+        .map_err(|err| name_note(err, rel_path))
 }
 
 pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {
@@ -387,6 +381,14 @@ fn timed_note(rel_path: &str, frontmatter: &JsonValue, default_tz: Tz) -> Option
             time_zone: note_tz.name().to_string(),
         },
     })
+}
+
+/// The calendar that a key or an ID names in the settings of now. None when Maru
+/// may not write into it.
+pub(crate) fn calendar_named(work: &Path, key_or_id: &str) -> Result<Option<String>, String> {
+    Ok(CalendarDestinations::load(work)?
+        .resolve(Some(key_or_id))
+        .ok())
 }
 
 /// The settings that decide whether a note gives an event, for the check right
