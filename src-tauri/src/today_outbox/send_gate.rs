@@ -238,6 +238,11 @@ fn may_be_same_note(recorded: &str, rel_path: &str) -> bool {
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static NOTE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The Google ID a note names, with the list or calendar it is in.
 struct Link {
     id: String,
@@ -334,6 +339,8 @@ impl<'a> InsertGuard<'a> {
 
     fn notes(&self) -> &Notes {
         self.notes.get_or_init(|| {
+            #[cfg(test)]
+            NOTE_READS.with(|reads| reads.set(reads.get() + 1));
             // Every caller reads the same folders, also one that asks about a
             // single record.
             let stored = list_records(self.work).unwrap_or_default();
@@ -499,20 +506,28 @@ impl<'a> InsertGuard<'a> {
     /// a line, every note it may be must have an ID, so that ending the wait can
     /// never let another insert through.
     fn answered(&self, record: &OutboxRecord) -> bool {
-        let linked = |header: &JsonValue| link_in(record.op, header).is_some();
+        !self.answers(record).is_empty()
+    }
+
+    /// The notes that answer an unknown insert, with the ID each one names.
+    fn answers<'b>(&'b self, record: &OutboxRecord) -> Vec<(&'b str, Link)> {
+        let linked = |(rel, header): &'b (String, JsonValue)| {
+            link_in(record.op, header).map(|link| (rel.as_str(), link))
+        };
         let carriers = self.carriers(record);
         if !carriers.is_empty() {
-            return carriers.iter().any(|(_, header)| linked(header));
+            return carriers.into_iter().filter_map(linked).collect();
         }
-        let mut candidates = self
-            .notes()
+        if !self.notes().complete {
+            return Vec::new();
+        }
+        self.notes()
             .headers
             .iter()
             .filter(|(rel, _)| may_be_same_note(&record.task_path, rel))
-            .peekable();
-        self.notes().complete
-            && candidates.peek().is_some()
-            && candidates.all(|(_, header)| linked(header))
+            .map(linked)
+            .collect::<Option<_>>()
+            .unwrap_or_default()
     }
 
     /// Google has the item, and a note ends this record without a call.
@@ -651,13 +666,15 @@ fn unmark_note(
         }
         workspace.replace(&path, &raw, &updated)
     };
-    write().map_err(|err| {
-        format!(
-            "{LINE_KEPT} \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
-            request_key(record.op),
-            record.id,
-        )
-    })
+    write().map_err(|err| line_kept(record, rel_path, &err))
+}
+
+fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
+    format!(
+        "{LINE_KEPT} \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
+        request_key(record.op),
+        record.id,
+    )
 }
 
 /// Remove the line after Google refused the insert, also from a note that moved
@@ -706,6 +723,61 @@ pub(super) fn unmark_answered(
         .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
 }
 
+/// The person wrote only the ID into the note of an unknown insert. The item is
+/// in the list or calendar of the record, not in the default one.
+fn keep_container(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
+    let (key, container) = if record.op.is_calendar() {
+        ("calendarId", &record.calendar_id)
+    } else {
+        ("googleTaskListId", &record.google_task_list_id)
+    };
+    let Some(container) = container else {
+        return Ok(());
+    };
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    let answers = guard.answers(record);
+    let open: Vec<&str> = answers
+        .iter()
+        .filter(|(_, link)| link.container.is_none())
+        .map(|(rel, _)| *rel)
+        .collect();
+    let named = answers
+        .iter()
+        .any(|(_, link)| link.container.as_ref() == Some(container));
+    if named || open.is_empty() {
+        return Ok(());
+    }
+    if answers.len() > 1 {
+        return Err(format!(
+            "{} may be the note of this request, and its item is in {container}. Write \"{key}: {container}\" into the note that has the ID of that item; the next sync then ends the request",
+            answers.iter().map(|(rel, _)| *rel).collect::<Vec<_>>().join(" or "),
+        ));
+    }
+    let rel = open[0];
+    let path = work.join(rel);
+    lease.ensure_covered([path.clone()])?;
+    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read {rel}: {err}"))?;
+    let unmarked = without_request(&raw, record)?;
+    let updated = update_frontmatter_content(
+        &unmarked,
+        key,
+        Some(FrontmatterValue::String(container.clone())),
+    )?;
+    workspace.replace(&path, &raw, &updated).map_err(|err| {
+        if unmarked != raw {
+            return line_kept(record, rel, &err);
+        }
+        format!(
+            "Maru cannot write \"{key}: {container}\" into {rel} ({err}). Check the permissions of the note or write the line yourself; the next sync then tries again"
+        )
+    })
+}
+
 /// The ID and the list or calendar that a note names.
 pub(super) fn link_of(op: OutboxOp, raw: &str) -> (Option<String>, Option<String>) {
     match link_in(op, &header_of(raw)) {
@@ -751,7 +823,13 @@ pub(super) fn finish_without_call(
     record: &mut OutboxRecord,
 ) -> Result<(), String> {
     if !link_pending(record) {
-        return unmark_answered(workspace, lease, work, record).map_err(|reason| {
+        let kept = if insert_unconfirmed(record) {
+            keep_container(workspace, lease, work, record)
+        } else {
+            Ok(())
+        };
+        let ended = kept.and_then(|()| unmark_answered(workspace, lease, work, record));
+        return ended.map_err(|reason| {
             if insert_unconfirmed(record) {
                 // Still an unknown insert, so nothing can send it again.
                 unknown_insert_text(record, &reason)

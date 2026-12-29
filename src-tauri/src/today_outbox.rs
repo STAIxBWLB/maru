@@ -1116,11 +1116,14 @@ fn write_back_task_id(
             Some(FrontmatterValue::String(record.google_task_id.clone())),
         )?;
     }
-    if let (Some(list), None) = (&record.google_task_list_id, note_list) {
+    // A new ID comes with the list that has the item, whatever the note names
+    // now. No list means the default one.
+    let list = record.google_task_list_id.clone();
+    if note_task_id.is_none() || (note_list.is_none() && list.is_some()) {
         updated = update_frontmatter_content(
             &updated,
             "googleTaskListId",
-            Some(FrontmatterValue::String(list.clone())),
+            list.map(FrontmatterValue::String),
         )?;
     }
     if updated == raw {

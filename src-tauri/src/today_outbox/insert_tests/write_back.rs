@@ -37,11 +37,7 @@ impl Fixture {
 #[test]
 fn an_owed_id_is_written_into_the_note_with_the_line_without_a_call() {
     // Google made the item in the list of the record, whatever the note says now.
-    for extra in [
-        "",
-        "googleTaskListId: list-own
-",
-    ] {
+    for extra in ["", "googleTaskListId: list-own\n"] {
         let fx = Fixture::new();
         let record = fx.owed();
         fx.note("tasks/done/moved.md", &fx.with_line(&record, extra));
@@ -144,7 +140,7 @@ fn a_calendar_note_that_changed_names_itself_and_the_calendar_sync() {
     fx.queue(OutboxOp::CalendarUpsert, PATH, "");
     // While Google answers, the note asks for another calendar.
     let body = format!(
-        "cd '{}' && sed 's/^title/calendarId: c-other\\ntitle/' {PATH} > n && mv n {PATH}\n{CREATED}",
+        "cd '{}' && {{ echo ---; echo 'calendarId: c-other'; tail -n +2 {PATH}; }} > n && mv n {PATH}\n{CREATED}",
         fx.work().display()
     );
     let gws = fx.gws("gws", &body);
@@ -281,4 +277,120 @@ fn the_task_note_decides_about_an_event_that_a_calendar_note_also_names() {
         let record = fx.queue(OutboxOp::CalendarUpsert, recorded, "g-1");
         sent((fx.drained(&record), fx.log()), &["From the task"]);
     }
+}
+
+/// An insert into `list-9` or `c-9` whose answer was lost.
+fn unknown(fx: &Fixture, op: OutboxOp) -> OutboxRecord {
+    fx.stored(fx.queue(op, PATH, ""), |record| {
+        if op.is_calendar() {
+            record.calendar_id = Some("c-9".to_string());
+        } else {
+            record.google_task_list_id = Some("list-9".to_string());
+        }
+        record.status = OutboxStatus::AuthBlocked;
+        record.last_error = Some(send_gate::unknown_insert_text(record, ""));
+    })
+}
+
+#[test]
+fn an_id_written_by_hand_gets_the_list_or_calendar_of_the_request() {
+    for with_line in [true, false] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = unknown(&fx, OutboxOp::Upsert);
+        let line = if with_line {
+            fx.with_line(&record, "googleTaskId: g-9\n")
+        } else {
+            task("active", "Ship it", "googleTaskId: g-9\n")
+        };
+        fx.note(PATH, &line);
+        settled((fx.drained(&record), fx.log()));
+        let note = fx.read(PATH);
+        assert!(note.contains("googleTaskListId: list-9"), "{note}");
+        assert!(!note.contains(&record.id), "{note}");
+    }
+
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(PATH, &event("Meet", ""));
+    let record = unknown(&fx, OutboxOp::CalendarUpsert);
+    fx.note(PATH, &event("Meet", "calendarEventId: e-9\n"));
+    settled((fx.drained(&record), fx.log()));
+    assert!(
+        fx.read(PATH).contains("calendarId: c-9"),
+        "{}",
+        fx.read(PATH)
+    );
+
+    // The person names the list too, so it stays.
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = unknown(&fx, OutboxOp::Upsert);
+    fx.note(
+        PATH,
+        &fx.with_line(&record, "googleTaskId: g-9\ngoogleTaskListId: list-own\n"),
+    );
+    settled((fx.drained(&record), fx.log()));
+    assert!(fx.read(PATH).contains("googleTaskListId: list-own"));
+}
+
+#[test]
+fn an_id_in_two_notes_asks_which_one_has_the_list_of_the_request() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = unknown(&fx, OutboxOp::Upsert);
+    let other = "tasks/done/task-2.md";
+    fx.note(PATH, &task("active", "Ship it", "googleTaskId: g-9\n"));
+    fx.note(other, &task("active", "Ship it too", "googleTaskId: g-8\n"));
+    let row = fx.drained(&record);
+    let reason = row.last_error.clone().unwrap();
+    for needle in [PATH, other, "googleTaskListId: list-9"] {
+        assert!(reason.contains(needle), "{reason}");
+    }
+    assert_eq!(row.status, OutboxStatus::AuthBlocked);
+    assert!(!fx.read(PATH).contains("list-9") && !fx.read(other).contains("list-9"));
+
+    fx.set(PATH, "googleTaskListId", Some("list-9"));
+    settled((fx.drained(&record), fx.log()));
+    assert!(!fx.read(other).contains("list-9"));
+}
+
+#[test]
+fn an_owed_event_id_comes_with_the_calendar_that_has_the_event() {
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(PATH, &event("Meet", ""));
+    let record = fx.stored(fx.queue(OutboxOp::CalendarUpsert, PATH, ""), |record| {
+        record.google_task_id = "e-9".to_string();
+        record.calendar_id = Some("c-9".to_string());
+        record.link_pending = Some(true);
+    });
+    let line = format!("calendarEventInsert: {}\ncalendarId: c-other\n", record.id);
+    fx.note(PATH, &event("Meet", &line));
+    settled((fx.drained(&record), fx.log()));
+    let note = fx.read(PATH);
+    assert!(
+        note.contains("calendarEventId: e-9") && note.contains("calendarId: c-9"),
+        "{note}"
+    );
+}
+
+#[test]
+fn a_run_without_gws_does_not_read_the_notes_again_for_each_request() {
+    let reads = |requests: usize| {
+        let fx = Fixture::new();
+        for number in 0..requests {
+            let rel = format!("tasks/active/n-{number}.md");
+            fx.note(&rel, &task("active", "Ship it", ""));
+            fx.queue(OutboxOp::Upsert, &rel, "");
+        }
+        let count = || send_gate::NOTE_READS.with(std::cell::Cell::get);
+        let before = count();
+        let missing = fx.work().join("no-gws").display().to_string();
+        let _ = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(missing));
+        count() - before
+    };
+    let one = reads(1);
+    assert!(one > 0);
+    assert_eq!(reads(5), one);
 }

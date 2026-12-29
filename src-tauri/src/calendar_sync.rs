@@ -235,7 +235,8 @@ pub(crate) fn write_back_event_id(
     let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
     let frontmatter = note_frontmatter(&raw);
     let mut updated = crate::today_outbox::without_request(&raw, record)?;
-    if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]).is_none() {
+    let new_id = string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]).is_none();
+    if new_id {
         updated = update_frontmatter_content(
             &updated,
             "calendarEventId",
@@ -243,7 +244,9 @@ pub(crate) fn write_back_event_id(
         )?;
     }
     if let Some(calendar) = &record.calendar_id {
-        if string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none() {
+        // A new ID comes with the calendar that has the event, whatever the note
+        // names now.
+        if new_id || string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none() {
             updated = update_frontmatter_content(
                 &updated,
                 "calendarId",
