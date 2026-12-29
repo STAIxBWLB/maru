@@ -402,7 +402,7 @@ impl InsertGuard<'_> {
             return Ok(status_of(self.work, &note.rel, &note.raw));
         };
         match shown.iter().find(|(_, other)| other != status) {
-            None => Ok(status.clone()),
+            None => Ok(*status),
             Some((other, _)) => Err(format!(
                 "note_ambiguous: {first} and {other} are the same note, and it has no status while its folders stand for different ones, so nothing was sent. Write its status into the note; the next sync then tries again"
             )),
