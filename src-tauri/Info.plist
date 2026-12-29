@@ -6,9 +6,11 @@
        Info.plist next to tauri.conf.json automatically; the passkeys overlay
        merges Info.passkeys.plist instead, which carries the same dict).
        NSAllowsLocalNetworking admits cleartext HTTP to local-network
-       destinations — .local mDNS hostnames and RFC 1918 IPs — so the
-       embedded agent-kakao-relay console (#418, #419) can load when the
-       daemon lives on another Mac (e.g. http://relay-mac.local:8787).
+       destinations (.local mDNS hostnames and RFC 1918 IPs). It was added
+       for the console of the old relay (maru-kakao-relay), which was
+       embedded in Maru and could run on another Mac (#418, #419). Maru now
+       opens the relay console in the system browser, and agent-kakao-relay
+       listens on loopback only.
        Everything else keeps default ATS; NSAllowsArbitraryLoads stays off. -->
   <key>NSAppTransportSecurity</key>
   <dict>
