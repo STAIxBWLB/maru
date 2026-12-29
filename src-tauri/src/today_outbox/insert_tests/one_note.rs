@@ -112,22 +112,34 @@ fn a_new_id_is_not_written_into_a_note_that_replaced_the_one_of_the_request() {
 
 #[test]
 fn maru_writes_only_into_the_text_it_judged() {
-    let fx = Fixture::new();
-    let judged = task("active", "Ship it", "");
-    let now = task("active", "Another", "");
-    fx.note(PATH, &now);
-    let mut call = fx.queue(OutboxOp::Upsert, PATH, "");
-    let changed = send_gate::note_changed(fx.work(), &call, &judged).unwrap();
-    assert!(
-        changed.contains(PATH) && changed.contains("next sync"),
-        "{changed}"
-    );
-    assert_eq!(send_gate::note_changed(fx.work(), &call, &now), None);
-    let lock = AtaskWorkspaceLock::acquire(fx.work()).unwrap();
-    send_gate::mark_note(&lock, fx.work(), &call, &judged).unwrap_err();
-    call.google_task_id = "g-9".to_string();
-    write_back_task_id(&lock, fx.work(), &call, &judged).unwrap_err();
-    assert_eq!(fx.read(PATH), now);
+    type Text = fn(&str) -> String;
+    let cases: [(OutboxOp, Text); 2] = [
+        (OutboxOp::Upsert, |title| task("active", title, "")),
+        (OutboxOp::CalendarUpsert, |title| event(title, LINKED)),
+    ];
+    for (op, text) in cases {
+        let fx = Fixture::new();
+        let (judged, now) = (text("Ship it"), text("Another"));
+        fx.note(PATH, &now);
+        let mut call = fx.queue(op, PATH, "");
+        let changed = send_gate::note_changed(fx.work(), &call, &judged).unwrap();
+        for needle in [PATH, "next sync"] {
+            assert!(changed.contains(needle), "{changed}");
+        }
+        assert_eq!(send_gate::note_changed(fx.work(), &call, &now), None);
+        let lock = AtaskWorkspaceLock::acquire(fx.work()).unwrap();
+        send_gate::mark_note(&lock, fx.work(), &call, &judged).unwrap_err();
+        call.google_task_id = "g-9".to_string();
+        if op.is_calendar() {
+            let judged = event("Meet", "");
+            crate::calendar_sync::write_back_event_id(&lock, fx.work(), &call, &judged)
+                .unwrap_err();
+            crate::calendar_sync::forget_event(&lock, fx.work(), PATH, &text("Meet")).unwrap_err();
+        } else {
+            write_back_task_id(&lock, fx.work(), &call, &judged).unwrap_err();
+        }
+        assert_eq!(fx.read(PATH), now);
+    }
 }
 
 #[test]
@@ -287,6 +299,7 @@ fn a_deleted_event_is_forgotten_only_after_every_note_was_read() {
     let reason = row.last_error.unwrap();
     assert!(reason.contains(COPY), "{reason}");
     assert!(linked());
+    assert_eq!(fx.read(PATH), raw);
 
     fs::remove_file(fx.work().join(COPY)).unwrap();
     fx.drain(&fx.gws("gws", gone), LATER);

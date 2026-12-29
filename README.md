@@ -353,7 +353,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. A
     request whose note is missing, unreadable or ambiguous waits, names the note
-    and says what to do. A new ID and its list or calendar go only into the
+    and says what to do. Two notes with the same ID or request line are ambiguous,
+    also when they say the same: remove it from the copy. Maru does not change a
+    note in the trash, so a request line there waits for you as well. A new ID and its list or calendar go only into the
     note with the request line, also when that note moved during the call. If
     Google no longer has an item, Maru creates it again only when the note
     names `googleTaskListId` or `calendarId`. A failed insert from an older
