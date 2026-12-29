@@ -3,6 +3,7 @@
 use super::tests::gws_failure_script;
 use super::*;
 
+mod note_check;
 mod selection;
 
 const NOW: &str = "2026-07-21T09:00:00+09:00";
