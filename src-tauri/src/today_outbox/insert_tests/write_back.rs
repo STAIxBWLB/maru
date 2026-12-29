@@ -269,3 +269,16 @@ fn an_answered_request_ends_in_a_run_that_another_one_stops() {
         assert_eq!(fx.record(answered).status, OutboxStatus::Synced);
     }
 }
+
+#[test]
+fn the_task_note_decides_about_an_event_that_a_calendar_note_also_names() {
+    let link = "calendarEventId: g-1\n";
+    for recorded in [PATH, "calendar/copy.md"] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &event("From the task", link));
+        fx.note("calendar/copy.md", &event("From the copy", link));
+        let record = fx.queue(OutboxOp::CalendarUpsert, recorded, "g-1");
+        sent((fx.drained(&record), fx.log()), &["From the task"]);
+    }
+}
