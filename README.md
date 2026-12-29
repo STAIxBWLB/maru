@@ -349,6 +349,15 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     an insert record. Maru removes the line once the result is known. If the
     note cannot be read then, the request stays, names it and tries again.
     If it cannot write the line, it sends nothing and names the note.
+  - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
+    update sends the text or event that the note has now, and a completion, reopen,
+    update or delete that the note no longer asks for ends without a call. A
+    request whose note is missing, unreadable or ambiguous waits, names the note
+    and says what to do. A new ID and its list or calendar go only into the
+    note with the request line, also when that note moved during the call. If
+    Google no longer has an item, Maru creates it again only when the note
+    names `googleTaskListId` or `calendarId`. A failed insert from an older
+    version that may have reached Google is held as well.
   - A calendar sync shows each note that waits for an earlier request and each
     request that failed or was held in this run, with the reason. It also sends
     the task requests that are due and counts them on their own.
