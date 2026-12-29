@@ -123,17 +123,17 @@ impl CalendarDestinations {
                 "calendar_destination_unresolved: set task_management.google.calendar.default_calendar in workspace.config.yaml".to_string()
             })?,
         };
-        if let Some(id) = self.calendars.get(&key_or_id) {
-            return Ok(id.clone());
-        }
-        if let Some((key, id)) = self
-            .read_only
-            .iter()
-            .find(|(key, id)| **key == key_or_id || **id == key_or_id)
-        {
+        let listed = self.calendars.get(&key_or_id);
+        if let Some((key, id)) = self.read_only.iter().find(|(key, id)| match listed {
+            Some(listed) => *id == listed,
+            None => **key == key_or_id || **id == key_or_id,
+        }) {
             return Err(format!(
                 "calendar_destination_read_only: {key} ({id}) is not a write destination"
             ));
+        }
+        if let Some(id) = listed {
+            return Ok(id.clone());
         }
         if requested.is_none() {
             return Err(format!(
@@ -300,16 +300,9 @@ pub(crate) fn forget_event(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     rel_path: &str,
-    event_id: &str,
+    raw: &str,
 ) -> Result<(), String> {
-    let path = work.join(rel_path);
-    let raw = fs::read_to_string(&path).map_err(|err| format!("Cannot read note: {err}"))?;
-    let frontmatter = note_frontmatter(&raw);
-    // The same names the scan reads the event from.
-    if string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]) != Some(event_id) {
-        return Ok(());
-    }
-    let mut updated = raw.clone();
+    let mut updated = raw.to_string();
     for key in [
         "calendarEventId",
         "calendar_event_id",
@@ -319,7 +312,7 @@ pub(crate) fn forget_event(
         updated = update_frontmatter_content(&updated, key, None)?;
     }
     let op = crate::today_outbox::OutboxOp::CalendarDelete;
-    crate::today_outbox::replace_note(workspace, work, op, rel_path, &raw, &updated)
+    crate::today_outbox::replace_note(workspace, work, op, rel_path, raw, &updated)
 }
 
 pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {
@@ -437,6 +430,12 @@ impl EventRules {
                 .values()
                 .any(|id| *id == calendar);
         allowed.then_some((note.payload, Some(calendar)))
+    }
+
+    /// The scan reads this note and it takes its event back.
+    pub(crate) fn cancelled(&self, rel_path: &str, header: &JsonValue) -> bool {
+        !matches_maruignore(Path::new(rel_path), &self.ignored)
+            && timed_note(rel_path, header, self.default_tz).is_some_and(|note| note.cancelled)
     }
 }
 

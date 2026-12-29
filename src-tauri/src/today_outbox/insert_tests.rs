@@ -4,6 +4,8 @@ use super::tests::gws_failure_script;
 use super::*;
 
 mod note_check;
+#[cfg(unix)]
+mod note_places;
 mod selection;
 mod write_back;
 

@@ -280,7 +280,7 @@ fn the_task_note_decides_about_an_event_that_a_calendar_note_also_names() {
 }
 
 /// An insert into `list-9` or `c-9` whose answer was lost.
-fn unknown(fx: &Fixture, op: OutboxOp) -> OutboxRecord {
+pub(super) fn unknown(fx: &Fixture, op: OutboxOp) -> OutboxRecord {
     fx.stored(fx.queue(op, PATH, ""), |record| {
         if op.is_calendar() {
             record.calendar_id = Some("c-9".to_string());

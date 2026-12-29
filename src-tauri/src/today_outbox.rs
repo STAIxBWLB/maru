@@ -1441,7 +1441,7 @@ fn drain_record(
                     let retry_at = now + Duration::minutes(backoff_minutes(current.attempts));
                     current.next_retry_at =
                         Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                    current.last_error = Some(reason);
+                    current.last_error = Some(send_gate::held_text(work, &current, reason));
                     Some(OutboxStatus::RetryNeeded)
                 }
             };

@@ -547,8 +547,8 @@ fn renamed_notes_are_searched_for_their_old_title_once() {
     for record in &records {
         guard.decide(record);
     }
-    // The headers once and the titles once.
-    assert_eq!(count() - before, 2);
+    // The headers and the titles come from one reading.
+    assert_eq!(count() - before, 1);
 }
 
 #[cfg(unix)]
