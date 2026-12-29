@@ -7,7 +7,7 @@ use super::*;
 const GONE: &str = "case \"$*\" in *patch*) echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1;; esac\necho '{\"id\":\"g-new\"}'\n";
 
 impl Fixture {
-    fn read(&self, rel: &str) -> String {
+    pub(super) fn read(&self, rel: &str) -> String {
         fs::read_to_string(self.work().join(rel)).unwrap()
     }
 

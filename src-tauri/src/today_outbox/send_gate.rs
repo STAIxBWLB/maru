@@ -299,13 +299,6 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
         .ok_or("its header is not valid YAML")
 }
 
-/// The header of a note, null when it cannot be read.
-fn read_header(path: &Path) -> JsonValue {
-    fs::read_to_string(path)
-        .map(|raw| header_of(&raw))
-        .unwrap_or_default()
-}
-
 fn request_in(op: OutboxOp, header: &JsonValue) -> Option<String> {
     crate::tasks::string_field(header, request_key(op))
 }
@@ -564,7 +557,8 @@ impl<'a> InsertGuard<'a> {
         own_id: Option<&str>,
     ) -> Option<String> {
         // Its own line allows the insert, but an older one can still be unknown.
-        let line = request_in(op, &read_header(&self.work.join(rel_path)))
+        let line = Note::read(&self.work.join(rel_path), String::new())
+            .and_then(|note| request_in(op, &header_of(&note.raw)))
             .filter(|id| Some(id.as_str()) != own_id);
         if let Some(id) = line {
             let other = self.records.iter().find(|other| other.id == id);

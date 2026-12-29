@@ -153,6 +153,46 @@ fn a_note_outside_the_workspace_does_not_stop_other_requests() {
 }
 
 #[test]
+fn the_lock_covers_a_note_behind_a_link_under_any_tasks_root() {
+    for root in ["tasks", "work/todo"] {
+        let place = |note: &str| {
+            let fx = Fixture::new();
+            let outside = tempfile::tempdir().unwrap();
+            let config = format!("task_management:\n  root: {root}\n");
+            fx.note("workspace.config.yaml", &config);
+            fs::create_dir_all(fx.work().join(root)).unwrap();
+            symlink(outside.path(), fx.work().join(root).join("backlog")).unwrap();
+            let rel = format!("{root}/backlog/other.md");
+            fx.note(&rel, note);
+            (fx, outside, rel)
+        };
+        // Google refuses the insert, so its line is removed again.
+        let (fx, _outside, rel) = place(&task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, &rel, "");
+        let seen = format!(
+            "cd '{}' && grep -q {} {rel} && {REFUSED}",
+            fx.work().display(),
+            record.id
+        );
+        fx.drain(&fx.gws("gws", &seen), NOW);
+        let text = fx.record(&record.id).last_error.unwrap_or_default();
+        assert!(text.contains("Invalid Value"), "{root}: {text}");
+        assert!(!text.contains("cannot remove the line"), "{root}: {text}");
+        assert!(!fx.read(&rel).contains(&record.id), "{}", fx.read(&rel));
+
+        // The item is gone, and the note is no longer where the request says.
+        let (fx, _outside, rel) = place(&task("active", "Ship it", LINK));
+        let record = fx.queue(OutboxOp::Upsert, &format!("{root}/active/old.md"), "g-1");
+        let gone = REFUSED
+            .replace("400", "404")
+            .replace("Invalid Value", "Not Found");
+        fx.drain(&fx.gws("gws", &gone), NOW);
+        let row = fx.record(&record.id);
+        assert!(!fx.read(&rel).contains("g-1"), "{root}: {row:?}");
+    }
+}
+
+#[test]
 fn a_file_with_two_names_counts_once() {
     let fx = Fixture::new();
     let outside = tempfile::tempdir().unwrap();
@@ -276,7 +316,10 @@ fn notes_with_different_lists_do_not_hide_which_one_has_the_item() {
     fx.note(PATH, &task("active", "Ship it", ""));
     let record = super::write_back::unknown(&fx, OutboxOp::Upsert);
     let other = "tasks/done/task-2.md";
-    let named = |id: &str, list: &str| format!("googleTaskId: {id}\ngoogleTaskListId: {list}\n");
+    let named = |id: &str, list: &str| {
+        let line = format!("googleTaskInsert: {}", record.id);
+        format!("{line}\ngoogleTaskId: {id}\ngoogleTaskListId: {list}\n")
+    };
     fx.note(PATH, &task("active", "Ship it", &named("g-9", "list-a")));
     fx.note(
         other,
@@ -286,6 +329,9 @@ fn notes_with_different_lists_do_not_hide_which_one_has_the_item() {
     let text = row.last_error.unwrap_or_default();
     for needle in [PATH, other, "googleTaskListId: list-9"] {
         assert!(text.contains(needle), "{needle}: {text}");
+    }
+    for rel in [PATH, other] {
+        assert!(fx.read(rel).contains(&record.id), "{}", fx.read(rel));
     }
 }
 

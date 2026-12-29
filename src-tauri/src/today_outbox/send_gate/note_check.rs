@@ -396,10 +396,8 @@ impl InsertGuard<'_> {
             }
         }
         // The person deleted the note or removed the link.
-        if !trashed.is_empty()
-            || (!record.task_path.is_empty()
-                && fs::read_to_string(self.work.join(&record.task_path)).is_ok())
-        {
+        let own = Note::read(&self.work.join(&record.task_path), String::new());
+        if !trashed.is_empty() || own.is_some_and(|note| !note.opaque) {
             return Ok(Decision::Settle);
         }
         let (app, field) = target(record.op);
