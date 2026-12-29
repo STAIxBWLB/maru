@@ -7,8 +7,8 @@
 // of the actions it applied. Applying is a deliberate, separate button: it
 // never commits or pushes, so the resulting working-tree changes ride the
 // user's normal Git Sync. Renders nothing when the outbox and the pending
-// receipts are read and empty and no result is shown; problem rows, pending
-// receipts and a failed read surface as badges on the collapsed header.
+// receipts are empty and no result is shown; problem rows, pending receipts
+// and a failed read of the outbox surface as badges on the collapsed header.
 
 import {
   Check,
@@ -164,9 +164,8 @@ function WorkspaceSyncStatus() {
   const [topTruncated, setTopTruncated] = useState(0);
   /** The apply could not take over the Top lane of the web. */
   const [topError, setTopError] = useState<string | null>(null);
-  /** The last read failed: what is on screen can be old, or missing. */
+  /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
-  const [webError, setWebError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<"success" | "error" | null>(null);
@@ -195,29 +194,24 @@ function WorkspaceSyncStatus() {
       // Keep the last known list; the next action retries the load.
       setListError(ipcErrorMessage(reason));
     }
-    let webFailure: string | null = null;
     try {
       setWebActions(await webActionsScan(workPath));
-    } catch (reason) {
+    } catch {
       // Same: a failed scan keeps the last known receipts.
-      webFailure = ipcErrorMessage(reason);
     }
     if (!logicalDay) {
       setTopPending(false);
       setTopTruncated(0);
-      setWebError(webFailure);
       return current;
     }
     try {
       const preview = await webActionsImportTop(workPath, logicalDay, true, topLaneSize);
       setTopPending(preview.changed);
       setTopTruncated(preview.truncated);
-    } catch (reason) {
+    } catch {
       setTopPending(false);
       setTopTruncated(0);
-      webFailure ??= ipcErrorMessage(reason);
     }
-    setWebError(webFailure);
     return current;
   }, [workPath, logicalDay, topLaneSize]);
 
@@ -406,8 +400,7 @@ function WorkspaceSyncStatus() {
     run === null &&
     topTruncated === 0 &&
     topError === null &&
-    listError === null &&
-    webError === null
+    listError === null
   ) {
     return null;
   }
@@ -442,7 +435,7 @@ function WorkspaceSyncStatus() {
             {t("today.sync.problemCount", { count: problemCount })}
           </span>
         ) : null}
-        {listError !== null || webError !== null ? (
+        {listError !== null ? (
           <span className="today-sync-status-count">
             <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
             {t("today.sync.unreadable")}
@@ -495,11 +488,6 @@ function WorkspaceSyncStatus() {
           {topError !== null ? (
             <p className="today-sync-web-result" role="alert">
               {t("today.sync.web.topFailed", { reason: topError })}
-            </p>
-          ) : null}
-          {webError !== null ? (
-            <p className="today-sync-web-result" role="alert">
-              {t("today.sync.web.unreadable", { reason: webError })}
             </p>
           ) : null}
           {listError !== null ? (

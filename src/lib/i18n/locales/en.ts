@@ -2277,7 +2277,6 @@ export const en: Record<string, string> = {
   "today.sync.web.topPendingCount": "Top priorities from web",
   "today.sync.web.topTruncated": "{count} journal entries did not fit the top lane of {lane}. Raise the lane size in settings, or shorten the list on the web.",
   "today.sync.web.topFailed": "Today's top priorities from the web were not applied, and the plan is unchanged. Remove the cause, then apply the web changes again. Reason: {reason}",
-  "today.sync.web.unreadable": "The changes from the web could not be read, so some may be missing here. Remove the cause, then open Today again. Reason: {reason}",
   "today.sync.web.apply": "Apply web changes",
   "today.sync.web.result": "Applied {applied}, already done {skipped}, needs retry {stale}, invalid {invalid}. Commit and push with Git Sync when you are ready.",
   "today.calendar.add": "Add to calendar",

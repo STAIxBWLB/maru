@@ -368,7 +368,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     again. If gws is missing, a request that needs it keeps its state; one that
     its note already settles is finished without it. The section shows why a
     request was not sent or failed until the next run or a change of workspace,
-    and says so when it cannot read the requests or the web changes.
+    and says so when it cannot read the requests.
   - The same rule covers an event published from the day plan. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". Taking the

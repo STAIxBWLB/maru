@@ -901,11 +901,10 @@ describe("TodaySyncStatus", () => {
     );
   });
 
-  it("says that the requests or the web changes could not be read", async () => {
+  it("says that the requests could not be read", async () => {
     const container = await renderSection([]);
     expect(container.querySelector(".today-sync-status")).toBeNull();
     vi.mocked(readTaskIntegrations).mockRejectedValue("Cannot read the outbox.");
-    vi.mocked(webActionsScan).mockRejectedValue("Cannot read the receipts.");
     await renderWorkspace(roots[0], "/tmp/other");
     expect(headerButton(container).textContent).toContain(
       translate("ko", "today.sync.unreadable"),
@@ -914,13 +913,11 @@ describe("TodaySyncStatus", () => {
       headerButton(container).click();
     });
     expect(results(container)).toEqual([
-      translate("ko", "today.sync.web.unreadable", { reason: "Cannot read the receipts." }),
       translate("ko", "today.sync.listUnreadable", { reason: "Cannot read the outbox." }),
     ]);
 
-    // A read that works takes both lines away.
+    // A read that works takes the line away.
     vi.mocked(readTaskIntegrations).mockResolvedValue([]);
-    vi.mocked(webActionsScan).mockResolvedValue([]);
     await press("today.sync.refresh");
     expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
   });

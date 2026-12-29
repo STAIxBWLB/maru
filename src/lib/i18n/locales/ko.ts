@@ -2276,7 +2276,6 @@ export const ko: Record<string, string> = {
   "today.sync.web.topPendingCount": "웹 우선 항목",
   "today.sync.web.topTruncated": "저널 항목 {count}건이 우선 항목 정원({lane}개)을 넘어 들어오지 못했습니다. 설정에서 정원을 늘리거나 웹에서 목록을 줄여 주세요.",
   "today.sync.web.topFailed": "웹에서 고른 오늘의 우선 항목을 적용하지 못했고 계획은 그대로입니다. 원인을 해결한 뒤 웹 변경을 다시 적용해 주세요. 이유: {reason}",
-  "today.sync.web.unreadable": "웹 변경을 읽지 못해 여기에 빠진 변경이 있을 수 있습니다. 원인을 해결한 뒤 Today를 다시 열어 주세요. 이유: {reason}",
   "today.sync.web.apply": "웹 변경 적용",
   "today.sync.web.result": "적용 {applied}건, 이미 적용됨 {skipped}건, 재시도 필요 {stale}건, 형식 오류 {invalid}건. 커밋·푸시는 Git Sync에서 진행해 주세요.",
   "today.calendar.add": "캘린더에 추가",
