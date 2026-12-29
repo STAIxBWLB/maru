@@ -364,10 +364,10 @@ impl<'a> InsertGuard<'a> {
         rel_path: &str,
         own_id: Option<&str>,
     ) -> Option<String> {
-        if let Some(id) = request_in(op, &read_header(&self.work.join(rel_path))) {
-            if Some(id.as_str()) == own_id {
-                return None;
-            }
+        // Its own line allows the insert, but an older one can still be unknown.
+        let line = request_in(op, &read_header(&self.work.join(rel_path)))
+            .filter(|id| Some(id.as_str()) != own_id);
+        if let Some(id) = line {
             let other = self.records.iter().find(|other| other.id == id);
             // A line is written before the call, so it proves nothing about a
             // record that Google refused or that was never sent.

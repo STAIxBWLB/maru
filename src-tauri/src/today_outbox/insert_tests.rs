@@ -531,6 +531,23 @@ fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
 }
 
 #[test]
+fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    fx.note(rel, NOTE);
+    let first = fx.insert(rel).id;
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    let second = fx.insert(rel).id;
+    // Google refused it before, and its line could not be removed.
+    fx.set(rel, "googleTaskInsert", Some(&second));
+
+    assert_eq!(fx.drain(&fx.gws("gws-ok", CREATED), LATER).drained, 0);
+    assert_eq!(fx.calls("insert"), 1);
+    let reason = fx.record(&second).last_error.unwrap();
+    assert!(reason.contains(&first), "{reason}");
+}
+
+#[test]
 fn an_answered_insert_loses_its_line_wherever_its_note_is() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
