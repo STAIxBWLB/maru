@@ -717,6 +717,20 @@ describe("TodaySyncStatus", () => {
     expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
   });
 
+  it("refresh-all asks and sends nothing when the list cannot be read", async () => {
+    const container = await renderSection([record({ status: "retryNeeded" })]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(readTaskIntegrations).mockRejectedValueOnce("Cannot read the outbox.");
+    await press("today.sync.refresh");
+    expect(dialogRows()).toEqual([]);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: "Cannot read the outbox." }),
+    ]);
+  });
+
   it("shows why refresh-all sent nothing when gws is missing", async () => {
     const container = await renderSection([record({ status: "retryNeeded" })]);
     vi.mocked(taskIntegrationsDrain).mockRejectedValue("cli_missing: gws CLI not found.");

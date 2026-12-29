@@ -144,6 +144,16 @@ pub(super) fn insert_unconfirmed(record: &OutboxRecord) -> bool {
     record.op.creates_remote() && record.google_task_id.is_empty() && outcome_unknown(record)
 }
 
+/// Google may have carried out this request, and no ID says which item it is.
+/// Older versions stored a failed local save this way as well.
+pub(super) fn needs_check(record: &OutboxRecord) -> bool {
+    record.google_task_id.trim().is_empty()
+        && record.last_error.as_deref().is_some_and(|error| {
+            error.starts_with(PROVIDER_OUTCOME_UNKNOWN)
+                || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
+        })
+}
+
 /// The new ID of an insert is not in the note yet. Records from versions
 /// without the field are recognised by the error they stored; an interrupted
 /// one counts too, because it cannot be told from an unwritten ID.

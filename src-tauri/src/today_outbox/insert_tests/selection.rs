@@ -123,6 +123,25 @@ fn a_held_request_stays_as_it_is_and_does_not_stop_the_others() {
 }
 
 #[test]
+fn a_chosen_request_without_an_id_is_not_sent_after_google_may_have_done_it() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    for (rel, error) in [
+        ("tasks/active/old.md", PROVIDER_LOCAL_COMMIT_FAILED),
+        ("tasks/active/new.md", PROVIDER_OUTCOME_UNKNOWN),
+    ] {
+        let error = format!("{error} the note changed");
+        let row = fx.row(rel, OutboxStatus::AuthBlocked, Some(&error));
+        let before = fx.bytes(&row.id);
+
+        let outcome = fx.drain_ids(&gws, HOUR_LATER, &[&row.id]).unwrap();
+        assert_eq!((outcome.drained, outcome.blocked), (0, 1), "{error}");
+        assert_eq!(outcome.blocked_reasons.get(&row.id), Some(&error));
+        assert_eq!((fx.calls(""), fx.bytes(&row.id)), (0, before), "{error}");
+    }
+}
+
+#[test]
 fn a_blocked_request_that_must_wait_keeps_its_record() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);

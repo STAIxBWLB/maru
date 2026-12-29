@@ -1065,13 +1065,13 @@ fn parse_now(now_iso: &str) -> Result<DateTime<chrono::FixedOffset>, String> {
     DateTime::parse_from_rfc3339(now_iso).map_err(|err| format!("now_iso must be RFC3339: {err}"))
 }
 
-/// A person can send this row now, whatever its next try or sign-in state. An
-/// insert with an unknown result never qualifies.
+/// A person can send this row now, whatever its next try or sign-in state. A
+/// row that Google may have carried out without an ID never qualifies.
 fn can_be_chosen(record: &OutboxRecord) -> bool {
     matches!(
         record.status,
         OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
-    ) && !send_gate::insert_unconfirmed(record)
+    ) && !send_gate::needs_check(record)
 }
 
 fn record_due(record: &OutboxRecord, now: DateTime<chrono::FixedOffset>) -> bool {
@@ -1673,7 +1673,7 @@ pub(crate) fn drain_counting(
             || guard.released(&record)
             || chosen && can_be_chosen(&record))
         {
-            // Only an unknown insert stays behind when it was chosen.
+            // Only a row to check in Google stays behind when it was chosen.
             if chosen
                 && matches!(
                     record.status,
@@ -1682,7 +1682,9 @@ pub(crate) fn drain_counting(
             {
                 let counts = counted(record.op);
                 *outcome.blocked_for(counts) += 1;
-                outcome.unconfirmed += usize::from(counts);
+                if send_gate::insert_unconfirmed(&record) {
+                    outcome.unconfirmed += usize::from(counts);
+                }
                 outcome.hold(
                     record.id,
                     record.task_path,
