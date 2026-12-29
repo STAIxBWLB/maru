@@ -433,11 +433,15 @@ impl<'a> InsertGuard<'a> {
             && candidates.all(|(_, header)| linked(header))
     }
 
-    /// A held insert that the next drain settles without a call.
+    /// An unknown insert whose note has the ID now: a drain settles it without
+    /// a call.
+    pub(super) fn settled_by_note(&self, record: &OutboxRecord) -> bool {
+        insert_unconfirmed(record) && self.answered(record)
+    }
+
+    /// The same for a held row, which has no next try to wait for.
     pub(super) fn released(&self, record: &OutboxRecord) -> bool {
-        record.status == OutboxStatus::AuthBlocked
-            && insert_unconfirmed(record)
-            && self.answered(record)
+        record.status == OutboxStatus::AuthBlocked && self.settled_by_note(record)
     }
 
     /// The note of this request is no longer at its recorded path.

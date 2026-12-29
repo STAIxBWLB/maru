@@ -7,8 +7,8 @@
 // of the actions it applied. Applying is a deliberate, separate button: it
 // never commits or pushes, so the resulting working-tree changes ride the
 // user's normal Git Sync. Renders nothing when the outbox and the pending
-// receipts are empty and no result is shown; problem rows and pending receipts
-// surface as count badges on the collapsed header.
+// receipts are read and empty and no result is shown; problem rows, pending
+// receipts and a failed read surface as badges on the collapsed header.
 
 import {
   Check,
@@ -131,6 +131,9 @@ interface RunResult {
   signInRequired?: boolean;
   /** Chosen requests that were not sent, or failed. */
   problems?: { note: string; reason: string }[];
+  /** Why this run held or failed a request, by ID. A hold is not saved, so the
+   *  row can still carry the error of an earlier run. */
+  reasons?: Record<string, string>;
   /** New items Google refused for good: their rows are gone after the reload. */
   refused?: RefusedInsert[];
   drained?: number;
@@ -159,6 +162,11 @@ function WorkspaceSyncStatus() {
    *  only signal that there is web work to apply. */
   const [topPending, setTopPending] = useState(false);
   const [topTruncated, setTopTruncated] = useState(0);
+  /** The apply could not take over the Top lane of the web. */
+  const [topError, setTopError] = useState<string | null>(null);
+  /** The last read failed: what is on screen can be old, or missing. */
+  const [listError, setListError] = useState<string | null>(null);
+  const [webError, setWebError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repairResult, setRepairResult] = useState<"success" | "error" | null>(null);
@@ -182,27 +190,34 @@ function WorkspaceSyncStatus() {
     try {
       current = await readTaskIntegrations(workPath);
       setRecords(current);
-    } catch {
+      setListError(null);
+    } catch (reason) {
       // Keep the last known list; the next action retries the load.
+      setListError(ipcErrorMessage(reason));
     }
+    let webFailure: string | null = null;
     try {
       setWebActions(await webActionsScan(workPath));
-    } catch {
+    } catch (reason) {
       // Same: a failed scan keeps the last known receipts.
+      webFailure = ipcErrorMessage(reason);
     }
     if (!logicalDay) {
       setTopPending(false);
       setTopTruncated(0);
+      setWebError(webFailure);
       return current;
     }
     try {
       const preview = await webActionsImportTop(workPath, logicalDay, true, topLaneSize);
       setTopPending(preview.changed);
       setTopTruncated(preview.truncated);
-    } catch {
+    } catch (reason) {
       setTopPending(false);
       setTopTruncated(0);
+      webFailure ??= ipcErrorMessage(reason);
     }
+    setWebError(webFailure);
     return current;
   }, [workPath, logicalDay, topLaneSize]);
 
@@ -215,14 +230,23 @@ function WorkspaceSyncStatus() {
     [records],
   );
 
-  /** Single-flight for every control; a new run clears the last result. */
-  const start = () => {
+  /** Single-flight for every control. */
+  const claim = () => {
     if (!workPath || busyRef.current) return false;
     busyRef.current = true;
     setBusy(true);
+    return true;
+  };
+  const clearResult = () => {
     setRun(null);
     setRepairResult(null);
     setWebOutcome(null);
+    setTopError(null);
+  };
+  /** A new run clears the last result. */
+  const start = () => {
+    if (!claim()) return false;
+    clearResult();
     return true;
   };
   const finish = () => {
@@ -273,7 +297,7 @@ function WorkspaceSyncStatus() {
       const known = record ?? records.find((item) => item.id === id);
       return reason ? [{ note: known?.taskPath ?? id, reason }] : [];
     });
-    setRun({ ...result, problems });
+    setRun({ ...result, problems, reasons });
   };
 
   /** Per-row recovery: Rust sends this row whatever its next try. */
@@ -299,16 +323,22 @@ function WorkspaceSyncStatus() {
     }
   };
 
-  /** List what waits and ask. Nothing is written or sent before the answer. */
+  /** List what waits and ask. Nothing is written or sent before the answer, and
+   *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
-    if (!workPath || !start()) return;
+    if (!workPath || !claim()) return;
     try {
       const current = await readTaskIntegrations(workPath);
       setRecords(current);
+      setListError(null);
       const waiting = current.filter((record) => record.status !== "synced");
       if (waiting.length > 0) setRefreshList(waiting);
-      else await show({ result: { control: "refresh" }, reasons: {} }, []);
+      else {
+        clearResult();
+        await show({ result: { control: "refresh" }, reasons: {} }, []);
+      }
     } catch (reason) {
+      clearResult();
       setRun({ control: "refresh", error: ipcErrorMessage(reason) });
     } finally {
       finish();
@@ -354,8 +384,9 @@ function WorkspaceSyncStatus() {
         setTopTruncated(top.truncated);
         // The snapshot on screen can be of another workspace by now.
         if (top.changed && shownRef.current) await reload();
-      } catch {
+      } catch (reason) {
         // A failed import leaves the snapshot untouched by construction.
+        setTopError(ipcErrorMessage(reason));
       }
     }
     if (sent) await show(sent, ids);
@@ -373,7 +404,10 @@ function WorkspaceSyncStatus() {
     !webPending &&
     webOutcome === null &&
     run === null &&
-    topTruncated === 0
+    topTruncated === 0 &&
+    topError === null &&
+    listError === null &&
+    webError === null
   ) {
     return null;
   }
@@ -406,6 +440,12 @@ function WorkspaceSyncStatus() {
           <span className="today-sync-status-count">
             <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
             {t("today.sync.problemCount", { count: problemCount })}
+          </span>
+        ) : null}
+        {listError !== null || webError !== null ? (
+          <span className="today-sync-status-count">
+            <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
+            {t("today.sync.unreadable")}
           </span>
         ) : null}
         {expanded ? (
@@ -452,6 +492,21 @@ function WorkspaceSyncStatus() {
               })}
             </p>
           ) : null}
+          {topError !== null ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.web.topFailed", { reason: topError })}
+            </p>
+          ) : null}
+          {webError !== null ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.web.unreadable", { reason: webError })}
+            </p>
+          ) : null}
+          {listError !== null ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.listUnreadable", { reason: listError })}
+            </p>
+          ) : null}
           <div className="today-sync-status-toolbar">
             <button
               type="button"
@@ -469,14 +524,18 @@ function WorkspaceSyncStatus() {
               const repairable = canRepairTaskListLinkage(record, defaultTaskList);
               const externalReconciliation = isExternalReconciliation(record);
               const retryBlocked = ordinaryRetryBlocked(record);
+              const reason = problem ? run?.reasons?.[record.id] : undefined;
+              // The last run held this row for a cause of its own, never for
+              // the sign-in, whatever the saved error says.
+              const held = Boolean(reason) && reason !== record.lastError;
               const requestFailed =
-                record.status === "authBlocked" && record.signInRequired === false;
+                record.status === "authBlocked" && (held || record.signInRequired === false);
               return (
                 <li
                   key={record.id}
                   className="today-sync-status-row"
                   // While a request is sent, the text is only for a crash.
-                  title={record.status === "syncing" ? undefined : (record.lastError ?? undefined)}
+                  title={record.status === "syncing" ? undefined : (reason || record.lastError || undefined)}
                 >
                   <span className="today-sync-status-task">{taskStem(record.taskPath)}</span>
                   <span className="today-sync-status-op">{t(`today.sync.op.${record.op}`)}</span>
@@ -513,7 +572,7 @@ function WorkspaceSyncStatus() {
                       {t("today.sync.repairTaskList")}
                     </button>
                   ) : null}
-                  {record.status === "authBlocked" && !externalReconciliation ? (
+                  {record.status === "authBlocked" && !externalReconciliation && !held ? (
                     <p className="today-sync-status-hint">
                       {t(requestFailed ? "today.sync.requestFailedHint" : "today.sync.authHint")}
                     </p>

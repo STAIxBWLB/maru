@@ -250,6 +250,19 @@ impl DrainOutcome {
         self.unfinished
             .push(("held", RefusedInsert { rel_path, reason }));
     }
+
+    /// An error replaces the outcome, so it also names the rows that ended
+    /// before it.
+    fn named_in(&self, error: String) -> String {
+        let refused = self.refused.iter().map(|row| ("refused", row));
+        self.unfinished
+            .iter()
+            .map(|(label, row)| (*label, row))
+            .chain(refused)
+            .fold(error, |text, (label, row)| {
+                format!("{text}\n{label}: {}: {}", row.rel_path, row.reason)
+            })
+    }
 }
 
 /// Changes that Google confirmed in one run.
@@ -1207,7 +1220,8 @@ fn drain_record(
             if record_revision(&current) != record_revision(record)
                 || !(record_due(&current, now)
                     || can_be_chosen(&current)
-                    || InsertGuard::new(work, std::slice::from_ref(&current)).released(&current))
+                    || InsertGuard::new(work, std::slice::from_ref(&current))
+                        .settled_by_note(&current))
             {
                 return Ok(Err((OutboxStatus::Syncing, None)));
             }
@@ -1685,7 +1699,7 @@ pub(crate) fn drain_counting(
         let chosen = outcome.chosen;
         if !(record_due(&record, now)
             || guard.released(&record)
-            || chosen && can_be_chosen(&record))
+            || chosen && (can_be_chosen(&record) || guard.settled_by_note(&record)))
         {
             // Only a row to check in Google stays behind when it was chosen.
             if chosen
@@ -1740,7 +1754,8 @@ pub(crate) fn drain_counting(
             now,
             &caller_parent,
             &mut outcome,
-        )?;
+        )
+        .map_err(|error| outcome.named_in(error))?;
         #[cfg(test)]
         PathTransactionLease::test_stage(
             std::slice::from_ref(&work),
@@ -1808,12 +1823,7 @@ pub(crate) fn drain_counting(
         }
     }
     if needs_gws {
-        // The error replaces the outcome, so it also names the rows that ended.
-        gws_bin.map_err(|error| {
-            outcome.unfinished.iter().fold(error, |text, (label, row)| {
-                format!("{text}\n{label}: {}: {}", row.rel_path, row.reason)
-            })
-        })?;
+        gws_bin.map_err(|error| outcome.named_in(error))?;
     }
     Ok(outcome)
 }

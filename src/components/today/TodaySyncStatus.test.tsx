@@ -784,7 +784,10 @@ describe("TodaySyncStatus", () => {
 
     vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 1, failed: 0, blocked: 0 });
     await press("today.sync.retry");
-    expect(results(container)).toEqual([translate("ko", "today.sync.retrySuccess")]);
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.listUnreadable", { reason: "unreadable" }),
+      translate("ko", "today.sync.retrySuccess"),
+    ]);
   });
 
   it("shows the reason of a held and of a failed request when the list cannot be read", async () => {
@@ -805,6 +808,7 @@ describe("TodaySyncStatus", () => {
     });
     await press("today.sync.refreshConfirm");
     expect(results(container)).toEqual([
+      translate("ko", "today.sync.listUnreadable", { reason: "unreadable" }),
       translate("ko", "today.sync.notSent", {
         note: "tasks/active/held.md",
         reason: "insert_waits: check the note.",
@@ -826,7 +830,10 @@ describe("TodaySyncStatus", () => {
       headerButton(container).click();
     });
     await press("today.sync.retry");
-    expect(results(container)).toEqual([translate("ko", "today.sync.unfinished", { count: 1 })]);
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.listUnreadable", { reason: "unreadable" }),
+      translate("ko", "today.sync.unfinished", { count: 1 }),
+    ]);
   });
 
   it("tells a failed apply from a failed send after it", async () => {
@@ -857,6 +864,114 @@ describe("TodaySyncStatus", () => {
     expect(shown[1]).toBe(
       translate("ko", "today.sync.failed", { reason: "cli_missing: gws CLI not found." }),
     );
+  });
+
+  it("does not show a request held by the last run as a sign-in problem", async () => {
+    const container = await renderSection([
+      record({ id: "held", status: "authBlocked", signInRequired: true, lastError: "401" }),
+      record({ id: "other", status: "authBlocked", signInRequired: true, lastError: "401" }),
+    ]);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const reason = "Receipt wa-1: unfinished intent. Review the pending web action.";
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      blockedReasons: { held: reason },
+    });
+    await press("today.sync.retry");
+    const [held, other] = container.querySelectorAll(".today-sync-status-row");
+    expect(held.textContent).toContain(translate("ko", "today.sync.status.requestFailed"));
+    expect(held.querySelector(".today-sync-status-hint")).toBeNull();
+    expect(held.getAttribute("title")).toBe(reason);
+    expect(other.textContent).toContain(translate("ko", "today.sync.authHint"));
+
+    // The hold was of that run only: the next one shows the saved error again.
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      signInRequired: true,
+    });
+    await press("today.sync.retry");
+    expect(container.querySelector(".today-sync-status-row")!.textContent).toContain(
+      translate("ko", "today.sync.authHint"),
+    );
+  });
+
+  it("says that the requests or the web changes could not be read", async () => {
+    const container = await renderSection([]);
+    expect(container.querySelector(".today-sync-status")).toBeNull();
+    vi.mocked(readTaskIntegrations).mockRejectedValue("Cannot read the outbox.");
+    vi.mocked(webActionsScan).mockRejectedValue("Cannot read the receipts.");
+    await renderWorkspace(roots[0], "/tmp/other");
+    expect(headerButton(container).textContent).toContain(
+      translate("ko", "today.sync.unreadable"),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.web.unreadable", { reason: "Cannot read the receipts." }),
+      translate("ko", "today.sync.listUnreadable", { reason: "Cannot read the outbox." }),
+    ]);
+
+    // A read that works takes both lines away.
+    vi.mocked(readTaskIntegrations).mockResolvedValue([]);
+    vi.mocked(webActionsScan).mockResolvedValue([]);
+    await press("today.sync.refresh");
+    expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
+  });
+
+  it("keeps the last result while refresh-all asks, and when it is cancelled", async () => {
+    const container = await renderSection([record({ status: "retryNeeded", lastError: "busy" })]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 0, failed: 1, blocked: 0 });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+    const shown = results(container);
+    expect(shown).toHaveLength(1);
+    await press("today.sync.refresh");
+    expect(results(container)).toEqual(shown);
+    await press("dialog.cancel");
+    expect(results(container)).toEqual(shown);
+  });
+
+  it("refresh-all sends an interrupted request of a note and says it can be removed", async () => {
+    const container = await renderSection([record({ id: "ob-saved", status: "prepared" })]);
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 1, failed: 0, blocked: 0 });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.refresh");
+    expect(dialogRows()[0]).toContain(translate("ko", "today.sync.refreshEffect.saved"));
+    await press("today.sync.refreshConfirm");
+    expect(vi.mocked(taskIntegrationsDrain).mock.calls[0][3]).toEqual(["ob-saved"]);
+  });
+
+  it("says that the top priorities from the web were not applied", async () => {
+    const container = await renderSection([], [], true);
+    vi.mocked(webActionsApply).mockResolvedValue({
+      applied: 0,
+      skipped: 0,
+      stale: 0,
+      invalid: 0,
+      items: [],
+      outboxIds: [],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(webActionsImportTop).mockRejectedValueOnce("lock busy");
+    await press("today.sync.web.apply");
+    const line = translate("ko", "today.sync.web.topFailed", { reason: "lock busy" });
+    expect(results(container)).toContain(line);
+
+    await press("today.sync.web.apply");
+    expect(results(container)).not.toContain(line);
   });
 
   it("never shows a result or a question of another workspace", async () => {

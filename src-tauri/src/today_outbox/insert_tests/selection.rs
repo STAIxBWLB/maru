@@ -320,3 +320,53 @@ fn chosen_requests_keep_their_records_while_gws_is_missing() {
     );
     assert_eq!((fx.bytes(&blocked.id), fx.bytes(&failed.id)), before);
 }
+
+#[test]
+fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let rel = "tasks/active/task.md";
+    let error = format!("{PROVIDER_LOCAL_COMMIT_FAILED} the note changed");
+    let mut row = fx.row(rel, OutboxStatus::RetryNeeded, Some(&error));
+    row.next_retry_at = Some(HOUR_LATER.into());
+    write_record(fx.work(), &row).unwrap();
+    fx.set(rel, "googleTaskId", Some("g-1"));
+    let before = fx.bytes(&row.id);
+
+    // A run without IDs keeps the backoff.
+    assert_eq!(fx.drain(&gws, NOW).drained, 0);
+    assert_eq!(fx.bytes(&row.id), before);
+
+    let chosen = fx.drain_ids(&gws, NOW, &[&row.id]).unwrap();
+    assert_eq!((chosen.drained, chosen.blocked), (1, 0));
+    assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls(""), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let gws = fx.gws("gws", CREATED);
+    let reason = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
+    let held = fx.row(
+        "tasks/active/held.md",
+        OutboxStatus::AuthBlocked,
+        Some(&reason),
+    );
+    let mut broken = fx.row("tasks/active/broken.md", OutboxStatus::Ready, None);
+    broken.google_task_id = "g-1".into();
+    write_record(fx.work(), &broken).unwrap();
+    let note = fx.work().join(&broken.task_path);
+    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let error = fx
+        .drain_ids(&gws, LATER, &[&held.id, &broken.id])
+        .unwrap_err();
+    assert!(
+        error.contains(&format!("\nheld: tasks/active/held.md: {reason}")),
+        "{error}"
+    );
+    assert!(!error.starts_with('\n'), "{error}");
+}

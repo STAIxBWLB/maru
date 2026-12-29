@@ -11,13 +11,15 @@ import {
   DialogSurfaceTitle,
 } from "../ui/DialogSurface";
 
-type RefreshEffect = "send" | "held" | "verify" | "check" | "apply";
+type RefreshEffect = "send" | "saved" | "held" | "verify" | "check" | "apply";
 
 /** What a confirmed refresh does with one request. Rust decides again. */
 function refreshEffect(record: OutboxRecord): RefreshEffect {
   if (record.status === "syncing") return "check";
   // Apply finishes this one; a drain leaves it alone.
   if (record.status === "prepared" && record.webActionId) return "apply";
+  // The recovery drops it when its note does not have the change.
+  if (record.status === "prepared") return "saved";
   if (isInsertUnconfirmed(record)) return "held";
   if (isExternalReconciliation(record) && !record.googleTaskId.trim()) return "verify";
   return "send";
@@ -27,7 +29,7 @@ function refreshEffect(record: OutboxRecord): RefreshEffect {
  *  them: Rust sends the next change once the note has its Google ID. */
 export function refreshIds(records: OutboxRecord[]): string[] {
   return records
-    .filter((record) => ["send", "held"].includes(refreshEffect(record)))
+    .filter((record) => ["send", "saved", "held"].includes(refreshEffect(record)))
     .map((record) => record.id);
 }
 
