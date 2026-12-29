@@ -190,3 +190,14 @@ fn test_update_frontmatter_canonicalizes_system_metadata_keys() {
         assert_updated_content(case);
     }
 }
+
+#[test]
+fn test_update_frontmatter_leaves_text_below_another_key() {
+    let below = "about: |\n  Owner: example\n  kept\nmeta:\n  Owner: inner\n";
+    let content = format!("---\n{below}Owner: Luca\n---\n# Test\n");
+    let removed = update_frontmatter_content(&content, "Owner", None).unwrap();
+    assert_eq!(removed, format!("---\n{below}---\n# Test\n"));
+    let value = Some(FrontmatterValue::String("Mina".to_string()));
+    let added = update_frontmatter_content(&removed, "Owner", value).unwrap();
+    assert_eq!(added, format!("---\n{below}Owner: Mina\n---\n# Test\n"));
+}

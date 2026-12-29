@@ -348,10 +348,13 @@ fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
 /// One reading of a note.
 #[derive(Default)]
 pub(super) struct Note {
-    /// The first name that leads to the file.
+    /// The first name of the file itself, or of a link to it when no folder that
+    /// was read has the file.
     pub(super) rel: String,
     /// Its other names, which links in the workspace give it.
     also: Vec<String>,
+    /// `rel` is the name of a link to the file.
+    by_link: bool,
     /// The name under which the calendar scan reads it. A note without one gives
     /// no event.
     scanned_as: Option<String>,
@@ -476,9 +479,10 @@ impl Notes {
                 let at = match seen.get(&real) {
                     Some(at) => *at,
                     None => {
-                        let Some(note) = Note::read(path, name.clone()) else {
+                        let Some(mut note) = Note::read(path, name.clone()) else {
                             continue;
                         };
+                        note.by_link = !entry.file_type().is_file();
                         notes.all.push(note);
                         seen.insert(real, notes.all.len() - 1);
                         notes.all.len() - 1
@@ -490,6 +494,12 @@ impl Notes {
                 }
                 if !note.has_name(&name) {
                     note.also.push(name);
+                    if note.by_link && entry.file_type().is_file() {
+                        // Tasks does not list a file that is a link.
+                        note.by_link = false;
+                        let own = note.also.len() - 1;
+                        std::mem::swap(&mut note.rel, &mut note.also[own]);
+                    }
                 }
             }
         }
@@ -686,13 +696,23 @@ impl<'a> InsertGuard<'a> {
                     "insert_waits: {rel_path} has the line \"{key}: {id}\", so Google may already have this item and nothing was sent. If it does, {item} into the note as {field}. If that line belongs to another note, delete it here. The next sync then tries again"
                 ));
         }
+        // The older request may know the note under another of its names.
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel_path));
+        let is_same = |other: &OutboxRecord| {
+            may_be_same_note(&other.task_path, rel_path)
+                || note.is_some_and(|note| {
+                    let mut names = note.names();
+                    names.any(|name| may_be_same_note(&other.task_path, name))
+                })
+        };
         self.records
             .iter()
             .find(|other| {
                 other.op == op
                     && Some(other.id.as_str()) != own_id
                     && unresolved_insert(other)
-                    && may_be_same_note(&other.task_path, rel_path)
+                    && is_same(other)
                     && self.carriers(other).is_empty()
             })
             .map(|other| {

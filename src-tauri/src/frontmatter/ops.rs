@@ -61,22 +61,21 @@ struct FieldUpdate<'a> {
 }
 
 impl<'a> FieldUpdate<'a> {
+    /// Only a key of the note itself. An indented line belongs to the value above it.
     fn matches_line(self, line: FrontmatterLine<'_>) -> bool {
-        let trimmed = line.0.trim_start();
+        let line = line.0;
 
-        if trimmed.starts_with(self.key.as_str())
-            && trimmed[self.key.as_str().len()..].starts_with(':')
-        {
+        if line.starts_with(self.key.as_str()) && line[self.key.as_str().len()..].starts_with(':') {
             return true;
         }
 
         let double_quoted = format!("\"{}\":", self.key.as_str());
-        if trimmed.starts_with(&double_quoted) {
+        if line.starts_with(&double_quoted) {
             return true;
         }
 
         let single_quoted = format!("'{}\':", self.key.as_str());
-        trimmed.starts_with(&single_quoted)
+        line.starts_with(&single_quoted)
     }
 
     fn prepend_to(self, content: DocumentText<'_>) -> String {

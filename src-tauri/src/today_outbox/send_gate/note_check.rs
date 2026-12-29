@@ -24,10 +24,13 @@ pub(in crate::today_outbox) enum Decision {
 /// The status of a task note, by the rules of the task list: a note without one
 /// has the status of its folder.
 fn status_of(work: &Path, rel: &str, raw: &str) -> TaskStatus {
+    task_status_from_content(raw, bucket_of(work, rel).unwrap_or(TaskBucket::Active))
+}
+
+fn bucket_of(work: &Path, rel: &str) -> Option<TaskBucket> {
     let root = crate::maru_dir::configured_tasks_root(work);
-    let bucket = resolve_tasks_root(work, root.as_deref().unwrap_or("tasks"))
-        .and_then(|root| bucket_from_task_path(&root, &work.join(rel)));
-    task_status_from_content(raw, bucket.unwrap_or(TaskBucket::Active))
+    let root = resolve_tasks_root(work, root.as_deref().unwrap_or("tasks")).ok()?;
+    bucket_from_task_path(&root, &work.join(rel)).ok()
 }
 
 /// What a search before a call says when it could not read every note.
@@ -130,12 +133,12 @@ impl InsertGuard<'_> {
         self.note_with_line(record).map(|_| Decision::WriteBack)
     }
 
-    /// The notes with the ID of this record. While its new ID is still owed to a
-    /// note, another note with its line may be the right one.
+    /// The notes with the ID of this record. Another note with its line may be the
+    /// right one: it waits for the new ID, or for the item that replaces a gone one.
     pub(super) fn with_id(&self, record: &OutboxRecord) -> Result<Vec<&Note>, String> {
         let id = &record.google_task_id;
         let naming = self.naming(record.op, id);
-        if naming.is_empty() || record.link_pending != Some(true) {
+        if naming.is_empty() {
             return Ok(naming);
         }
         let mut others = self.carriers(record);
@@ -298,7 +301,7 @@ impl InsertGuard<'_> {
                 other.id
             ));
         }
-        let naming = self.naming(op, id);
+        let naming = self.with_id(record)?;
         // One note is not all of them: the unread one may ask for something else.
         self.sure_of_none(id, NOT_SENT)?;
         if naming.is_empty() && op.creates_remote() && !self.carriers(record).is_empty() {
@@ -335,7 +338,7 @@ impl InsertGuard<'_> {
             return self.unnamed_task(record);
         };
         if op != OutboxOp::Upsert {
-            let asks = match status_of(self.work, &note.rel, &note.raw) {
+            let asks = match self.status_in_tasks(note)? {
                 TaskStatus::Done => op == OutboxOp::Complete,
                 TaskStatus::Cancelled => false,
                 _ => op == OutboxOp::Reopen,
@@ -361,13 +364,46 @@ impl InsertGuard<'_> {
         let Some(id) = request_in(record.op, &note.header) else {
             return Ok(stored.clone());
         };
-        match self.records.iter().find(|other| other.id == id) {
-            Some(insert) => Ok(container_of(insert).0.clone()),
-            None if !record.op.creates_remote() && stored.is_some() => Ok(stored.clone()),
-            None => Err(format!(
-                "container_unknown: {rel} names no {field}, and Maru cannot read the request \"{key}: {id}\" that made this item, so nothing was sent. Write the {field} of the item into the note; the next sync then tries again",
-                rel = note.rel,
-                key = request_key(record.op),
+        let line = format!("{}: {id}", request_key(record.op));
+        let cause = match self.records.iter().find(|other| other.id == id) {
+            // The line of a request that made another item says nothing about this one.
+            Some(insert)
+                if insert.op.is_calendar() == record.op.is_calendar()
+                    && [&String::new(), &record.google_task_id]
+                        .contains(&&insert.google_task_id) =>
+            {
+                return Ok(container_of(insert).0.clone());
+            }
+            _ if !record.op.creates_remote() && stored.is_some() => return Ok(stored.clone()),
+            Some(insert) => format!(
+                "its line \"{line}\" belongs to the item {}, not to {}, so nothing was sent. Remove that line or write",
+                insert.google_task_id, record.google_task_id,
+            ),
+            None => format!(
+                "Maru cannot read the request \"{line}\" that made this item, so nothing was sent. Write"
+            ),
+        };
+        Err(format!(
+            "container_unknown: {rel} names no {field}, and {cause} the {field} of the item into the note; the next sync then tries again",
+            rel = note.rel,
+        ))
+    }
+
+    /// The status of a task note. One without its own has that of its folder, which
+    /// is not clear when Tasks shows it in several.
+    fn status_in_tasks(&self, note: &Note) -> Result<TaskStatus, String> {
+        let shown = note.names().filter_map(|name| {
+            let bucket = bucket_of(self.work, name)?;
+            Some((name, task_status_from_content(&note.raw, bucket)))
+        });
+        let shown: Vec<_> = shown.collect();
+        let Some((first, status)) = shown.first() else {
+            return Ok(status_of(self.work, &note.rel, &note.raw));
+        };
+        match shown.iter().find(|(_, other)| other != status) {
+            None => Ok(status.clone()),
+            Some((other, _)) => Err(format!(
+                "note_ambiguous: {first} and {other} are the same note, and it has no status while its folders stand for different ones, so nothing was sent. Write its status into the note; the next sync then tries again"
             )),
         }
     }

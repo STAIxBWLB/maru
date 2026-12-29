@@ -565,3 +565,122 @@ fn a_new_id_leaves_no_other_list_or_calendar_next_to_it() {
         }
     }
 }
+
+#[test]
+fn text_below_another_key_is_not_the_field_of_the_note() {
+    let below = "about: |\n  calendar_id: example\n  google_task_list_id: example\n  calendarId: example\n  googleTaskListId: example\n  kept\nmeta:\n  calendar_id: inner\n  google_task_list_id: inner\n";
+    for (op, raw) in [
+        (OutboxOp::Upsert, task("active", "Ship it", below)),
+        (OutboxOp::CalendarUpsert, event("Meet", below)),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &raw);
+        let record = fx.queue(op, PATH, "");
+        let row = fx.drained(&record);
+        assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
+        let note = fx.read(PATH);
+        assert!(note.contains(below) && note.contains("g-1"), "{note}");
+    }
+}
+
+#[test]
+fn an_unknown_insert_holds_its_note_under_every_name() {
+    let alias = "tasks/backlog/alias.md";
+    for (first, next) in [(PATH, alias), (alias, PATH), (PATH, PATH)] {
+        let fx = Fixture::new();
+        fx.note(PATH, NOTE);
+        fx.link_bucket("store");
+        symlink(fx.work().join(PATH), fx.work().join(alias)).unwrap();
+        fx.queue(OutboxOp::Upsert, first, "");
+        // An open editor saves its older text while the call runs.
+        let saved = format!("printf '%s' '{NOTE}' > {PATH}");
+        fx.drain(&during(&fx, &saved, BANNER), NOW);
+        assert_eq!(fx.read(PATH), NOTE);
+
+        fx.queue(OutboxOp::Upsert, next, "");
+        fx.drain(&fx.gws("gws", CREATED), LATER);
+        assert_eq!(fx.calls("tasks insert"), 1, "{first}, then {next}");
+    }
+}
+
+#[test]
+fn a_task_has_the_status_of_the_folder_tasks_shows_it_in() {
+    let raw = "---\ngoogleTaskId: g-1\ngoogleTaskListId: list-7\n---\n# Ship it\n";
+    let run = |op| {
+        let fx = Fixture::new();
+        fx.note(
+            "workspace.config.yaml",
+            "task_management:\n  root: work/todo\n",
+        );
+        let rel = "work/todo/archive/task.md";
+        fx.note(rel, raw);
+        fs::create_dir_all(fx.work().join("calendar")).unwrap();
+        let link = fx.work().join("calendar/shortcut.md");
+        symlink(fx.work().join(rel), link).unwrap();
+        let record = fx.queue(op, rel, "g-1");
+        (fx.drained(&record), fx.log())
+    };
+    settled(run(OutboxOp::Reopen));
+    sent(run(OutboxOp::Complete), &["completed"]);
+    sent(run(OutboxOp::Upsert), &["File: work/todo/archive/task.md"]);
+
+    // Tasks shows it in two folders with different states.
+    for op in [OutboxOp::Reopen, OutboxOp::Complete] {
+        let fx = Fixture::new();
+        fx.note("tasks/archive/task.md", raw);
+        fx.link_bucket("tasks/archive");
+        let record = fx.queue(op, "tasks/archive/task.md", "g-1");
+        let names = ["tasks/archive/task.md", "tasks/backlog/task.md", "status"];
+        held((fx.drained(&record), fx.log()), &names);
+    }
+}
+
+#[test]
+fn the_line_of_another_item_does_not_name_the_list() {
+    for (op, list, sends) in [
+        (OutboxOp::Complete, None, false),
+        (OutboxOp::Upsert, Some("list-7"), false),
+        (OutboxOp::Complete, Some("list-7"), true),
+    ] {
+        let fx = Fixture::new();
+        let mut other = fx.queue(OutboxOp::Upsert, COPY, "g-other");
+        other.google_task_list_id = Some("list-other".to_string());
+        other.status = OutboxStatus::Synced;
+        fx.store(&other);
+        let status = if op == OutboxOp::Complete {
+            "done"
+        } else {
+            "active"
+        };
+        let extra = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", other.id);
+        fx.note(PATH, &task(status, "Ship it", &extra));
+        let mut record = fx.queue(op, PATH, "g-1");
+        record.google_task_list_id = list.map(str::to_string);
+        fx.store(&record);
+        let run = (fx.drained(&record), fx.log());
+        if sends {
+            sent(run, &["list-7"]);
+        } else {
+            held(run, &[PATH, "googleTaskListId", &other.id, "g-other"]);
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_the_gone_id_is_not_the_note_that_waits_for_the_new_one() {
+    let fx = Fixture::new();
+    // The note has lost the gone ID; the record and a copy still name it.
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    fx.note(PATH, &fx.with_line(&record, ""));
+    fx.note(COPY, &task("active", "Ship it", "googleTaskId: g-old\n"));
+    held((fx.drained(&record), fx.log()), &[PATH, COPY, "g-old"]);
+
+    let fx = Fixture::new();
+    fx.config();
+    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "g-old");
+    let line = format!("calendarEventInsert: {}\n", record.id);
+    fx.note(PATH, &event("Meet", &line));
+    fx.note(COPY, &event("Meet", "calendarEventId: g-old\n"));
+    held((fx.drained(&record), fx.log()), &[PATH, COPY, "g-old"]);
+}
