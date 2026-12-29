@@ -309,8 +309,12 @@ fn a_deleted_event_is_forgotten_only_after_every_note_was_read() {
 
 #[test]
 fn a_run_without_gws_reads_the_outbox_once_for_all_requests() {
-    let reads = |requests: usize| {
+    let reads = |requests: usize, damaged: bool| {
         let fx = Fixture::new();
+        if damaged {
+            fs::create_dir_all(outbox_dir_for(fx.work())).unwrap();
+            fs::write(record_path(fx.work(), "damaged"), "{").unwrap();
+        }
         for number in 0..requests {
             let rel = format!("tasks/active/n-{number}.md");
             fx.note(&rel, &task("active", "Ship it", ""));
@@ -322,9 +326,11 @@ fn a_run_without_gws_reads_the_outbox_once_for_all_requests() {
         let _ = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(missing));
         count() - before
     };
-    let one = reads(1);
-    assert!(one > 0);
-    assert_eq!(reads(5), one);
+    for damaged in [false, true] {
+        let one = reads(1, damaged);
+        assert!(one > 0);
+        assert_eq!(reads(5, damaged), one, "damaged: {damaged}");
+    }
 }
 
 #[test]
@@ -390,4 +396,168 @@ fn a_held_request_names_the_notes_of_today() {
     let before = fs::read(&file).unwrap();
     fx.drained(&record);
     assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn the_calendar_of_a_request_is_not_read_as_a_key_of_the_settings() {
+    let run = |config: &str, id: &str| {
+        let fx = Fixture::new();
+        fx.note("workspace.config.yaml", config);
+        let link = format!("calendarEventId: {id}\n");
+        let link = if id.is_empty() { "" } else { &link };
+        fx.note(PATH, &event("Meet", link));
+        let mut record = fx.queue(OutboxOp::CalendarUpsert, PATH, id);
+        record.calendar_id = Some("primary".to_string());
+        fx.store(&record);
+        (fx.drained(&record), fx.log())
+    };
+    // The settings key `primary` now means another calendar.
+    let renamed = CONFIG
+        .replace("main: { id: c-main", "primary: { id: c-other")
+        .replace("default_calendar: main", "default_calendar: primary");
+    for id in ["g-1", ""] {
+        let (row, log) = run(&renamed, id);
+        assert!(!log.contains("c-other"), "{log}");
+        sent((row, log), &["primary"]);
+    }
+    let closed = CONFIG.replace("id: c-shared", "id: primary");
+    settled(run(&closed, "g-1"));
+}
+
+#[test]
+fn an_id_in_one_note_and_the_line_in_another_hold_the_request() {
+    let fx = Fixture::new();
+    let record = fx.owed();
+    let (own, copy) = (
+        fx.with_line(&record, ""),
+        task("active", "Ship it", "googleTaskId: g-9\n"),
+    );
+    fx.note(PATH, &own);
+    fx.note(COPY, &copy);
+    held((fx.drained(&record), fx.log()), &[PATH, COPY, "g-9"]);
+    assert_eq!(fx.read(PATH), own);
+    assert_eq!(fx.read(COPY), copy);
+
+    // The same while the request is with Google.
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    fx.note(
+        "copy.txt",
+        &task("active", "Ship it", "googleTaskId: g-1\n"),
+    );
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let created = "echo '{\"id\":\"g-1\"}'\n";
+    fx.drain(&during(&fx, &format!("cp copy.txt {COPY}"), created), NOW);
+    let row = fx.record(&record.id);
+    assert_ne!(row.status, OutboxStatus::Synced);
+    let reason = row.last_error.unwrap();
+    assert!(reason.contains(PATH) && reason.contains(COPY), "{reason}");
+    assert!(fx.read(PATH).contains(&record.id));
+
+    // The next step that the message names ends it, without a second insert.
+    fs::remove_file(fx.work().join(COPY)).unwrap();
+    fx.drain(&fx.gws("gws", created), LATER);
+    assert!(fx.read(PATH).contains("googleTaskId: g-1"));
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("tasks insert"), 1);
+}
+
+#[test]
+fn an_item_is_created_again_only_after_every_note_was_read() {
+    let fx = Fixture::new();
+    let link = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
+    let raw = task("active", "Ship it", link);
+    fx.note(PATH, &raw);
+    fx.note("copy.txt", &raw.replace('\n', "\r\n"));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    let gone = "case \"$*\" in *patch*) echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1;; esac\necho '{\"id\":\"g-new\"}'\n";
+    fx.drain(&during(&fx, &format!("cp copy.txt {COPY}"), gone), NOW);
+    let reason = fx.record(&record.id).last_error.unwrap();
+    assert!(reason.contains(COPY), "{reason}");
+    assert_eq!(fx.read(PATH), raw);
+    assert_eq!(fx.calls("tasks insert"), 0);
+
+    fs::remove_file(fx.work().join(COPY)).unwrap();
+    for now in [LATER, "2026-07-22T12:00:00+09:00"] {
+        fx.drain(&fx.gws("gws", gone), now);
+    }
+    assert!(fx.read(PATH).contains("googleTaskId: g-new"));
+    assert_eq!(fx.calls("tasks insert"), 1);
+}
+
+#[test]
+fn a_note_file_that_is_a_link_stays_a_link() {
+    let linked = |fx: &Fixture, target: &str, raw: &str| {
+        fx.note(target, raw);
+        fs::create_dir_all(fx.work().join("tasks/active")).unwrap();
+        symlink(fx.work().join(target), fx.work().join(PATH)).unwrap();
+    };
+    let is_link = |fx: &Fixture| fx.work().join(PATH).is_symlink();
+
+    let fx = Fixture::new();
+    fx.config();
+    let target = "calendar/meet.md";
+    linked(
+        &fx,
+        target,
+        &event("Meet", &format!("status: cancelled\n{LINKED}")),
+    );
+    let record = fx.queue(OutboxOp::CalendarDelete, target, "g-1");
+    fx.drained(&record);
+    assert!(is_link(&fx));
+    assert!(!fx.read(target).contains("calendarEventId"));
+
+    let fx = Fixture::new();
+    let target = "tasks/plans/ship.md";
+    linked(&fx, target, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    sent((fx.drained(&record), fx.log()), &["tasks insert"]);
+    assert!(is_link(&fx));
+    assert!(fx.read(target).contains("googleTaskId: g-1"));
+}
+
+#[test]
+fn a_trash_folder_that_cannot_be_opened_is_not_an_empty_one() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.owed();
+    fx.note(PATH, &fx.with_line(&record, ""));
+    fx.trash(&fx.with_line(&record, ""));
+    let folder = fx.work().join(".maru/trash");
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0);
+    let run = (fx.drained(&record), fx.log());
+    mode(0o755);
+    held(run, &[".maru/trash/tasks"]);
+    assert!(!fx.read(PATH).contains("g-9"));
+}
+
+#[test]
+fn a_new_id_leaves_no_other_list_or_calendar_next_to_it() {
+    let calendar = ["calendarId", "calendar_id"].map(|key| (OutboxOp::CalendarUpsert, key));
+    let list = ["googleTaskListId", "google_task_list_id"].map(|key| (OutboxOp::Upsert, key));
+    for (op, key) in calendar.into_iter().chain(list) {
+        for own in [None, Some("made-here")] {
+            let fx = Fixture::new();
+            fx.config();
+            let mut record = fx.queue(op, PATH, "");
+            record.google_task_id = "g-9".to_string();
+            record.link_pending = Some(true);
+            let own = own.map(str::to_string);
+            let (raw, line) = if op.is_calendar() {
+                record.calendar_id = own.clone();
+                (event("Meet", "EXTRA"), "calendarEventInsert")
+            } else {
+                record.google_task_list_id = own.clone();
+                (task("active", "Ship it", "EXTRA"), "googleTaskInsert")
+            };
+            fx.store(&record);
+            let extra = format!("{line}: {}\n{key}: stale\n", record.id);
+            fx.note(PATH, &raw.replace("EXTRA", &extra));
+            settled((fx.drained(&record), fx.log()));
+            let note = fx.read(PATH);
+            assert!(note.contains("g-9") && !note.contains("stale"), "{note}");
+            assert_eq!(note.contains("made-here"), own.is_some(), "{note}");
+        }
+    }
 }

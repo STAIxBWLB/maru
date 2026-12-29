@@ -445,7 +445,15 @@ impl Notes {
             rel.to_string_lossy().replace('\\', "/")
         };
         for (root, scanned) in roots {
-            if fs::symlink_metadata(&root).is_err() || !walked.insert(root.clone()) {
+            if !walked.insert(root.clone()) {
+                continue;
+            }
+            if let Err(err) = fs::symlink_metadata(&root) {
+                // Only a folder that is not there has no notes.
+                use std::io::ErrorKind::{NotADirectory, NotFound};
+                if !matches!(err.kind(), NotFound | NotADirectory) {
+                    notes.unlisted.push((rel(&root), err.to_string()));
+                }
                 continue;
             }
             for entry in walkdir::WalkDir::new(root) {
@@ -767,10 +775,15 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 
 /// Decide one record. Call it under the workspace lock, right before the claim.
 /// ponytail: each row reads the notes again; share one reading per run if large
-/// workspaces make a sync slow.
-pub(super) fn decide(work: &Path, record: &OutboxRecord) -> Decision {
+/// workspaces make a sync slow. `run` is the guard of a run that sends nothing;
+/// its check of the outbox files counts here too.
+pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuard>) -> Decision {
     let records = list_records(work).unwrap_or_default();
-    InsertGuard::new(work, &records).decide(record)
+    let mut guard = InsertGuard::new(work, &records);
+    if let Some(run) = run {
+        guard.outbox = run.outbox.clone();
+    }
+    guard.decide(record)
 }
 
 /// Every write into a note goes through here, so that a conflict names what to do
@@ -786,7 +799,14 @@ pub(crate) fn replace_note(
     if let (Ok(_), Err(cause)) = (strict_header(raw), strict_header(updated)) {
         return Err(format!("Maru cannot change the header of {rel_path} without damage ({cause}). Write the header with one \"key: value\" on each line"));
     }
-    let written = workspace.replace(&work.join(rel_path), raw, updated);
+    let mut path = work.join(rel_path);
+    if path.is_symlink() {
+        // The replace swaps the file at a path, which would end the link.
+        path = path
+            .canonicalize()
+            .map_err(|err| format!("Cannot follow the link {rel_path}: {err}"))?;
+    }
+    let written = workspace.replace(&path, raw, updated);
     written.map_err(|err| {
         if op.is_calendar() {
             crate::calendar_sync::name_note(err, rel_path)
@@ -1017,7 +1037,7 @@ pub(super) fn note_to_link(
     call: &OutboxRecord,
 ) -> Result<Option<(String, String)>, String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(call));
-    let note = match guard.naming(call.op, &call.google_task_id).as_slice() {
+    let note = match guard.with_id(call)?.as_slice() {
         [note] => *note,
         [] if call.link_pending == Some(true) => guard.note_with_line(call)?,
         _ => return Ok(None),
@@ -1152,7 +1172,10 @@ pub(super) fn forget_item(
 ) -> Result<bool, String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(call));
     let naming = guard.naming(call.op, &call.google_task_id);
-    let note = one(&call.google_task_id, &naming, "it was not created again")
+    let so = "it was not created again";
+    let note = guard
+        .sure_of_none(&call.google_task_id, so)
+        .and_then(|()| one(&call.google_task_id, &naming, so))
         .map_err(|err| format!("write_back_failed: {err}"))?;
     let Some(note) = note else {
         return Ok(false);

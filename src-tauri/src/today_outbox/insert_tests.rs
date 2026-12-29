@@ -109,6 +109,8 @@ impl Fixture {
 
 const BANNER: &str = "echo 'Using keyring backend: keyring' >&2; exit 1\n";
 const CREATED: &str = "echo '{\"id\":\"g-new\"}'\n";
+/// Google gives every item its own ID.
+const CREATED_EACH: &str = "echo \"{\\\"id\\\":\\\"g-new-$$\\\"}\"\n";
 
 #[test]
 fn an_insert_without_proof_of_its_result_is_sent_once() {

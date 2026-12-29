@@ -1138,9 +1138,10 @@ fn write_back_task_id(
         )?;
     }
     // A new ID comes with the list that has the item, whatever the note names
-    // now. No list means the default one.
+    // now and in whichever spelling. No list means the default one.
     let list = record.google_task_list_id.clone();
     if note_task_id.is_none() || (note_list.is_none() && list.is_some()) {
+        updated = update_frontmatter_content(&updated, "google_task_list_id", None)?;
         updated = update_frontmatter_content(
             &updated,
             "googleTaskListId",
@@ -1291,7 +1292,8 @@ fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRe
 /// `Ready` means it is untouched: it must be sent and there is no gws.
 fn drain_record(
     work: &Path,
-    gws_bin: Option<&Path>,
+    // Without gws nothing is sent, so what the run read of the outbox still counts.
+    gws_bin: Result<&Path, &InsertGuard>,
     record: &OutboxRecord,
     now_iso: &str,
     now: DateTime<chrono::FixedOffset>,
@@ -1374,8 +1376,8 @@ fn drain_record(
             if alias_for(&selected_note)? != selected_alias {
                 return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
             }
-            let mut decision = send_gate::decide(work, &current);
-            if matches!(decision, Decision::Send(..)) && gws_bin.is_none() {
+            let mut decision = send_gate::decide(work, &current, gws_bin.err());
+            if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
             if let Decision::Send(call, raw) = &decision {
@@ -1991,7 +1993,7 @@ fn drain_reporting(
         let before = outcome.sent.clone();
         let drained = drain_record(
             &work,
-            gws_bin.as_deref().ok(),
+            gws_bin.as_deref().map_err(|_| &guard),
             &record,
             &now_iso,
             now,

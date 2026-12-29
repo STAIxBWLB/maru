@@ -116,7 +116,7 @@ impl InsertGuard<'_> {
     /// Google has the item; its ID is not in a note yet. No call is needed.
     fn owed(&self, record: &OutboxRecord) -> Result<Decision, String> {
         let id = &record.google_task_id;
-        if !self.naming(record.op, id).is_empty() {
+        if !self.with_id(record)?.is_empty() {
             // Records from older versions may still have an update to send.
             return match record.link_pending {
                 Some(true) => Ok(Decision::Settle),
@@ -128,6 +128,29 @@ impl InsertGuard<'_> {
             self.sure_of_none(id, NOT_SENT)?;
         }
         self.note_with_line(record).map(|_| Decision::WriteBack)
+    }
+
+    /// The notes with the ID of this record. While its new ID is still owed to a
+    /// note, another note with its line may be the right one.
+    pub(super) fn with_id(&self, record: &OutboxRecord) -> Result<Vec<&Note>, String> {
+        let id = &record.google_task_id;
+        let naming = self.naming(record.op, id);
+        if naming.is_empty() || record.link_pending != Some(true) {
+            return Ok(naming);
+        }
+        let mut others = self.carriers(record);
+        others.retain(|note| !naming.iter().any(|named| std::ptr::eq(*named, *note)));
+        if others.is_empty() {
+            return Ok(naming);
+        }
+        let (app, field) = target(record.op);
+        Err(format!(
+            "note_ambiguous: {named} has {id}, the ID that {app} gave this item, but {others} has the line \"{key}: {request}\" of its request, so Maru cannot say which note it is. Remove {field} or that line from the note that is not this item; the next sync then tries again",
+            named = names_of(&naming),
+            others = names_of(&others),
+            key = request_key(record.op),
+            request = record.id,
+        ))
     }
 
     /// The one note with the line of an insert whose ID no note has.

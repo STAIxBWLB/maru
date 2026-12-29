@@ -242,16 +242,17 @@ pub(crate) fn write_back_event_id(
             Some(FrontmatterValue::String(record.google_task_id.clone())),
         )?;
     }
-    if let Some(calendar) = &record.calendar_id {
-        // A new ID comes with the calendar that has the event, whatever the note
-        // names now.
-        if new_id || string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none() {
-            updated = update_frontmatter_content(
-                &updated,
-                "calendarId",
-                Some(FrontmatterValue::String(calendar.clone())),
-            )?;
-        }
+    // A new ID comes with the calendar that has the event, whatever the note names
+    // now and in whichever spelling.
+    let calendar = record.calendar_id.clone();
+    let unnamed = string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none();
+    if new_id || (unnamed && calendar.is_some()) {
+        updated = update_frontmatter_content(&updated, "calendar_id", None)?;
+        updated = update_frontmatter_content(
+            &updated,
+            "calendarId",
+            calendar.map(FrontmatterValue::String),
+        )?;
     }
     if updated == raw {
         return Ok(());
@@ -416,10 +417,15 @@ impl EventRules {
             return None;
         }
         let note = timed_note(rel_path, header, self.default_tz).filter(|note| !note.cancelled)?;
-        let Some(calendar) = note.calendar_id.as_deref().or(queued) else {
-            return Some((note.payload, None));
+        let Some(named) = note.calendar_id.as_deref() else {
+            // The calendar of a request is an ID already. A key of the settings may
+            // have the same text by now.
+            let closed =
+                |id: &str| (self.destinations.read_only.values()).any(|listed| listed == id);
+            let open = !queued.is_some_and(closed);
+            return open.then(|| (note.payload, queued.map(str::to_string)));
         };
-        let calendar = self.destinations.resolve(Some(calendar)).ok()?;
+        let calendar = self.destinations.resolve(Some(named)).ok()?;
         // A run may name a calendar that the settings do not list.
         let allowed = queued == Some(calendar.as_str())
             || self

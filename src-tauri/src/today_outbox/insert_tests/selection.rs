@@ -109,7 +109,7 @@ fn a_chosen_request_is_sent_although_it_is_blocked_or_waits_for_its_next_try() {
     );
     waiting.next_retry_at = Some(LATER.to_string());
     write_record(fx.work(), &waiting).unwrap();
-    let gws = fx.gws("gws", CREATED);
+    let gws = fx.gws("gws", CREATED_EACH);
 
     assert_eq!(fx.drain(&gws, HOUR_LATER).drained, 0);
     let ids = [blocked.id.as_str(), &waiting.id];
@@ -271,7 +271,7 @@ fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
 #[test]
 fn a_run_with_ids_leaves_interrupted_requests_of_others_alone() {
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
+    let gws = fx.gws("gws", CREATED_EACH);
     let chosen = fx.row("tasks/active/chosen.md", OutboxStatus::Ready, None);
     let syncing = fx.row("tasks/active/syncing.md", OutboxStatus::Syncing, None);
     let mut prepared = fx.row("tasks/active/prepared.md", OutboxStatus::Prepared, None);
