@@ -417,9 +417,10 @@ impl EventRules {
             return None;
         }
         let note = timed_note(rel_path, header, self.default_tz).filter(|note| !note.cancelled)?;
-        let Some(named) = note.calendar_id.as_deref() else {
-            // The calendar of a request is an ID already. A key of the settings may
-            // have the same text by now.
+        let named = note.calendar_id.as_deref().filter(|id| queued != Some(*id));
+        let Some(named) = named else {
+            // The calendar of a request is an ID already, also where the note has
+            // it. A key of the settings may have the same text by now.
             let closed =
                 |id: &str| (self.destinations.read_only.values()).any(|listed| listed == id);
             let open = !queued.is_some_and(closed);

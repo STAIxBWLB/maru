@@ -400,11 +400,11 @@ fn a_held_request_names_the_notes_of_today() {
 
 #[test]
 fn the_calendar_of_a_request_is_not_read_as_a_key_of_the_settings() {
-    let run = |config: &str, id: &str| {
+    let run = |config: &str, id: &str, named: &str| {
         let fx = Fixture::new();
         fx.note("workspace.config.yaml", config);
-        let link = format!("calendarEventId: {id}\n");
-        let link = if id.is_empty() { "" } else { &link };
+        let link = format!("calendarEventId: {id}\n{named}");
+        let link = if id.is_empty() { named } else { &link };
         fx.note(PATH, &event("Meet", link));
         let mut record = fx.queue(OutboxOp::CalendarUpsert, PATH, id);
         record.calendar_id = Some("primary".to_string());
@@ -416,12 +416,16 @@ fn the_calendar_of_a_request_is_not_read_as_a_key_of_the_settings() {
         .replace("main: { id: c-main", "primary: { id: c-other")
         .replace("default_calendar: main", "default_calendar: primary");
     for id in ["g-1", ""] {
-        let (row, log) = run(&renamed, id);
-        assert!(!log.contains("c-other"), "{log}");
-        sent((row, log), &["primary"]);
+        // The ID that Maru wrote into the note is the one of the request too.
+        for named in ["", "calendarId: primary\n"] {
+            let (row, log) = run(&renamed, id, named);
+            assert!(!log.contains("c-other"), "{log}");
+            sent((row, log), &["primary"]);
+        }
     }
     let closed = CONFIG.replace("id: c-shared", "id: primary");
-    settled(run(&closed, "g-1"));
+    settled(run(&closed, "g-1", ""));
+    settled(run(&closed, "g-1", "calendarId: primary\n"));
 }
 
 #[test]
