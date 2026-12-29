@@ -703,6 +703,27 @@ fn provider_due(value: &str) -> Option<String> {
         .map(|date| format!("{date}T00:00:00.000Z"))
 }
 
+fn note_header(raw: &str) -> serde_json::Value {
+    normalize_task_frontmatter_aliases(yaml_to_json(&parse_frontmatter(raw).meta))
+}
+
+/// What Google Tasks shows for a note: its title, a pointer to the file and the
+/// due date. The outbox builds it again right before it sends a request.
+pub(crate) fn task_payload(raw: &str, rel_path: &str) -> UpsertPayload {
+    let frontmatter = note_header(raw);
+    let file_name = Path::new(rel_path)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(rel_path);
+    UpsertPayload {
+        title: task_display_title(&frontmatter, &parse_frontmatter(raw).body, file_name),
+        // Same `File:` pointer the task-management skill writes, so both
+        // producers converge on one provider task shape.
+        notes: format!("File: {rel_path}"),
+        due: string_field(&frontmatter, "due").and_then(|value| provider_due(&value)),
+    }
+}
+
 /// Derive the same payload and provider binding for a new request and for
 /// verification of a pre-intent outbox record.
 fn upsert_draft(
@@ -710,20 +731,7 @@ fn upsert_draft(
     receipt: &Receipt,
     default_task_list_id: Option<&str>,
 ) -> OutboxRecordDraft {
-    let note = Path::new(&receipt.task_path);
-    let parts = parse_frontmatter(raw);
-    let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
-    let file_name = note
-        .file_name()
-        .and_then(|value| value.to_str())
-        .unwrap_or(&receipt.task_path);
-    let payload = UpsertPayload {
-        title: task_display_title(&frontmatter, &parts.body, file_name),
-        // Same `File:` pointer the task-management skill writes, so both
-        // producers converge on one provider task shape.
-        notes: format!("File: {}", receipt.task_path),
-        due: string_field(&frontmatter, "due").and_then(|value| provider_due(&value)),
-    };
+    let frontmatter = note_header(raw);
     let list_id = string_field(&frontmatter, "googleTaskListId").or_else(|| {
         default_task_list_id
             .map(str::trim)
@@ -737,7 +745,7 @@ fn upsert_draft(
         // writes the returned id back into the note.
         google_task_id: string_field(&frontmatter, "googleTaskId").unwrap_or_default(),
         google_task_list_id: list_id,
-        payload: Some(payload),
+        payload: Some(task_payload(raw, &receipt.task_path)),
         // Ready, not Prepared: the web already committed the note, so
         // there is no local mutation for recovery to reconcile against.
         status: OutboxStatus::Ready,

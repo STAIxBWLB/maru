@@ -143,6 +143,12 @@ impl CalendarDestinations {
         Ok(key_or_id)
     }
 
+    /// The time zone of a note without `timezone`.
+    fn default_tz(&self) -> Result<Tz, String> {
+        let tz = self.timezone.as_deref().map(parse_timezone).transpose()?;
+        Ok(tz.unwrap_or(chrono_tz::UTC))
+    }
+
     /// A note's `calendarId` (key or id) names the destination calendar.
     fn is_destination(&self, calendar: &str, destination: &str) -> bool {
         let calendar = calendar.trim();
@@ -357,6 +363,85 @@ struct Scan {
     backrefs: HashMap<String, Vec<String>>,
 }
 
+/// The event a note asks for, `None` without a parseable `calendarStart`.
+fn timed_note(rel_path: &str, frontmatter: &JsonValue, default_tz: Tz) -> Option<TimedNote> {
+    let start_raw = string_field(frontmatter, &["calendarStart", "calendar_start"])?;
+    let note_tz = string_field(frontmatter, &["timezone"])
+        .and_then(|iana| parse_timezone(iana).ok())
+        .unwrap_or(default_tz);
+    let start = parse_event_time(start_raw, note_tz)?;
+    let end = string_field(frontmatter, &["calendarEnd", "calendar_end"])
+        .and_then(|value| parse_event_time(value, note_tz))
+        .filter(|end| *end > start)
+        .unwrap_or(start + Duration::hours(1));
+    let summary = string_field(frontmatter, &["title"])
+        .map(ToString::to_string)
+        .unwrap_or_else(|| {
+            Path::new(rel_path)
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("event")
+                .to_string()
+        });
+    let cancelled = string_field(frontmatter, &["status"])
+        .is_some_and(|status| status.eq_ignore_ascii_case("cancelled"));
+    Some(TimedNote {
+        rel_path: rel_path.to_string(),
+        calendar_id: string_field(frontmatter, &["calendarId", "calendar_id"])
+            .map(ToString::to_string),
+        event_id: string_field(frontmatter, &["calendarEventId", "calendar_event_id"])
+            .map(ToString::to_string),
+        cancelled,
+        payload: CalendarPayload {
+            summary,
+            start_iso: start.to_rfc3339(),
+            end_iso: end.to_rfc3339(),
+            time_zone: note_tz.name().to_string(),
+        },
+    })
+}
+
+/// The settings that decide whether a note gives an event, for the check right
+/// before a queued request is sent (#790).
+pub(crate) struct EventRules {
+    destinations: CalendarDestinations,
+    default_tz: Tz,
+    ignored: Vec<String>,
+}
+
+impl EventRules {
+    pub(crate) fn load(work: &Path) -> Result<Self, String> {
+        let destinations = CalendarDestinations::load(work)?;
+        Ok(Self {
+            default_tz: destinations.default_tz()?,
+            destinations,
+            ignored: load_maruignore(work),
+        })
+    }
+
+    /// The event this note asks for now and its calendar, by the rules of the
+    /// scan. `queued` is the calendar of the request, for a note without one.
+    pub(crate) fn event(
+        &self,
+        rel_path: &str,
+        header: &JsonValue,
+        queued: Option<&str>,
+    ) -> Option<(CalendarPayload, Option<String>)> {
+        if matches_maruignore(Path::new(rel_path), &self.ignored) {
+            return None;
+        }
+        let note = timed_note(rel_path, header, self.default_tz).filter(|note| !note.cancelled)?;
+        let Some(calendar) = note.calendar_id.as_deref().or(queued) else {
+            return Some((note.payload, None));
+        };
+        let calendar = self.destinations.resolve(Some(calendar)).ok()?;
+        // A run may name a calendar that the settings do not list.
+        let allowed = queued == Some(calendar.as_str())
+            || self.destinations.calendars.values().any(|id| *id == calendar);
+        allowed.then_some((note.payload, Some(calendar)))
+    }
+}
+
 fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
     let ignore_patterns = load_maruignore(work);
     let mut scan = Scan::default();
@@ -399,43 +484,8 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
                     .or_default()
                     .push(rel_path.clone());
             }
-            let Some(start_raw) = string_field(&frontmatter, &["calendarStart", "calendar_start"])
-            else {
-                continue;
-            };
-            let note_tz = string_field(&frontmatter, &["timezone"])
-                .and_then(|iana| parse_timezone(iana).ok())
-                .unwrap_or(default_tz);
-            let Some(start) = parse_event_time(start_raw, note_tz) else {
-                continue;
-            };
-            let end = string_field(&frontmatter, &["calendarEnd", "calendar_end"])
-                .and_then(|value| parse_event_time(value, note_tz))
-                .filter(|end| *end > start)
-                .unwrap_or(start + Duration::hours(1));
-            let summary = string_field(&frontmatter, &["title"])
-                .map(ToString::to_string)
-                .unwrap_or_else(|| {
-                    path.file_stem()
-                        .and_then(|stem| stem.to_str())
-                        .unwrap_or("event")
-                        .to_string()
-                });
-            let cancelled = string_field(&frontmatter, &["status"])
-                .is_some_and(|status| status.eq_ignore_ascii_case("cancelled"));
-            scan.timed.push(TimedNote {
-                rel_path,
-                calendar_id: string_field(&frontmatter, &["calendarId", "calendar_id"])
-                    .map(ToString::to_string),
-                event_id,
-                cancelled,
-                payload: CalendarPayload {
-                    summary,
-                    start_iso: start.to_rfc3339(),
-                    end_iso: end.to_rfc3339(),
-                    time_zone: note_tz.name().to_string(),
-                },
-            });
+            scan.timed
+                .extend(timed_note(&rel_path, &frontmatter, default_tz));
         }
     }
     Ok(scan)
@@ -561,12 +611,7 @@ pub fn calendar_sync_run(
     let _reservation = CalendarPublishReservation::acquire(&work)?;
     let destinations = CalendarDestinations::load(&work)?;
     let destination = destinations.resolve(destination.as_deref())?;
-    let tz = destinations
-        .timezone
-        .as_deref()
-        .map(parse_timezone)
-        .transpose()?
-        .unwrap_or(chrono_tz::UTC);
+    let tz = destinations.default_tz()?;
     let workspace = (!dry_run)
         .then(|| AtaskWorkspaceLock::acquire(&work))
         .transpose()?;
