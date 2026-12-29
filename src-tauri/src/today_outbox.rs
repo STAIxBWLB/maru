@@ -1418,7 +1418,13 @@ fn drain_record(
                 }
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
-                Decision::Hold(reason) if run.chosen => {
+                Decision::Hold(mut reason) if run.chosen => {
+                    if current.status == OutboxStatus::AuthBlocked
+                        && !send_gate::insert_unconfirmed(&current)
+                    {
+                        // The automatic run skips this row, so only the person tries again.
+                        reason = reason.replace("next sync", "next Retry");
+                    }
                     run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }

@@ -649,3 +649,24 @@ fn a_new_request_reads_no_note() {
     fx.queue(OutboxOp::CalendarUpsert, PATH, "g-2");
     assert_eq!(count(), before);
 }
+
+#[test]
+fn a_chosen_request_that_no_sync_repeats_names_the_retry() {
+    for (status, next) in [
+        (OutboxStatus::AuthBlocked, "next Retry"),
+        (OutboxStatus::RetryNeeded, "next sync"),
+    ] {
+        let fx = Fixture::new();
+        let mut request = fx.queue(OutboxOp::Complete, PATH, "g-1");
+        request.status = status;
+        write_record(fx.work(), &request).unwrap();
+        fx.note(PATH, "---\ngoogleTaskId: g-1\nbad: [\n---\n");
+        let gws = Some(fx.gws("gws", OK));
+        let ids = [request.id.clone()];
+        let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+            true
+        });
+        let reason = run.unwrap().unfinished[0].reason.clone();
+        assert!(reason.contains(next), "{reason}");
+    }
+}
