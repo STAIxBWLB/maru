@@ -1512,19 +1512,40 @@ fn a_copy_that_comes_during_an_update_does_not_lose_the_list() {
 #[test]
 fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
     const MOVED: &str = "tasks/done/moved.md";
-    let fx = Fixture::new();
-    fx.note(PATH, &task("active", "Ship it", ""));
-    let record = fx.queue(OutboxOp::Upsert, PATH, "");
-    let edit = format!(
-        "mkdir -p .maru/trash/tasks tasks/done && cp {PATH} {TRASHED} && mv {PATH} {MOVED}"
-    );
-    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-    assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(MOVED));
+    let busy = "echo '{\"error\":{\"code\":429,\"message\":\"Quota exceeded\"}}'; exit 1\n";
+    for reply in [refused("Invalid Value"), busy.to_string()] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        let edit = format!(
+            "mkdir -p .maru/trash/tasks tasks/done && cp {PATH} {TRASHED} && mv {PATH} {MOVED}"
+        );
+        fx.drain(&during(&fx, &edit, &reply), NOW);
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(MOVED));
 
-    fs::remove_file(fx.work().join(TRASHED)).unwrap();
-    fx.note(PATH, &task("active", "Another task", ""));
+        fs::remove_file(fx.work().join(TRASHED)).unwrap();
+        fx.note(PATH, &task("active", "Another task", ""));
+        let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+        sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+        assert!(fx.read(MOVED).contains("googleTaskId: g-1"));
+        assert!(!fx.read(PATH).contains("googleTaskId"));
+    }
+}
+
+/// The person wrote the ID of a waiting request into two notes.
+#[test]
+fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
+    let fx = Fixture::new();
+    let record = fx.owed();
+    let raw = task("active", "Ship it", "googleTaskId: g-9\n");
+    fx.note(PATH, &raw);
+    fx.note(COPY, &raw);
+    let row = fx.drained(&record);
+    held((row, fx.log()), &[PATH, COPY, "googleTaskListId: list-7"]);
+    assert_eq!((fx.read(PATH), fx.read(COPY)), (raw.clone(), raw));
+
+    fs::remove_file(fx.work().join(COPY)).unwrap();
     let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
-    sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
-    assert!(fx.read(MOVED).contains("googleTaskId: g-1"));
-    assert!(!fx.read(PATH).contains("googleTaskId"));
+    settled((fx.drained(&row), fx.log()));
+    assert!(fx.read(PATH).contains("googleTaskListId: list-7"));
 }
