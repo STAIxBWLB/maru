@@ -438,10 +438,18 @@ impl InsertGuard<'_> {
             return Ok(stored.clone());
         };
         let line = format!("{}: {id}", request_key(record.op));
+        // An insert that replaces another gone item has made nothing before it is sent.
+        let made_none = |insert: &OutboxRecord| {
+            let gone = insert.gone_item.as_ref();
+            !insert.op.creates_remote()
+                || insert.google_task_id.is_empty()
+                    && gone.is_some_and(|gone| *gone != record.google_task_id)
+                    && !insert_unconfirmed(insert)
+        };
         let cause = match self.records.iter().find(|other| other.id == id) {
             // The line of a request that made another item says nothing about this one.
             Some(insert)
-                if insert.op.creates_remote()
+                if !made_none(insert)
                     && insert.op.is_calendar() == record.op.is_calendar()
                     && [&String::new(), &record.google_task_id]
                         .contains(&&insert.google_task_id) =>
@@ -449,7 +457,7 @@ impl InsertGuard<'_> {
                 return Ok(container_of(insert).0.clone());
             }
             _ if !record.op.creates_remote() && stored.is_some() => return Ok(stored.clone()),
-            Some(insert) if !insert.op.creates_remote() => format!(
+            Some(insert) if made_none(insert) => format!(
                 "its line \"{line}\" belongs to a request that made no item, so nothing was sent. Remove that line or write"
             ),
             Some(insert) => format!(

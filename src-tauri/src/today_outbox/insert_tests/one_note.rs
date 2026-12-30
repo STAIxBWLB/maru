@@ -1,7 +1,7 @@
 //! A request is sent, and its result written, only when exactly one note belongs
 //! to it (#790). Each test covers a way in which that was not checked.
 
-use super::note_check::{event, held, sent, settled, task, CONFIG, PATH};
+use super::note_check::{event, held, sent, settled, task, CONFIG, OK, PATH};
 use super::write_back::unknown;
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -1019,4 +1019,31 @@ fn the_line_of_a_request_that_makes_no_item_does_not_name_the_list() {
     let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
     let run = (fx.drained(&record), fx.log());
     held(run, &["googleTaskListId", &other.id, "made no item"]);
+}
+
+#[test]
+fn the_line_of_an_insert_that_replaces_another_item_does_not_name_the_list() {
+    // The new item for g-0 is not made yet, so g-2 is not in the list of that insert.
+    // Once the insert may have run, g-2 can be its item, written by a person.
+    for (error, list) in [
+        (None, "list-7"),
+        (Some(PROVIDER_OUTCOME_UNKNOWN), "list-other"),
+    ] {
+        let fx = Fixture::new();
+        let waiting = fx.stored(fx.queue(OutboxOp::Upsert, COPY, ""), |record| {
+            record.google_task_list_id = Some("list-other".to_string());
+            record.gone_item = Some("g-0".to_string());
+            record.last_error = error.map(str::to_string);
+        });
+        let extra = format!("googleTaskId: g-2\ngoogleTaskInsert: {}\n", waiting.id);
+        fx.note(PATH, &task("done", "Ship it", &extra));
+        let done = fx.queue(OutboxOp::Complete, PATH, "g-2");
+        let ids = [done.id.clone()];
+        let gws = Some(fx.gws("gws", OK));
+        drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+            true
+        })
+        .unwrap();
+        sent((fx.record(&done.id), fx.log()), &[list, "g-2"]);
+    }
 }
