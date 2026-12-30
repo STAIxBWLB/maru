@@ -483,7 +483,8 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let already_repaired = current_list_id == Some(default_task_list_id)
+    let already_repaired = normalized
+        && current_list_id == Some(default_task_list_id)
         && note_list_id.as_deref() == Some(default_task_list_id);
     if already_repaired {
         return Ok(WebActionLinkageRepairOutcome { changed: false });
@@ -2515,19 +2516,27 @@ mod tests {
         let _home = Home::new();
         const PATH: &str = "tasks/active/task.md";
         let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
-        for (now, repaired) in [
+        let both = "googleTaskListId: current-list\ngoogle_task_list_id: current-list";
+        for (now, stored_list, repaired) in [
             // The retry would change the linked task, not make a new one.
-            ("google_task_id: g-1\ngoogleTaskListId: invalid-list", false),
-            ("google_task_list_id: invalid-list", true),
-            // The person already wrote the new list.
-            ("google_task_list_id: current-list", true),
             (
-                "googleTaskListId: current-list\ngoogle_task_list_id: current-list",
-                true,
+                "google_task_id: g-1\ngoogleTaskListId: invalid-list",
+                "invalid-list",
+                false,
             ),
+            ("google_task_list_id: invalid-list", "invalid-list", true),
+            // The person already wrote the new list.
+            ("google_task_list_id: current-list", "invalid-list", true),
+            (both, "invalid-list", true),
+            // The request has it too.
+            ("google_task_list_id: current-list", "current-list", true),
+            (both, "current-list", true),
         ] {
             let (tmp, _) = setup("upsert", PATH, raw);
-            let record = blocked_web_upsert(&tmp);
+            let mut record = blocked_web_upsert(&tmp);
+            record.google_task_list_id = Some(stored_list.to_string());
+            write_record(tmp.path(), &record).unwrap();
+            let record = read_record(tmp.path(), &record.id).unwrap();
             let linked = raw.replace("googleTaskListId: invalid-list", now);
             fs::write(tmp.path().join(PATH), &linked).unwrap();
 
