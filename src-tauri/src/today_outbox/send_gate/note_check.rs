@@ -100,28 +100,40 @@ impl InsertGuard<'_> {
     /// of the request says so; a name or a title never does. The error is why that is
     /// not clear.
     pub(super) fn answer(&self, record: &OutboxRecord) -> Result<Option<(&Note, Link)>, String> {
-        let so = "Maru cannot say which item this request made";
+        let so = "Maru cannot say which item that request made";
         let Some(note) = self.carrier(record, so)? else {
             return Ok(None);
         };
         let Some(link) = note.link(record.op) else {
             return Ok(None);
         };
-        let made = |other: &&OutboxRecord| {
-            other.op == record.op && link_pending(other) && other.google_task_id == link.id
-        };
-        if let Some(other) = self.records.iter().find(made) {
-            return Err(format!(
-                "note_ambiguous: {rel} has the line \"{key}: {id}\" of this request, but its ID {item} is the one that the request {other} got, so {so}. Remove that line if the note is not this item, or correct {field}; the next sync then tries again",
-                rel = note.rel,
-                key = request_key(record.op),
-                id = record.id,
-                item = link.id,
-                other = other.id,
-                field = target(record.op).1,
-            ));
-        }
+        self.no_other_got(record, note, &link.id, so)?;
         Ok(Some((note, link)))
+    }
+
+    /// An error when another insert got the item that this note names, so that the
+    /// line of the unknown `insert` in it says nothing about that item.
+    fn no_other_got(
+        &self,
+        insert: &OutboxRecord,
+        note: &Note,
+        item: &str,
+        so: &str,
+    ) -> Result<(), String> {
+        let got = |other: &&OutboxRecord| {
+            other.op == insert.op && link_pending(other) && other.google_task_id == item
+        };
+        let Some(other) = self.records.iter().find(got) else {
+            return Ok(());
+        };
+        Err(format!(
+            "note_ambiguous: {rel} has the line \"{key}: {id}\", but its ID {item} is the one that the request {other} got, so {so}. Remove that line if the note is not the item of that line, or correct {field}; the next sync then tries again",
+            rel = note.rel,
+            key = request_key(insert.op),
+            id = insert.id,
+            other = other.id,
+            field = target(insert.op).1,
+        ))
     }
 
     /// Why the list or calendar of an item is not `stored`, although its note names
@@ -138,12 +150,18 @@ impl InsertGuard<'_> {
         if link.container.is_some() || request_in(op, &note.header).is_some() {
             return None;
         }
+        // A task request without a list goes to the default one.
+        let sent_to = |container: Option<&str>| match container {
+            None if !op.is_calendar() => Some(DEFAULT_TASK_LIST.to_string()),
+            named => named.map(ToString::to_string),
+        };
+        let stored = sent_to(stored);
         let may_have = |insert: &&OutboxRecord| {
-            let (container, _) = container_of(insert);
+            let container = sent_to(container_of(insert).0.as_deref());
             insert.op.is_calendar() == op.is_calendar()
                 && unresolved_insert(insert)
                 && container.is_some()
-                && container.as_deref() != stored
+                && container != stored
                 && if insert.google_task_id.is_empty() {
                     note.names().any(|name| may_be_its_note(insert, name))
                         && self.carriers(insert).is_empty()
@@ -157,7 +175,7 @@ impl InsertGuard<'_> {
             "container_unknown: {rel} names no {field}, and the open request {request} into {container} may have made its item {id}, so nothing was sent. Write the {field} of the item into the note, and the line \"{key}: {request}\" if that request made it; the next sync then tries again",
             rel = note.rel,
             request = insert.id,
-            container = container.as_deref().unwrap_or_default(),
+            container = sent_to(container.as_deref()).unwrap_or_default(),
             key = request_key(insert.op),
         ))
     }
@@ -486,6 +504,7 @@ impl InsertGuard<'_> {
             {
                 if insert.google_task_id.is_empty() {
                     self.only_line(insert, note)?;
+                    self.no_other_got(insert, note, &record.google_task_id, NOT_SENT)?;
                 }
                 return Ok(container_of(insert).0.clone());
             }

@@ -49,6 +49,8 @@ static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 pub(crate) const PROVIDER_OUTCOME_UNKNOWN: &str = "provider_outcome_unknown:";
 /// Older versions stored this when they were about to make a missing item again.
 const UPSERT_RECREATING: &str = "upsert_task_missing_recreating";
+/// The task list of a request that names none.
+const DEFAULT_TASK_LIST: &str = "@default";
 const PROVIDER_LOCAL_COMMIT_FAILED: &str = "provider_succeeded_local_commit_failed:";
 
 /// RAII owns only a process-local reservation, never a filesystem/domain lock.
@@ -1024,7 +1026,7 @@ fn gws_args(record: &OutboxRecord) -> Vec<String> {
             ],
         };
     }
-    let list = record.google_task_list_id.as_deref().unwrap_or("@default");
+    let list = record.google_task_list_id.as_deref().unwrap_or(DEFAULT_TASK_LIST);
     let params = json!({ "tasklist": list, "task": record.google_task_id }).to_string();
     match record.op {
         // No provider id yet: create. Otherwise patch in place, so a retry

@@ -729,6 +729,69 @@ fn the_id_that_another_request_got_does_not_end_an_unknown_insert() {
     settled((fx.drained(&record), fx.log()));
 }
 
+/// The line of the unknown insert says nothing about an item that another request got.
+#[test]
+fn a_completion_does_not_take_the_list_of_an_insert_that_made_another_item() {
+    const OTHER: &str = "tasks/backlog/other.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let got = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+        record.google_task_id = "g-9".to_string();
+        record.google_task_list_id = Some("list-b".to_string());
+        record.link_pending = Some(true);
+        record.status = OutboxStatus::RetryNeeded;
+        record.next_retry_at = Some(LATER.to_string());
+    });
+    let insert = fx.stored(fx.queue(OutboxOp::Upsert, OTHER, ""), |record| {
+        record.google_task_list_id = Some("list-a".to_string());
+        record.status = OutboxStatus::AuthBlocked;
+        record.last_error = Some(send_gate::unknown_insert_text(record, ""));
+    });
+    let link = format!("googleTaskId: g-9\ngoogleTaskInsert: {}\n", insert.id);
+    fx.note(OTHER, &task("done", "Other", &link));
+    for list in [None, Some("list-b".to_string())] {
+        let record = fx.stored(fx.queue(OutboxOp::Complete, OTHER, "g-9"), |record| {
+            record.google_task_list_id = list.clone();
+        });
+        let gws = Some(fx.gws("gws", OK));
+        let ids = [record.id.clone()];
+        let chosen = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids), |_| true);
+        let reason = chosen.unwrap().unfinished[0].reason.clone();
+        for needle in [OTHER, "g-9", &got.id, &insert.id] {
+            assert!(reason.contains(needle), "{needle}: {reason}");
+        }
+        assert_eq!(fx.log(), "");
+    }
+}
+
+/// An insert without a list went to the default one, which is not the list that the
+/// settings name by now.
+#[test]
+fn an_insert_without_a_list_may_have_made_the_item_in_the_default_one() {
+    let fx = Fixture::new();
+    let insert = fx.stored(unknown(&fx, OutboxOp::Upsert), |record| {
+        record.google_task_list_id = None;
+    });
+    let raw = task("active", "Ship it", "googleTaskId: g-9\n");
+    fx.note(PATH, &raw);
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-9");
+    let row = fx.drained(&record);
+    let needles = ["container_unknown", PATH, &insert.id, "@default"];
+    held((row, fx.log()), &needles);
+    assert_eq!(fx.read(PATH), raw);
+
+    fx.set(PATH, "googleTaskListId", Some("list-3"));
+    fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    sent((fx.drained(&record), fx.log()), &["list-3", "g-9"]);
+
+    // A request without a list goes to the same one.
+    fx.note(PATH, &task("done", "Ship it", "googleTaskId: g-9\n"));
+    let record = fx.stored(fx.queue(OutboxOp::Complete, PATH, "g-9"), |record| {
+        record.google_task_list_id = None;
+    });
+    sent((fx.drained(&record), fx.log()), &["@default", "completed"]);
+}
+
 #[test]
 fn an_owed_event_id_comes_with_the_calendar_that_has_the_event() {
     let fx = Fixture::new();

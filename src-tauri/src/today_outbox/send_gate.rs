@@ -1104,8 +1104,10 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 /// Remove the line after Google refused the insert, also from a note that moved
 /// within the folders the guard reads. `was_at` gets the path of the note that has
 /// it, also when the line stays: once a person removes it, only that path leads to
-/// the note. It stays None when that note is not known for certain. While a copy
-/// keeps the line, the note keeps it too, or the next run would send the copy.
+/// the note. It stays None when that note is not known for certain, so also when
+/// several have the line: the one at the path of the call may be a copy by now.
+/// While a copy keeps the line, the note keeps it too, or the next run would send
+/// the copy.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1121,7 +1123,7 @@ pub(super) fn unmark_refused(
     let mut carriers = guard.carriers(record);
     let known = match carriers.as_slice() {
         [note] => Some(note),
-        several => several.iter().find(|note| note.has_name(&record.task_path)),
+        _ => None,
     };
     let known = known.filter(|_| guard.sure_of_none(&record.id, kept).is_ok());
     *was_at = known.map(|note| note.path_for(record.op).to_string());

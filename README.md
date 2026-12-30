@@ -342,7 +342,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Google answered with a structured 4xx other than 408. Look for the item in
     Google Tasks or Calendar, and create it there if it is missing. Then write
     its ID into the note as `googleTaskId` or `calendarEventId` (or
-    `calendar_event_id`) and sync again. Later requests for the note wait.
+    `calendar_event_id`), beside the `googleTaskInsert` or `calendarEventInsert`
+    line of that request, and sync again. The ID alone does not end the hold. If
+    the line is gone, copy it from the message of the held request into that one
+    note. Later requests for the note wait.
     Before each insert Maru writes the ID of the outbox record into the note as
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
     is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of

@@ -1598,6 +1598,40 @@ fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
     }
 }
 
+/// The note moved during the call and left a copy with its title. Both lose the line,
+/// and then nothing says which of them is the item.
+#[test]
+fn a_refused_insert_is_not_sent_from_a_copy_at_the_path_of_the_call() {
+    const LAST: &str = "tasks/active/last.md";
+    for sent_from in [PATH, MOVED] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        if sent_from != PATH {
+            fx.rename(PATH, sent_from);
+            fx.note(sent_from, &fx.with_line(&record, ""));
+        }
+        let line = format!("googleTaskInsert: {}\n", record.id);
+        let copy = |line: &str| task("active", "Ship it", &format!("due: 2026-08-01\n{line}"));
+        fs::write(fx.work().join("copy.txt"), copy(&line)).unwrap();
+        let edit = format!("mv {sent_from} {LAST} && mv copy.txt {sent_from}");
+        fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+        assert_eq!(fx.read(sent_from), copy(""));
+        assert!(!fx.read(LAST).contains(&record.id));
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
+
+        let again = || {
+            fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+            (fx.drained(&record), fx.log())
+        };
+        held(again(), &[line.trim_end()]);
+        fx.set(LAST, "googleTaskInsert", Some(&record.id));
+        sent(again(), &["tasks insert", "Ship it"]);
+        assert!(fx.read(LAST).contains("googleTaskId: g-1"));
+        assert_eq!(fx.read(sent_from), copy(""));
+    }
+}
+
 /// The note lost its line during the call, and another one mentions the request or
 /// cannot be read. Neither leads to the note.
 #[test]
