@@ -327,6 +327,25 @@ fn link_in(op: OutboxOp, header: &JsonValue) -> Option<Link> {
     Some(Link { id: id?, container })
 }
 
+/// This header gives the ID, in either spelling.
+fn names_id(op: OutboxOp, header: &JsonValue, id: &str) -> bool {
+    let [keys, _] = link_keys(op);
+    let value = |key| crate::tasks::string_field(header, key);
+    keys.into_iter()
+        .any(|key| value(key).as_deref() == Some(id))
+}
+
+/// An error when the two spellings of one property differ.
+fn one_value(header: &JsonValue, [key, other]: [&str; 2]) -> Result<(), String> {
+    let value = |key| crate::tasks::string_field(header, key);
+    match (value(key), value(other)) {
+        (Some(first), Some(second)) if first != second => Err(format!(
+            "note_ambiguous: the note has \"{key}: {first}\" and \"{other}: {second}\", so Maru cannot say which one is right and changed nothing. Remove the wrong one; the next sync then tries again"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// Both spellings of the ID, and of the list or calendar.
 fn link_keys(op: OutboxOp) -> [[&'static str; 2]; 2] {
     if op.is_calendar() {
@@ -440,6 +459,14 @@ fn names_of(notes: &[&Note]) -> String {
     names.join(" and ")
 }
 
+/// An error when one of these notes gives two different IDs.
+fn one_id_each(op: OutboxOp, notes: &[&Note]) -> Result<(), String> {
+    let [keys, _] = link_keys(op);
+    notes.iter().try_for_each(|note| {
+        one_value(&note.header, keys).map_err(|err| format!("{err} ({})", note.rel))
+    })
+}
+
 /// The notes of the live folders or of the trash.
 #[derive(Default)]
 struct Notes {
@@ -526,7 +553,7 @@ impl Notes {
     }
 
     fn naming(&self, op: OutboxOp, id: &str) -> Vec<&Note> {
-        let names = |note: &&Note| note.link(op).is_some_and(|link| link.id == id);
+        let names = |note: &&Note| names_id(op, &note.header, id);
         self.all.iter().filter(names).collect()
     }
 
@@ -773,6 +800,11 @@ impl<'a> InsertGuard<'a> {
         record.status == OutboxStatus::AuthBlocked
             && insert_unconfirmed(record)
             && note_detail(&self.held_now(record)) != note_detail(stored)
+    }
+
+    /// The note at this path has the line of this open insert.
+    pub(crate) fn carried_by(&self, record: &OutboxRecord, rel: &str) -> bool {
+        unresolved_insert(record) && self.carriers(record).iter().any(|note| note.has_name(rel))
     }
 
     /// The note of this request is no longer at its recorded path.
@@ -1182,18 +1214,11 @@ pub(super) fn link_to_item(
         }
         Some(_) => false,
     };
-    if !same || link.id != call.google_task_id {
+    if !same || !names_id(call.op, &header, &call.google_task_id) {
         return Ok(None);
     }
-    for [key, other] in link_keys(call.op) {
-        let value = |key| crate::tasks::string_field(&header, key);
-        if let (Some(first), Some(second)) = (value(key), value(other)) {
-            if first != second {
-                return Err(format!(
-                    "note_ambiguous: the note has \"{key}: {first}\" and \"{other}: {second}\", so Maru cannot say which one is right and changed nothing. Remove the wrong one; the next sync then tries again"
-                ));
-            }
-        }
+    for keys in link_keys(call.op) {
+        one_value(&header, keys)?;
     }
     Ok(Some(link))
 }

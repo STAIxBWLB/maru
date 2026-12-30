@@ -579,8 +579,11 @@ fn waits(
     let own = records.iter().find(|record| {
         record.op.is_calendar()
             && record.status != OutboxStatus::Synced
-            && (event_id == Some(record.google_task_id.as_str())
-                || record.task_path == rel_path
+            && (event_id.is_some_and(|id| {
+                // A person wrote the ID into the note of an open insert, which may
+                // have moved: its calendar is the one of that request.
+                id == record.google_task_id || guard.carried_by(record, rel_path)
+            }) || record.task_path == rel_path
                     // Otherwise that note moved on; the one here is another item.
                     && !guard.carried_by_another(record))
     });
@@ -1264,6 +1267,48 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_moved_note_linked_by_hand_keeps_the_calendar_of_its_request() {
+        const OTHER: &str = "c_other@group.calendar.google.com";
+        let tmp = fixture();
+        let both = CONFIG.replace(
+            "      read_only:",
+            &format!("        other: {{ id: {OTHER}, label: Other }}\n      read_only:"),
+        );
+        write(&tmp.path().join("workspace.config.yaml"), &both);
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        let first = calendar_sync_run(
+            tmp.path().to_string_lossy().to_string(),
+            Some("other".to_string()),
+            Some(lost.to_string_lossy().to_string()),
+            NOW.to_string(),
+            false,
+        );
+        assert_eq!(first.unwrap().unconfirmed, 1);
+
+        // The person finds the event in the other calendar and moves the note.
+        let text = note(&tmp, "tasks/active/focus.md");
+        assert!(text.contains("calendarEventInsert: "), "{text}");
+        fs::remove_file(tmp.path().join("tasks/active/focus.md")).unwrap();
+        let moved = "tasks/scheduled/focus.md";
+        let linked = text.replacen("---\n", "---\ncalendarEventId: evt-9\n", 1);
+        write(&tmp.path().join(moved), &linked);
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-9");
+        let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+        assert_eq!(outcome.adopted, 0);
+        assert!(load_ledger(tmp.path()).unwrap().events.is_empty());
+        let text = note(&tmp, moved);
+        assert!(text.contains(&format!("calendarId: {OTHER}")), "{text}");
+        assert!(!text.contains("calendarEventInsert: "), "{text}");
+
+        let cancelled = text.replacen("---\n", "---\nstatus: cancelled\n", 1);
+        write(&tmp.path().join(moved), &cancelled);
+        run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
+        assert_eq!(count(&log, CHU_AIO), 0);
     }
 
     #[test]

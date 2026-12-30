@@ -862,6 +862,36 @@ fn a_deleted_note_is_not_live_when_the_workspace_is_the_tasks_folder() {
 }
 
 #[test]
+fn a_request_is_held_while_its_note_gives_two_different_ids() {
+    let list = "googleTaskId: g-1\ngoogle_task_id: g-2\ngoogleTaskListId: list-7\n";
+    let day = "calendarEventId: g-1\ncalendar_event_id: g-2\n";
+    let trash = ".maru/trash/tasks/task.md";
+    for (op, rel, raw) in [
+        (OutboxOp::Upsert, PATH, task("active", "Ship it", list)),
+        (OutboxOp::Complete, PATH, task("done", "Ship it", list)),
+        (OutboxOp::Delete, PATH, task("active", "Ship it", list)),
+        (OutboxOp::Delete, trash, task("active", "Ship it", list)),
+        (OutboxOp::CalendarUpsert, PATH, event("Meet", day)),
+        (OutboxOp::CalendarDelete, PATH, event("Meet", day)),
+    ] {
+        for id in ["g-1", "g-2"] {
+            let fx = Fixture::new();
+            fx.config();
+            fx.note(rel, &raw);
+            let record = fx.queue(op, PATH, id);
+            let row = fx.drained(&record);
+            let reason = row.last_error.clone().unwrap_or_default();
+            assert!(
+                reason.contains("note_ambiguous"),
+                "{op:?} {rel} {id}: {row:?}"
+            );
+            held((row, fx.log()), &["g-1", "g-2", "Remove the wrong one"]);
+            assert_eq!(fx.read(rel), raw);
+        }
+    }
+}
+
+#[test]
 fn a_gone_item_leaves_a_note_with_two_different_ids_as_it_is() {
     let gone = "echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1\n";
     let list = "googleTaskId: g-1\ngoogle_task_id: g-2\ngoogleTaskListId: list-7\n";

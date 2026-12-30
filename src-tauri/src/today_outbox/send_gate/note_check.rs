@@ -147,6 +147,7 @@ impl InsertGuard<'_> {
         if naming.is_empty() {
             return Ok(naming);
         }
+        one_id_each(record.op, &naming)?;
         let mut others = self.carriers(record);
         others.retain(|note| !naming.iter().any(|named| std::ptr::eq(*named, *note)));
         if others.is_empty() {
@@ -422,7 +423,9 @@ impl InsertGuard<'_> {
     /// The deleted task notes that name this ID.
     fn trashed(&self, id: &str) -> Result<Vec<&Note>, String> {
         self.trash().sure_of_none(id, NOT_SENT)?;
-        Ok(self.trash().naming(OutboxOp::Upsert, id))
+        let naming = self.trash().naming(OutboxOp::Upsert, id);
+        one_id_each(OutboxOp::Upsert, &naming)?;
+        Ok(naming)
     }
 
     /// An update, a completion or a reopen of a task that no note names.
