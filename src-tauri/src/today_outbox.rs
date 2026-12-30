@@ -178,6 +178,9 @@ pub struct OutboxRecord {
     /// in records of older versions, see `send_gate::link_pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pending: Option<bool>,
+    /// The note this insert was sent from, when it was no longer at `task_path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_from: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -635,6 +638,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         next_retry_at: None,
         last_error: None,
         link_pending: Some(false),
+        sent_from: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
@@ -1455,6 +1459,11 @@ fn drain_record(
             let sent_note =
                 crate::vault::resolve_inside_vault(&work.to_string_lossy(), &call.task_path)?;
             let note_revision = write_back_revision(&sent_note, &call)?;
+            if inserts {
+                // Without its line, the note is found only by a path from now on.
+                let moved = call.task_path != current.task_path;
+                current.sent_from = moved.then(|| call.task_path.clone());
+            }
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
             current.last_error = Some(if inserts {

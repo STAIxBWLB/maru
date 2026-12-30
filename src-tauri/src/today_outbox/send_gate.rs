@@ -251,6 +251,16 @@ fn unresolved_insert(record: &OutboxRecord) -> bool {
         && (insert_unconfirmed(record) || link_pending(record))
 }
 
+/// Where the note of this record was: when it was queued, and when it was sent.
+fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
+    std::iter::once(record.task_path.as_str()).chain(record.sent_from.as_deref())
+}
+
+/// The note of this record is at `rel_path`, or may be.
+fn may_be_its_note(record: &OutboxRecord, rel_path: &str) -> bool {
+    recorded_paths(record).any(|recorded| may_be_same_note(recorded, rel_path))
+}
+
 /// `rel_path` is the note at `recorded`, or may be that note after bucket moves,
 /// which keep the file name or add a number each time. Only for a record that no
 /// note names, as older versions left them. Too wide on purpose: a match only
@@ -492,7 +502,11 @@ impl Notes {
         // With the workspace itself as the tasks folder, a walk would take the
         // deleted notes for live ones.
         let own = work.join(".maru");
+        // A linked bucket may lead to them too.
+        let trash = own.join("trash");
+        let deleted = trash.canonicalize().ok();
         for (root, scanned) in roots {
+            let deleted = deleted.as_ref().filter(|_| !root.starts_with(&trash));
             if !walked.insert(root.clone()) {
                 continue;
             }
@@ -521,6 +535,9 @@ impl Notes {
                     continue;
                 }
                 let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                if deleted.is_some_and(|deleted| real.starts_with(deleted)) {
+                    continue;
+                }
                 let name = rel(path);
                 let at = match seen.get(&real) {
                     Some(at) => *at,
@@ -620,7 +637,7 @@ impl<'a> InsertGuard<'a> {
                 .iter()
                 .chain(&stored)
                 .filter(|record| record.status != OutboxStatus::Synced)
-                .map(|record| record.task_path.as_str())
+                .flat_map(recorded_paths)
                 .filter(|path| !path.is_empty())
                 .collect();
             let folders = open.iter().filter_map(|path| path.split('/').next());
@@ -746,10 +763,10 @@ impl<'a> InsertGuard<'a> {
         let mut live = self.notes().all.iter();
         let note = live.find(|note| note.has_name(rel_path));
         let is_same = |other: &OutboxRecord| {
-            may_be_same_note(&other.task_path, rel_path)
+            may_be_its_note(other, rel_path)
                 || note.is_some_and(|note| {
                     let mut names = note.names();
-                    names.any(|name| may_be_same_note(&other.task_path, name))
+                    names.any(|name| may_be_its_note(other, name))
                 })
         };
         self.records

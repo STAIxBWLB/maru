@@ -96,8 +96,7 @@ impl InsertGuard<'_> {
             Some(note) => note,
             None => {
                 let mut mine = self.notes().all.iter().filter(|note| {
-                    note.names()
-                        .any(|name| may_be_same_note(&record.task_path, name))
+                    note.names().any(|name| may_be_its_note(record, name))
                         && request_in(record.op, &note.header).is_none()
                 });
                 let Some(note) = mine.next() else {
@@ -113,10 +112,38 @@ impl InsertGuard<'_> {
                         record.id,
                     ));
                 }
+                let by_name = !recorded_paths(record).any(|path| note.has_name(path));
+                let unlisted = |link: Link| link.container.is_none();
+                // Its list or calendar would be written into this note.
+                if by_name
+                    && container_of(record).0.is_some()
+                    && note.link(record.op).is_some_and(unlisted)
+                    && !self.has_title_of(record, note)
+                {
+                    return Err(format!(
+                        "note_ambiguous: {} has the file name of this request but not its title, so {so}. If it is the note of this request, write the line \"{}: {}\" into it; the next sync then tries again",
+                        note.rel,
+                        request_key(record.op),
+                        record.id,
+                    ));
+                }
                 note
             }
         };
         Ok(note.link(record.op).map(|link| (note, link)))
+    }
+
+    /// The note still has the title that this request was queued with.
+    fn has_title_of(&self, record: &OutboxRecord, note: &Note) -> bool {
+        if let Some(payload) = &record.payload {
+            return task_payload(&note.raw, &note.rel).title == payload.title;
+        }
+        let event = note.scanned_as.as_ref().and_then(|rel| {
+            let rules = EventRules::load(self.work).ok()?;
+            rules.event(rel, &note.header, record.calendar_id.as_deref())
+        });
+        let queued = record.calendar.as_ref();
+        queued.is_some_and(|queued| event.is_some_and(|(now, _)| now.summary == queued.summary))
     }
 
     /// Google has the item; its ID is not in a note yet. No call is needed.
@@ -315,7 +342,18 @@ impl InsertGuard<'_> {
             // The line may also be in a deleted or an unread note.
             self.carrier(record, NOT_SENT)?;
         }
-        if naming.is_empty() && op.creates_remote() && !self.carriers(record).is_empty() {
+        let carriers = self.carriers(record);
+        if naming.is_empty() && op.creates_remote() && !carriers.is_empty() {
+            let link = |note: &&Note| Some((note.rel.clone(), note.link(op)?.id));
+            let other = carriers.iter().find_map(link);
+            if let Some((rel, other)) = other.filter(|_| !op.is_calendar()) {
+                let field = target(op).1;
+                return Err(format!(
+                    "note_relinked: {rel} has the line \"{key}: {request}\" of this request for {id}, but names {other}, so nothing was sent. If {other} is right, remove that line; if not, write {id} into the note as {field}. The next sync then tries again",
+                    key = request_key(op),
+                    request = record.id,
+                ));
+            }
             // Maru took the gone ID out of the note and stopped before it cleared
             // the record.
             let mut again = record.clone();

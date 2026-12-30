@@ -133,6 +133,61 @@ fn a_stop_between_the_note_and_the_record_continues_as_the_new_insert() {
 }
 
 #[test]
+fn an_update_does_not_go_to_another_item_that_its_note_names_now() {
+    let fx = Fixture::new();
+    // The same stop, and then a person linked the note to another item.
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    let other = "googleTaskId: g-other\ngoogleTaskListId: list-7\n";
+    let raw = fx.with_line(&record, other);
+    fx.note(PATH, &raw);
+    let row = fx.drained(&record);
+    assert_eq!(fx.log(), "", "no call");
+    assert_ne!(row.status, OutboxStatus::Synced);
+    let reason = row.last_error.unwrap();
+    assert!(reason.contains("note_relinked"), "{reason}");
+    assert!(
+        reason.contains("g-old") && reason.contains("g-other"),
+        "{reason}"
+    );
+    assert_eq!(fx.read(PATH), raw);
+}
+
+#[test]
+fn a_list_is_not_written_into_another_note_with_the_same_file_name() {
+    let moved = "tasks/archive/task.md";
+    for (title, ends) in [("Another task", false), ("Ship it", true)] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = unknown(&fx, OutboxOp::Upsert);
+        fs::remove_file(fx.work().join(PATH)).unwrap();
+        let raw = task("done", title, "googleTaskId: g-9\n");
+        fx.note(moved, &raw);
+        let row = fx.drained(&record);
+        assert_eq!(fx.log(), "", "no call");
+        assert_eq!(row.status == OutboxStatus::Synced, ends);
+        assert_eq!(fx.read(moved) != raw, ends);
+        if !ends {
+            let reason = row.last_error.unwrap();
+            assert!(reason.contains(moved), "{reason}");
+            assert!(reason.contains(&record.id), "{reason}");
+        }
+    }
+
+    for (title, ends) in [("Another event", false), ("Meet", true)] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &event("Meet", ""));
+        let record = unknown(&fx, OutboxOp::CalendarUpsert);
+        fs::remove_file(fx.work().join(PATH)).unwrap();
+        let raw = event(title, "calendarEventId: e-9\n");
+        fx.note(moved, &raw);
+        let row = fx.drained(&record);
+        assert_eq!(row.status == OutboxStatus::Synced, ends);
+        assert_eq!(fx.read(moved) != raw, ends);
+    }
+}
+
+#[test]
 fn a_calendar_note_that_changed_names_itself_and_the_calendar_sync() {
     let fx = Fixture::new();
     fx.config();

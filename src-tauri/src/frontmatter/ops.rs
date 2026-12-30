@@ -45,7 +45,8 @@ fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
 fn looks_like_property(line: &str) -> bool {
     let line = line.trim_start();
     let mut colons = line.match_indices(':');
-    !line.starts_with(['#', '-'])
+    !line.starts_with('#')
+        && !line.starts_with("- ")
         && colons.any(|(at, _)| {
             let value = &line[at + 1..];
             value.is_empty() || value.starts_with([' ', '\t'])
@@ -148,12 +149,17 @@ impl<'a> FieldUpdate<'a> {
         format!("---\n{}\n---\n{}", field_lines.join("\n"), content.0)
     }
 
-    /// The new lines, and whether the key was found. A key that the lines do not
-    /// have is added at the end.
-    fn apply_to_lines(self, lines: &[FrontmatterLine<'_>], known: bool) -> (Vec<String>, bool) {
+    /// The new lines, whether the key was found, and the lines below it that went
+    /// with its value. A key that the lines do not have is added at the end.
+    fn apply_to_lines<'l>(
+        self,
+        lines: &[FrontmatterLine<'l>],
+        known: bool,
+    ) -> (Vec<String>, bool, Vec<&'l str>) {
         let indent = root_indent(lines);
         let mut new_lines: Vec<String> = Vec::new();
         let mut found_key = false;
+        let mut removed = Vec::new();
         let mut i = 0;
 
         while i < lines.len() {
@@ -170,6 +176,8 @@ impl<'a> FieldUpdate<'a> {
                 if is_comment(lines, i) {
                     // Any deeper, it could become text of the value above it.
                     comments.push(format!("{indent}{}", lines[i].0.trim_start()));
+                } else {
+                    removed.push(lines[i].0);
                 }
                 i += 1;
             }
@@ -183,7 +191,7 @@ impl<'a> FieldUpdate<'a> {
             new_lines.extend(self.lines_at(indent, v));
         }
 
-        (new_lines, found_key)
+        (new_lines, found_key, removed)
     }
 
     fn apply_to_content(self, content: DocumentText<'_>) -> Result<String, String> {
@@ -215,7 +223,7 @@ impl<'a> FieldUpdate<'a> {
         if !known && self.value.is_none() {
             return Ok(content.0.to_string());
         }
-        let (new_lines, found) = self.apply_to_lines(&lines, known);
+        let (new_lines, found, removed) = self.apply_to_lines(&lines, known);
         let new_fm = new_lines.join("\n");
         if let Some(mut before) = before {
             before.remove(key);
@@ -225,12 +233,8 @@ impl<'a> FieldUpdate<'a> {
             if !safe || found != known {
                 return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
             }
-        } else if let Some(lost) = lines.iter().find(|line| {
-            looks_like_property(line.0)
-                && !self.matches_line(**line, root_indent(&lines))
-                && !new_lines.iter().any(|new| new == line.0)
-        }) {
-            let lost = lost.0.trim();
+        } else if let Some(lost) = removed.iter().find(|line| looks_like_property(line)) {
+            let lost = lost.trim();
             return Err(format!("header_unsafe: the header of this note is not valid YAML, and a change of \"{key}\" would remove the line \"{lost}\" below it, so nothing was saved. Correct the header, with one \"key: value\" on each line, then try again"));
         }
         Ok(format!("---\n{}\n---{}", new_fm, rest))

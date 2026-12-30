@@ -539,6 +539,41 @@ fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
 }
 
 #[test]
+fn a_lost_reply_holds_the_note_at_the_path_it_was_sent_from() {
+    let fx = Fixture::new();
+    let renamed = "tasks/active/renamed.md";
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.set("tasks/active/task.md", "googleTaskInsert", Some(&id));
+    fx.rename("tasks/active/task.md", renamed);
+    // An open editor saves its older text while the call runs.
+    let saved = format!(
+        "printf '%s' '{NOTE}' > '{}'\n{BANNER}",
+        fx.work().join(renamed).display()
+    );
+    fx.drain(&fx.gws("gws-lost", &saved), NOW);
+    let row = fx.record(&id);
+    assert_eq!(row.status, OutboxStatus::AuthBlocked);
+    assert_eq!(
+        row.task_path, "tasks/active/task.md",
+        "the queued path stays"
+    );
+    assert_eq!(fs::read_to_string(fx.work().join(renamed)).unwrap(), NOTE);
+
+    let next = fx.insert(renamed).id;
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.calls("insert"), 1);
+    let reason = fx.record(&next).last_error.unwrap();
+    assert!(reason.contains(&id), "{reason}");
+
+    // Its ID, written into that note by hand, ends it.
+    fx.set(renamed, "googleTaskId", Some("g-9"));
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 1);
+}
+
+#[test]
 fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
     let fx = Fixture::new();
     let rel = "tasks/active/task.md";

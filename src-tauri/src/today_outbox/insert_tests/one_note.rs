@@ -862,6 +862,25 @@ fn a_deleted_note_is_not_live_when_the_workspace_is_the_tasks_folder() {
 }
 
 #[test]
+fn a_deleted_note_is_not_live_when_a_bucket_leads_to_the_trash() {
+    let named = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
+    for (op, needles) in [
+        (OutboxOp::Upsert, None),
+        (OutboxOp::Delete, Some(["tasks delete", "g-1"])),
+    ] {
+        let fx = Fixture::new();
+        fx.link_bucket(".maru/trash/tasks");
+        fx.trash(&task("active", "Deleted text", named));
+        let record = fx.queue(op, PATH, "g-1");
+        let result = (fx.drained(&record), fx.log());
+        match needles {
+            None => settled(result),
+            Some(needles) => sent(result, &needles),
+        }
+    }
+}
+
+#[test]
 fn a_request_is_held_while_its_note_gives_two_different_ids() {
     let list = "googleTaskId: g-1\ngoogle_task_id: g-2\ngoogleTaskListId: list-7\n";
     let day = "calendarEventId: g-1\ncalendar_event_id: g-2\n";
