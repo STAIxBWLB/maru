@@ -314,6 +314,8 @@ fn the_note_carries_the_request_until_its_result_is_known() {
         ("created", CREATED.to_string(), false),
         ("refused", gws_failure_script(429, "Quota"), true),
         ("dropped", without_banner(404, "List not found"), false),
+        // Stored as a sign-in problem, so the request stays.
+        ("banner", gws_failure_script(404, "List not found"), true),
         ("unknown", BANNER.to_string(), true),
     ] {
         let fx = Fixture::new();

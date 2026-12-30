@@ -1844,18 +1844,64 @@ fn an_insert_of_a_deleted_note_is_not_sent_for_the_next_task_at_its_path() {
         record.payload.as_mut().unwrap().title = "Ship v2".to_string();
         record.google_task_list_id = Some("list-2".to_string());
     });
-    fx.drain(&fx.gws("gws", CREATED), NOW);
+    let gws = fx.gws("gws", CREATED);
+    let reason = fx.held_alone(&gws, NOW, &first);
+    for needle in ["another title", PATH, &first.id] {
+        assert!(reason.contains(needle), "{reason}");
+    }
+    fx.drain_ids(&gws, NOW, &[&second.id]).unwrap();
     assert_eq!((fx.calls("insert"), fx.calls("list-2")), (1, 1));
     assert_eq!(fx.record(&second.id).status, OutboxStatus::Synced);
-    let row = fx.record(&first.id);
-    held((row, String::new()), &["another title", PATH, &first.id]);
 
     // The note has its item now, and the first request ends as an update of that one.
     fx.drain(&fx.gws("gws", CREATED), LATER);
     assert_eq!(fx.record(&first.id).status, OutboxStatus::Synced);
-    assert_eq!((fx.calls("insert"), fx.calls("list-7")), (1, 0));
+    assert_eq!((fx.calls("insert"), fx.calls("patch")), (1, 1));
+    assert_eq!((fx.calls("list-2"), fx.calls("list-7")), (2, 0));
     assert!(!fx.log().contains("\"Ship it\""), "{}", fx.log());
     assert!(fx.read(TRASHED).contains("Ship it"));
+}
+
+/// A refusal without the banner of gws is tried again by itself, the other one is not.
+#[test]
+fn a_request_for_the_note_of_a_refused_insert_waits_for_it() {
+    for reply in [refused("Invalid Value"), gws_failure_script(429, "Quota")] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let first = fx.queue(OutboxOp::Upsert, PATH, "");
+        fx.drain(&fx.gws("gws", &reply), NOW);
+        let kept = fx.read(PATH);
+        assert!(kept.contains(&first.id), "{kept}");
+
+        let second = fx.queue(OutboxOp::Upsert, PATH, "");
+        let _ = fs::remove_file(&fx.calls);
+        let gws = fx.gws("gws", CREATED);
+        let reason = fx.held_alone(&gws, LATER, &second);
+        for needle in ["insert_waits", PATH, &first.id] {
+            assert!(reason.contains(needle), "{reason}");
+        }
+        assert_eq!(fx.read(PATH), kept);
+    }
+}
+
+#[test]
+fn a_refused_event_without_its_line_is_left_to_the_scan() {
+    let rel = "calendar/meet.md";
+    let fx = Fixture::new();
+    fx.config();
+    let raw = event("Meet", "");
+    fx.note(rel, &raw);
+    let record = fx.queue(OutboxOp::CalendarUpsert, rel, "");
+    fx.drain(&fx.gws("gws", &gws_failure_script(429, "Quota")), NOW);
+    assert!(fx.read(rel).contains(&record.id));
+
+    // An editor saved older text.
+    fx.note(rel, &raw);
+    let ids = Some(vec![record.id.clone()]);
+    task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
+    let _ = fs::remove_file(&fx.calls);
+    settled((fx.drained(&record), fx.log()));
+    assert_eq!(fx.read(rel), raw);
 }
 
 /// During the call the original went to the trash, with a header that Maru cannot

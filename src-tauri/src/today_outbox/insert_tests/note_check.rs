@@ -343,9 +343,9 @@ fn an_older_insert_waits_until_the_newer_request_gave_the_note_its_id() {
     let mut newer = fx.queue(OutboxOp::Upsert, PATH, "");
     newer.payload.as_mut().unwrap().title = "Ship v2".to_string();
     write_record(fx.work(), &newer).unwrap();
-    fx.drain(&fx.gws("gws", OK), NOW);
-    let reason = fx.record(&older.id).last_error.unwrap();
+    let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &older);
     assert!(reason.contains("another title"), "{reason}");
+    fx.drain_ids(&fx.gws("gws", OK), NOW, &[&newer.id]).unwrap();
     fx.drain(&fx.gws("gws", OK), LATER);
     assert_eq!(fx.record(&older.id).status, OutboxStatus::Synced);
     assert_eq!(fx.record(&newer.id).status, OutboxStatus::Synced);

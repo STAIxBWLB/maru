@@ -21,6 +21,17 @@ impl Fixture {
         )
     }
 
+    /// The answer to a run with only this request, which must be held without a call.
+    #[track_caller]
+    pub(super) fn held_alone(&self, gws: &str, now: &str, record: &OutboxRecord) -> String {
+        let before = self.log();
+        let mut outcome = self.drain_ids(gws, now, &[&record.id]).unwrap();
+        assert_eq!(self.log(), before, "no call");
+        assert_eq!(outcome.blocked, 1);
+        assert_ne!(self.record(&record.id).status, OutboxStatus::Synced);
+        outcome.unfinished.remove(0).reason
+    }
+
     /// The answer of the panel, which has an entry for each unfinished row.
     fn report(&self, gws: &str, rows: &[&OutboxRecord]) -> DrainOutcome {
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
