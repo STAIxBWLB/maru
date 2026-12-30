@@ -1276,6 +1276,49 @@ mod tests {
         );
     }
 
+    /// The scan queues its own request for the note, which has no line any more.
+    #[test]
+    fn a_refused_event_of_a_note_that_moved_during_the_call_is_made_once() {
+        for retried in [false, true] {
+            let tmp = fixture();
+            let (first, moved) = ("tasks/active/focus.md", "tasks/scheduled/focus.md");
+            write(&tmp.path().join(first), FOCUS);
+            fs::create_dir_all(tmp.path().join("tasks/scheduled")).unwrap();
+            let refuses = tmp.path().join("gws-refuses");
+            let script = format!(
+                "#!/bin/sh\n(cd '{}' && mv {first} {moved})\n{}",
+                tmp.path().display(),
+                crate::today_outbox::tests::gws_failure_script(429, "Quota")
+                    .trim_start_matches("#!/bin/sh\n"),
+            );
+            crate::test_support::write_executable_fixture(&refuses, script, 0o755).unwrap();
+            run(&tmp, &refuses, NOW);
+            let work = tmp.path().to_string_lossy().to_string();
+            let rows = read_task_integrations(work.clone()).unwrap();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].sent_from.as_deref(), Some(moved), "{rows:?}");
+            assert!(!note(&tmp, moved).contains("calendarEventInsert"));
+
+            let (gws, log) = fake_gws(tmp.path(), "gws", "evt-2");
+            let retry = |now: &str| {
+                crate::today_outbox::task_integrations_retry(work.clone(), None, now.into())
+                    .unwrap();
+            };
+            if retried {
+                retry("2026-07-21T12:00:00+09:00");
+            }
+            run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+            retry("2026-07-21T13:00:00+09:00");
+            run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
+            run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
+            assert_eq!(count(&log, "events insert"), 1, "retried first: {retried}");
+            assert!(note(&tmp, moved).contains("calendarEventId: evt-2"));
+            let rows = read_task_integrations(work).unwrap();
+            let ended = rows.iter().all(|row| row.status == OutboxStatus::Synced);
+            assert!(ended, "{rows:?}");
+        }
+    }
+
     #[test]
     fn a_moved_note_linked_by_hand_keeps_the_calendar_of_its_request() {
         const OTHER: &str = "c_other@group.calendar.google.com";
