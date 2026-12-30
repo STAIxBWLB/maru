@@ -1908,6 +1908,42 @@ fn an_insert_of_a_deleted_note_is_not_sent_for_the_next_task_at_its_path() {
     assert!(fx.read(TRASHED).contains("Ship it"));
 }
 
+/// The older request did not make the item of the note, so its own list says nothing
+/// about where that is. No list in the note stands for the default one.
+#[test]
+fn an_older_insert_does_not_update_the_next_task_in_its_own_list() {
+    for own in [Some("list-7"), Some("@default"), None] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let first = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.google_task_list_id = own.map(str::to_string);
+        });
+        fx.note(PATH, &task("active", "Ship v2", ""));
+        let second = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.payload.as_mut().unwrap().title = "Ship v2".to_string();
+            record.google_task_list_id = None;
+        });
+        let gws = fx.gws("gws", CREATED);
+        fx.held_alone(&gws, NOW, &first);
+        fx.drain_ids(&gws, NOW, &[&second.id]).unwrap();
+        let made = fx.read(PATH);
+        assert!(!made.contains("googleTaskListId"), "{made}");
+
+        if own == Some("list-7") {
+            let reason = fx.held_alone(&gws, LATER, &first);
+            for needle in ["container_unknown", PATH, "googleTaskListId", "list-7"] {
+                assert!(reason.contains(needle), "{reason}");
+            }
+            assert_eq!((fx.calls("patch"), fx.read(PATH)), (0, made));
+            fx.set(PATH, "googleTaskListId", Some("@default"));
+        }
+        fx.drain_ids(&gws, NEXT_DAY, &[&first.id]).unwrap();
+        assert_eq!(fx.record(&first.id).status, OutboxStatus::Synced);
+        assert_eq!((fx.calls("insert"), fx.calls("patch")), (1, 1));
+        assert_eq!((fx.calls("@default"), fx.calls("list-7")), (2, 0));
+    }
+}
+
 /// A refusal without the banner of gws is tried again by itself, the other one is not.
 #[test]
 fn a_request_for_the_note_of_a_refused_insert_waits_for_it() {

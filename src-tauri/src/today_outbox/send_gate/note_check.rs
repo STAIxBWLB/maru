@@ -283,6 +283,22 @@ impl InsertGuard<'_> {
             if record.op.is_calendar() {
                 return Ok(Decision::Settle);
             }
+            // This request did not make the item, so its own list says nothing about the
+            // item. A note without a list stands for the default one. An older version
+            // took the ID out of an update, and the list of that one is right.
+            let own = record.google_task_list_id.as_deref();
+            let own = own.filter(|own| *own != DEFAULT_TASK_LIST);
+            let was_update = record.last_error.as_deref();
+            let was_update = was_update.is_some_and(|err| err.starts_with(UPSERT_RECREATING));
+            let unknown = link.container.is_none()
+                && request_in(record.op, &found.header).is_none()
+                && !was_update;
+            if let Some(own) = own.filter(|_| unknown) {
+                return Err(format!(
+                    "container_unknown: {rel} has the task {id} but names no list, and this older request is for the list {own}, so Maru cannot say which list has the task and nothing was sent. Write the googleTaskListId of the task into the note (@default for the default list); the next sync then tries again",
+                    id = link.id,
+                ));
+            }
             let mut update = record.clone();
             update.google_task_id = link.id;
             return self.linked(&update);

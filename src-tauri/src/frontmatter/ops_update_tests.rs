@@ -236,6 +236,27 @@ fn test_update_frontmatter_saves_only_a_change_of_this_key() {
 }
 
 #[test]
+fn test_update_frontmatter_does_not_choose_between_a_number_and_its_text() {
+    let set = || Some(FrontmatterValue::Bool(true));
+    for header in [
+        "1 :\n  child: keep\n\"1\": remove\n",
+        "\"1\": remove\n1:\n  child: keep\n",
+    ] {
+        let content = format!("---\n{header}title: a\n---\n# Test\n");
+        for value in [None, set()] {
+            let err = update_frontmatter_content(&content, "1", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe"), "{err}");
+        }
+    }
+    // One of them alone is the property that the person sees, also when it is there twice.
+    for header in ["1: a\n", "\"1\": a\n", "1: a\n1: b\n"] {
+        let content = format!("---\n{header}title: a\n---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "1", None).unwrap();
+        assert_eq!(updated, "---\ntitle: a\n---\n# Test\n");
+    }
+}
+
+#[test]
 fn test_update_frontmatter_edits_a_key_as_the_header_writes_it() {
     let list = Some(FrontmatterValue::List(vec!["b".to_string()]));
     for (header, value, expected) in [

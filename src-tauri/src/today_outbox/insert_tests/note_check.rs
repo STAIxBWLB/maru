@@ -319,12 +319,20 @@ fn an_unsent_insert_goes_only_to_the_note_it_was_made_for() {
 
 #[test]
 fn an_unsent_insert_whose_note_got_an_id_is_an_update() {
-    let fx = Fixture::new();
-    fx.note(PATH, &task("active", "Ship v2", "googleTaskId: g-1\n"));
-    let (row, log) = fx.once(OutboxOp::Upsert, "");
+    let once = |link: &str| {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship v2", link));
+        fx.once(OutboxOp::Upsert, "")
+    };
+    let (row, log) = once("googleTaskId: g-1\ngoogleTaskListId: list-1\n");
     assert_eq!(row.google_task_id, "g-1");
     assert!(!log.contains("insert"), "{log}");
-    sent((row, log), &["Ship v2", "g-1"]);
+    sent((row, log), &["Ship v2", "g-1", "list-1"]);
+    // The ID alone does not say that the list of the request has the task.
+    held(
+        once("googleTaskId: g-1\n"),
+        &["container_unknown", PATH, "googleTaskListId", "list-7"],
+    );
 }
 
 #[test]
