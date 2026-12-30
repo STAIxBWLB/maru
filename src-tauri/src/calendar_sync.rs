@@ -1507,6 +1507,19 @@ mod tests {
                 &text.replace("calendarEventId: evt-1\n", ""),
             );
             let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
+            // Google answers for the event that is gone as it does for a real one.
+            let gone = if banner {
+                "echo 'Using keyring backend: keyring' >&2; "
+            } else {
+                ""
+            };
+            let script = fs::read_to_string(&gws).unwrap().replace(
+                "echo '{\"id\"",
+                &format!(
+                    "case \"$*\" in *'events delete'*) {gone}echo '{{\"error\":{{\"code\":410}}}}'; exit 1;; esac\necho '{{\"id\""
+                ),
+            );
+            crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
             run(&tmp, &gws, "2026-07-21T15:00:00+09:00");
             if banner {
                 // A held request waits for the person, who retries it.
@@ -1519,13 +1532,20 @@ mod tests {
             for now in ["2026-07-21T16:00:00+09:00", "2026-07-21T17:00:00+09:00"] {
                 run(&tmp, &gws, now);
             }
-            assert!(open_requests(&tmp).is_empty(), "{:?}", open_requests(&tmp));
+            // The delete of the old event is held as every failure with the banner is.
+            let open: Vec<_> = open_requests(&tmp).iter().map(|row| row.op).collect();
+            let held = [OutboxOp::CalendarDelete];
+            assert_eq!(open, if banner { &held[..] } else { &[] });
             let logged = fs::read_to_string(&log).unwrap();
             assert_eq!(count(&log, "events insert"), 1, "{logged}");
             assert_eq!(count(&log, "events patch"), 0, "{logged}");
+            assert_eq!(count(&log, "events delete"), 1, "{logged}");
             assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
             let outcome = run(&tmp, &gws, "2026-07-21T18:00:00+09:00");
-            assert_eq!((outcome.unchanged, outcome.inserts), (1, 0));
+            // The held delete keeps the note waiting, and nothing is made twice.
+            let unchanged = usize::from(!banner);
+            assert_eq!((outcome.unchanged, outcome.inserts), (unchanged, 0));
+            assert_eq!(count(&log, "events insert"), 1);
         }
     }
 

@@ -2123,6 +2123,13 @@ pub(crate) fn task_integrations_retry_in_transaction(
             }
         }
         record.next_retry_at = None;
+        if record.op.creates_remote()
+            && record.google_task_id.is_empty()
+            && !send_gate::insert_unconfirmed(&record)
+        {
+            // It was not made. A `Ready` row of an older version does not show that.
+            record.link_pending = Some(false);
+        }
         set_record_status_in_transaction(lease, work, &mut record, OutboxStatus::Ready, now_iso)?;
         requeued += 1;
     }

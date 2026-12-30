@@ -135,15 +135,27 @@ fn an_update_without_an_item_at_google_waits_and_makes_no_new_one() {
 #[test]
 fn the_path_of_the_note_does_not_decide_how_a_missing_item_waits() {
     let rel = "tasks/active/oauth-token-scope.md";
-    let fx = Fixture::new();
-    fx.note(rel, &task("active", "Ship it", "googleTaskId: g-1\n"));
-    let record = fx.queue(OutboxOp::Upsert, rel, "g-1");
-    for now in [NOW, LATER] {
-        fx.drain(&fx.gws("gws", GONE), now);
-        let row = fx.record(&record.id);
-        assert_eq!(row.status, OutboxStatus::RetryNeeded);
-        let reason = row.last_error.unwrap();
-        assert!(reason.contains(rel) && !needs_sign_in(&reason), "{reason}");
+    for code in [404, 410] {
+        let plain = GONE.replace("404", &code.to_string());
+        let banner = super::super::tests::gws_failure_script(code, "gone");
+        let banner = banner.trim_start_matches("#!/bin/sh\n").to_string();
+        for (answer, status) in [
+            (plain, OutboxStatus::RetryNeeded),
+            (banner, OutboxStatus::AuthBlocked),
+        ] {
+            let fx = Fixture::new();
+            fx.note(rel, &task("active", "Ship it", "googleTaskId: g-1\n"));
+            let record = fx.queue(OutboxOp::Upsert, rel, "g-1");
+            for now in [NOW, LATER] {
+                fx.drain(&fx.gws("gws", &answer), now);
+                let row = fx.record(&record.id);
+                assert_eq!(row.status, status, "{code}");
+                let reason = row.last_error.unwrap();
+                assert!(reason.starts_with("item_not_found: "), "{reason}");
+                assert!(reason.contains(rel) && !needs_sign_in(&reason), "{reason}");
+            }
+            assert_eq!(fx.calls("insert"), 0, "{code}");
+        }
     }
 }
 
@@ -218,6 +230,47 @@ fn a_request_an_older_version_would_create_again_updates_the_id_of_its_note() {
     fx.note(PATH, &task("active", "Ship it", ""));
     let record = recreating(&fx, OutboxOp::Upsert);
     sent((fx.drained(&record), fx.log()), &["tasks insert"]);
+}
+
+/// An older version kept the error of the last try while it sent the next one.
+#[test]
+fn an_older_insert_that_stopped_during_the_call_is_not_sent_again() {
+    let refused = "{\"error\":{\"code\":404,\"message\":\"Not Found\"}}";
+    let banner = "Using keyring backend: keyring";
+    for error in [
+        refused.to_string(),
+        format!("upsert_task_missing_recreating: {refused}"),
+        format!("upsert_task_missing_recreating: {banner}\n{refused}"),
+    ] {
+        for (status, sends) in [
+            (OutboxStatus::Syncing, 0),
+            (OutboxStatus::Ready, 0),
+            (OutboxStatus::RetryNeeded, 1),
+            (OutboxStatus::AuthBlocked, 1),
+        ] {
+            let case = format!("{status:?} {error}");
+            let fx = Fixture::new();
+            fx.note(PATH, &task("active", "Ship it", ""));
+            let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+                record.link_pending = None;
+                record.status = status;
+                record.attempts = 1;
+                record.last_error = Some(error.clone());
+            });
+            let gws = fx.gws("gws", CREATED);
+            if sends == 1 {
+                // The person retries it, which keeps what the row says.
+                let ids = Some(vec![record.id.clone()]);
+                task_integrations_retry(fx.work_path(), ids, NOW.to_string()).unwrap();
+            }
+            for now in [NOW, LATER] {
+                fx.drain(&gws, now);
+            }
+            assert_eq!(fx.calls("insert"), sends, "{case}: {}", fx.log());
+            let row = fx.record(&record.id);
+            assert_eq!(row.status == OutboxStatus::Synced, sends == 1, "{case}");
+        }
+    }
 }
 
 #[test]

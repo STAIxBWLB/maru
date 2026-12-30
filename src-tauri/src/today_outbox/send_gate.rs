@@ -195,21 +195,26 @@ fn note_detail(error: &str) -> &str {
 
 /// An insert that an older version stored without the mark for its result. It
 /// was sent unless the row is as it was queued, and it may exist unless Google
-/// refused it. After a refused update, that version cleared the ID and stored
-/// `UPSERT_RECREATING`; the insert was not sent while the row says so.
+/// refused it, or the version stored `UPSERT_RECREATING` before it sent it. That
+/// version kept the error of the last try while it sent the next one, so the
+/// error says nothing about a row that was cut off: `Syncing`, or `Ready` after
+/// the recovery.
 fn older_insert_may_exist(record: &OutboxRecord) -> bool {
     let as_queued = record.status == OutboxStatus::Ready
         && record.attempts == 0
         && record.last_error.is_none()
         && record.updated_at == record.created_at;
+    let call_ended = matches!(
+        record.status,
+        OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
+    );
+    let was_not_made =
+        |error: &str| error.starts_with(UPSERT_RECREATING) || refused_by_google(error);
     record.op.creates_remote()
         && record.link_pending.is_none()
         && record.status != OutboxStatus::Prepared
         && !as_queued
-        && !record
-            .last_error
-            .as_deref()
-            .is_some_and(|error| error.starts_with(UPSERT_RECREATING) || refused_by_google(error))
+        && !(call_ended && record.last_error.as_deref().is_some_and(was_not_made))
 }
 
 /// The new ID of an insert is not in the note yet. Records from versions
