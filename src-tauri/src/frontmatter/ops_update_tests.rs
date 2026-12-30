@@ -222,6 +222,10 @@ fn test_update_frontmatter_saves_only_a_change_of_this_key() {
         "{Owner: Luca, extra: kept}\n",
         "? Owner\n: Luca\n",
         "Owner: [a,\nb]\n",
+        // Keys that are the same text but not the same key.
+        "meta: {1: {\nOwner : First,\n}, \"1\": Second}\nOwner: Third\n",
+        "1: {\nOwner : First,\n}\n\"1\": Second\nOwner: Third\n",
+        "meta: !a {\nOwner : First,\n}\nmeta: !b {}\nOwner: Third\n",
     ] {
         let content = format!("---\n{header}---\n# Test\n");
         for value in [None, Some(FrontmatterValue::Bool(true))] {

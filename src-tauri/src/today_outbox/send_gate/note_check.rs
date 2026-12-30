@@ -73,18 +73,19 @@ impl InsertGuard<'_> {
                 if call.op == OutboxOp::CalendarDelete
                     || call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
-                self.outbox().map(|_| decision)
+                self.outbox(NOT_SENT).map(|_| decision)
             }
             _ => Ok(decision),
         });
         decided.unwrap_or_else(Decision::Hold)
     }
 
-    /// The whole outbox, also when the guard was asked about one record.
-    fn outbox(&self) -> Result<&[OutboxRecord], String> {
-        let read = || all_records(self.work, NOT_SENT);
-        let records = self.outbox.get_or_init(read).as_ref();
-        records.map(Vec::as_slice).map_err(String::clone)
+    /// The whole outbox, also when the guard was asked about one record. `so` is what
+    /// a file that cannot be read means for the request.
+    pub(super) fn outbox(&self, so: &str) -> Result<&[OutboxRecord], String> {
+        let records = self.outbox.get_or_init(|| all_records(self.work)).as_ref();
+        let records = records.map(Vec::as_slice);
+        records.map_err(|unread| outbox_unreadable(unread, so))
     }
 
     /// The notes whose header names this ID.
@@ -123,7 +124,12 @@ impl InsertGuard<'_> {
         let got = |other: &&OutboxRecord| {
             other.op == insert.op && link_pending(other) && other.google_task_id == item
         };
-        let Some(other) = self.records.iter().find(got) else {
+        // The guard may know only one record, and its reading of the outbox can be
+        // older than the records it knows.
+        let known = |id: &str| self.records.iter().find(|own| own.id == id);
+        let stored = self.outbox(so)?.iter();
+        let mut newest = stored.map(|other| known(&other.id).unwrap_or(other));
+        let Some(other) = newest.find(got) else {
             return Ok(());
         };
         Err(format!(
@@ -421,6 +427,8 @@ impl InsertGuard<'_> {
         if let Some(named) = named_container(record.op, note)? {
             return Ok(Some(named));
         }
+        // An open insert says which one it is, so none may be missing below.
+        self.outbox(NOT_SENT)?;
         let own = || {
             let item = &record.google_task_id;
             let made = self.made_elsewhere(record.op, item, note, stored.as_deref(), NOT_SENT);

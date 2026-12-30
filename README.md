@@ -364,7 +364,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     request whose note is unreadable or ambiguous waits, names the note and says
     what to do; so does a task request whose note is missing. A delete whose note
     is gone is sent. A delete waits while its note has the request line of an
-    event insert with an unknown result. An event insert or update whose note is gone ends
+    event insert with an unknown result. While a file in `.maru/today/outbox/`
+    cannot be read, a new item, an event delete and a request whose note has an ID
+    but no list or calendar wait and name that file.
+    An event insert or update whose note is gone ends
     without a call, and the next calendar sync plans what is left. Two notes with the same ID or request line are ambiguous,
     also when they say the same: remove it from the copy. Maru does not change a
     note in the trash, so a request line there waits for you as well. A new ID and its list or calendar go only into the

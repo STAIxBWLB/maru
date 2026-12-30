@@ -634,7 +634,7 @@ pub(crate) struct InsertGuard<'a> {
     records: &'a [OutboxRecord],
     notes: OnceCell<Notes>,
     trash: OnceCell<Notes>,
-    /// Every stored record, or why a file of the outbox cannot be read.
+    /// Every stored record, or the file of the outbox that cannot be read.
     outbox: OnceCell<Result<Vec<OutboxRecord>, String>>,
 }
 
@@ -868,6 +868,12 @@ impl<'a> InsertGuard<'a> {
         let mut live = self.notes().all.iter();
         let note = live.find(|note| note.has_name(rel))?;
         let op = OutboxOp::CalendarUpsert;
+        if note.link(op).is_some_and(|link| link.container.is_none()) {
+            // Only the row of an insert says that the event is in another one.
+            if let Err(reason) = self.outbox(note_check::NOT_SENT) {
+                return Some(reason);
+            }
+        }
         if request_in(op, &note.header).is_some() {
             return None;
         }
@@ -892,17 +898,25 @@ impl<'a> InsertGuard<'a> {
     }
 }
 
-/// Every record of the outbox, or the file that cannot be read. A listing that
-/// skips files cannot establish that no earlier insert exists.
-fn all_records(work: &Path, so: &str) -> Result<Vec<OutboxRecord>, String> {
-    let waits = |file: &str, err: String| {
-        format!("insert_waits: Maru cannot read the outbox record {file} ({err}), which may be an insert of the same note, so {so}. Look for its item in Google, then repair or remove that file; the next sync then tries again")
-    };
+/// Why a request waits for a file of the outbox. `unread` is that file with the
+/// error, and `so` is what it means for the request.
+fn outbox_unreadable(unread: &str, so: &str) -> String {
+    format!("insert_waits: Maru cannot read the outbox record {unread}, which may be an insert of the same note, so {so}. Look for its item in Google, then repair or remove that file; the next sync then tries again")
+}
+
+/// Every record of the outbox, or the file that cannot be read with the error. A
+/// listing that skips files cannot establish that no earlier insert exists.
+fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
+    let unread = |file: &str, err: String| format!("{file} ({err})");
     let dir = outbox_dir_for(work);
-    let list_failed = |err: std::io::Error| waits(&dir.to_string_lossy(), err.to_string());
+    let list_failed = |err: std::io::Error| unread(&dir.to_string_lossy(), err.to_string());
     #[cfg(test)]
     OUTBOX_READS.with(|reads| reads.set(reads.get() + 1));
     let mut records = Vec::new();
+    // A workspace without a request yet has no such folder.
+    if fs::symlink_metadata(&dir).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(records);
+    }
     for entry in fs::read_dir(&dir).map_err(list_failed)? {
         let path = entry.map_err(list_failed)?.path();
         if path.extension().is_none_or(|extension| extension != "json") {
@@ -913,7 +927,7 @@ fn all_records(work: &Path, so: &str) -> Result<Vec<OutboxRecord>, String> {
             .and_then(|raw| {
                 serde_json::from_str::<OutboxRecord>(&raw).map_err(|err| err.to_string())
             })
-            .map_err(|err| waits(&path.to_string_lossy(), err))?;
+            .map_err(|err| unread(&path.to_string_lossy(), err))?;
         records.push(record);
     }
     records.iter_mut().for_each(fill_wire_fields);
@@ -930,7 +944,7 @@ pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuar
     // only a second one finds would not count as an earlier one.
     let outbox = match run {
         Some(run) => run.outbox.clone(),
-        None => OnceCell::from(all_records(work, note_check::NOT_SENT)),
+        None => OnceCell::from(all_records(work)),
     };
     // The one of a run is older than the rows that the run has ended since.
     let records = match outbox.get() {
@@ -1212,6 +1226,12 @@ pub(super) fn note_to_link(
     call: &OutboxRecord,
 ) -> Result<Option<(String, String)>, String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(call));
+    let (container, key) = container_of(call);
+    if container.is_some() && call.link_pending != Some(true) {
+        // The note of the item may have become unreadable during the call, so that
+        // only a copy of it is left. For a new item its line leads to the note.
+        guard.sure_of_none(&call.google_task_id, note_check::NOT_CLEAR)?;
+    }
     let note = match guard.with_id(call)?.as_slice() {
         [note] => {
             if call.link_pending == Some(true) {
@@ -1221,7 +1241,6 @@ pub(super) fn note_to_link(
         }
         [] if call.link_pending == Some(true) => guard.note_with_line(call)?,
         naming => {
-            let (container, key) = container_of(call);
             let mut links = naming.iter().filter_map(|note| note.link(call.op));
             let owed = links.any(|link| link.container.is_none());
             if let Some(container) = container.as_ref().filter(|_| owed) {
@@ -1347,7 +1366,7 @@ pub(super) fn settle_deleted_event(
     let kept = "Maru keeps the link of the deleted event for now";
     // The person may have written the ID into the note of an unknown insert during
     // the call, so the requests are read again.
-    let records = all_records(work, kept)?;
+    let records = all_records(work).map_err(|unread| outbox_unreadable(&unread, kept))?;
     let guard = InsertGuard::new(work, &records);
     // Without its link in the ledger, the scan cannot ask for this delete again.
     guard.sure_of_none(&call.google_task_id, kept)?;

@@ -760,13 +760,84 @@ fn a_completion_does_not_take_the_list_of_an_insert_that_made_another_item() {
         let record = fx.stored(fx.queue(OutboxOp::Complete, OTHER, "g-9"), |record| {
             record.google_task_list_id = list.clone();
         });
-        let gws = Some(fx.gws("gws", OK));
-        let ids = [record.id.clone()];
-        let chosen = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids), |_| true);
-        let reason = chosen.unwrap().unfinished[0].reason.clone();
+        // The same while the row that got the item cannot be read.
+        let row = format!(".maru/today/outbox/{}.json", got.id);
+        let stored = fx.read(&row);
+        fx.note(&row, "{");
+        let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &record);
+        assert!(reason.contains(&got.id), "{reason}");
+        fx.note(&row, &stored);
+
+        let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &record);
         for needle in [OTHER, "g-9", &got.id, &insert.id] {
             assert!(reason.contains(needle), "{needle}: {reason}");
         }
+        assert_eq!(fx.log(), "");
+    }
+}
+
+/// The open insert into another list is known only by its row, which cannot be read.
+#[test]
+fn a_completion_waits_for_a_damaged_row_that_may_name_its_list() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("done", "Ship it", "googleTaskId: g-9\n"));
+    let record = fx.queue(OutboxOp::Complete, PATH, "g-9");
+    fx.note(".maru/today/outbox/damaged.json", "{");
+    let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &record);
+    assert!(reason.contains("damaged.json"), "{reason}");
+
+    // The note says it itself.
+    fx.set(PATH, "googleTaskListId", Some("list-3"));
+    sent((fx.drained(&record), fx.log()), &["list-3", "g-9"]);
+}
+
+/// The note of the unknown insert keeps its line and gets no list while a row that
+/// may have made its item cannot be read.
+#[test]
+fn an_unknown_insert_does_not_end_while_a_damaged_row_may_have_made_the_item() {
+    let fx = Fixture::new();
+    let insert = fx.stored(unknown(&fx, OutboxOp::Upsert), |record| {
+        record.google_task_list_id = Some("list-a".to_string());
+    });
+    let raw = fx.with_line(&insert, "googleTaskId: g-9\n");
+    fx.note(PATH, &raw);
+    let damaged = ".maru/today/outbox/damaged.json";
+    fx.note(damaged, "{");
+    let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &insert);
+    assert!(reason.contains("damaged.json"), "{reason}");
+    assert!(!reason.contains("nothing was sent"), "{reason}");
+    assert_eq!(fx.read(PATH), raw);
+
+    fs::remove_file(fx.work().join(damaged)).unwrap();
+    settled((fx.drained(&fx.record(&insert.id)), fx.log()));
+    assert!(fx.read(PATH).contains("googleTaskListId: list-a"));
+}
+
+/// The scan must not store its own calendar for an event of another one.
+#[test]
+fn a_scan_does_not_adopt_an_event_while_a_damaged_row_may_name_its_calendar() {
+    let fx = Fixture::new();
+    fx.config();
+    let damaged = ".maru/today/outbox/damaged.json";
+    for line in ["", "calendarEventInsert: damaged\n"] {
+        fx.note(
+            PATH,
+            &event("Meet", &format!("calendarEventId: g-9\n{line}")),
+        );
+        fx.note(damaged, "{");
+        let gws = Some(fx.gws("gws", OK));
+        let run = crate::calendar_sync::calendar_sync_run(
+            fx.work_path(),
+            None,
+            gws,
+            NOW.to_string(),
+            false,
+        );
+        let run = run.unwrap();
+        assert_eq!((run.adopted, run.pending), (0, 1), "{line}");
+        let reason = run.changes[0].reason.clone().unwrap();
+        assert!(reason.contains("damaged.json"), "{reason}");
+        assert!(!crate::calendar_sync::ledger_path(fx.work()).exists());
         assert_eq!(fx.log(), "");
     }
 }
@@ -800,10 +871,13 @@ fn an_event_update_does_not_take_the_calendar_of_an_insert_that_made_another_eve
         );
         fx.note(OTHER, &event("Other", &link));
         let record = fx.queue(op, OTHER, "g-9");
-        let gws = Some(fx.gws("gws", OK));
-        let ids = [record.id.clone()];
-        let chosen = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids), |_| true);
-        let reason = chosen.unwrap().unfinished[0].reason.clone();
+        let row = format!(".maru/today/outbox/{}.json", got.id);
+        let stored = fx.read(&row);
+        fx.note(&row, "{");
+        fx.held_alone(&fx.gws("gws", OK), NOW, &record);
+        fx.note(&row, &stored);
+
+        let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &record);
         for needle in [OTHER, "g-9", &insert.id] {
             assert!(reason.contains(needle), "{op:?} {needle}: {reason}");
         }

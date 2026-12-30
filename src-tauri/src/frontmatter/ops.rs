@@ -3,9 +3,8 @@
 // editing existing markdown vaults (Obsidian, work/, vault/) without
 // mangling on first save.
 
-use super::parse_yaml_mapping;
 use super::yaml::{format_yaml_field, format_yaml_key, FrontmatterValue};
-use std::collections::BTreeMap;
+use serde::de::{Deserializer, MapAccess, Visitor};
 
 /// Neither blank nor a comment.
 fn has_text(line: &str) -> bool {
@@ -23,12 +22,40 @@ fn root_indent<'a>(lines: &[FrontmatterLine<'a>]) -> &'a str {
         })
 }
 
-/// None when YAML cannot read the header.
-fn properties(header: &str) -> Option<BTreeMap<String, serde_yaml::Value>> {
-    if !header.lines().any(has_text) {
-        return Some(BTreeMap::new());
+/// Every property as YAML reads it, also one whose name is there twice. A map with
+/// text keys would show two different headers as the same one.
+struct Properties;
+
+impl<'de> Visitor<'de> for Properties {
+    type Value = Vec<(String, serde_yaml::Value)>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the properties of a note")
     }
-    parse_yaml_mapping(header).ok()
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut all = Vec::new();
+        while let Some(property) = map.next_entry()? {
+            all.push(property);
+        }
+        Ok(all)
+    }
+}
+
+/// None when YAML cannot read the header.
+fn properties(header: &str) -> Option<Vec<(String, serde_yaml::Value)>> {
+    if !header.lines().any(has_text) {
+        return Some(Vec::new());
+    }
+    let header = serde_yaml::Deserializer::from_str(header);
+    header.deserialize_map(Properties).ok()
+}
+
+/// Take the property out. False when there is none.
+fn take(all: &mut Vec<(String, serde_yaml::Value)>, key: &str) -> bool {
+    let before = all.len();
+    all.retain(|(name, _)| name != key);
+    all.len() < before
 }
 
 /// Check if a line continues the previous key's value (list item, deeper line,
@@ -203,14 +230,14 @@ impl<'a> FieldUpdate<'a> {
             }
             return Err(format!("header_unsafe: the header of this note is not valid YAML, so Maru cannot change \"{key}\" without a risk for the other properties, and nothing was saved. Correct the header, with one \"key: value\" on each line, then try again"));
         };
-        let known = before.remove(key).is_some();
+        let known = take(&mut before, key);
         if !known && self.value.is_none() {
             return Ok(content.0.to_string());
         }
         let (new_lines, found) = self.apply_to_lines(&lines, known);
         let new_fm = new_lines.join("\n");
         let safe = properties(&new_fm).is_some_and(|mut after| {
-            after.remove(key).is_some() == self.value.is_some() && after == before
+            take(&mut after, key) == self.value.is_some() && after == before
         });
         if !safe || found != known {
             return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
