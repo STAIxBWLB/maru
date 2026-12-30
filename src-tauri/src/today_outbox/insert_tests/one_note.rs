@@ -1621,31 +1621,47 @@ fn a_copy_that_comes_during_an_update_does_not_lose_the_list() {
 /// The copy is the only note that can be read, but not the note of the item.
 #[test]
 fn a_note_damaged_during_an_update_does_not_give_its_list_to_a_copy() {
-    let fx = Fixture::new();
-    let raw = task("active", "Ship it", "googleTaskId: g-1\n");
-    fx.note(PATH, &raw);
-    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
-    let broken = raw.replacen("---\n", "---\nbad: [\n", 1);
-    fx.note("broken", &broken);
-    let edit = format!("cp {PATH} {COPY} && cp broken {PATH}");
-    fx.drain(&during(&fx, &edit, OK), NOW);
-    let row = fx.record(&record.id);
-    assert_eq!(row.status, OutboxStatus::RetryNeeded);
-    let reason = row.last_error.unwrap();
-    assert!(reason.contains(PATH), "{reason}");
-    assert!(!reason.contains("nothing was sent"), "{reason}");
+    for (op, raw, copy, container) in [
+        (
+            OutboxOp::Upsert,
+            task("active", "Ship it", "googleTaskId: g-1\n"),
+            COPY,
+            "googleTaskListId: list-7",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            event("Meet", "calendarEventId: g-1\n"),
+            "calendar/copy.md",
+            "calendarId: ",
+        ),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &raw);
+        let record = fx.queue(op, PATH, "g-1");
+        let broken = raw.replacen("---\n", "---\nbad: [\n", 1);
+        fx.note("broken", &broken);
+        fs::create_dir_all(fx.work().join("calendar")).unwrap();
+        let edit = format!("cp {PATH} {copy} && cp broken {PATH}");
+        fx.drain(&during(&fx, &edit, OK), NOW);
+        let row = fx.record(&record.id);
+        assert_eq!(row.status, OutboxStatus::RetryNeeded);
+        let reason = row.last_error.unwrap();
+        assert!(reason.contains(PATH), "{reason}");
+        assert!(!reason.contains("nothing was sent"), "{reason}");
 
-    // No second call before the note can be read.
-    fx.drain(&fx.gws("gws", OK), LATER);
-    assert_eq!(fx.calls("patch"), 1);
-    assert_eq!((fx.read(PATH), fx.read(COPY)), (broken, raw.clone()));
+        // No second call before the note can be read.
+        fx.drain(&fx.gws("gws", OK), LATER);
+        assert_eq!(fx.calls("patch"), 1);
+        assert_eq!((fx.read(PATH), fx.read(copy)), (broken, raw.clone()));
 
-    fs::remove_file(fx.work().join(COPY)).unwrap();
-    fx.note(PATH, &raw);
-    fx.drain(&fx.gws("gws", OK), NEXT_DAY);
-    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
-    assert!(fx.read(PATH).contains("googleTaskListId: list-7"));
-    assert_eq!(fx.calls("insert"), 0);
+        fs::remove_file(fx.work().join(copy)).unwrap();
+        fx.note(PATH, &raw);
+        fx.drain(&fx.gws("gws", OK), NEXT_DAY);
+        assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+        assert!(fx.read(PATH).contains(container), "{}", fx.read(PATH));
+        assert_eq!(fx.calls("insert"), 0);
+    }
 }
 
 /// The line in the trash keeps the request, and the moved note keeps its line too.

@@ -795,22 +795,31 @@ fn a_completion_waits_for_a_damaged_row_that_may_name_its_list() {
 /// may have made its item cannot be read.
 #[test]
 fn an_unknown_insert_does_not_end_while_a_damaged_row_may_have_made_the_item() {
-    let fx = Fixture::new();
-    let insert = fx.stored(unknown(&fx, OutboxOp::Upsert), |record| {
-        record.google_task_list_id = Some("list-a".to_string());
-    });
-    let raw = fx.with_line(&insert, "googleTaskId: g-9\n");
-    fx.note(PATH, &raw);
-    let damaged = ".maru/today/outbox/damaged.json";
-    fx.note(damaged, "{");
-    let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &insert);
-    assert!(reason.contains("damaged.json"), "{reason}");
-    assert!(!reason.contains("nothing was sent"), "{reason}");
-    assert_eq!(fx.read(PATH), raw);
+    for (op, container) in [
+        (OutboxOp::Upsert, "googleTaskListId: list-9"),
+        (OutboxOp::CalendarUpsert, "calendarId: c-9"),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        let insert = unknown(&fx, op);
+        let raw = if op.is_calendar() {
+            let line = format!("calendarEventId: g-9\ncalendarEventInsert: {}\n", insert.id);
+            event("Meet", &line)
+        } else {
+            fx.with_line(&insert, "googleTaskId: g-9\n")
+        };
+        fx.note(PATH, &raw);
+        let damaged = ".maru/today/outbox/damaged.json";
+        fx.note(damaged, "{");
+        let reason = fx.held_alone(&fx.gws("gws", OK), NOW, &insert);
+        assert!(reason.contains("damaged.json"), "{reason}");
+        assert!(!reason.contains("nothing was sent"), "{reason}");
+        assert_eq!(fx.read(PATH), raw);
 
-    fs::remove_file(fx.work().join(damaged)).unwrap();
-    settled((fx.drained(&fx.record(&insert.id)), fx.log()));
-    assert!(fx.read(PATH).contains("googleTaskListId: list-a"));
+        fs::remove_file(fx.work().join(damaged)).unwrap();
+        settled((fx.drained(&fx.record(&insert.id)), fx.log()));
+        assert!(fx.read(PATH).contains(container));
+    }
 }
 
 /// The scan must not store its own calendar for an event of another one.
