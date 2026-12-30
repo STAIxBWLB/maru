@@ -352,8 +352,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. A
-    request whose note is missing, unreadable or ambiguous waits, names the note
-    and says what to do. Two notes with the same ID or request line are ambiguous,
+    request whose note is unreadable or ambiguous waits, names the note and says
+    what to do; so does a task request whose note is missing. A delete whose note
+    is gone is sent. An event insert or update whose note is gone ends without a
+    call, and the next calendar sync plans what is left. Two notes with the same ID or request line are ambiguous,
     also when they say the same: remove it from the copy. Maru does not change a
     note in the trash, so a request line there waits for you as well. A new ID and its list or calendar go only into the
     note with the request line, also when that note moved during the call. If

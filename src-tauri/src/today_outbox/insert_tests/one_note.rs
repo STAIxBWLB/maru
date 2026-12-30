@@ -1049,6 +1049,44 @@ fn the_line_of_an_insert_that_replaces_another_item_does_not_name_the_list() {
 }
 
 #[test]
+fn the_line_of_an_unknown_insert_names_the_list_only_from_one_note() {
+    // The original got a copy, and the person wrote the ID of another item into it.
+    for original in [None, Some(COPY), Some(TRASHED)] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let insert = unknown(&fx, OutboxOp::Upsert);
+        let extra = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
+        fx.note(PATH, &task("done", "Ship it", &extra));
+        if let Some(rel) = original {
+            fx.note(rel, &fx.with_line(&insert, ""));
+        }
+        let record = fx.queue(OutboxOp::Complete, PATH, "g-1");
+        let ids = [record.id.clone()];
+        let run = |now: &str| {
+            let gws = Some(fx.gws("gws", OK));
+            drain_counting(fx.work_path(), now.to_string(), gws, Some(&ids[..]), |_| {
+                true
+            })
+            .unwrap()
+        };
+        let first = run(NOW);
+        let Some(rel) = original else {
+            sent((fx.record(&record.id), fx.log()), &["list-9", "g-1"]);
+            continue;
+        };
+        assert_eq!(fx.log(), "", "no call");
+        let reason = &first.unfinished[0].reason;
+        for needle in ["note_ambiguous", PATH, rel, &insert.id, "googleTaskListId"] {
+            assert!(reason.contains(needle), "{needle} is not in {reason}");
+        }
+        // The list in the note decides, whatever the line says.
+        fx.set(PATH, "googleTaskListId", Some("list-7"));
+        run(LATER);
+        sent((fx.record(&record.id), fx.log()), &["list-7", "g-1"]);
+    }
+}
+
+#[test]
 fn the_line_of_an_insert_that_made_nothing_does_not_name_the_list() {
     // Never sent, or refused by Google, and the line is still in the note. The person
     // then linked the note to a task of another list.

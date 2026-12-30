@@ -886,8 +886,18 @@ fn a_gone_item_is_created_again_only_in_the_list_google_answered_for() {
 #[test]
 fn a_gone_event_is_created_again_only_in_the_calendar_google_answered_for() {
     let main = "        main: { id: c-main, label: Main }\n";
-    let other = format!("{main}        other: {{ id: c-8, label: Other }}\n");
-    for (named, inserts) in [("main", 1), ("c-main", 1), ("other", 0), ("c-8", 0)] {
+    let other = format!(
+        "{main}        other: {{ id: c-8, label: Other }}\n        \"678\": {{ id: c-6, label: Digits }}\n"
+    );
+    for (named, inserts) in [
+        ("calendarId: main", 1),
+        ("calendarId: c-main", 1),
+        ("calendarId: other", 0),
+        ("calendarId: c-8", 0),
+        // YAML reads digits without quotes as a number.
+        ("calendarId: 678", 0),
+        ("calendar_id: 678", 0),
+    ] {
         let fx = Fixture::new();
         fx.note("workspace.config.yaml", &CONFIG.replace(main, &other));
         let link = "calendarEventId: e-1\ncalendarId: main\n";
@@ -895,13 +905,46 @@ fn a_gone_event_is_created_again_only_in_the_calendar_google_answered_for() {
         let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
         fx.drain(&fx.gws("gws", GONE), NOW);
         assert!(!fx.read(PATH).contains("e-1"), "{}", fx.read(PATH));
-        fx.set(PATH, "calendarId", Some(named));
+        let unlinked = fx.read(PATH);
+        assert!(unlinked.contains("calendarId: main\n"), "{unlinked}");
+        fx.note(PATH, &unlinked.replace("calendarId: main", named));
         fx.drain(&fx.gws("gws", GONE), LATER);
         let row = fx.record(&record.id);
         assert_eq!(fx.calls("insert"), inserts, "{named}: {row:?}");
         if inserts == 0 {
             let reason = row.last_error.unwrap();
             assert!(reason.contains("container_changed"), "{reason}");
+            let kept = fx.read(PATH);
+            assert!(kept.contains(&format!("{named}\n")), "{kept}");
+        }
+    }
+}
+
+#[test]
+fn an_unknown_insert_whose_id_is_gone_by_the_write_stays_unknown() {
+    // An editor saved an older text after Maru judged the note.
+    for op in [OutboxOp::Upsert, OutboxOp::CalendarUpsert] {
+        for listed in [true, false] {
+            let fx = Fixture::new();
+            fx.config();
+            fx.note(PATH, &event("Meet", ""));
+            let mut record = fx.stored(unknown(&fx, op), |record| {
+                if !listed {
+                    record.google_task_list_id = None;
+                    record.calendar_id = None;
+                }
+            });
+            let raw = fx.read(PATH);
+            let work = fx.work();
+            let workspace = AtaskWorkspaceLock::acquire(work).unwrap();
+            let request = outbox_transaction_request(work).unwrap();
+            let reason = with_path_transactions(request, |lease| {
+                send_gate::finish_without_call(&workspace, lease, work, &mut record)
+            })
+            .unwrap_err();
+            assert!(reason.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{reason}");
+            assert!(reason.contains(&record.id), "{reason}");
+            assert_eq!(fx.read(PATH), raw);
         }
     }
 }

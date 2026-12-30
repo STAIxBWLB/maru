@@ -494,6 +494,9 @@ impl InsertGuard<'_> {
                     && [&String::new(), &record.google_task_id]
                         .contains(&&insert.google_task_id) =>
             {
+                if insert.google_task_id.is_empty() {
+                    self.only_line(insert, note)?;
+                }
                 return Ok(container_of(insert).0.clone());
             }
             _ if !record.op.creates_remote() && stored.is_some() => return Ok(stored.clone()),
@@ -512,6 +515,25 @@ impl InsertGuard<'_> {
             "container_unknown: {rel} names no {field}, and {cause} the {field} of the item into the note; the next sync then tries again",
             rel = note.rel,
         ))
+    }
+
+    /// An error when the line of this unknown insert may also be in another note than
+    /// `note`, live or deleted. Only its place says which item the insert made.
+    fn only_line(&self, insert: &OutboxRecord, note: &Note) -> Result<(), String> {
+        let all = self.notes().all.iter().chain(&self.trash().all);
+        let with_line: Vec<_> = all.filter(|note| note.has_line_of(insert)).collect();
+        if with_line.len() > 1 {
+            return Err(format!(
+                "note_ambiguous: {notes} have the line \"{key}: {id}\", so Maru cannot say which item that request made and {NOT_SENT}. Remove it from every note that is not this item, or write the {field} of the item into {rel}; the next sync then tries again",
+                notes = names_of(&with_line),
+                key = request_key(insert.op),
+                id = insert.id,
+                field = container_of(insert).1,
+                rel = note.rel,
+            ));
+        }
+        self.sure_of_none(&insert.id, NOT_SENT)?;
+        self.trash().sure_of_none(&insert.id, NOT_SENT)
     }
 
     /// The status of a task note. One without its own has that of its folder, which

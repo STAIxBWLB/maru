@@ -1106,12 +1106,14 @@ fn keep_container(
     work: &Path,
     record: &OutboxRecord,
 ) -> Result<(), String> {
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    // The ID was there when the request was judged. An editor may have saved an
+    // older text since, and then nothing answers the insert.
+    let Some((note, link)) = guard.answer(record)? else {
+        return Err("no note has its ID by now".into());
+    };
     let (container, key) = container_of(record);
     let Some(container) = container else {
-        return Ok(());
-    };
-    let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    let Some((note, link)) = guard.answer(record)? else {
         return Ok(());
     };
     if link.container.is_some() {

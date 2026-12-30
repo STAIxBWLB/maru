@@ -223,6 +223,16 @@ fn note_frontmatter(raw: &str) -> JsonValue {
     ))
 }
 
+const EVENT_KEYS: [&str; 2] = ["calendarEventId", "calendar_event_id"];
+const CALENDAR_KEYS: [&str; 2] = ["calendarId", "calendar_id"];
+
+/// The event or calendar that a note names, read as the check before a call reads
+/// it: YAML takes an ID of digits without quotes for a number.
+fn link_value(frontmatter: &JsonValue, keys: [&str; 2]) -> Option<String> {
+    keys.iter()
+        .find_map(|key| crate::tasks::string_field(frontmatter, key))
+}
+
 /// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
 /// note. The caller found the note by the ID or by the line of the insert in
 /// `raw`, so only what is missing is filled.
@@ -232,14 +242,10 @@ pub(crate) fn write_back_event_id(
     record: &OutboxRecord,
     raw: &str,
 ) -> Result<(), String> {
-    // Read as the check before the call reads them, so also an ID without quotes.
     let frontmatter = note_frontmatter(raw);
-    let missing = |keys: [&str; 2]| {
-        keys.iter()
-            .all(|key| crate::tasks::string_field(&frontmatter, key).is_none())
-    };
+    let missing = |keys| link_value(&frontmatter, keys).is_none();
     let mut updated = crate::today_outbox::without_request(raw, record)?;
-    let new_id = missing(["calendarEventId", "calendar_event_id"]);
+    let new_id = missing(EVENT_KEYS);
     if new_id {
         updated = update_frontmatter_content(
             &updated,
@@ -250,7 +256,7 @@ pub(crate) fn write_back_event_id(
     // A new ID comes with the calendar that has the event, whatever the note names
     // now and in whichever spelling.
     let calendar = record.calendar_id.clone();
-    let unnamed = missing(["calendarId", "calendar_id"]);
+    let unnamed = missing(CALENDAR_KEYS);
     if new_id || (unnamed && calendar.is_some()) {
         updated = update_frontmatter_content(&updated, "calendar_id", None)?;
         updated = update_frontmatter_content(
@@ -365,10 +371,8 @@ fn timed_note(rel_path: &str, frontmatter: &JsonValue, default_tz: Tz) -> Option
         .is_some_and(|status| status.eq_ignore_ascii_case("cancelled"));
     Some(TimedNote {
         rel_path: rel_path.to_string(),
-        calendar_id: string_field(frontmatter, &["calendarId", "calendar_id"])
-            .map(ToString::to_string),
-        event_id: string_field(frontmatter, &["calendarEventId", "calendar_event_id"])
-            .map(ToString::to_string),
+        calendar_id: link_value(frontmatter, CALENDAR_KEYS),
+        event_id: link_value(frontmatter, EVENT_KEYS),
         cancelled,
         payload: CalendarPayload {
             summary,
@@ -478,8 +482,7 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
                 continue;
             };
             let frontmatter = note_frontmatter(&raw);
-            let event_id = string_field(&frontmatter, &["calendarEventId", "calendar_event_id"])
-                .map(ToString::to_string);
+            let event_id = link_value(&frontmatter, EVENT_KEYS);
             if let Some(id) = &event_id {
                 scan.backrefs
                     .entry(id.clone())
@@ -784,7 +787,7 @@ pub fn calendar_sync_run(
             return true;
         }
         let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
-        let event_id = crate::tasks::string_field(&note_frontmatter(&raw), "calendarEventId");
+        let event_id = link_value(&note_frontmatter(&raw), EVENT_KEYS);
         let reason = waits(&records, &guard, &change.rel_path, event_id.as_deref());
         change.reason = reason.clone().filter(|reason| !reason.is_empty());
         reason.is_some()
@@ -1713,6 +1716,25 @@ mod tests {
             load_ledger(tmp.path()).unwrap().events["evt-1"].rel_path,
             "tasks/archive/focus.md"
         );
+    }
+
+    #[test]
+    fn an_event_id_of_digits_without_quotes_is_the_link_of_its_note() {
+        for key in ["calendarEventId", "calendar_event_id"] {
+            let tmp = fixture();
+            let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-new");
+            let path = tmp.path().join("tasks/active/focus.md");
+            let linked = FOCUS.replacen("---\n", &format!("---\n{key}: 678\n"), 1);
+            write(&path, &linked);
+            run(&tmp, &gws, NOW);
+            write(&path, &linked.replace("T10:00", "T09:00"));
+            let outcome = run(&tmp, &gws, "2026-07-21T09:05:00+09:00");
+            assert_eq!((outcome.patches, outcome.inserts), (1, 0), "{key}");
+            let logged = fs::read_to_string(&log).unwrap();
+            assert!(logged.contains(r#""eventId":"678""#), "{logged}");
+            assert!(logged.contains("T09:00:00"), "{logged}");
+            assert_eq!(count(&log, "events insert"), 0, "{key}");
+        }
     }
 
     /// Every write into the note after a call compares the text it read, so an
