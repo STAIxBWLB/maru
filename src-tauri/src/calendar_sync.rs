@@ -745,9 +745,9 @@ pub fn calendar_sync_run(
     }
 
     // A note without a time is not in the loop above.
-    for (rel_path, (reason, ids)) in &scan.unclear {
+    for (rel_path, (reason, _)) in &scan.unclear {
         let timed = scan.timed.iter().any(|note| note.rel_path == *rel_path);
-        if !timed && !ids.is_empty() {
+        if !timed {
             outcome.pending += 1;
             change(rel_path, "pending", None, Some(reason.clone()));
         }
@@ -1349,6 +1349,13 @@ mod tests {
     /// The request went to another calendar than the one the scan would choose.
     #[test]
     fn a_moved_note_makes_one_call_when_its_retry_is_refused_again() {
+        // The person may move the note back and leave a link at the other path.
+        for back in [false, true] {
+            moved_note_makes_one_call(back);
+        }
+    }
+
+    fn moved_note_makes_one_call(back: bool) {
         const OTHER: &str = "c_other@group.calendar.google.com";
         let tmp = fixture();
         let both = CONFIG.replace(
@@ -1383,6 +1390,14 @@ mod tests {
         .unwrap();
         assert_eq!(count(&log, "events insert"), 1);
 
+        if back {
+            let (first, moved) = (tmp.path().join(first), tmp.path().join(moved));
+            fs::rename(&moved, &first).unwrap();
+            std::os::unix::fs::symlink(&first, &moved).unwrap();
+            // The retry is not due yet, and the destination is the default one.
+            run(&tmp, &refuses("gws-waits", ""), NOW);
+            assert_eq!(count(&log, "events insert"), 1);
+        }
         let later = "2026-07-21T12:00:00+09:00";
         crate::today_outbox::task_integrations_retry(work.clone(), None, later.into()).unwrap();
         run(&tmp, &refuses("gws-refuses", ""), later);
@@ -1455,15 +1470,20 @@ mod tests {
     }
 
     #[test]
-    fn a_note_that_names_two_events_is_shown_without_a_ledger() {
-        let tmp = fixture();
-        let (gws, _) = fake_gws(tmp.path(), "gws", "unused");
-        let raw = "---\ntitle: Focus\ncalendarEventId: 123\ncalendar_event_id: right456\n---\n";
-        write(&tmp.path().join("tasks/active/focus.md"), raw);
-        let outcome = run(&tmp, &gws, NOW);
-        assert_eq!((outcome.pending, outcome.deletes), (1, 0), "{outcome:?}");
-        assert_eq!(outcome.changes[0].rel_path, "tasks/active/focus.md");
-        assert!(outcome.changes[0].reason.is_some(), "{outcome:?}");
+    fn a_note_that_names_two_events_or_calendars_is_shown_without_a_ledger() {
+        for two in [
+            "calendarEventId: 123\ncalendar_event_id: right456",
+            "calendarId: one\ncalendar_id: two",
+        ] {
+            let tmp = fixture();
+            let (gws, _) = fake_gws(tmp.path(), "gws", "unused");
+            let raw = format!("---\ntitle: Focus\n{two}\n---\n");
+            write(&tmp.path().join("tasks/active/focus.md"), &raw);
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!((outcome.pending, outcome.deletes), (1, 0), "{outcome:?}");
+            assert_eq!(outcome.changes[0].rel_path, "tasks/active/focus.md");
+            assert!(outcome.changes[0].reason.is_some(), "{outcome:?}");
+        }
     }
 
     #[test]
