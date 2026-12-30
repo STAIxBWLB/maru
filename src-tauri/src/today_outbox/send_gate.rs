@@ -256,6 +256,11 @@ fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
     std::iter::once(record.task_path.as_str()).chain(record.sent_from.as_deref())
 }
 
+/// The last of them, for a message.
+fn last_path(record: &OutboxRecord) -> &str {
+    record.sent_from.as_deref().unwrap_or(&record.task_path)
+}
+
 /// The note of this record is at `rel_path`, or may be.
 fn may_be_its_note(record: &OutboxRecord, rel_path: &str) -> bool {
     recorded_paths(record).any(|recorded| may_be_same_note(recorded, rel_path))
@@ -378,7 +383,7 @@ fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
         "insert_waits: {rel_path} waits for the request \"{key}: {id}\" of {path}, which has no result yet, so nothing was sent. The next sync tries again",
         key = request_key(other.op),
         id = other.id,
-        path = other.task_path,
+        path = last_path(other),
     )
 }
 
@@ -784,7 +789,7 @@ impl<'a> InsertGuard<'a> {
                 }
                 format!(
                     "insert_waits: Google may already have an item for {path}, and no live note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
-                    path = other.task_path,
+                    path = last_path(other),
                     key = request_key(op),
                     id = other.id,
                 )

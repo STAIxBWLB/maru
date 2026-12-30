@@ -4,7 +4,7 @@
 use super::*;
 
 pub(super) const PATH: &str = "tasks/active/task.md";
-const OK: &str = "echo '{\"id\":\"g-1\"}'\n";
+pub(super) const OK: &str = "echo '{\"id\":\"g-1\"}'\n";
 pub(super) const CONFIG: &str = "task_management:\n  timezone: Asia/Seoul\n  google:\n    calendar:\n      default_calendar: main\n      calendars:\n        main: { id: c-main, label: Main }\n      read_only:\n        shared: { id: c-shared, label: Shared }\n";
 
 /// A task note; `extra` holds more header lines.

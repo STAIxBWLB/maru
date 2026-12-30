@@ -1,7 +1,7 @@
 //! What a run writes into the note after an answer from Google, and what it
 //! makes of the requests that older versions stored (#790).
 
-use super::note_check::{event, held, sent, settled, task, CONFIG, PATH};
+use super::note_check::{event, held, sent, settled, task, CONFIG, OK, PATH};
 use super::*;
 
 const GONE: &str = "case \"$*\" in *patch*) echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1;; esac\necho '{\"id\":\"g-new\"}'\n";
@@ -150,6 +150,21 @@ fn an_update_does_not_go_to_another_item_that_its_note_names_now() {
         "{reason}"
     );
     assert_eq!(fx.read(PATH), raw);
+
+    // The first next step that it names: the other item is right.
+    fx.note(PATH, &task("active", "Ship it", other));
+    fx.drain(&fx.gws("gws", OK), LATER);
+    settled((fx.record(&record.id), fx.log()));
+
+    // The second one: this item is right.
+    let fx = Fixture::new();
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    fx.note(PATH, &fx.with_line(&record, other));
+    fx.drained(&record);
+    let own = "googleTaskId: g-old\ngoogleTaskListId: list-7\n";
+    fx.note(PATH, &fx.with_line(&record, own));
+    fx.drain(&fx.gws("gws", OK), LATER);
+    sent((fx.record(&record.id), fx.log()), &["tasks patch", "g-old"]);
 }
 
 #[test]
@@ -172,7 +187,11 @@ fn a_list_is_not_written_into_another_note_with_the_same_file_name() {
             assert!(reason.contains(&record.id), "{reason}");
         }
     }
+}
 
+#[test]
+fn a_calendar_is_not_written_into_another_note_with_the_same_file_name() {
+    let moved = "tasks/archive/task.md";
     for (title, ends) in [("Another event", false), ("Meet", true)] {
         let fx = Fixture::new();
         fx.config();

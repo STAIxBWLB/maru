@@ -565,6 +565,7 @@ fn a_lost_reply_holds_the_note_at_the_path_it_was_sent_from() {
     assert_eq!(fx.calls("insert"), 1);
     let reason = fx.record(&next).last_error.unwrap();
     assert!(reason.contains(&id), "{reason}");
+    assert!(!reason.contains("task.md"), "names the old path: {reason}");
 
     // Its ID, written into that note by hand, ends it.
     fx.set(renamed, "googleTaskId", Some("g-9"));
