@@ -1087,6 +1087,69 @@ fn the_line_of_an_unknown_insert_names_the_list_only_from_one_note() {
 }
 
 #[test]
+fn an_event_is_not_deleted_while_its_id_answers_an_unknown_insert() {
+    let moved = "tasks/done/new.md";
+    for calendar in ["", "calendarId: c-9\n"] {
+        for copy in [None, Some(COPY), Some(TRASHED)] {
+            let case = format!("{calendar:?} {copy:?}");
+            let fx = Fixture::new();
+            fx.config();
+            let insert = unknown(&fx, OutboxOp::CalendarUpsert);
+            let line = format!("calendarEventInsert: {}\n", insert.id);
+            let link = format!("status: cancelled\ncalendarEventId: g-1\n{calendar}{line}");
+            let raw = event("Meet", &link);
+            fx.note(moved, &raw);
+            if let Some(rel) = copy {
+                fx.note(rel, &event("Meet", &line));
+            }
+            let ledger = crate::calendar_sync::ledger_path(fx.work());
+            let mut known = insert.clone();
+            known.google_task_id = "g-1".to_string();
+            crate::calendar_sync::remember_event(fx.work(), &known).unwrap();
+            let record = fx.stored(fx.queue(OutboxOp::CalendarDelete, moved, "g-1"), |record| {
+                record.calendar_id = Some("c-9".to_string());
+            });
+            // Only the delete is chosen, so the insert has not ended before it.
+            let ids = [record.id.clone()];
+            let gws = Some(fx.gws("gws", "echo '{}'\n"));
+            let run = drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true);
+            assert_eq!(fx.log(), "", "{case}: no call");
+            let reason = &run.unwrap().unfinished[0].reason;
+            for needle in [
+                "insert_waits",
+                "g-1",
+                moved,
+                copy.unwrap_or(moved),
+                &insert.id,
+            ] {
+                assert!(
+                    reason.contains(needle),
+                    "{case}: {needle} is not in {reason}"
+                );
+            }
+            assert_eq!(fx.read(moved), raw);
+            assert!(fs::read_to_string(&ledger).unwrap().contains("g-1"));
+
+            // Without the line in the copy, the ID in the note ends the insert first.
+            if let Some(rel) = copy {
+                fx.note(rel, &event("Meet", ""));
+            }
+            for now in [LATER, "2026-07-22T12:00:00+09:00"] {
+                fx.drain(&fx.gws("gws", "echo '{}'\n"), now);
+            }
+            for id in [&insert.id, &record.id] {
+                let row = fx.record(id);
+                assert_eq!(row.status, OutboxStatus::Synced, "{case}: {row:?}");
+            }
+            assert_eq!(fx.log().lines().count(), 1, "{case}: {}", fx.log());
+            assert!(fx.log().contains("events delete") && fx.log().contains("c-9"));
+            assert!(!fx.read(moved).contains("g-1"), "{case}");
+            assert!(!fs::read_to_string(&ledger).unwrap().contains("g-1"));
+        }
+    }
+}
+
+#[test]
 fn the_line_of_an_insert_that_made_nothing_does_not_name_the_list() {
     // Never sent, or refused by Google, and the line is still in the note. The person
     // then linked the note to a task of another list.

@@ -1121,6 +1121,51 @@ fn a_copy_with_the_gone_id_gets_no_new_item_while_the_first_one_waits() {
 }
 
 #[test]
+fn an_item_whose_new_id_is_in_no_note_is_not_created_again() {
+    for (op, id, ..) in LINKS {
+        let (fx, first, raw) = replacing(op);
+        let second = fx.queue(op, PATH, "g-1");
+        // While the new item is made, an editor saves the note as it was before.
+        fx.note("old.txt", &raw);
+        let old = format!("cd '{}' && cp old.txt {PATH}\n", fx.work().display());
+        let gws = fx.gws("gws", &format!("{old}{GONE}"));
+        let ids = [first.id.clone()];
+        let run = drain_counting(
+            fx.work_path(),
+            LATER.into(),
+            Some(gws),
+            Some(&ids[..]),
+            |_| true,
+        );
+        assert!(run.unwrap_err().contains("local_commit_failed"), "{op:?}");
+        let row = fx.record(&first.id);
+        assert_eq!(row.google_task_id, "g-new", "{op:?}: {row:?}");
+        assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 1), "{op:?}");
+        assert_eq!(fx.read(PATH), raw);
+
+        let moved = "tasks/active/new-name.md";
+        fx.rename(PATH, moved);
+        for now in ["2026-07-22T12:00:00+09:00", "2026-07-23T12:00:00+09:00"] {
+            fx.drain(&fx.gws("gws", GONE), now);
+        }
+        let calls = (fx.calls("patch"), fx.calls("insert"));
+        assert_eq!(calls, (1, 1), "{op:?}: {}", fx.log());
+        assert_eq!(fx.read(moved), raw);
+        let reason = fx.record(&second.id).last_error.unwrap();
+        for needle in ["g-1", "g-new", moved, id] {
+            assert!(reason.contains(needle), "{needle} is not in {reason}");
+        }
+
+        // The person writes the new ID in place of the old one.
+        fx.set(moved, id, Some("g-new"));
+        fx.drain(&fx.gws("gws", GONE), "2026-07-24T12:00:00+09:00");
+        assert_eq!(fx.record(&first.id).status, OutboxStatus::Synced, "{op:?}");
+        let calls = (fx.calls("patch"), fx.calls("insert"));
+        assert_eq!(calls, (1, 1), "{op:?}: {}", fx.log());
+    }
+}
+
+#[test]
 fn an_ignored_note_with_two_different_calendars_holds_the_delete_of_its_event() {
     for op in [OutboxOp::CalendarDelete, OutboxOp::CalendarUpsert] {
         let fx = Fixture::new();

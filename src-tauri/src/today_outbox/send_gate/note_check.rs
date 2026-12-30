@@ -99,14 +99,21 @@ impl InsertGuard<'_> {
         let (app, field) = target(insert.op);
         let line = format!("{}: {}", request_key(insert.op), insert.id);
         let carriers = self.carriers(insert);
+        let named = names_of(naming);
+        let new = insert.google_task_id.as_str();
+        if carriers.is_empty() && !new.is_empty() && new != gone {
+            return format!(
+                "note_ambiguous: {app} no longer has {gone}, which {named} names, and the request {} has already made {new} in its place, so nothing was sent. If {named} is the note of this item, write {new} into it as {field} in place of {gone}; if not, remove {field} from it. The next sync then tries again",
+                insert.id,
+            );
+        }
         let waiting = if carriers.is_empty() {
             insert.task_path.clone()
         } else {
             names_of(&carriers)
         };
         format!(
-            "note_ambiguous: {app} no longer has {gone}, and {waiting} waits for the item that replaces it, but {named} names {gone}, so nothing was sent. Remove {field} from {named}; if that is the note of this item, also move the line \"{line}\" into it. The next sync then tries again",
-            named = names_of(naming),
+            "note_ambiguous: {app} no longer has {gone}, and {waiting} waits for the item that replaces it, but {named} names {gone}, so nothing was sent. Remove {field} from {named}; if that is the note of this item, also move the line \"{line}\" into it. The next sync then tries again"
         )
     }
 
@@ -383,14 +390,15 @@ impl InsertGuard<'_> {
         // One note is not all of them: the unread one may ask for something else.
         self.sure_of_none(id, NOT_SENT)?;
         if !naming.is_empty() && op.creates_remote() {
-            // Another request makes this gone item again. After one more answer that
-            // it is gone, each of the two notes would get a new item.
+            // Another open request makes this gone item again, or has made it and did
+            // not end yet. After one more answer that it is gone, this note would get
+            // a new item too.
             let replaces = |other: &&OutboxRecord| {
                 other.id != record.id
                     && other.status != OutboxStatus::Synced
                     && other.op == op
                     && other.gone_item.as_deref() == Some(id)
-                    && (other.google_task_id.is_empty() || !self.carriers(other).is_empty())
+                    && (other.google_task_id != id || !self.carriers(other).is_empty())
             };
             if let Some(insert) = self.records.iter().find(replaces) {
                 return Err(self.came_back(insert, id, &naming));
@@ -536,6 +544,34 @@ impl InsertGuard<'_> {
         self.trash().sure_of_none(&insert.id, NOT_SENT)
     }
 
+    /// An error when this note answers an insert with an unknown result. The delete
+    /// takes the ID out of the note, and only that ID says what the insert made.
+    fn answers_no_insert(&self, record: &OutboxRecord, note: &Note) -> Result<(), String> {
+        let waits = |insert: &&OutboxRecord| {
+            insert.status != OutboxStatus::Synced
+                && insert_unconfirmed(insert)
+                && note.has_line_of(insert)
+        };
+        let Some(insert) = self.records.iter().find(waits) else {
+            return Ok(());
+        };
+        let all = self.notes().all.iter().chain(&self.trash().all);
+        let with_line: Vec<_> = all.filter(|note| note.has_line_of(insert)).collect();
+        let next = if with_line.len() > 1 {
+            "Remove that line from every note that is not this event; the next sync then tries again"
+        } else {
+            "The next sync ends that request first, or says what it needs"
+        };
+        Err(format!(
+            "insert_waits: the line \"{key}: {id}\" of a request with an unknown result is in {notes}, and only {event} in {rel} says which event it made, so the event was not deleted and nothing was sent. {next}",
+            key = request_key(insert.op),
+            id = insert.id,
+            notes = names_of(&with_line),
+            event = record.google_task_id,
+            rel = note.rel,
+        ))
+    }
+
     /// The status of a task note. One without its own has that of its folder, which
     /// is not clear when Tasks shows it in several.
     fn status_in_tasks(&self, note: &Note) -> Result<TaskStatus, String> {
@@ -621,6 +657,9 @@ impl InsertGuard<'_> {
                 call.calendar_id = calendar.or(call.calendar_id);
             }
             None if deletes => {
+                if let Some(note) = note {
+                    self.answers_no_insert(record, note)?;
+                }
                 let calendar = record.calendar_id.as_deref().unwrap_or_default();
                 if crate::calendar_sync::calendar_read_only(self.work, calendar)
                     .map_err(settings_unreadable)?
