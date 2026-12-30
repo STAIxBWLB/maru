@@ -467,6 +467,11 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
         fx.drain(&gws, LATER);
         let stored = fx.record(&record.id).last_error.unwrap_or_default();
         assert!(stored.contains(&record.id), "case {case}: {stored}");
+        // The next run has nothing new to say.
+        let before = serde_json::to_value(fx.record(&record.id)).unwrap();
+        fx.drain(&gws, "2026-07-21T15:00:00+09:00");
+        let after = serde_json::to_value(fx.record(&record.id)).unwrap();
+        assert_eq!(after, before, "case {case}");
         // Also when the person chooses it.
         let outcome = drain_counting(
             fx.work_path(),

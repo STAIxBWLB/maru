@@ -1117,8 +1117,9 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 /// it, also when the line stays: once a person removes it, only that path leads to
 /// the note. It stays None when that note is not known for certain. When several
 /// have the line, each keeps it until a person says which one is the item: the one
-/// at the path of the call may be a copy by now, and a write that fails between
-/// them would leave the line in one of them as if a person had chosen it.
+/// at the path of the call may be a copy by now, and a line that stays in only one
+/// of them would look as if a person had chosen it. That is so after a write that
+/// fails between them, and for a note in the trash, which Maru does not write.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1131,7 +1132,10 @@ pub(super) fn unmark_refused(
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.
     let kept = "the line may still be there and Maru keeps this request";
-    let carriers = guard.carriers(record);
+    let mut carriers = guard.carriers(record);
+    if !carriers.is_empty() {
+        carriers.extend(guard.deleted_carrier(record));
+    }
     let known = match carriers.as_slice() {
         [note] => Some(note),
         _ => None,

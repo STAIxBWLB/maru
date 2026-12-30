@@ -231,10 +231,11 @@ fn a_refused_insert_stays_while_the_trash_has_its_line() {
     let record = fx.queue(OutboxOp::Upsert, PATH, "");
     let edit = format!("mkdir -p .maru/trash/tasks && cp {PATH} {TRASHED}");
     fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-    assert!(!fx.read(PATH).contains(&record.id));
-    assert!(fx.read(TRASHED).contains(&record.id));
+    for rel in [PATH, TRASHED] {
+        assert!(fx.read(rel).contains(&record.id), "{rel}");
+    }
     let reason = fx.record(&record.id).last_error.unwrap();
-    for needle in ["Invalid Value", TRASHED, &record.id] {
+    for needle in ["Invalid Value", PATH, TRASHED, &record.id] {
         assert!(reason.contains(needle), "{needle}: {reason}");
     }
 }
@@ -1616,9 +1617,10 @@ fn a_copy_that_comes_during_an_update_does_not_lose_the_list() {
     }
 }
 
-/// The line in the trash keeps the request, and the note it goes to is still known.
+/// The line in the trash keeps the request, and the moved note keeps its line too.
+/// Once the trash has none, that line leads to the moved note.
 #[test]
-fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
+fn a_refused_insert_goes_to_its_moved_note_once_the_trash_has_no_line() {
     const MOVED: &str = "tasks/done/moved.md";
     let busy = "echo '{\"error\":{\"code\":429,\"message\":\"Quota exceeded\"}}'; exit 1\n";
     for reply in [refused("Invalid Value"), busy.to_string()] {
@@ -1629,7 +1631,8 @@ fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
             "mkdir -p .maru/trash/tasks tasks/done && cp {PATH} {TRASHED} && mv {PATH} {MOVED}"
         );
         fx.drain(&during(&fx, &edit, &reply), NOW);
-        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(MOVED));
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
+        assert!(fx.read(MOVED).contains(&record.id));
 
         fs::remove_file(fx.work().join(TRASHED)).unwrap();
         fx.note(PATH, &task("active", "Another task", ""));
@@ -1757,6 +1760,25 @@ fn a_refused_insert_is_not_sent_from_a_copy_that_could_not_be_written() {
     fs::set_permissions(fx.work().join("tasks/active"), open).unwrap();
     fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
     held((fx.drained(&record), fx.log()), &[PATH, LAST, &record.id]);
+}
+
+/// The original is live and a copy with the line is in the trash. The copy that a
+/// person restores is not the item of the refused insert.
+#[test]
+fn a_refused_insert_is_not_sent_from_a_restored_copy() {
+    const DELETED: &str = ".maru/trash/tasks/copy.md";
+    const RESTORED: &str = "tasks/active/copy.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let edit = format!("mkdir -p .maru/trash/tasks && cp {PATH} {DELETED}");
+    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+    fx.rename(DELETED, RESTORED);
+    fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    held(
+        (fx.drained(&record), fx.log()),
+        &[PATH, RESTORED, &record.id],
+    );
 }
 
 /// The note lost its line during the call, and another one mentions the request or
