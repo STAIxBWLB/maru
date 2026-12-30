@@ -71,6 +71,7 @@ impl InsertGuard<'_> {
             Decision::Send(call, _)
                 if call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
+                replaces_in_place(record, call)?;
                 let read = || all_records(self.work).map(|_| ());
                 self.outbox.get_or_init(read).clone().map(|()| decision)
             }
@@ -243,6 +244,7 @@ impl InsertGuard<'_> {
             update.google_task_id = link.id;
             return self.linked(&update);
         }
+        named_container(record.op, found)?;
         let own = Some(record.id.as_str());
         if let Some(reason) = self.blocker(record.op, found.path_for(record.op), own) {
             return Err(reason);
@@ -276,16 +278,23 @@ impl InsertGuard<'_> {
         };
         if !named && !queued(record) {
             // A newer request for this path shows that the note was renamed, once
-            // the change that queued it is known to have happened.
-            let renamed = self.records.iter().any(|other| {
+            // the change that queued it is known to have happened. One that has an
+            // item, or its line in another note, is not about this note.
+            let newer = self.records.iter().filter(|other| {
                 other.id != record.id
                     && other.op == OutboxOp::Upsert
+                    && other.google_task_id.is_empty()
                     && other.task_path == record.task_path
                     && other.status != OutboxStatus::Synced
                     && other.created_at >= record.created_at
                     && queued(other)
                     && crate::web_actions::receipt_intent::pending(self.work, other) == Ok(false)
             });
+            let mut renamed = false;
+            for other in newer {
+                let line = self.carrier(other, NOT_SENT)?;
+                renamed |= line.is_none_or(|note| std::ptr::eq(note, found));
+            }
             if !renamed {
                 return Err(name_it(format!(
                     "{rel} has another title than this request"
@@ -359,6 +368,16 @@ impl InsertGuard<'_> {
                     request = record.id,
                 ));
             }
+            let note = carriers[0];
+            if note.link(op).is_none() && record.gone_item.as_deref() != Some(id) {
+                let (app, field) = target(op);
+                return Err(format!(
+                    "note_unlinked: {rel} has the line \"{key}: {request}\" of this request but not {id}, the {app} item that it updates, so nothing was sent. If the note is that item, write {id} into it as {field}; if not, remove that line. The next sync then tries again",
+                    rel = note.rel,
+                    key = request_key(op),
+                    request = record.id,
+                ));
+            }
             // Maru took the gone ID out of the note and stopped before it cleared
             // the record.
             let mut again = record.clone();
@@ -412,7 +431,7 @@ impl InsertGuard<'_> {
     /// when its note names none, so that one alone proves nothing.
     fn container(&self, record: &OutboxRecord, note: &Note) -> Result<Option<String>, String> {
         let (stored, field) = container_of(record);
-        if let Some(named) = note.link(record.op).and_then(|link| link.container) {
+        if let Some(named) = named_container(record.op, note)? {
             return Ok(Some(named));
         }
         let Some(id) = request_in(record.op, &note.header) else {
@@ -422,13 +441,17 @@ impl InsertGuard<'_> {
         let cause = match self.records.iter().find(|other| other.id == id) {
             // The line of a request that made another item says nothing about this one.
             Some(insert)
-                if insert.op.is_calendar() == record.op.is_calendar()
+                if insert.op.creates_remote()
+                    && insert.op.is_calendar() == record.op.is_calendar()
                     && [&String::new(), &record.google_task_id]
                         .contains(&&insert.google_task_id) =>
             {
                 return Ok(container_of(insert).0.clone());
             }
             _ if !record.op.creates_remote() && stored.is_some() => return Ok(stored.clone()),
+            Some(insert) if !insert.op.creates_remote() => format!(
+                "its line \"{line}\" belongs to a request that made no item, so nothing was sent. Remove that line or write"
+            ),
             Some(insert) => format!(
                 "its line \"{line}\" belongs to the item {}, not to {}, so nothing was sent. Remove that line or write",
                 insert.google_task_id, record.google_task_id,
@@ -505,7 +528,7 @@ impl InsertGuard<'_> {
         if let Some((note, rel)) = note.and_then(|note| Some((note, note.scanned_as.as_ref()?))) {
             // The calendar of a delete is the one that has the event, and the rules
             // decide about a calendar that the note names itself.
-            let named = note.link(record.op).and_then(|link| link.container);
+            let named = named_container(record.op, note)?;
             let queued = if deletes || named.is_some() {
                 record.calendar_id.clone()
             } else {
@@ -540,6 +563,25 @@ impl InsertGuard<'_> {
         }
         Ok(Decision::Send(Box::new(call), raw))
     }
+}
+
+/// The insert that replaces a gone item goes to the list or calendar that Google
+/// answered for. In another one the item may still exist.
+fn replaces_in_place(record: &OutboxRecord, call: &OutboxRecord) -> Result<(), String> {
+    let Some(gone) = &record.gone_item else {
+        return Ok(());
+    };
+    let ((first, field), (now, _)) = (container_of(record), container_of(call));
+    if first == now {
+        return Ok(());
+    }
+    let (app, id_field) = target(record.op);
+    let first = first.as_deref().unwrap_or_default();
+    Err(format!(
+        "container_changed: {app} has no {gone} in {first}, but {rel} names {now} by now, where it may still be, so nothing was sent. If it is there, write {gone} into the note as {id_field}; if it is gone, write {first} into the note as {field}. The next sync then tries again",
+        rel = call.task_path,
+        now = now.as_deref().unwrap_or_default(),
+    ))
 }
 
 fn settings_unreadable(err: String) -> String {

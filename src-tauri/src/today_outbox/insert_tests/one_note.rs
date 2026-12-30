@@ -954,3 +954,69 @@ fn a_gone_item_leaves_a_note_with_two_different_ids_as_it_is() {
         assert_eq!(fx.calls("insert"), 0);
     }
 }
+
+#[test]
+fn a_request_is_held_while_its_note_gives_two_different_lists_or_calendars() {
+    let lists = "googleTaskListId: list-7\ngoogle_task_list_id: list-8\n";
+    let days = "calendarId: main\ncalendar_id: project\n";
+    for (op, id) in [
+        (OutboxOp::Upsert, ""),
+        (OutboxOp::Upsert, "g-1"),
+        (OutboxOp::Complete, "g-1"),
+        (OutboxOp::Delete, "g-1"),
+        (OutboxOp::CalendarUpsert, ""),
+        (OutboxOp::CalendarUpsert, "g-1"),
+        (OutboxOp::CalendarDelete, "g-1"),
+    ] {
+        let status = if op == OutboxOp::Complete {
+            "done"
+        } else {
+            "active"
+        };
+        let calendar = op.is_calendar();
+        let (key, names) = if calendar {
+            ("calendarEventId", days)
+        } else {
+            ("googleTaskId", lists)
+        };
+        let link = if id.is_empty() {
+            names.to_string()
+        } else {
+            format!("{key}: {id}\n{names}")
+        };
+        let raw = if calendar {
+            event("Meet", &link)
+        } else {
+            task(status, "Ship it", &link)
+        };
+        let fx = Fixture::new();
+        fx.config();
+        // Only a deleted note asks for the delete of its task.
+        let rel = if op == OutboxOp::Delete {
+            TRASHED
+        } else {
+            PATH
+        };
+        fx.note(rel, &raw);
+        let record = fx.queue(op, PATH, id);
+        let row = fx.drained(&record);
+        assert_eq!(fx.log(), "", "{op:?} {id}: {row:?}");
+        let second = if calendar { "project" } else { "list-8" };
+        held((row, fx.log()), &["note_ambiguous", rel, second]);
+        assert_eq!(fx.read(rel), raw);
+    }
+}
+
+#[test]
+fn the_line_of_a_request_that_makes_no_item_does_not_name_the_list() {
+    let fx = Fixture::new();
+    let mut other = fx.queue(OutboxOp::Complete, COPY, "");
+    other.google_task_list_id = Some("list-other".to_string());
+    other.status = OutboxStatus::Synced;
+    fx.store(&other);
+    let extra = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", other.id);
+    fx.note(PATH, &task("active", "Ship it", &extra));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+    let run = (fx.drained(&record), fx.log());
+    held(run, &["googleTaskListId", &other.id, "made no item"]);
+}

@@ -482,6 +482,14 @@ fn one_id_each(op: OutboxOp, notes: &[&Note]) -> Result<(), String> {
     })
 }
 
+/// The list or calendar that this note names. An error when it names two.
+fn named_container(op: OutboxOp, note: &Note) -> Result<Option<String>, String> {
+    let [_, keys] = link_keys(op);
+    one_value(&note.header, keys).map_err(|err| format!("{err} ({})", note.rel))?;
+    let value = |key: &&str| crate::tasks::string_field(&note.header, key);
+    Ok(keys.iter().find_map(value))
+}
+
 /// The notes of the live folders or of the trash.
 #[derive(Default)]
 struct Notes {

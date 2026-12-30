@@ -406,7 +406,7 @@ fn a_readable_copy_does_not_hide_a_damaged_note_with_the_same_id() {
 fn a_gone_item_is_not_created_while_an_outbox_file_cannot_be_read() {
     let fx = Fixture::new();
     // The note has lost the gone ID; the record still names it.
-    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    let record = fx.gone("g-old");
     let line = format!("googleTaskInsert: {}\n", record.id);
     fx.note(PATH, &task("active", "Ship it", &line));
     let damaged = record_path(fx.work(), "damaged");
@@ -688,5 +688,31 @@ fn a_chosen_request_that_no_sync_repeats_names_the_retry() {
         });
         let reason = run.unwrap().unfinished[0].reason.clone();
         assert!(reason.contains(next), "{reason}");
+    }
+}
+
+#[test]
+fn a_newer_request_of_another_note_does_not_show_a_new_title() {
+    let other = "tasks/active/other.md";
+    for id in ["", "g-5"] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship v2", ""));
+        let older = fx.queue(OutboxOp::Upsert, PATH, "");
+        let mut newer = fx.queue(OutboxOp::Upsert, PATH, id);
+        newer.payload.as_mut().unwrap().title = "Ship v2".to_string();
+        write_record(fx.work(), &newer).unwrap();
+        // The newer request is about a note that has moved since.
+        let extra = if id.is_empty() {
+            format!("googleTaskInsert: {}\n", newer.id)
+        } else {
+            format!("googleTaskId: {id}\ngoogleTaskListId: list-7\n")
+        };
+        fx.note(other, &task("active", "Ship v2", &extra));
+        let row = fx.drained(&older);
+        assert_ne!(row.status, OutboxStatus::Synced, "{id}: {}", fx.log());
+        let reason = row.last_error.unwrap();
+        assert!(reason.contains("another title"), "{reason}");
+        assert_eq!(fx.calls("insert"), usize::from(id.is_empty()));
+        assert!(!fx.read(PATH).contains("googleTask"), "{}", fx.read(PATH));
     }
 }

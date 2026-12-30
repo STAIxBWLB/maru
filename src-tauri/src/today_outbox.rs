@@ -181,6 +181,10 @@ pub struct OutboxRecord {
     /// The note this insert was sent from, when it was no longer at `task_path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
+    /// The ID of the item that Google confirmed as gone from the stored list or
+    /// calendar. The insert that replaces it goes only there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gone_item: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -639,6 +643,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         last_error: None,
         link_pending: Some(false),
         sent_from: None,
+        gone_item: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
@@ -1464,6 +1469,9 @@ fn drain_record(
                 // Without its line, the note is found only by a path from now on.
                 let moved = call.task_path != current.task_path;
                 current.sent_from = moved.then(|| call.task_path.clone());
+            } else {
+                // What Google said before is not the answer to this call.
+                current.gone_item = None;
             }
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
@@ -1711,11 +1719,16 @@ fn drain_record(
                         // itself is what 404s, the insert 404s too and falls
                         // through to the discharge below, so this converges.
                         if matches!(crate::gmail_gws::gws_error_code(&detail), Some(404 | 410)) {
+                            // Stored first: after a stop, only this tells the note that
+                            // lost the gone ID from one whose link a person removed.
+                            record.gone_item = Some(record.google_task_id.clone());
+                            write_record_in_transaction(lease, work, &record)?;
+                            last_owned_revision = record_revision(&record);
                             match send_gate::forget_item(&workspace, lease, work, &call) {
                                 Ok(true) => record.google_task_id = String::new(),
                                 // The note lost the ID meanwhile or names another list
                                 // or calendar; the retry decides.
-                                Ok(false) => {}
+                                Ok(false) => record.gone_item = None,
                                 Err(err) => {
                                     back_off(&mut record, format!("{err}\n{detail}"))?;
                                     return Ok(OutboxStatus::RetryNeeded);
