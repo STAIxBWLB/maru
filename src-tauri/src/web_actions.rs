@@ -2487,6 +2487,7 @@ mod tests {
             let repaired = if target.is_empty() {
                 // Maru does not write outside the workspace.
                 assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
+                assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
                 raw.to_string()
             } else {
                 assert!(outcome.unwrap().changed);

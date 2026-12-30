@@ -883,7 +883,7 @@ fn refused_while(fx: &Fixture, during: &str) -> OutboxRecord {
 #[cfg(unix)]
 fn a_copy_that_keeps_the_line_of_a_refused_insert_is_not_sent() {
     use std::os::unix::fs::PermissionsExt;
-    for dir in ["tasks/backlog", "tasks/done", "tasks/scheduled", "tasks/z"] {
+    for dir in ["calendar", "tasks/backlog", "tasks/done", "tasks/z"] {
         let fx = Fixture::new();
         let copy = format!("{dir}/copy.md");
         let row = refused_while(
