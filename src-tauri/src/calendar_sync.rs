@@ -590,9 +590,7 @@ fn waits(
                 // A person wrote the ID into the note of an open insert, which may
                 // have moved: its calendar is the one of that request.
                 id == record.google_task_id || guard.carried_by(record, rel_path)
-            }) || record.task_path == rel_path
-                    // Otherwise that note moved on; the one here is another item.
-                    && !guard.carried_by_another(record))
+            }) || guard.is_at(record, rel_path))
     });
     match own {
         // Stored before the call, for the case that no answer comes.
@@ -1317,6 +1315,51 @@ mod tests {
             let ended = rows.iter().all(|row| row.status == OutboxStatus::Synced);
             assert!(ended, "{rows:?}");
         }
+    }
+
+    /// The request went to another calendar than the one the scan would choose.
+    #[test]
+    fn a_moved_note_makes_one_call_when_its_retry_is_refused_again() {
+        const OTHER: &str = "c_other@group.calendar.google.com";
+        let tmp = fixture();
+        let both = CONFIG.replace(
+            "      read_only:",
+            &format!("        other: {{ id: {OTHER}, label: Other }}\n      read_only:"),
+        );
+        write(&tmp.path().join("workspace.config.yaml"), &both);
+        let (first, moved) = ("tasks/active/focus.md", "tasks/scheduled/focus.md");
+        write(&tmp.path().join(first), FOCUS);
+        fs::create_dir_all(tmp.path().join("tasks/scheduled")).unwrap();
+        let log = tmp.path().join("refused.log");
+        let refuses = |name: &str, before: &str| {
+            let bin = tmp.path().join(name);
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> '{}'\n{before}\n{}",
+                log.display(),
+                crate::today_outbox::tests::gws_failure_script(429, "Quota")
+                    .trim_start_matches("#!/bin/sh\n"),
+            );
+            crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+            bin
+        };
+        let moves = format!("(cd '{}' && mv {first} {moved})", tmp.path().display());
+        let work = tmp.path().to_string_lossy().to_string();
+        calendar_sync_run(
+            work.clone(),
+            Some("other".to_string()),
+            Some(refuses("gws-moves", &moves).to_string_lossy().to_string()),
+            NOW.to_string(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(count(&log, "events insert"), 1);
+
+        let later = "2026-07-21T12:00:00+09:00";
+        crate::today_outbox::task_integrations_retry(work.clone(), None, later.into()).unwrap();
+        run(&tmp, &refuses("gws-refuses", ""), later);
+        assert_eq!(count(&log, "events insert"), 2);
+        assert_eq!(count(&log, CHU_AIO), 0);
+        assert_eq!(read_task_integrations(work).unwrap().len(), 1);
     }
 
     #[test]

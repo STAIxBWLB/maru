@@ -850,13 +850,17 @@ impl<'a> InsertGuard<'a> {
         unresolved_insert(record) && self.carriers(record).iter().any(|note| note.has_name(rel))
     }
 
-    /// The note of this request is no longer at its recorded path.
-    pub(crate) fn carried_by_another(&self, record: &OutboxRecord) -> bool {
-        if !unresolved_insert(record) {
-            return false;
-        }
+    /// The next run would take the note at this path as the one of this request.
+    /// Once that note has moved, what is at an older path is another item.
+    pub(crate) fn is_at(&self, record: &OutboxRecord, rel: &str) -> bool {
         let carriers = self.carriers(record);
-        !carriers.is_empty() && !carriers.iter().any(|note| note.has_name(&record.task_path))
+        let carried = carriers.iter().any(|note| note.has_name(rel));
+        if unresolved_insert(record) {
+            // Google may have the item, so every recorded path stays taken.
+            let recorded = recorded_paths(record).any(|path| path == rel);
+            return recorded && (carried || carriers.is_empty());
+        }
+        carried || carriers.is_empty() && last_path(record) == rel
     }
 }
 
