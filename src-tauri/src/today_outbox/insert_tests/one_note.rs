@@ -1537,18 +1537,29 @@ fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
 #[test]
 fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
     const MOVED: &str = "tasks/done/moved.md";
-    for header in [
-        "{title: Ship it, status: active, googleTaskInsert: ID}",
-        "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
+    const OTHER: &str = "tasks/done/other.md";
+    let one_line = "{title: Ship it, status: active, googleTaskInsert: ID}";
+    for (header, unreadable) in [
+        (one_line, false),
+        (
+            "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
+            false,
+        ),
+        // Another note cannot be read, and nothing says that it has the line.
+        (one_line, true),
     ] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
         let record = fx.queue(OutboxOp::Upsert, PATH, "");
         let raw = format!("---\n{header}\n---\n# Ship it\n").replace("ID", &record.id);
         fs::write(fx.work().join("saved.txt"), &raw).unwrap();
-        let edit = format!("mkdir -p tasks/done && rm {PATH} && mv saved.txt {MOVED}");
+        let mut edit = format!("mkdir -p tasks/done && rm {PATH} && mv saved.txt {MOVED}");
+        if unreadable {
+            edit += &format!(" && printf '\\377' > {OTHER}");
+        }
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
         assert_eq!(fx.read(MOVED), raw);
+        fx.note(OTHER, &task("active", "Another task", ""));
 
         let other = task("active", "Ship it", "due: 2026-08-01\n");
         fx.note(PATH, &other);

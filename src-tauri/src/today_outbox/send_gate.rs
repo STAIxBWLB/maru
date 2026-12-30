@@ -483,11 +483,6 @@ impl Note {
         scanned.unwrap_or(&self.rel)
     }
 
-    /// Maru cannot read the header, and this may be in it.
-    fn may_name(&self, needle: &str) -> bool {
-        self.fault.is_some() && (self.opaque || self.raw.contains(needle))
-    }
-
     fn has_line_of(&self, record: &OutboxRecord) -> bool {
         request_in(record.op, &self.header).as_deref() == Some(record.id.as_str())
     }
@@ -1110,13 +1105,15 @@ pub(super) fn unmark_refused(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
-    let mut may_have = (guard.notes().all.iter())
-        .filter(|note| note.has_line_of(record) || note.may_name(&record.id));
+    // A note that cannot be read is no sign of the line, but at the path of the
+    // call it may be the note itself.
+    let mut may_have = guard.notes().all.iter().filter(|note| {
+        note.has_line_of(record)
+            || note.fault.is_some() && note.raw.contains(&record.id)
+            || note.opaque && note.has_name(&record.task_path)
+    });
     if let (Some(note), None) = (may_have.next(), may_have.next()) {
-        // A note that only cannot be read is no sign of the line.
-        if note.has_line_of(record) || note.raw.contains(&record.id) {
-            *was_at = Some(note.path_for(record.op).to_string());
-        }
+        *was_at = Some(note.path_for(record.op).to_string());
     }
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.
