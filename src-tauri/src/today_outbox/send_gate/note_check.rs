@@ -34,7 +34,7 @@ fn bucket_of(work: &Path, rel: &str) -> Option<TaskBucket> {
 }
 
 /// What a search before a call says when it could not read every note.
-const NOT_SENT: &str = "nothing was sent";
+pub(super) const NOT_SENT: &str = "nothing was sent";
 
 /// What it says after the call, when an ID waits for its note.
 pub(super) const NOT_CLEAR: &str = "Maru cannot say which note it is";
@@ -71,7 +71,7 @@ impl InsertGuard<'_> {
             Decision::Send(call, _)
                 if call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
-                let read = || all_records(self.work).map(|_| ());
+                let read = || all_records(self.work, NOT_SENT).map(|_| ());
                 self.outbox.get_or_init(read).clone().map(|()| decision)
             }
             _ => Ok(decision),
@@ -223,13 +223,17 @@ impl InsertGuard<'_> {
         };
         let carrier = self.carrier(record, NOT_SENT)?;
         let mut live = self.notes().all.iter();
-        let found = carrier.or_else(|| live.find(|note| note.has_name(&record.task_path)));
+        // The note had moved when Google refused this insert. What is at its first
+        // path since says nothing about it, and at the last one only its title does.
+        let last = last_path(record);
+        let moved = record.sent_from.is_some();
+        let found = carrier.or_else(|| live.find(|note| note.has_name(last)));
         let Some(found) = found else {
             if record.op.is_calendar() {
                 // The next scan plans the event of a note that moved.
                 return Ok(Decision::Settle);
             }
-            return Err(name_it(format!("no note is at \"{}\"", record.task_path)));
+            return Err(name_it(format!("no note is at \"{last}\"")));
         };
         let rel = found.rel.as_str();
         if let Some(cause) = &found.fault {
@@ -238,6 +242,12 @@ impl InsertGuard<'_> {
         if let Some(link) = found.link(record.op) {
             if record.op.is_calendar() {
                 return Ok(Decision::Settle);
+            }
+            if moved && carrier.is_none() {
+                return Err(name_it(format!(
+                    "{rel} names {}, which may be another task",
+                    link.id
+                )));
             }
             let mut update = record.clone();
             update.google_task_id = link.id;
@@ -280,7 +290,8 @@ impl InsertGuard<'_> {
             // the change that queued it is known to have happened. One that has an
             // item, or its line in another note, is not about this note.
             let newer = self.records.iter().filter(|other| {
-                other.id != record.id
+                !moved
+                    && other.id != record.id
                     && other.op == OutboxOp::Upsert
                     && other.google_task_id.is_empty()
                     && other.task_path == record.task_path
@@ -492,8 +503,14 @@ impl InsertGuard<'_> {
     }
 
     /// An error when this note answers an event insert with an unknown result. The delete
-    /// takes the ID out of the note, and only that ID says what the insert made.
-    fn answers_no_insert(&self, record: &OutboxRecord, note: &Note) -> Result<(), String> {
+    /// takes the ID out of the note, and only that ID says what the insert made. `so` is
+    /// what that means for the delete.
+    pub(super) fn answers_no_insert(
+        &self,
+        record: &OutboxRecord,
+        note: &Note,
+        so: &str,
+    ) -> Result<(), String> {
         let waits = |insert: &&OutboxRecord| {
             insert.op.is_calendar()
                 && insert.status != OutboxStatus::Synced
@@ -511,7 +528,7 @@ impl InsertGuard<'_> {
             "The next sync ends that request first, or says what it needs"
         };
         Err(format!(
-            "insert_waits: the line \"{key}: {id}\" of a request with an unknown result is in {notes}, and only {event} in {rel} says which event it made, so the event was not deleted and nothing was sent. {next}",
+            "insert_waits: the line \"{key}: {id}\" of a request with an unknown result is in {notes}, and only {event} in {rel} says which event it made, so {so}. {next}",
             key = request_key(insert.op),
             id = insert.id,
             notes = names_of(&with_line),
@@ -606,7 +623,8 @@ impl InsertGuard<'_> {
             }
             None if deletes => {
                 if let Some(note) = note {
-                    self.answers_no_insert(record, note)?;
+                    let so = "the event was not deleted and nothing was sent";
+                    self.answers_no_insert(record, note, so)?;
                 }
                 let calendar = record.calendar_id.as_deref().unwrap_or_default();
                 if crate::calendar_sync::calendar_read_only(self.work, calendar)

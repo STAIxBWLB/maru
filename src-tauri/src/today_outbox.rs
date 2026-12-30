@@ -854,6 +854,11 @@ fn recover_admitted(
                     continue;
                 }
                 drop(active);
+                if !send_gate::outcome_unknown(&record) && send_gate::insert_unconfirmed(&record) {
+                    // An older version stored no mark, and `Ready` would hide that
+                    // this insert was cut off during its call.
+                    record.last_error = Some(send_gate::held_reason(&record));
+                }
                 let recovered_status = if record
                     .last_error
                     .as_deref()
@@ -3242,24 +3247,29 @@ pub(crate) mod tests {
         assert_eq!(record.status, OutboxStatus::Synced);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_repeatedly_unwritable_note_backs_off_instead_of_patching_every_minute() {
         // Regression: resetting `attempts` on provider success made every
         // write-back failure look like attempt 1, pinning nextRetryAt one
         // minute out forever and hammering the provider at that interval.
+        use std::os::unix::fs::PermissionsExt;
         let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("tasks/active");
+        let log = tmp.path().join("gws-args.log");
         let work_path = tmp.path().to_string_lossy().to_string();
         let fake = write_fake_gws(
             tmp.path(),
             "gws-patch",
-            "#!/bin/sh\necho '{\"id\":\"g-old\"}'\nexit 0\n",
+            &format!(
+                "#!/bin/sh\necho \"$@\" >> {}\nchmod 500 {}\necho '{{\"id\":\"g-old\"}}'\nexit 0\n",
+                log.display(),
+                folder.display()
+            ),
         );
+        // The note names no list, so Maru has one to write after each call. It
+        // cannot: the provider call keeps succeeding, the local follow-up fails.
         upsert_record(tmp.path(), "g-old");
-        // Unwritable note: the provider call keeps succeeding, the local
-        // follow-up keeps failing.
-        let note = tmp.path().join("tasks/active/task.md");
-        fs::remove_file(&note).unwrap();
-        fs::create_dir(&note).unwrap();
 
         for (at, expected_attempts, expected_retry) in [
             (NOW, 1, "2026-07-21T09:01:00+09:00"),
@@ -3281,7 +3291,13 @@ pub(crate) mod tests {
                 Some(expected_retry),
                 "at {at}"
             );
+            let reason = record.last_error.as_deref().unwrap();
+            assert!(reason.starts_with("write_back_failed"), "at {at}: {reason}");
+            let calls = fs::read_to_string(&log).unwrap();
+            let patches = calls.matches("tasks tasks patch").count();
+            assert_eq!(patches, expected_attempts as usize, "at {at}: {calls}");
         }
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]

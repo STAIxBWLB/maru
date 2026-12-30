@@ -485,6 +485,35 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
 }
 
 #[test]
+fn an_older_insert_cut_off_in_the_second_it_was_queued_is_not_sent_again() {
+    for (op, key) in [
+        (OutboxOp::Upsert, "googleTaskInsert"),
+        (OutboxOp::CalendarUpsert, "calendarEventInsert"),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.stored(fx.queue(op, PATH, ""), |record| {
+            record.link_pending = None;
+            record.status = OutboxStatus::Syncing;
+        });
+        assert_eq!(record.created_at, record.updated_at);
+        assert_eq!(record.last_error, None);
+        // The recovery stores the same second again.
+        let gws = fx.gws("gws", CREATED);
+        for now in [NOW, LATER, NEXT_DAY] {
+            fx.drain(&gws, now);
+            let row = fx.record(&record.id);
+            assert_eq!(fx.log(), "", "{op:?} {now}");
+            assert_eq!(row.status, OutboxStatus::AuthBlocked, "{op:?} {now}");
+            let reason = row.last_error.unwrap();
+            assert!(reason.starts_with(PROVIDER_OUTCOME_UNKNOWN), "{reason}");
+            assert!(reason.contains(&format!("{key}: {}", record.id)));
+        }
+    }
+}
+
+#[test]
 fn a_new_request_says_that_it_owes_nothing_and_keeps_its_revision() {
     let fx = Fixture::new();
     let record = fx.insert(PATH);
@@ -1029,6 +1058,26 @@ fn a_corrected_list_gets_the_update() {
 }
 
 #[test]
+fn a_corrected_id_ends_the_request_and_the_next_change_goes_there() {
+    for (op, id, ..) in LINKS {
+        let (fx, record, _) = linked(op, "");
+        fx.drain(&fx.gws("gws", GONE), NOW);
+        let reason = fx.record(&record.id).last_error.unwrap();
+        assert!(reason.contains("ends without a call"), "{reason}");
+        fx.set(PATH, id, Some("g-2"));
+        let raw = fx.read(PATH);
+        let _ = fs::remove_file(&fx.calls);
+        fx.drain(&fx.gws("gws", OK), LATER);
+        settled((fx.record(&record.id), fx.log()));
+        assert_eq!(fx.read(PATH), raw);
+
+        let next = fx.queue(op, PATH, "g-2");
+        fx.drain(&fx.gws("gws", OK), NEXT_DAY);
+        sent((fx.record(&next.id), fx.log()), &["patch", "g-2"]);
+    }
+}
+
+#[test]
 fn a_corrected_calendar_gets_the_update() {
     let main = "        main: { id: c-main, label: Main }\n";
     let other = format!(
@@ -1132,7 +1181,7 @@ const LINKS: [(OutboxOp, &str, &str, &str); 2] = [
     ),
 ];
 
-const NEXT_DAY: &str = "2026-07-22T12:00:00+09:00";
+pub(super) const NEXT_DAY: &str = "2026-07-22T12:00:00+09:00";
 const LAST: &str = "2026-07-23T12:00:00+09:00";
 
 /// A note with the item `g-1`, and an update of that item.

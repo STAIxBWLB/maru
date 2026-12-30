@@ -2,7 +2,7 @@
 //! to it (#790). Each test covers a way in which that was not checked.
 
 use super::note_check::{event, held, sent, settled, task, CONFIG, OK, PATH};
-use super::write_back::unknown;
+use super::write_back::{unknown, NEXT_DAY};
 use super::*;
 use std::os::unix::fs::{symlink, PermissionsExt};
 
@@ -1210,4 +1210,142 @@ fn an_unknown_task_insert_does_not_hold_the_delete_of_an_event() {
     assert!(fx.log().contains("events delete"), "{}", fx.log());
     let text = fx.read(moved);
     assert!(text.contains(&line) && !text.contains("g-1"), "{text}");
+}
+
+/// An insert of the note at `PATH` that was sent from `MOVED`, where the note has
+/// another list, and that Google refused. Its line is gone.
+fn refused_after_a_move() -> (Fixture, OutboxRecord) {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    fx.rename(PATH, MOVED);
+    let moved = fx.with_line(&record, "googleTaskListId: list-8\n");
+    fx.note(MOVED, &moved);
+    fx.drain(&fx.gws("gws", &gws_failure_script(429, "Quota")), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!((fx.calls("insert"), fx.calls("list-8")), (1, 1));
+    assert_eq!(row.sent_from.as_deref(), Some(MOVED), "{row:?}");
+    assert!(!fx.read(MOVED).contains(&record.id));
+    // The person presses retry.
+    let ids = Some(vec![record.id.clone()]);
+    task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
+    let _ = fs::remove_file(&fx.calls);
+    (fx, record)
+}
+
+const MOVED: &str = "tasks/done/new.md";
+
+#[test]
+fn a_refused_insert_of_a_moved_note_does_not_take_the_item_at_its_old_path() {
+    for list in ["", "googleTaskListId: list-3\n"] {
+        for gone in [false, true] {
+            let (fx, record) = refused_after_a_move();
+            let link = format!("googleTaskId: g-other\n{list}");
+            let other = task("active", "Another task", &link);
+            fx.note(PATH, &other);
+            if gone {
+                fs::remove_file(fx.work().join(MOVED)).unwrap();
+            }
+            fx.drain(&fx.gws("gws", CREATED), LATER);
+            assert_eq!(fx.log().matches("g-other").count(), 0, "{}", fx.log());
+            assert_eq!(fx.read(PATH), other);
+            let row = fx.record(&record.id);
+            if gone {
+                held((row, fx.log()), &["note_unclear", MOVED, &record.id]);
+            } else {
+                sent((row, fx.log()), &["tasks insert", "list-8", "Ship it"]);
+                assert!(fx.read(MOVED).contains("googleTaskId: g-new"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_insert_of_a_moved_note_goes_only_to_the_note_it_was_sent_for() {
+    // Nothing took the old path.
+    let (fx, record) = refused_after_a_move();
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    let row = fx.record(&record.id);
+    sent((row, fx.log()), &["tasks insert", "list-8", "Ship it"]);
+    assert!(fx.read(MOVED).contains("googleTaskId: g-new"));
+
+    // Another note took the new one, and the line then says which note it is.
+    for (title, link) in [
+        ("Another task", ""),
+        ("Another task", "googleTaskId: g-other\n"),
+        ("Ship it", "googleTaskId: g-other\n"),
+    ] {
+        let (fx, record) = refused_after_a_move();
+        let raw = task("active", title, link);
+        fx.note(MOVED, &raw);
+        fx.drain(&fx.gws("gws", CREATED), LATER);
+        let row = fx.record(&record.id);
+        held((row, fx.log()), &["note_unclear", MOVED, &record.id]);
+        assert_eq!(fx.read(MOVED), raw);
+
+        let back = "tasks/active/back.md";
+        fx.note(back, &fx.with_line(&record, ""));
+        fx.drain(&fx.gws("gws", CREATED), NEXT_DAY);
+        sent((fx.record(&record.id), fx.log()), &["tasks insert"]);
+        assert!(fx.read(back).contains("googleTaskId: g-new"));
+        assert_eq!(fx.read(MOVED), raw);
+    }
+}
+
+#[test]
+fn a_deleted_event_keeps_an_id_that_came_during_the_call_for_an_unknown_insert() {
+    let moved = "calendar/new.md";
+    let gone = |code| format!("echo '{{\"error\":{{\"code\":{code}}}}}'; exit 1\n");
+    for reply in ["echo '{}'\n".to_string(), gone(404), gone(410)] {
+        for damaged in [false, true] {
+            let case = format!("{reply} {damaged}");
+            let fx = Fixture::new();
+            fx.config();
+            let insert = unknown(&fx, OutboxOp::CalendarUpsert);
+            let line = format!("calendarEventInsert: {}\n", insert.id);
+            let cancelled = "status: cancelled\ncalendarEventId: g-1\n";
+            fx.note(PATH, &event("Old", cancelled));
+            fx.note(moved, &event("Meet", &line));
+            let ledger = crate::calendar_sync::ledger_path(fx.work());
+            let mut known = insert.clone();
+            known.google_task_id = "g-1".to_string();
+            crate::calendar_sync::remember_event(fx.work(), &known).unwrap();
+            let record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
+            // The person writes the ID of the event into the note of the insert.
+            let answer = event("Meet", &format!("calendarEventId: g-1\n{line}"));
+            fx.note("answer", &answer);
+            let row = format!(".maru/today/outbox/{}.json", insert.id);
+            let stored = fx.read(&row);
+            let mut edit = format!("cp answer {moved}");
+            if damaged {
+                edit.push_str(&format!(" && echo '{{' > '{row}'"));
+            }
+            let ids = [record.id.clone()];
+            let gws = Some(during(&fx, &edit, &reply));
+            drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true).unwrap();
+            assert_eq!(fx.calls("events delete"), 1, "{case}");
+            assert_eq!(fx.read(moved), answer, "{case}");
+            // No note was changed before every one was judged.
+            assert_eq!(fx.read(PATH), event("Old", cancelled), "{case}");
+            assert!(fs::read_to_string(&ledger).unwrap().contains("g-1"));
+            let kept = fx.record(&record.id);
+            assert_eq!(kept.status, OutboxStatus::RetryNeeded, "{case}");
+            let reason = kept.last_error.unwrap();
+            assert!(reason.contains(&insert.id), "{case}: {reason}");
+            assert!(reason.contains("keeps the link"), "{case}: {reason}");
+            assert!(!reason.contains("nothing was sent"), "{case}: {reason}");
+
+            // The ID answers the insert, and the delete does not follow it there.
+            fx.note(&row, &stored);
+            fx.note(PATH, &event("Old", "status: cancelled\n"));
+            for now in [LATER, NEXT_DAY] {
+                fx.drain(&fx.gws("gws", &reply), now);
+            }
+            assert_eq!(fx.record(&insert.id).status, OutboxStatus::Synced, "{case}");
+            let note = fx.read(moved);
+            assert!(note.contains("calendarEventId: g-1"), "{case}: {note}");
+            assert!(note.contains("calendarId: c-9"), "{case}: {note}");
+            assert_eq!(fx.calls("c-9"), 0, "{case}: {}", fx.log());
+        }
+    }
 }

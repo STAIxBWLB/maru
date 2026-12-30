@@ -860,9 +860,9 @@ impl<'a> InsertGuard<'a> {
 
 /// Every record of the outbox, or the file that cannot be read. A listing that
 /// skips files cannot establish that no earlier insert exists.
-fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
+fn all_records(work: &Path, so: &str) -> Result<Vec<OutboxRecord>, String> {
     let waits = |file: &str, err: String| {
-        format!("insert_waits: Maru cannot read the outbox record {file} ({err}), which may be an insert of the same note, so nothing was sent. Look for its item in Google, then repair or remove that file; the next sync then tries again")
+        format!("insert_waits: Maru cannot read the outbox record {file} ({err}), which may be an insert of the same note, so {so}. Look for its item in Google, then repair or remove that file; the next sync then tries again")
     };
     let dir = outbox_dir_for(work);
     let list_failed = |err: std::io::Error| waits(&dir.to_string_lossy(), err.to_string());
@@ -896,7 +896,7 @@ pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuar
     // only a second one finds would not count as an earlier one.
     let (records, outbox) = match run {
         Some(run) => (Err(()), run.outbox.clone()),
-        None => match all_records(work) {
+        None => match all_records(work, note_check::NOT_SENT) {
             Ok(records) => (Ok(records), OnceCell::from(Ok(()))),
             Err(err) => (Err(()), OnceCell::from(Err(err))),
         },
@@ -1283,9 +1283,15 @@ pub(super) fn settle_deleted_event(
     work: &Path,
     call: &OutboxRecord,
 ) -> Result<(), String> {
-    let guard = InsertGuard::new(work, std::slice::from_ref(call));
+    let kept = "Maru keeps the link of the deleted event for now";
+    // The person may have written the ID into the note of an unknown insert during
+    // the call, so the requests are read again.
+    let records = all_records(work, kept)?;
+    let guard = InsertGuard::new(work, &records);
     // Without its link in the ledger, the scan cannot ask for this delete again.
-    guard.sure_of_none(&call.google_task_id, "Maru keeps its link for now")?;
+    guard.sure_of_none(&call.google_task_id, kept)?;
+    // Every note is judged before the first one changes.
+    let mut linked = Vec::new();
     for note in guard.naming(call.op, &call.google_task_id) {
         let link = link_to_item(work, call, &note.raw);
         if link
@@ -1294,7 +1300,11 @@ pub(super) fn settle_deleted_event(
         {
             continue;
         }
+        guard.answers_no_insert(call, note, kept)?;
         lease.ensure_covered([work.join(&note.rel)])?;
+        linked.push(note);
+    }
+    for note in linked {
         crate::calendar_sync::forget_event(workspace, work, &note.rel, &note.raw)?;
     }
     crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
@@ -1313,13 +1323,14 @@ pub(super) fn with_next_step(call: &OutboxRecord, detail: String) -> String {
     }
     let (app, field) = target(call.op);
     let (container, key) = container_of(call);
-    let (place, again) = if call.op.is_calendar() {
-        ("calendar", "a later calendar sync then makes a new event")
+    let (place, item, again) = if call.op.is_calendar() {
+        let again = "a later calendar sync then makes a new event";
+        ("calendar", "event", again)
     } else {
-        ("list", "saving the task again then makes a new one")
+        ("list", "task", "saving the task again then makes a new one")
     };
     format!(
-        "item_not_found: {app} does not have {id} in {looked}, so {rel} was not changed and no new item was made. If the item is in another {place}, write that one into the note as {key}, or correct {field}. If it is gone and you want a new one, remove {field} from the note; {again}. After the change, retry this request\n{detail}",
+        "item_not_found: {app} does not have {id} in {looked}, so {rel} was not changed and no new item was made. If the item is in another {place}, write that one into the note as {key}. If {field} is wrong, correct it; this request then ends without a call, and the next change of the {item} goes to the right one. If it is gone and you want a new one, remove {field} from the note; {again}. After the change, retry this request\n{detail}",
         id = call.google_task_id,
         looked = container.as_deref().unwrap_or(place),
         rel = call.task_path,
