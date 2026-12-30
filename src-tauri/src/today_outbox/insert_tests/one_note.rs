@@ -696,3 +696,102 @@ fn a_copy_with_the_gone_id_is_not_the_note_that_waits_for_the_new_one() {
     fx.note(COPY, &event("Meet", "calendarEventId: g-old\n"));
     held((fx.drained(&record), fx.log()), &[PATH, COPY, "g-old"]);
 }
+
+#[test]
+fn an_excluded_name_does_not_hide_the_name_the_calendar_sees() {
+    let own = "calendar/work/active/meet.md";
+    for (op, queued) in [
+        (OutboxOp::CalendarDelete, own),
+        (OutboxOp::CalendarUpsert, "tasks/active/meet.md"),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(".maruignore", "tasks/\n");
+        fx.note(own, &event("Meet", LINKED));
+        let _ = fs::remove_dir_all(fx.work().join("tasks"));
+        symlink(fx.work().join("calendar/work"), fx.work().join("tasks")).unwrap();
+        let record = fx.queue(op, queued, "g-1");
+        let run = (fx.drained(&record), fx.log());
+        if op == OutboxOp::CalendarDelete {
+            settled(run);
+        } else {
+            sent(run, &["patch", "g-1"]);
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_the_gone_id_is_not_taken_while_the_line_is_in_another_file() {
+    for op in [OutboxOp::Upsert, OutboxOp::CalendarUpsert] {
+        for (rel, crlf) in [(TRASHED, false), (PATH, true), (TRASHED, true)] {
+            let fx = Fixture::new();
+            fx.config();
+            let record = fx.queue(op, PATH, "g-old");
+            let (line, copy) = if op.is_calendar() {
+                let line = format!("calendarEventInsert: {}\n", record.id);
+                let copy = event("Meet", "calendarEventId: g-old\n");
+                (event("Meet", &line), copy)
+            } else {
+                let copy = task("active", "Ship it", "googleTaskId: g-old\n");
+                (fx.with_line(&record, ""), copy)
+            };
+            let line = if crlf {
+                line.replace('\n', "\r\n")
+            } else {
+                line
+            };
+            fx.note(rel, &line);
+            fx.note(COPY, &copy);
+            held((fx.drained(&record), fx.log()), &[rel, &record.id]);
+            assert_eq!((fx.read(rel), fx.read(COPY)), (line, copy));
+        }
+    }
+}
+
+#[test]
+fn a_new_id_in_two_notes_with_the_line_holds_the_request() {
+    let fx = Fixture::new();
+    let record = fx.owed();
+    let raw = fx.with_line(&record, "googleTaskId: g-9\n");
+    fx.note(PATH, &raw);
+    fx.note(COPY, &raw);
+    held((fx.drained(&record), fx.log()), &[PATH, COPY, &record.id]);
+}
+
+#[test]
+fn a_copy_with_the_new_id_does_not_end_a_request_whose_line_is_in_the_trash() {
+    let trash = ".maru/trash/tasks/task.md";
+    let fx = Fixture::new();
+    let record = fx.owed();
+    let copy = task("active", "Ship it", "googleTaskId: g-9\n");
+    fx.note(trash, &fx.with_line(&record, ""));
+    fx.note(COPY, &copy);
+    held((fx.drained(&record), fx.log()), &[trash, &record.id]);
+    assert_eq!(fx.read(COPY), copy);
+}
+
+#[test]
+fn a_new_id_waits_when_its_header_cannot_be_changed_safely() {
+    let fx = Fixture::new();
+    fx.config();
+    let odd = "meta: {\ncalendar_id: project,\n  extra: kept,\n}\n";
+    fx.note(PATH, &event("Meet", odd));
+    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "");
+    sent((fx.drained(&record), fx.log()), &["insert"]);
+    let note = fx.read(PATH);
+    assert!(note.contains(odd) && note.contains("g-1"), "{note}");
+
+    let fx = Fixture::new();
+    fx.config();
+    let raw = event("Meet", &format!("{odd}calendar_id: main\n"));
+    fx.note(PATH, &raw);
+    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "");
+    fx.drain(&fx.gws("gws", CREATED), NOW);
+    let row = fx.record(&record.id);
+    assert_ne!(row.status, OutboxStatus::Synced);
+    assert!(!row.google_task_id.is_empty(), "the item is not lost");
+    assert!(row.last_error.unwrap().contains("header_unsafe"));
+    assert!(fx.read(PATH).contains(odd));
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.calls("events insert"), 1);
+}

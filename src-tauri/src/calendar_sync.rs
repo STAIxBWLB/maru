@@ -567,25 +567,27 @@ fn upsert_draft(note: &TimedNote, destination: &str, event_id: Option<&str>) -> 
 }
 
 /// Why this note waits for an earlier request. The text is empty when that
-/// request is only due or still being sent.
+/// request is only due or still being sent. A request for its event is found by
+/// the ID, because the note may have moved since.
 fn waits(
     records: &[OutboxRecord],
     guard: &InsertGuard,
     rel_path: &str,
-    linked: bool,
+    event_id: Option<&str>,
 ) -> Option<String> {
     let own = records.iter().find(|record| {
         record.op.is_calendar()
             && record.status != OutboxStatus::Synced
-            && record.task_path == rel_path
-            // Otherwise that note moved on; the one here is another item.
-            && !guard.carried_by_another(record)
+            && (event_id == Some(record.google_task_id.as_str())
+                || record.task_path == rel_path
+                    // Otherwise that note moved on; the one here is another item.
+                    && !guard.carried_by_another(record))
     });
     match own {
         // Stored before the call, for the case that no answer comes.
         Some(record) if record.status == OutboxStatus::Syncing => Some(String::new()),
         Some(record) => Some(record.last_error.clone().unwrap_or_default()),
-        None if linked => None,
+        None if event_id.is_some() => None,
         None => guard.blocker(OutboxOp::CalendarUpsert, rel_path, None),
     }
 }
@@ -660,7 +662,7 @@ pub fn calendar_sync_run(
             // Not live: the sweep below deletes its event if the ledger knows it.
             continue;
         }
-        if let Some(reason) = waits(&records, &guard, &note.rel_path, note.event_id.is_some()) {
+        if let Some(reason) = waits(&records, &guard, &note.rel_path, note.event_id.as_deref()) {
             outcome.pending += 1;
             let reason = Some(reason).filter(|reason| !reason.is_empty());
             change(&note.rel_path, "pending", note.event_id.as_deref(), reason);
@@ -772,10 +774,9 @@ pub fn calendar_sync_run(
         if change.action != "pending" {
             return true;
         }
-        let linked = fs::read_to_string(work.join(&change.rel_path)).is_ok_and(|raw| {
-            crate::tasks::string_field(&note_frontmatter(&raw), "calendarEventId").is_some()
-        });
-        let reason = waits(&records, &guard, &change.rel_path, linked);
+        let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
+        let event_id = crate::tasks::string_field(&note_frontmatter(&raw), "calendarEventId");
+        let reason = waits(&records, &guard, &change.rel_path, event_id.as_deref());
         change.reason = reason.clone().filter(|reason| !reason.is_empty());
         reason.is_some()
     });
@@ -1262,6 +1263,32 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn a_moved_note_waits_for_the_update_of_its_event() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let (gws, _) = fake_gws(tmp.path(), "gws-first", "evt-2");
+        run(&tmp, &gws, NOW);
+        let text = note(&tmp, "tasks/active/focus.md").replace("집중 작업", "새 제목");
+        write(&tmp.path().join("tasks/active/focus.md"), &text);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        assert_eq!(run(&tmp, &lost, NOW).patches, 1);
+
+        fs::create_dir_all(tmp.path().join("tasks/archive")).unwrap();
+        fs::rename(
+            tmp.path().join("tasks/active/focus.md"),
+            tmp.path().join("tasks/archive/focus.md"),
+        )
+        .unwrap();
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-2");
+        let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
+        assert_eq!((outcome.patches, outcome.pending), (0, 0));
+        assert_eq!(count(&log, "events patch"), 1);
+        assert_eq!(run(&tmp, &gws, "2026-07-21T13:00:00+09:00").unchanged, 1);
+        assert_eq!(count(&log, "events patch"), 1);
     }
 
     #[test]

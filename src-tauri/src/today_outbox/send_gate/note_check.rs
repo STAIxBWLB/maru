@@ -36,6 +36,9 @@ fn bucket_of(work: &Path, rel: &str) -> Option<TaskBucket> {
 /// What a search before a call says when it could not read every note.
 const NOT_SENT: &str = "nothing was sent";
 
+/// What it says after the call, when an ID waits for its note.
+pub(super) const NOT_CLEAR: &str = "Maru cannot say which note it is";
+
 /// The one note of an item. Several hold the request, also when they agree: Maru
 /// cannot say which of them is the item.
 pub(super) fn one<'n>(id: &str, naming: &[&'n Note], so: &str) -> Result<Option<&'n Note>, String> {
@@ -122,7 +125,10 @@ impl InsertGuard<'_> {
         if !self.with_id(record)?.is_empty() {
             // Records from older versions may still have an update to send.
             return match record.link_pending {
-                Some(true) => Ok(Decision::Settle),
+                Some(true) => {
+                    self.carrier(record, NOT_CLEAR)?;
+                    Ok(Decision::Settle)
+                }
                 _ => self.linked(record),
             };
         }
@@ -304,6 +310,10 @@ impl InsertGuard<'_> {
         let naming = self.with_id(record)?;
         // One note is not all of them: the unread one may ask for something else.
         self.sure_of_none(id, NOT_SENT)?;
+        if !naming.is_empty() && op.creates_remote() {
+            // The line may also be in a deleted or an unread note.
+            self.carrier(record, NOT_SENT)?;
+        }
         if naming.is_empty() && op.creates_remote() && !self.carriers(record).is_empty() {
             // Maru took the gone ID out of the note and stopped before it cleared
             // the record.

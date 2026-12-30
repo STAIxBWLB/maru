@@ -355,8 +355,8 @@ pub(super) struct Note {
     also: Vec<String>,
     /// The names that are a link to the file. Tasks does not list these.
     links: Vec<String>,
-    /// The name under which the calendar scan reads it. A note without one gives
-    /// no event.
+    /// The first name under which the calendar scan reads it, which .maruignore
+    /// does not exclude. A note without one gives no event.
     scanned_as: Option<String>,
     /// The text; for a file that is not UTF-8, what can be read of it.
     raw: String,
@@ -447,6 +447,9 @@ impl Notes {
         let mut notes = Self::default();
         let mut seen = std::collections::HashMap::new();
         let mut walked = std::collections::HashSet::new();
+        let ignored = crate::vault::load_maruignore(work);
+        let seen_by_scan =
+            |name: &str| !crate::vault::matches_maruignore(Path::new(name), &ignored);
         let rel = |path: &Path| {
             let rel = path.strip_prefix(work).unwrap_or(path);
             rel.to_string_lossy().replace('\\', "/")
@@ -492,7 +495,7 @@ impl Notes {
                     }
                 };
                 let note = &mut notes.all[at];
-                if scanned && entry.file_type().is_file() {
+                if scanned && entry.file_type().is_file() && seen_by_scan(&name) {
                     note.scanned_as.get_or_insert_with(|| name.clone());
                 }
                 if !entry.file_type().is_file() {
@@ -1062,7 +1065,12 @@ pub(super) fn note_to_link(
 ) -> Result<Option<(String, String)>, String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(call));
     let note = match guard.with_id(call)?.as_slice() {
-        [note] => *note,
+        [note] => {
+            if call.link_pending == Some(true) {
+                guard.carrier(call, note_check::NOT_CLEAR)?;
+            }
+            *note
+        }
         [] if call.link_pending == Some(true) => guard.note_with_line(call)?,
         _ => return Ok(None),
     };

@@ -201,3 +201,70 @@ fn test_update_frontmatter_leaves_text_below_another_key() {
     let added = update_frontmatter_content(&removed, "Owner", value).unwrap();
     assert_eq!(added, format!("---\n{below}Owner: Mina\n---\n# Test\n"));
 }
+
+#[test]
+fn test_update_frontmatter_leaves_keys_that_only_begin_like_this_one() {
+    let other = "Owner:source: project\nmeta: {\nOwner: inner,\n  extra: kept,\n}\n";
+    let content = format!("---\n{other}---\n# Test\n");
+    let same = update_frontmatter_content(&content, "Owner", None).unwrap();
+    assert_eq!(same, content);
+    let value = Some(FrontmatterValue::String("Mina".to_string()));
+    let added = update_frontmatter_content(&content, "Owner", value).unwrap();
+    assert_eq!(added, format!("---\n{other}Owner: Mina\n---\n# Test\n"));
+}
+
+#[test]
+fn test_update_frontmatter_saves_only_a_change_of_this_key() {
+    // Each header is readable; the edited lines would change another key of it.
+    for header in [
+        "meta: {\nOwner: inner,\n}\nOwner: Luca\n",
+        "Owner: &name Luca\nauthor: *name\n",
+        "{Owner: Luca, extra: kept}\n",
+        "? Owner\n: Luca\n",
+        "Owner: [a,\nb]\n",
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        for value in [None, Some(FrontmatterValue::Bool(true))] {
+            let err = update_frontmatter_content(&content, "Owner", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe") && err.contains("Owner"));
+        }
+    }
+}
+
+#[test]
+fn test_update_frontmatter_edits_a_key_as_the_header_writes_it() {
+    let list = Some(FrontmatterValue::List(vec!["b".to_string()]));
+    for (header, value, expected) in [
+        (
+            "  tags: a\n  next: 1\n",
+            list.clone(),
+            "  tags:\n    - \"b\"\n  next: 1",
+        ),
+        (
+            "tags:\n- a\n- c\nnext: 1\n",
+            list,
+            "tags:\n  - \"b\"\nnext: 1",
+        ),
+        ("tags:\n a: 1\nnext: 1\n", None, "next: 1"),
+        ("tags : a\nnext: 1\n", None, "next: 1"),
+        (
+            "  next: 1\n",
+            Some(FrontmatterValue::Bool(true)),
+            "  next: 1\n  tags: true",
+        ),
+        (
+            "# note\n",
+            Some(FrontmatterValue::Bool(true)),
+            "# note\ntags: true",
+        ),
+        (
+            "date: {{date}}\n",
+            Some(FrontmatterValue::Bool(true)),
+            "date: {{date}}\ntags: true",
+        ),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "tags", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}

@@ -3,12 +3,41 @@
 // editing existing markdown vaults (Obsidian, work/, vault/) without
 // mangling on first save.
 
+use super::parse_yaml_mapping;
 use super::yaml::{format_yaml_field, FrontmatterValue};
+use std::collections::BTreeMap;
 
-/// Check if a line continues the previous key's value (indented list item,
+/// Neither blank nor a comment.
+fn has_text(line: &str) -> bool {
+    let line = line.trim_start();
+    !line.is_empty() && !line.starts_with('#')
+}
+
+/// The indentation of the keys of the note itself.
+fn root_indent<'a>(lines: &[FrontmatterLine<'a>]) -> &'a str {
+    lines
+        .iter()
+        .find(|line| has_text(line.0))
+        .map_or("", |line| {
+            &line.0[..line.0.len() - line.0.trim_start_matches(' ').len()]
+        })
+}
+
+/// None when YAML cannot read the header.
+fn properties(header: &str) -> Option<BTreeMap<String, serde_yaml::Value>> {
+    if !header.lines().any(has_text) {
+        return Some(BTreeMap::new());
+    }
+    parse_yaml_mapping(header).ok()
+}
+
+/// Check if a line continues the previous key's value (list item, deeper line,
 /// block scalar content, or blank line inside a block scalar).
-fn is_value_continuation(line: FrontmatterLine<'_>) -> bool {
-    line.0.is_empty() || line.0.starts_with("  ") || line.0.starts_with('\t')
+fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
+    let Some(line) = line.0.strip_prefix(indent) else {
+        return line.0.trim().is_empty();
+    };
+    line.is_empty() || line.starts_with([' ', '\t']) || line == "-" || line.starts_with("- ")
 }
 
 #[derive(Clone, Copy)]
@@ -61,21 +90,30 @@ struct FieldUpdate<'a> {
 }
 
 impl<'a> FieldUpdate<'a> {
-    /// Only a key of the note itself. An indented line belongs to the value above it.
-    fn matches_line(self, line: FrontmatterLine<'_>) -> bool {
-        let line = line.0;
+    /// Only a key of the note itself, which stands at `indent`. A deeper line
+    /// belongs to the value above it.
+    fn matches_line(self, line: FrontmatterLine<'_>, indent: &str) -> bool {
+        let key = self.key.as_str();
+        let Some(line) = line.0.strip_prefix(indent) else {
+            return false;
+        };
+        [key.to_string(), format!("\"{key}\""), format!("'{key}'")]
+            .iter()
+            .filter_map(|key| {
+                line.strip_prefix(key.as_str())?
+                    .trim_start()
+                    .strip_prefix(':')
+            })
+            .any(|value| value.is_empty() || value.starts_with([' ', '\t']))
+    }
 
-        if line.starts_with(self.key.as_str()) && line[self.key.as_str().len()..].starts_with(':') {
-            return true;
-        }
-
-        let double_quoted = format!("\"{}\":", self.key.as_str());
-        if line.starts_with(&double_quoted) {
-            return true;
-        }
-
-        let single_quoted = format!("'{}\':", self.key.as_str());
-        line.starts_with(&single_quoted)
+    fn lines_at(self, indent: &str, value: &FrontmatterValue) -> Vec<String> {
+        let field = format_yaml_field(self.key.as_str(), value).join("\n");
+        let at = |line: &str| match line {
+            "" => String::new(),
+            line => format!("{indent}{line}"),
+        };
+        field.split('\n').map(at).collect()
     }
 
     fn prepend_to(self, content: DocumentText<'_>) -> String {
@@ -84,13 +122,16 @@ impl<'a> FieldUpdate<'a> {
         format!("---\n{}\n---\n{}", field_lines.join("\n"), content.0)
     }
 
-    fn apply_to_lines(self, lines: &[FrontmatterLine<'_>]) -> Vec<String> {
+    /// The new lines, and whether the key was found. A key that the lines do not
+    /// have is added at the end.
+    fn apply_to_lines(self, lines: &[FrontmatterLine<'_>], known: bool) -> (Vec<String>, bool) {
+        let indent = root_indent(lines);
         let mut new_lines: Vec<String> = Vec::new();
         let mut found_key = false;
         let mut i = 0;
 
         while i < lines.len() {
-            if !self.matches_line(lines[i]) {
+            if !known || !self.matches_line(lines[i], indent) {
                 new_lines.push(lines[i].0.to_string());
                 i += 1;
                 continue;
@@ -98,19 +139,19 @@ impl<'a> FieldUpdate<'a> {
 
             found_key = true;
             i += 1;
-            while i < lines.len() && is_value_continuation(lines[i]) {
+            while i < lines.len() && is_value_continuation(lines[i], indent) {
                 i += 1;
             }
             if let Some(v) = self.value {
-                new_lines.extend(format_yaml_field(self.key.as_str(), v));
+                new_lines.extend(self.lines_at(indent, v));
             }
         }
 
         if let (false, Some(v)) = (found_key, self.value) {
-            new_lines.extend(format_yaml_field(self.key.as_str(), v));
+            new_lines.extend(self.lines_at(indent, v));
         }
 
-        new_lines
+        (new_lines, found_key)
     }
 
     fn apply_to_content(self, content: DocumentText<'_>) -> Result<String, String> {
@@ -132,7 +173,27 @@ impl<'a> FieldUpdate<'a> {
             (&content.0[4..fm_end], &content.0[fm_end + 4..])
         };
         let lines: Vec<FrontmatterLine<'_>> = fm_content.lines().map(FrontmatterLine).collect();
-        let new_fm = self.apply_to_lines(&lines).join("\n");
+        // The lines are edited, but YAML says what they mean. A header that was not
+        // readable before has nothing to compare with.
+        let key = self.key.as_str();
+        let before = properties(fm_content);
+        let known = before
+            .as_ref()
+            .is_none_or(|before| before.contains_key(key));
+        if !known && self.value.is_none() {
+            return Ok(content.0.to_string());
+        }
+        let (new_lines, found) = self.apply_to_lines(&lines, known);
+        let new_fm = new_lines.join("\n");
+        if let Some(mut before) = before {
+            before.remove(key);
+            let safe = properties(&new_fm).is_some_and(|mut after| {
+                after.remove(key).is_some() == self.value.is_some() && after == before
+            });
+            if !safe || found != known {
+                return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
+            }
+        }
         Ok(format!("---\n{}\n---{}", new_fm, rest))
     }
 }
