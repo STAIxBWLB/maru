@@ -270,6 +270,33 @@ fn an_older_insert_that_stopped_during_the_call_is_not_sent_again() {
             let row = fx.record(&record.id);
             assert_eq!(row.status == OutboxStatus::Synced, sends == 1, "{case}");
         }
+        // The hold itself does not turn it into a refused one, whatever holds it.
+        for status in [OutboxStatus::Syncing, OutboxStatus::Ready] {
+            for notes in ["one", "none", "damaged"] {
+                let case = format!("{status:?} {notes} {error}");
+                let fx = Fixture::new();
+                fx.note(PATH, &task("active", "Ship it", ""));
+                let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+                    record.link_pending = None;
+                    record.status = status;
+                    record.attempts = 1;
+                    record.last_error = Some(error.clone());
+                });
+                match notes {
+                    "none" => fs::remove_file(fx.work().join(PATH)).unwrap(),
+                    "damaged" => fx.note(PATH, "---\nstatus: [\n---\n# Ship it\n"),
+                    _ => {}
+                }
+                let gws = fx.gws("gws", CREATED);
+                fx.drain(&gws, NOW);
+                fx.note(PATH, &task("active", "Ship it", ""));
+                let ids = Some(vec![record.id.clone()]);
+                let retry = task_integrations_retry(fx.work_path(), ids, NOW.to_string());
+                assert!(retry.is_err(), "{case}: {:?}", fx.record(&record.id));
+                fx.drain(&gws, LATER);
+                assert_eq!(fx.calls("insert"), 0, "{case}: {}", fx.log());
+            }
+        }
     }
 }
 
