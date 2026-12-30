@@ -1178,3 +1178,47 @@ fn an_ignored_note_with_two_different_calendars_holds_the_delete_of_its_event() 
         held((fx.drained(&record), fx.log()), &needles);
     }
 }
+
+/// Google said that `g-1` is gone, so a note that names it again (an editor saved its
+/// older text during the call) does not say which item the lost reply was about.
+#[test]
+fn the_gone_id_does_not_answer_the_insert_that_replaces_it() {
+    let fx = Fixture::new();
+    let old = task(
+        "active",
+        "Ship it",
+        "googleTaskId: g-1\ngoogleTaskListId: list-7\n",
+    );
+    fx.note(PATH, &old);
+    let id = fx.queue(OutboxOp::Upsert, PATH, "g-1").id;
+    fx.drain(&fx.gws("gws-gone", GONE), NOW);
+    assert_eq!(fx.record(&id).gone_item.as_deref(), Some("g-1"));
+    let moved = "tasks/active/renamed.md";
+    fx.rename(PATH, moved);
+    let saved = format!(
+        "printf '%s' '{old}' > '{}'\necho lost\n",
+        fx.work().join(moved).display()
+    );
+    fx.drain(&fx.gws("gws-lost", &saved), LATER);
+    assert_eq!(fx.read(moved), old);
+    let row = fx.record(&id);
+    assert!(send_gate::insert_unconfirmed(&row), "{:?}", row.last_error);
+
+    // Neither this request nor a newer one of the note makes another item.
+    let next = fx.queue(OutboxOp::Upsert, moved, "g-1").id;
+    fx.drain(&fx.gws("gws", GONE), LATER);
+    assert_eq!(fx.calls("insert"), 1);
+    assert!(send_gate::insert_unconfirmed(&fx.record(&id)));
+    let reason = fx.record(&next).last_error.unwrap();
+    assert!(reason.contains("g-1"), "{reason}");
+    assert_eq!(fx.read(moved), old);
+
+    // The new ID does, and so does the old one in a list that Google never denied.
+    for link in [("g-new", "list-7"), ("g-1", "list-8")] {
+        let answered = old.replace("g-1", link.0).replace("list-7", link.1);
+        fx.note(moved, &answered);
+        let row = fx.record(&id);
+        assert_eq!(fx.drained(&row).status, OutboxStatus::Synced, "{link:?}");
+        write_record(fx.work(), &row).unwrap();
+    }
+}

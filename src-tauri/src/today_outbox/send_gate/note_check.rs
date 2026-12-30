@@ -171,7 +171,13 @@ impl InsertGuard<'_> {
                 note
             }
         };
-        Ok(note.link(record.op).map(|link| (note, link)))
+        // The ID that this insert replaces says nothing about the item it made.
+        let replaced = |link: &Link| {
+            record.gone_item.as_ref() == Some(&link.id)
+                && (link.container.is_none() || link.container == *container_of(record).0)
+        };
+        let link = note.link(record.op).filter(|link| !replaced(link));
+        Ok(link.map(|link| (note, link)))
     }
 
     /// The note still has the title that this request was queued with.
@@ -544,11 +550,12 @@ impl InsertGuard<'_> {
         self.trash().sure_of_none(&insert.id, NOT_SENT)
     }
 
-    /// An error when this note answers an insert with an unknown result. The delete
+    /// An error when this note answers an event insert with an unknown result. The delete
     /// takes the ID out of the note, and only that ID says what the insert made.
     fn answers_no_insert(&self, record: &OutboxRecord, note: &Note) -> Result<(), String> {
         let waits = |insert: &&OutboxRecord| {
-            insert.status != OutboxStatus::Synced
+            insert.op.is_calendar()
+                && insert.status != OutboxStatus::Synced
                 && insert_unconfirmed(insert)
                 && note.has_line_of(insert)
         };

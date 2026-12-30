@@ -34,6 +34,8 @@ impl<'a> YamlText<'a> {
             || self.starts_as_collection()
             || matches!(self.0, "true" | "false" | "null")
             || self.0.parse::<f64>().is_ok()
+            // Such as `0o17` and `0x1f`, which only YAML reads as numbers.
+            || matches!(serde_yaml::from_str(self.0), Ok(serde_yaml::Value::Number(_)))
     }
 
     /// Quote a string value for YAML, escaping internal double quotes.
@@ -161,6 +163,8 @@ mod tests {
             ("null", "\"null\""),
             ("42", "\"42\""),
             ("3.14", "\"3.14\""),
+            ("0o123456", "\"0o123456\""),
+            ("0x1f", "\"0x1f\""),
         ] {
             assert_string_yaml_value(input, expected);
         }

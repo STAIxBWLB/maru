@@ -1189,3 +1189,29 @@ fn the_line_of_an_insert_that_made_nothing_does_not_name_the_list() {
         }
     }
 }
+
+/// The line of a task insert is not about the event, so it does not hold the delete
+/// of the event of the same note.
+#[test]
+fn an_unknown_task_insert_does_not_hold_the_delete_of_an_event() {
+    let fx = Fixture::new();
+    fx.config();
+    let insert = unknown(&fx, OutboxOp::Upsert);
+    let line = format!("googleTaskInsert: {}\n", insert.id);
+    let moved = "tasks/done/new.md";
+    fx.note(
+        moved,
+        &event(
+            "Meet",
+            &format!("status: cancelled\ncalendarEventId: g-1\n{line}"),
+        ),
+    );
+    let record = fx.queue(OutboxOp::CalendarDelete, moved, "g-1");
+    let ids = [record.id.clone()];
+    let gws = Some(fx.gws("gws", "echo '{}'\n"));
+    drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true).unwrap();
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert!(fx.log().contains("events delete"), "{}", fx.log());
+    let text = fx.read(moved);
+    assert!(text.contains(&line) && !text.contains("g-1"), "{text}");
+}

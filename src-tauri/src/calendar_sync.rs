@@ -226,8 +226,7 @@ fn note_frontmatter(raw: &str) -> JsonValue {
 const EVENT_KEYS: [&str; 2] = ["calendarEventId", "calendar_event_id"];
 const CALENDAR_KEYS: [&str; 2] = ["calendarId", "calendar_id"];
 
-/// The event or calendar that a note names, read as the check before a call reads
-/// it: YAML takes an ID of digits without quotes for a number.
+/// The event or calendar that a note names, read as the check before a call reads it.
 fn link_value(frontmatter: &JsonValue, keys: [&str; 2]) -> Option<String> {
     keys.iter()
         .find_map(|key| crate::tasks::string_field(frontmatter, key))
@@ -1734,6 +1733,39 @@ mod tests {
             assert!(logged.contains(r#""eventId":"678""#), "{logged}");
             assert!(logged.contains("T09:00:00"), "{logged}");
             assert_eq!(count(&log, "events insert"), 0, "{key}");
+        }
+    }
+
+    /// YAML reads `0o123456` without quotes as the number 42798.
+    #[test]
+    fn an_event_id_that_yaml_reads_as_a_number_keeps_its_spelling() {
+        const ID: &str = "0o123456";
+        for quoted in [true, false] {
+            let tmp = fixture();
+            let (gws, log) = fake_gws(tmp.path(), "gws-ok", ID);
+            let path = tmp.path().join("tasks/active/focus.md");
+            write(&path, FOCUS);
+            run(&tmp, &gws, NOW);
+            let mut linked = note(&tmp, "tasks/active/focus.md");
+            let line = format!("calendarEventId: \"{ID}\"\n");
+            assert!(linked.contains(&line), "{linked}");
+            if !quoted {
+                linked = linked.replace(&line, &format!("calendarEventId: {ID}\n"));
+                write(&path, &linked);
+            }
+            let same = run(&tmp, &gws, "2026-07-21T09:05:00+09:00");
+            assert_eq!(
+                (same.inserts, same.patches, same.deletes),
+                (0, 0, 0),
+                "quoted: {quoted}"
+            );
+            write(&path, &linked.replace("T10:00", "T09:00"));
+            let edited = run(&tmp, &gws, "2026-07-21T09:10:00+09:00");
+            assert_eq!((edited.patches, edited.deletes), (1, 0), "quoted: {quoted}");
+            let logged = fs::read_to_string(&log).unwrap();
+            assert!(logged.contains(&format!(r#""eventId":"{ID}""#)), "{logged}");
+            assert!(!logged.contains("42798"), "{logged}");
+            assert_eq!(count(&log, "events insert"), 1, "quoted: {quoted}");
         }
     }
 
