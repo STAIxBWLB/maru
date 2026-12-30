@@ -1385,9 +1385,6 @@ fn drain_record(
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
             if let Decision::Send(call, raw) = &decision {
-                current.google_task_id = call.google_task_id.clone();
-                current.google_task_list_id = call.google_task_list_id.clone();
-                current.calendar_id = call.calendar_id.clone();
                 if let Some(reason) = send_gate::note_changed(work, call, raw) {
                     decision = Decision::Hold(reason);
                 } else if call.op.creates_remote() && call.google_task_id.is_empty() {
@@ -1455,6 +1452,10 @@ fn drain_record(
                 return Ok(Err((status, Some(current))));
             }
             let mut call = sending.ok_or("Outbox decision missing")?;
+            // Only now: a held request must not keep what its note said once.
+            current.google_task_id = call.google_task_id.clone();
+            current.google_task_list_id = call.google_task_list_id.clone();
+            current.calendar_id = call.calendar_id.clone();
             let inserts = call.op.creates_remote() && call.google_task_id.is_empty();
             let sent_note =
                 crate::vault::resolve_inside_vault(&work.to_string_lossy(), &call.task_path)?;

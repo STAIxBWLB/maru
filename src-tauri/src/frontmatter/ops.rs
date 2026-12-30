@@ -43,10 +43,13 @@ fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
 /// Whether a line below a value may be a property. Asked only when YAML cannot
 /// say it.
 fn looks_like_property(line: &str) -> bool {
-    let line = line.trim_start();
+    let mut line = line.trim_start();
+    // A list item may hold a key too.
+    while let Some(item) = line.strip_prefix("- ").or(line.strip_prefix("-\t")) {
+        line = item.trim_start();
+    }
     let mut colons = line.match_indices(':');
     !line.starts_with('#')
-        && !line.starts_with("- ")
         && colons.any(|(at, _)| {
             let value = &line[at + 1..];
             value.is_empty() || value.starts_with([' ', '\t'])

@@ -310,6 +310,9 @@ fn test_update_frontmatter_keeps_other_properties_of_an_unreadable_header() {
         // The same line elsewhere does not keep this one.
         "about: x: y\nother:\n googleTaskId: g-1\ntitle: a\n googleTaskId: g-1\n",
         "title: a\n -googleTaskId: g-1\n",
+        "title: a\n - googleTaskId: g-1\n",
+        "title: a\n- - googleTaskId: g-1\n",
+        "title: a\n -\tgoogleTaskId: g-1\n",
     ] {
         for value in [set(), None] {
             let content = format!("---\n{header}---\n# Test\n");

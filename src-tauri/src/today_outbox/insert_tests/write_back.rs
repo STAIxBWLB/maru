@@ -168,9 +168,10 @@ fn an_update_does_not_go_to_another_item_that_its_note_names_now() {
 }
 
 #[test]
-fn a_list_is_not_written_into_another_note_with_the_same_file_name() {
-    let moved = "tasks/archive/task.md";
-    for (title, ends) in [("Another task", false), ("Ship it", true)] {
+fn a_list_is_not_written_into_another_note_with_the_same_path_or_file_name() {
+    let titles = [("Another task", false), ("Ship it", true)];
+    let cases = titles.map(|case| [("tasks/archive/task.md", case), (PATH, case)]);
+    for (moved, (title, ends)) in cases.into_iter().flatten() {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
         let record = unknown(&fx, OutboxOp::Upsert);
@@ -190,9 +191,10 @@ fn a_list_is_not_written_into_another_note_with_the_same_file_name() {
 }
 
 #[test]
-fn a_calendar_is_not_written_into_another_note_with_the_same_file_name() {
-    let moved = "tasks/archive/task.md";
-    for (title, ends) in [("Another event", false), ("Meet", true)] {
+fn a_calendar_is_not_written_into_another_note_with_the_same_path_or_file_name() {
+    let titles = [("Another event", false), ("Meet", true)];
+    let cases = titles.map(|case| [("tasks/archive/task.md", case), (PATH, case)]);
+    for (moved, (title, ends)) in cases.into_iter().flatten() {
         let fx = Fixture::new();
         fx.config();
         fx.note(PATH, &event("Meet", ""));
@@ -204,6 +206,25 @@ fn a_calendar_is_not_written_into_another_note_with_the_same_file_name() {
         assert_eq!(row.status == OutboxStatus::Synced, ends);
         assert_eq!(fx.read(moved) != raw, ends);
     }
+}
+
+#[test]
+fn a_held_insert_keeps_its_own_list() {
+    let fx = Fixture::new();
+    let plain = task("active", "Ship it", "");
+    fx.note(PATH, &plain);
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    // The request line cannot be added to a header on one line.
+    let raw = "---\n{status: active, googleTaskListId: list-other}\n---\n# Ship it\n";
+    fx.note(PATH, raw);
+    let row = fx.drained(&record);
+    assert_eq!(fx.log(), "", "no call");
+    assert_eq!(row.status, OutboxStatus::RetryNeeded);
+    assert_eq!(row.google_task_list_id.as_deref(), Some("list-7"));
+    fx.note(PATH, &plain);
+    fx.drain(&fx.gws("gws", OK), LATER);
+    assert!(fx.log().contains("list-7"), "{}", fx.log());
+    assert!(!fx.log().contains("list-other"), "{}", fx.log());
 }
 
 #[test]

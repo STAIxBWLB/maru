@@ -112,16 +112,15 @@ impl InsertGuard<'_> {
                         record.id,
                     ));
                 }
-                let by_name = !recorded_paths(record).any(|path| note.has_name(path));
                 let unlisted = |link: Link| link.container.is_none();
-                // Its list or calendar would be written into this note.
-                if by_name
-                    && container_of(record).0.is_some()
+                // Its list or calendar would be written into this note, which may
+                // be another one at the same path or with the same file name.
+                if container_of(record).0.is_some()
                     && note.link(record.op).is_some_and(unlisted)
                     && !self.has_title_of(record, note)
                 {
                     return Err(format!(
-                        "note_ambiguous: {} has the file name of this request but not its title, so {so}. If it is the note of this request, write the line \"{}: {}\" into it; the next sync then tries again",
+                        "note_ambiguous: {} may be the note of this request but does not have its title, so {so}. If it is that note, write the line \"{}: {}\" into it; the next sync then tries again",
                         note.rel,
                         request_key(record.op),
                         record.id,
