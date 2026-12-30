@@ -66,10 +66,12 @@ impl InsertGuard<'_> {
         } else {
             self.linked(record)
         };
-        // A file of the outbox that cannot be read may be the insert of this note.
+        // A file of the outbox that cannot be read may be the insert of this note, or
+        // the one that only the ID of a deleted event answers.
         let decided = decided.and_then(|decision| match &decision {
             Decision::Send(call, _)
-                if call.op.creates_remote() && call.google_task_id.is_empty() =>
+                if call.op == OutboxOp::CalendarDelete
+                    || call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
                 let read = || all_records(self.work, NOT_SENT).map(|_| ());
                 self.outbox.get_or_init(read).clone().map(|()| decision)

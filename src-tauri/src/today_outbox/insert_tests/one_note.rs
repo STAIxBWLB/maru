@@ -1107,6 +1107,18 @@ fn an_event_is_not_deleted_while_its_id_answers_an_unknown_insert() {
             });
             // Only the delete is chosen, so the insert has not ended before it.
             let ids = [record.id.clone()];
+            // It waits as well while the row of the insert cannot be read.
+            let row = format!(".maru/today/outbox/{}.json", insert.id);
+            let stored = fx.read(&row);
+            fx.note(&row, "{");
+            let gws = Some(fx.gws("gws", "echo '{}'\n"));
+            let run = drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true);
+            assert_eq!(fx.log(), "", "{case}: no call");
+            let reason = &run.unwrap().unfinished[0].reason;
+            assert!(reason.contains(&insert.id), "{case}: {reason}");
+            assert!(reason.contains("nothing was sent"), "{case}: {reason}");
+            assert_eq!(fx.read(moved), raw);
+            fx.note(&row, &stored);
             let gws = Some(fx.gws("gws", "echo '{}'\n"));
             let run = drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true);
             assert_eq!(fx.log(), "", "{case}: no call");
