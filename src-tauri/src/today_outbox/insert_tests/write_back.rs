@@ -1160,7 +1160,7 @@ fn a_copy_that_keeps_the_line_of_a_refused_insert_is_not_sent() {
         let open = fs::Permissions::from_mode(0o700);
         fs::set_permissions(fx.work().join(dir), open).unwrap();
         let error = row.last_error.as_deref().unwrap_or_default();
-        assert!(error.contains(&copy), "{error}");
+        assert!(error.contains("Invalid Value"), "{error}");
         held((fx.drained(&row), fx.log()), &[PATH, &copy, &row.id]);
     }
 }
@@ -1330,12 +1330,12 @@ fn a_refused_insert_stays_while_a_damaged_note_may_have_its_line() {
     fx.note(PATH, &task("active", "Ship it", ""));
     let record = fx.queue(OutboxOp::Upsert, PATH, "");
     let body = format!(
-        "cd '{}' && sed 's/^status.*/bad: [/' {PATH} > {broken}\necho '{{\"error\":{{\"code\":400,\"message\":\"Invalid Value\"}}}}'; exit 1\n",
+        "cd '{}' && sed 's/^status.*/bad: [/' {PATH} > {broken}\necho '{{\"error\":{{\"code\":404,\"message\":\"Not Found\"}}}}'; exit 1\n",
         fx.work().display(),
     );
     fx.drain(&fx.gws("gws", &body), NOW);
     let text = fx.record(&record.id).last_error.unwrap();
-    for needle in ["Invalid Value", "cannot remove the line", broken] {
+    for needle in ["Not Found", "cannot remove the line", broken] {
         assert!(text.contains(needle), "{needle} is not in {text}");
     }
     assert!(fx.read(broken).contains(&record.id));

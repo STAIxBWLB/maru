@@ -166,26 +166,25 @@ fn the_lock_covers_a_note_behind_a_link_under_any_tasks_root() {
             fx.note(&rel, note);
             (fx, outside, rel)
         };
-        // Google refuses the insert, so its line is removed again.
+        let gone = REFUSED
+            .replace("400", "404")
+            .replace("Invalid Value", "Not Found");
+        // The list is gone, so the insert ends and its line is removed again.
         let (fx, _outside, rel) = place(&task("active", "Ship it", ""));
         let record = fx.queue(OutboxOp::Upsert, &rel, "");
         let seen = format!(
-            "cd '{}' && grep -q {} {rel} && {REFUSED}",
+            "cd '{}' && grep -q {} {rel} && {gone}",
             fx.work().display(),
             record.id
         );
         fx.drain(&fx.gws("gws", &seen), NOW);
-        let text = fx.record(&record.id).last_error.unwrap_or_default();
-        assert!(text.contains("Invalid Value"), "{root}: {text}");
-        assert!(!text.contains("cannot remove the line"), "{root}: {text}");
+        assert_eq!(fx.calls("insert"), 1, "{root}");
+        assert!(read_record(fx.work(), &record.id).is_err(), "{root}");
         assert!(!fx.read(&rel).contains(&record.id), "{}", fx.read(&rel));
 
         // The item is gone, and the note is no longer where the request says.
         let (fx, _outside, rel) = place(&task("active", "Ship it", LINK));
         let record = fx.queue(OutboxOp::Upsert, &format!("{root}/active/old.md"), "g-1");
-        let gone = REFUSED
-            .replace("400", "404")
-            .replace("Invalid Value", "Not Found");
         fx.drain(&fx.gws("gws", &gone), NOW);
         let row = fx.record(&record.id);
         let reason = row.last_error.unwrap();
@@ -292,8 +291,11 @@ fn a_refusal_stays_in_front_of_the_newest_reason_while_its_line_may_be_there() {
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship it", ""));
     let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let gone = REFUSED
+        .replace("400", "404")
+        .replace("Invalid Value", "Not Found");
     let body = format!(
-        "cd '{}' && sed 's/^status.*/bad: [/' {PATH} > {broken}\n{REFUSED}",
+        "cd '{}' && sed 's/^status.*/bad: [/' {PATH} > {broken}\n{gone}",
         fx.work().display(),
     );
     fx.drain(&fx.gws("gws", &body), NOW);
@@ -305,10 +307,10 @@ fn a_refusal_stays_in_front_of_the_newest_reason_while_its_line_may_be_there() {
         let row = fx.drained(&record);
         let text = row.last_error.unwrap();
         assert_eq!(fx.log(), "");
-        for needle in ["Invalid Value", "cannot remove the line", broken] {
+        for needle in ["Not Found", "cannot remove the line", broken] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
-        assert_eq!(text.matches("Invalid Value").count(), 1, "{text}");
+        assert_eq!(text.matches("Not Found").count(), 1, "{text}");
         assert!(!send_gate::answer_in(&text).contains(broken), "{text}");
     }
 }

@@ -1317,7 +1317,8 @@ mod tests {
         );
     }
 
-    /// The scan queues its own request for the note, which has no line any more.
+    /// The line of the refused request is in the moved note, so the scan queues no
+    /// second request for it.
     #[test]
     fn a_refused_event_of_a_note_that_moved_during_the_call_is_made_once() {
         for retried in [false, true] {
@@ -1337,8 +1338,8 @@ mod tests {
             let work = tmp.path().to_string_lossy().to_string();
             let rows = read_task_integrations(work.clone()).unwrap();
             assert_eq!(rows.len(), 1);
-            assert_eq!(rows[0].sent_from.as_deref(), Some(moved), "{rows:?}");
-            assert!(!note(&tmp, moved).contains("calendarEventInsert"));
+            assert_eq!(rows[0].sent_from.as_deref(), Some(first), "{rows:?}");
+            assert!(note(&tmp, moved).contains("calendarEventInsert"));
 
             let (gws, log) = fake_gws(tmp.path(), "gws", "evt-2");
             let retry = |now: &str| {

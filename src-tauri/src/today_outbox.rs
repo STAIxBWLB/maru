@@ -29,8 +29,8 @@ mod send_gate;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
-    insert_outcome, last_path, link_conflict, link_of, note_to_send, replace_note, run_gws,
-    without_request, InsertGuard, InsertOutcome,
+    insert_outcome, link_conflict, link_of, note_to_send, replace_note, run_gws, without_request,
+    InsertGuard, InsertOutcome,
 };
 
 use crate::atask_lock::AtaskWorkspaceLock;
@@ -182,8 +182,8 @@ pub struct OutboxRecord {
     /// in records of older versions, see `send_gate::link_pending`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pending: Option<bool>,
-    /// The note this insert was sent from, when it was no longer at `task_path`.
-    /// Empty after a refusal that left open which note that is.
+    /// The note this insert was sent from. It says that the insert was sent once,
+    /// and holds a second one while the result is unknown. It never leads to a note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
     pub created_at: String,
@@ -1473,9 +1473,8 @@ fn drain_record(
                 crate::vault::resolve_inside_vault(&work.to_string_lossy(), &call.task_path)?;
             let note_revision = write_back_revision(&sent_note, &call)?;
             if inserts {
-                // Without its line, the note is found only by a path from now on.
-                let moved = call.task_path != current.task_path;
-                current.sent_from = moved.then(|| call.task_path.clone());
+                // Only its line leads to the note from now on.
+                current.sent_from = Some(call.task_path.clone());
             }
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
@@ -1616,22 +1615,6 @@ fn drain_record(
                     conflict
                 });
             }
-            // Google holds nothing, so the line has nothing left to say. Should it
-            // stay, it names a record that proves the same.
-            let mut was_at = None;
-            let unmarked = if refused {
-                send_gate::unmark_refused(&workspace, lease, work, &call, &mut was_at)
-            } else {
-                Ok(())
-            };
-            if refused {
-                // The note may have moved during the call. Without its line, what is
-                // at a recorded path may be another one.
-                record.sent_from = match was_at {
-                    Some(rel) => (rel != record.task_path).then_some(rel),
-                    None => Some(String::new()),
-                };
-            }
             let back_off = |record: &mut OutboxRecord, error: String| -> Result<(), String> {
                 record.attempts = record.attempts.saturating_add(1);
                 let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
@@ -1723,7 +1706,7 @@ fn drain_record(
                         OutboxStatus::AuthBlocked
                     } else if holds_for_person(&detail) {
                         let detail = send_gate::with_next_step(&call, detail);
-                        record.last_error = Some(send_gate::with_kept_line(detail, &unmarked));
+                        record.last_error = Some(detail);
                         OutboxStatus::AuthBlocked
                     } else if is_terminal_error(&detail)
                         && !updates_item(&record)
@@ -1733,9 +1716,13 @@ fn drain_record(
                         // record (delete + event) instead of retrying forever. It
                         // counts as drained, but a new item was asked for and does
                         // not exist, so that one counts as failed.
-                        if unmarked.is_err() {
-                            back_off(&mut record, send_gate::with_kept_line(detail, &unmarked))?;
-                            return Ok(OutboxStatus::RetryNeeded);
+                        if refused {
+                            if let Err(err) =
+                                send_gate::unmark_refused(&workspace, lease, work, &call)
+                            {
+                                back_off(&mut record, format!("{detail}\n{err}"))?;
+                                return Ok(OutboxStatus::RetryNeeded);
+                            }
                         }
                         if record.op == OutboxOp::CalendarDelete {
                             if let Err(err) =
@@ -1765,7 +1752,7 @@ fn drain_record(
                         return Ok(OutboxStatus::Synced);
                     } else {
                         let detail = send_gate::with_next_step(&call, detail);
-                        back_off(&mut record, send_gate::with_kept_line(detail, &unmarked))?;
+                        back_off(&mut record, detail)?;
                         return Ok(OutboxStatus::RetryNeeded);
                     }
                 }
@@ -1774,7 +1761,7 @@ fn drain_record(
                     OutboxStatus::AuthBlocked
                 }
                 Err(err) => {
-                    back_off(&mut record, send_gate::with_kept_line(err.text, &unmarked))?;
+                    back_off(&mut record, err.text)?;
                     return Ok(OutboxStatus::RetryNeeded);
                 }
             };

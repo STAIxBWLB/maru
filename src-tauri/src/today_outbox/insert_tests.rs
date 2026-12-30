@@ -303,12 +303,17 @@ fn an_unknown_insert_is_not_offered_the_task_list_repair() {
 
 const LINE: &str = "googleTaskInsert: ";
 
+/// Without the banner, gws reports a missing list as what it is.
+fn without_banner(code: u16, message: &str) -> String {
+    gws_failure_script(code, message).replace("Using keyring backend: keyring\n", "")
+}
+
 #[test]
 fn the_note_carries_the_request_until_its_result_is_known() {
     for (name, body, left) in [
         ("created", CREATED.to_string(), false),
-        ("refused", gws_failure_script(429, "Quota"), false),
-        ("dropped", gws_failure_script(404, "List not found"), false),
+        ("refused", gws_failure_script(429, "Quota"), true),
+        ("dropped", without_banner(404, "List not found"), false),
         ("unknown", BANNER.to_string(), true),
     ] {
         let fx = Fixture::new();
@@ -757,7 +762,7 @@ fn a_refusal_is_reported_although_the_note_changed_during_the_call() {
     assert!(reason.contains("Invalid Value"), "{reason}");
     let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
     assert!(raw.contains("status: waiting"), "{raw}");
-    assert!(!raw.contains("googleTaskInsert"), "{raw}");
+    assert!(raw.contains(&format!("googleTaskInsert: {id}")), "{raw}");
 }
 
 #[cfg(unix)]
@@ -776,10 +781,11 @@ fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
         fx.note(rel, NOTE);
         let id = fx.insert(rel).id;
         let dir = fx.work().join("tasks/oauth");
-        let mut answer = gws_failure_script(code, message);
-        if !banner {
-            answer = answer.replace("Using keyring backend: keyring\n", "");
-        }
+        let answer = if banner {
+            gws_failure_script(code, message)
+        } else {
+            without_banner(code, message)
+        };
         let body = format!(
             "chmod 500 '{}'\n{}",
             dir.display(),
@@ -793,7 +799,14 @@ fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
         assert!(!send_gate::insert_unconfirmed(&kept), "{label}");
         let text = kept.last_error.unwrap();
         assert!(text.contains(message), "{label}: {text}");
-        assert!(text.contains(&format!("from {rel}")), "{label}: {text}");
+        // Only an insert that ends takes its line out.
+        let ends = code == 404;
+        assert_eq!(
+            text.contains(&format!("from {rel}")),
+            ends,
+            "{label}: {text}"
+        );
+        assert!(fx.read(rel).contains(&id), "{label}");
     }
 }
 
@@ -817,7 +830,7 @@ fn a_refusal_whose_note_cannot_be_read_keeps_the_request_until_it_can() {
                 String::new()
             },
             note.display(),
-            gws_failure_script(404, "Not Found").trim_start_matches("#!/bin/sh\n")
+            without_banner(404, "Not Found").trim_start_matches("#!/bin/sh\n")
         );
         fx.drain(&fx.gws("gws", &body), NOW);
         fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
@@ -831,7 +844,7 @@ fn a_refusal_whose_note_cannot_be_read_keeps_the_request_until_it_can() {
             "{copied}: {text}"
         );
 
-        // The next sync removes the line, and the note can send again.
+        // The next sync makes the item and removes the line.
         let _ = fs::remove_file(&copy);
         task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
         fx.drain(&fx.gws("gws-ok", CREATED), LATER);

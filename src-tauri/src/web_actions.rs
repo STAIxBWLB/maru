@@ -39,8 +39,8 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    belongs_to_web_action, has_unusable_task_list_linkage, last_path, link_of, list_records,
-    new_record, note_to_send, read_record, record_revision, replace_note, web_action_record,
+    belongs_to_web_action, has_unusable_task_list_linkage, link_of, list_records, new_record,
+    note_to_send, read_record, record_revision, replace_note, web_action_record,
     write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
@@ -458,11 +458,11 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         {
             return Err(repair_conflict(reason.clone()));
         }
-        // After a refusal that left its note open, no path leads to it.
-        Err(reason) => match last_path(&record) {
-            Some(last) => last.to_string(),
-            None => return Err(repair_conflict(reason.clone())),
-        },
+        // Once it was sent, only its line leads to the note.
+        Err(reason) if record.sent_from.is_some() => {
+            return Err(repair_conflict(reason.clone()));
+        }
+        Err(_) => record.task_path.clone(),
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
@@ -2478,9 +2478,9 @@ mod tests {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
         const MOVED: &str = "tasks/done/moved.md";
-        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
         let outside = tempfile::tempdir().unwrap();
         for target in ["notes/task.md", "tasks/done/task.md", ""] {
+            let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
             let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
             let mut record = blocked_web_upsert(&tmp);
             record.sent_from = Some(MOVED.to_string());
@@ -2495,7 +2495,11 @@ mod tests {
             for path in [&file, &link] {
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
             }
-            fs::rename(tmp.path().join("tasks/active/task.md"), &file).unwrap();
+            // Its line leads to the note.
+            let line = format!("googleTaskInsert: {}\n---\n#", record.id);
+            let raw = raw.replace("---\n#", &line);
+            fs::remove_file(tmp.path().join("tasks/active/task.md")).unwrap();
+            fs::write(&file, &raw).unwrap();
             std::os::unix::fs::symlink(&file, &link).unwrap();
 
             let outcome = repair(&tmp, &record, "current-list");
@@ -2504,7 +2508,7 @@ mod tests {
                 // Maru does not write outside the workspace.
                 assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
                 assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
-                raw.to_string()
+                raw
             } else {
                 assert!(outcome.unwrap().changed);
                 raw.replace("invalid-list", "current-list")
@@ -2601,18 +2605,17 @@ mod tests {
             format!("---\nstatus: active\ngoogleTaskListId: invalid-list\n{extra}---\n# {title}\n")
         };
         for (title, extra, by_line, sent_from, repaired) in [
-            // Google refused the insert, which was sent from the new path.
-            ("Task", "", false, Some(MOVED), true),
-            // The line of the request still names the note.
+            // The line of the request names the note.
             ("Task", "", true, None, true),
+            ("Task", "", true, Some(MOVED), true),
+            ("Task", "", true, Some(FIRST), true),
+            // Without it, the path that a refused insert was sent from does not.
+            ("Task", "", false, Some(MOVED), false),
             ("Another task", "", false, Some(MOVED), false),
             ("Task", "googleTaskId: g-1\n", false, Some(MOVED), false),
             ("", "", false, Some(MOVED), false),
-            // Nothing leads to the note that moved after the refusal.
+            // Nothing leads to the note that moved.
             ("Task", "", false, None, false),
-            // The refusal left its note open.
-            ("Task", "", false, Some(""), false),
-            ("Task", "", true, Some(""), true),
         ] {
             let case = format!("{title} {extra} {by_line} {sent_from:?}");
             let (tmp, _) = setup("upsert", FIRST, &note("Task", ""));

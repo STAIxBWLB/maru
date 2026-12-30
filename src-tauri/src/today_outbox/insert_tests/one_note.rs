@@ -235,9 +235,9 @@ fn a_refused_insert_stays_while_the_trash_has_its_line() {
         assert!(fx.read(rel).contains(&record.id), "{rel}");
     }
     let reason = fx.record(&record.id).last_error.unwrap();
-    for needle in ["Invalid Value", PATH, TRASHED, &record.id] {
-        assert!(reason.contains(needle), "{needle}: {reason}");
-    }
+    assert!(reason.contains("Invalid Value"), "{reason}");
+    let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    held((fx.drained(&row), fx.log()), &[PATH, TRASHED, &record.id]);
 }
 
 #[test]
@@ -1244,7 +1244,7 @@ fn an_unknown_task_insert_does_not_hold_the_delete_of_an_event() {
 }
 
 /// An insert of the note at `PATH` that was sent from `MOVED`, where the note has
-/// another list, and that Google refused. Its line is gone.
+/// another list, and that Google refused. The line stays in it.
 fn refused_after_a_move() -> (Fixture, OutboxRecord) {
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship it", ""));
@@ -1256,7 +1256,7 @@ fn refused_after_a_move() -> (Fixture, OutboxRecord) {
     let row = fx.record(&record.id);
     assert_eq!((fx.calls("insert"), fx.calls("list-8")), (1, 1));
     assert_eq!(row.sent_from.as_deref(), Some(MOVED), "{row:?}");
-    assert!(!fx.read(MOVED).contains(&record.id));
+    assert!(fx.read(MOVED).contains(&record.id));
     // The person presses retry.
     let ids = Some(vec![record.id.clone()]);
     task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
@@ -1305,6 +1305,7 @@ fn a_refused_insert_of_a_moved_note_goes_only_to_the_note_it_was_sent_for() {
         ("Another task", ""),
         ("Another task", "googleTaskId: g-other\n"),
         ("Ship it", "googleTaskId: g-other\n"),
+        ("Ship it", ""),
     ] {
         let (fx, record) = refused_after_a_move();
         let raw = task("active", title, link);
@@ -1380,7 +1381,7 @@ fn a_refused_event_of_a_moved_note_does_not_stop_the_next_run() {
     fx.drain(&fx.gws("gws", &gws_failure_script(429, "Quota")), NOW);
     let row = fx.record(&record.id);
     assert_eq!(row.sent_from.as_deref(), Some(moved), "{row:?}");
-    assert!(!fx.read(moved).contains(&record.id));
+    assert!(fx.read(moved).contains(&record.id));
 
     let ids = Some(vec![record.id.clone()]);
     task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
@@ -1407,8 +1408,8 @@ fn a_refused_insert_keeps_the_note_that_moved_during_the_call() {
     let row = fx.record(&record.id);
     assert_eq!(fx.calls("insert"), 1);
     assert_eq!(row.task_path, PATH, "the queued path stays");
-    assert_eq!(row.sent_from.as_deref(), Some(MOVED), "{row:?}");
-    assert!(!fx.read(MOVED).contains(&record.id));
+    assert_eq!(row.sent_from.as_deref(), Some(PATH), "{row:?}");
+    assert!(fx.read(MOVED).contains(&record.id));
 
     let ids = Some(vec![record.id.clone()]);
     task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
@@ -1631,7 +1632,7 @@ fn a_refused_insert_goes_to_its_moved_note_once_the_trash_has_no_line() {
             "mkdir -p .maru/trash/tasks tasks/done && cp {PATH} {TRASHED} && mv {PATH} {MOVED}"
         );
         fx.drain(&during(&fx, &edit, &reply), NOW);
-        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(PATH));
         assert!(fx.read(MOVED).contains(&record.id));
 
         fs::remove_file(fx.work().join(TRASHED)).unwrap();
@@ -1643,31 +1644,29 @@ fn a_refused_insert_goes_to_its_moved_note_once_the_trash_has_no_line() {
     }
 }
 
-/// Maru cannot take the line out of the moved note, so the person does. The first
-/// path has another task with the same title by then. Only a line that Maru could
-/// read leads to the moved note; otherwise the request waits for it.
+/// A person took the line out of the moved note. The first path has another task with
+/// the same title by then. The request waits for its line, also when Maru could read
+/// it once.
 #[test]
 fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
     const MOVED: &str = "tasks/done/moved.md";
     const OTHER: &str = "tasks/done/other.md";
     let one_line = "{title: Ship it, status: active, googleTaskInsert: ID}";
-    for (header, unreadable, known) in [
-        (one_line, false, true),
+    for (header, unreadable) in [
+        (one_line, false),
         // The header cannot be read, whatever its text says. Nor can one with these
         // line endings.
-        ("status: active\ngoogleTaskInsert: ID\r", false, false),
+        ("status: active\ngoogleTaskInsert: ID\r", false),
         (
             "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
-            false,
             false,
         ),
         (
             "  status: active\n  title: [Ship it\n  googleTaskInsert: ID",
             false,
-            false,
         ),
         // Another note cannot be read, and may have the line too.
-        (one_line, true, false),
+        (one_line, true),
     ] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
@@ -1684,11 +1683,7 @@ fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
         assert_eq!(fx.read(MOVED), raw);
         let sent_from = fx.record(&record.id).sent_from;
-        assert_eq!(
-            sent_from.as_deref(),
-            Some(if known { MOVED } else { "" }),
-            "{header}"
-        );
+        assert_eq!(sent_from.as_deref(), Some(PATH), "{header}");
         fx.note(OTHER, &task("active", "Another task", ""));
 
         let other = task("active", "Ship it", "due: 2026-08-01\n");
@@ -1698,11 +1693,9 @@ fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
             fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
             (fx.drained(&record), fx.log())
         };
-        if !known {
-            held(again(&fx), &[&format!("googleTaskInsert: {}", record.id)]);
-            assert_eq!(fx.read(PATH), other);
-            fx.set(MOVED, "googleTaskInsert", Some(&record.id));
-        }
+        held(again(&fx), &[&format!("googleTaskInsert: {}", record.id)]);
+        assert_eq!(fx.read(PATH), other);
+        fx.set(MOVED, "googleTaskInsert", Some(&record.id));
         sent(again(&fx), &["tasks insert", "Ship it"]);
         assert!(fx.read(MOVED).contains("googleTaskId: g-1"), "{header}");
         assert_eq!(fx.read(PATH), other);
@@ -1729,7 +1722,7 @@ fn a_refused_insert_is_not_sent_from_a_copy_at_the_path_of_the_call() {
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
         assert_eq!(fx.read(sent_from), copy(&line));
         assert!(fx.read(LAST).contains(&record.id));
-        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(sent_from));
 
         let again = || {
             fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
@@ -1803,7 +1796,7 @@ fn a_refused_insert_without_its_line_waits_for_it() {
         fs::write(fx.work().join("other.txt"), bytes).unwrap();
         let edit = format!("mkdir -p tasks/done && mv saved.txt {PATH} && mv other.txt {OTHER}");
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(PATH));
 
         let other = task("active", "Ship it", "due: 2026-08-01\n");
         fx.note(OTHER, &other);
@@ -1835,4 +1828,56 @@ fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
     let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
     settled((fx.drained(&row), fx.log()));
     assert!(fx.read(PATH).contains("googleTaskListId: list-7"));
+}
+
+/// The original is in the trash, and a new task has its path. The request of the
+/// original does not create that task in its own list.
+#[test]
+fn an_insert_of_a_deleted_note_is_not_sent_for_the_next_task_at_its_path() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let first = fx.queue(OutboxOp::Upsert, PATH, "");
+    fx.rename(PATH, TRASHED);
+    let raw = task("active", "Ship v2", "");
+    fx.note(PATH, &raw);
+    let second = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+        record.payload.as_mut().unwrap().title = "Ship v2".to_string();
+        record.google_task_list_id = Some("list-2".to_string());
+    });
+    fx.drain(&fx.gws("gws", CREATED), NOW);
+    assert_eq!((fx.calls("insert"), fx.calls("list-2")), (1, 1));
+    assert_eq!(fx.record(&second.id).status, OutboxStatus::Synced);
+    let row = fx.record(&first.id);
+    held((row, String::new()), &["another title", PATH, &first.id]);
+
+    // The note has its item now, and the first request ends as an update of that one.
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&first.id).status, OutboxStatus::Synced);
+    assert_eq!((fx.calls("insert"), fx.calls("list-7")), (1, 0));
+    assert!(!fx.log().contains("\"Ship it\""), "{}", fx.log());
+    assert!(fx.read(TRASHED).contains("Ship it"));
+}
+
+/// During the call the original went to the trash, with a header that Maru cannot
+/// read, and a copy has the line. Once both have lost it, no note has the request.
+#[test]
+fn a_refused_insert_is_not_sent_from_the_copy_of_a_deleted_note() {
+    for reply in [refused("Invalid Value"), gws_failure_script(429, "Quota")] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        let edit = format!(
+            "mkdir -p .maru/trash/tasks && cp {PATH} {COPY} && sed 's/^status.*/bad: [/' {PATH} > {TRASHED} && rm {PATH}"
+        );
+        fx.drain(&during(&fx, &edit, &reply), NOW);
+        let copy = task("active", "Ship it", "");
+        fx.note(COPY, &copy);
+        fx.note(TRASHED, &copy);
+        let ids = Some(vec![record.id.clone()]);
+        task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
+        let _ = fs::remove_file(&fx.calls);
+        let line = format!("googleTaskInsert: {}", record.id);
+        held((fx.drained(&record), fx.log()), &["note_unclear", &line]);
+        assert_eq!(fx.read(COPY), copy);
+    }
 }

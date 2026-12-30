@@ -336,7 +336,7 @@ fn an_unsent_event_insert_with_a_linked_note_is_left_to_the_scan() {
 }
 
 #[test]
-fn an_older_insert_follows_the_title_a_newer_request_names() {
+fn an_older_insert_waits_until_the_newer_request_gave_the_note_its_id() {
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship v2", ""));
     let older = fx.queue(OutboxOp::Upsert, PATH, "");
@@ -344,6 +344,8 @@ fn an_older_insert_follows_the_title_a_newer_request_names() {
     newer.payload.as_mut().unwrap().title = "Ship v2".to_string();
     write_record(fx.work(), &newer).unwrap();
     fx.drain(&fx.gws("gws", OK), NOW);
+    let reason = fx.record(&older.id).last_error.unwrap();
+    assert!(reason.contains("another title"), "{reason}");
     fx.drain(&fx.gws("gws", OK), LATER);
     assert_eq!(fx.record(&older.id).status, OutboxStatus::Synced);
     assert_eq!(fx.record(&newer.id).status, OutboxStatus::Synced);
@@ -351,32 +353,25 @@ fn an_older_insert_follows_the_title_a_newer_request_names() {
     assert!(!fx.log().contains("\"Ship it\""), "{}", fx.log());
 }
 
+/// The note may be a new one at the path of a deleted one, whichever was queued first.
 #[test]
-fn a_newer_request_is_one_of_a_later_moment() {
-    // The times of the older insert and of the other request.
-    for (older, other, renamed) in [
-        ("2026-07-21T10:00:00+09:00", "2026-07-21T02:00:00Z", true),
-        ("2026-07-21T02:00:00Z", "2026-07-21T10:00:00+09:00", false),
-        ("2026-07-21T02:00:00Z", "2026-07-21T02:00:00+00:00", true),
-        ("2026-07-21T02:00:00Z", "tomorrow", false),
-        ("some day", "2026-07-21T02:00:00Z", false),
-    ] {
+fn a_request_with_the_title_of_the_note_says_nothing_about_another_one() {
+    for (first, second) in [(NOW, LATER), (LATER, NOW), (NOW, NOW)] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship v2", ""));
-        let first = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
-            record.created_at = older.to_string();
+        let older = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.created_at = first.to_string();
         });
-        let second = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
-            record.created_at = other.to_string();
+        let newer = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.created_at = second.to_string();
             record.payload.as_mut().unwrap().title = "Ship v2".to_string();
         });
-        let records = [first.clone(), second];
-        match InsertGuard::new(fx.work(), &records).decide(&first) {
-            send_gate::Decision::Send(..) => assert!(renamed, "{older} {other}"),
+        let records = [older.clone(), newer];
+        match InsertGuard::new(fx.work(), &records).decide(&older) {
             send_gate::Decision::Hold(reason) => {
-                assert!(!renamed && reason.contains("another title"), "{reason}");
+                assert!(reason.contains("another title"), "{reason}");
             }
-            _ => panic!("{older} {other}"),
+            _ => panic!("{first} {second}"),
         }
     }
 }
@@ -580,14 +575,13 @@ fn a_trashed_note_without_a_status_has_the_status_of_the_folder_it_left() {
 }
 
 #[test]
-fn renamed_notes_are_searched_for_their_old_title_once() {
+fn renamed_notes_are_read_once() {
     let fx = Fixture::new();
     let mut records = Vec::new();
     for number in 0..5 {
         let rel = format!("tasks/active/n-{number}.md");
         fx.note(&rel, &task("active", "New", ""));
         records.push(fx.queue(OutboxOp::Upsert, &rel, ""));
-        // The newer request shows that the note was renamed.
         let mut newer = fx.queue(OutboxOp::Upsert, &rel, "");
         newer.payload.as_mut().unwrap().title = "New".to_string();
         records.push(newer);

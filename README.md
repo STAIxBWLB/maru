@@ -349,9 +349,15 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Before each insert Maru writes the ID of the outbox record into the note as
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
     is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
-    an insert record. Maru removes the line once the result is known. If the
-    note cannot be read then, the request stays, names it and tries again.
-    If it cannot write the line, it sends nothing and names the note.
+    an insert record. Maru removes the line once the item is made, or once the
+    request ends without one. If a note that may have the line cannot be read
+    then, the request stays, names it and tries again. After Google refused an
+    insert, the line stays, and the request is sent again only from the note with
+    that line. If no note has it, a task request waits until you put it back; an
+    event request ends, and the next calendar sync plans the event again.
+    A task request that was never sent waits when the note at its path has another
+    title: add its line to the note it belongs to, or remove the record it names.
+    If Maru cannot write the line, it sends nothing and names the note.
   - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. A

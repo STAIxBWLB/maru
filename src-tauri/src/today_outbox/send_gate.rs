@@ -268,14 +268,7 @@ fn unresolved_insert(record: &OutboxRecord) -> bool {
 /// Where the note of this record was: when it was queued, and when it was sent.
 pub(super) fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
     let sent_from = record.sent_from.as_deref();
-    std::iter::once(record.task_path.as_str()).chain(sent_from.filter(|path| !path.is_empty()))
-}
-
-/// The last of them: where the note is, as far as the record knows. None after a
-/// refusal that left that open; only the line of the request leads to the note then.
-pub(crate) fn last_path(record: &OutboxRecord) -> Option<&str> {
-    let last = record.sent_from.as_deref().unwrap_or(&record.task_path);
-    Some(last).filter(|path| !path.is_empty())
+    std::iter::once(record.task_path.as_str()).chain(sent_from)
 }
 
 /// The note of this record is at `rel_path`, or may be.
@@ -411,7 +404,7 @@ fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
         "insert_waits: {rel_path} waits for the request \"{key}: {id}\" of {path}, which has no result yet, so nothing was sent. The next sync tries again",
         key = request_key(other.op),
         id = other.id,
-        path = last_path(other).unwrap_or(&other.task_path),
+        path = other.sent_from.as_deref().unwrap_or(&other.task_path),
     )
 }
 
@@ -828,7 +821,7 @@ impl<'a> InsertGuard<'a> {
                 }
                 format!(
                     "insert_waits: Google may already have an item for {path}, and no live note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
-                    path = last_path(other).unwrap_or(&other.task_path),
+                    path = other.sent_from.as_deref().unwrap_or(&other.task_path),
                     key = request_key(op),
                     id = other.id,
                 )
@@ -882,8 +875,8 @@ impl<'a> InsertGuard<'a> {
     }
 
     /// The next run would take the note at this path as the one of this request.
-    /// Once that note has moved, what is at an older path is another item. The
-    /// request may know the note under another of its names.
+    /// Once the request was sent, only its line leads to the note. The request may
+    /// know the note under another of its names.
     pub(crate) fn is_at(&self, record: &OutboxRecord, rel: &str) -> bool {
         let carriers = self.carriers(record);
         let carried = carriers.iter().any(|note| note.has_name(rel));
@@ -895,7 +888,7 @@ impl<'a> InsertGuard<'a> {
             let recorded = recorded_paths(record).any(is_here);
             return recorded && (carried || carriers.is_empty());
         }
-        carried || carriers.is_empty() && last_path(record).is_some_and(is_here)
+        carried || carriers.is_empty() && record.sent_from.is_none() && is_here(&record.task_path)
     }
 }
 
@@ -1056,14 +1049,6 @@ pub(crate) fn without_request(raw: &str, record: &OutboxRecord) -> Result<String
 
 const LINE_KEPT: &str = "Maru cannot remove the line";
 
-/// Google's answer first, then why the line of the refused insert stayed.
-pub(super) fn with_kept_line(answer: String, unmarked: &Result<(), String>) -> String {
-    match unmarked {
-        Ok(()) => answer,
-        Err(err) => format!("{answer}\n{err}"),
-    }
-}
-
 /// The part of a stored error that Google or gws wrote. The other part names a
 /// path, which the text rules must not read.
 pub(super) fn answer_in(error: &str) -> &str {
@@ -1112,20 +1097,15 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
     )
 }
 
-/// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads. `was_at` gets the path of the note that has
-/// it, also when the line stays: once a person removes it, only that path leads to
-/// the note. It stays None when that note is not known for certain. When several
-/// have the line, each keeps it until a person says which one is the item: the one
-/// at the path of the call may be a copy by now, and a line that stays in only one
-/// of them would look as if a person had chosen it. That is so after a write that
-/// fails between them, and for a note in the trash, which Maru does not write.
+/// Remove the line of an insert that ends with nothing created, also from a note
+/// that moved within the folders the guard reads. When several notes have the line,
+/// each keeps it until a person says which one is the item. That is so for a note in
+/// the trash too, which Maru does not write.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
-    was_at: &mut Option<String>,
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
@@ -1136,12 +1116,6 @@ pub(super) fn unmark_refused(
     if !carriers.is_empty() {
         carriers.extend(guard.deleted_carrier(record));
     }
-    let known = match carriers.as_slice() {
-        [note] => Some(note),
-        _ => None,
-    };
-    let known = known.filter(|_| guard.sure_of_none(&record.id, kept).is_ok());
-    *was_at = known.map(|note| note.path_for(record.op).to_string());
     for notes in [guard.notes(), guard.trash()] {
         notes.sure_of_none(&record.id, kept).map_err(|reason| {
             let reason = reason.trim_start_matches("note_unreadable: ");
@@ -1299,7 +1273,7 @@ pub(super) fn finish_without_call(
         };
         let ended = kept.and_then(|()| {
             if made_nothing(work, record) {
-                unmark_refused(workspace, lease, work, record, &mut None)
+                unmark_refused(workspace, lease, work, record)
             } else {
                 unmark_answered(workspace, lease, work, record)
             }

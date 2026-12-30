@@ -251,23 +251,22 @@ impl InsertGuard<'_> {
         };
         let carrier = self.carrier(record, NOT_SENT)?;
         let mut live = self.notes().all.iter();
-        // The note had moved when Google refused this insert. What is at its first
-        // path since says nothing about it, and at the last one only its title does.
-        let last = last_path(record);
-        let moved = record.sent_from.is_some();
-        let found =
-            carrier.or_else(|| live.find(|note| last.is_some_and(|last| note.has_name(last))));
+        // Once Google refused this insert, only its line leads to the note: another
+        // item or a copy may be at any path since.
+        let found = match &record.sent_from {
+            Some(_) => carrier,
+            None => carrier.or_else(|| live.find(|note| note.has_name(&record.task_path))),
+        };
         let Some(found) = found else {
             if record.op.is_calendar() {
                 // The next scan plans the event of a note that moved.
                 return Ok(Decision::Settle);
             }
-            return Err(name_it(match last {
-                Some(last) => format!("no note is at \"{last}\""),
-                None => {
-                    "Google refused this request, and Maru cannot say which note it was sent from"
-                        .into()
-                }
+            return Err(name_it(match &record.sent_from {
+                Some(path) => format!(
+                    "Google refused this request, which was sent from \"{path}\", and no note has its line now"
+                ),
+                None => format!("no note is at \"{}\"", record.task_path),
             }));
         };
         let rel = found.rel.as_str();
@@ -277,12 +276,6 @@ impl InsertGuard<'_> {
         if let Some(link) = found.link(record.op) {
             if record.op.is_calendar() {
                 return Ok(Decision::Settle);
-            }
-            if moved && carrier.is_none() {
-                return Err(name_it(format!(
-                    "{rel} names {}, which may be another task",
-                    link.id
-                )));
             }
             let mut update = record.clone();
             update.google_task_id = link.id;
@@ -314,65 +307,14 @@ impl InsertGuard<'_> {
             });
         }
         let now = task_payload(&found.raw, rel);
-        let queued = |record: &OutboxRecord| {
-            record
-                .payload
-                .as_ref()
-                .is_some_and(|payload| payload.title == now.title)
-        };
-        if !named && !queued(record) {
-            // A newer request for this path shows that the note was renamed, once
-            // the change that queued it is known to have happened. One that has an
-            // item, or that was sent from another note, is not about this note.
-            let newer = self.records.iter().filter(|other| {
-                !moved
-                    && other.id != record.id
-                    && other.op == OutboxOp::Upsert
-                    && other.google_task_id.is_empty()
-                    && other.task_path == record.task_path
-                    && other.status != OutboxStatus::Synced
-                    && is_newer(other, record)
-                    && queued(other)
-                    && crate::web_actions::receipt_intent::pending(self.work, other) == Ok(false)
-            });
-            let mut renamed = false;
-            for other in newer {
-                renamed |= self.carrier(other, NOT_SENT)?.map_or_else(
-                    || last_path(other).is_some_and(|last| found.has_name(last)),
-                    |note| std::ptr::eq(note, found),
-                );
-            }
-            if !renamed {
-                return Err(name_it(format!(
-                    "{rel} has another title than this request"
-                )));
-            }
-            if let Some(other) = self.unlinked_with_title(record, found)? {
-                return Err(name_it(format!(
-                    "both {rel} and {other} may be the note of this request"
-                )));
-            }
+        let queued = record.payload.as_ref();
+        if !named && queued.is_none_or(|payload| payload.title != now.title) {
+            return Err(name_it(format!(
+                "{rel} has another title than this request"
+            )));
         }
         let call = task_call(record, found, now);
         Ok(Decision::Send(Box::new(call), found.raw.clone()))
-    }
-
-    /// Another note without an ID that still has the title of this request.
-    fn unlinked_with_title(
-        &self,
-        record: &OutboxRecord,
-        found: &Note,
-    ) -> Result<Option<&str>, String> {
-        let Some(payload) = &record.payload else {
-            return Ok(None);
-        };
-        self.sure_of_none(&payload.title, NOT_SENT)?;
-        let same = self.notes().all.iter().find(|note| {
-            note.rel != found.rel
-                && note.link(record.op).is_none()
-                && task_payload(&note.raw, &note.rel).title == payload.title
-        });
-        Ok(same.map(|note| note.rel.as_str()))
     }
 
     pub(super) fn file_of(&self, record: &OutboxRecord) -> String {
@@ -686,15 +628,6 @@ impl InsertGuard<'_> {
         }
         Ok(Decision::Send(Box::new(call), raw))
     }
-}
-
-/// `other` was not queued before `record`, whatever offset each time has. A time
-/// that cannot be read proves nothing.
-fn is_newer(other: &OutboxRecord, record: &OutboxRecord) -> bool {
-    let at = |record: &OutboxRecord| DateTime::parse_from_rfc3339(&record.created_at).ok();
-    at(other)
-        .zip(at(record))
-        .is_some_and(|(other, record)| other >= record)
 }
 
 fn settings_unreadable(err: String) -> String {
