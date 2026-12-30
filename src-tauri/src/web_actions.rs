@@ -39,8 +39,8 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    belongs_to_web_action, has_unusable_task_list_linkage, last_path, list_records, new_record,
-    note_to_send, read_record, record_revision, replace_note, web_action_record,
+    belongs_to_web_action, has_unusable_task_list_linkage, last_path, link_of, list_records,
+    new_record, note_to_send, read_record, record_revision, replace_note, web_action_record,
     write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
@@ -454,19 +454,21 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
-        return Err(repair_conflict("The matching task note is missing."));
+        let missing = || "The matching task note is missing.".to_string();
+        return Err(repair_conflict(sends.err().unwrap_or_else(missing)));
     }
     let raw = fs::read_to_string(&note)
         .map_err(|err| repair_conflict(format!("Cannot read task note: {err}")))?;
-    let frontmatter =
-        normalize_task_frontmatter_aliases(yaml_to_json(&parse_frontmatter(&raw).meta));
-    if string_field(&frontmatter, "googleTaskId").is_some() {
+    // Either spelling makes the retry a change of that task.
+    if link_of(record.op, &raw).0.is_some() {
         return Err(repair_conflict(
             "The matching task is already linked to a provider task.",
         ));
     }
 
-    let note_list_id = string_field(&frontmatter, "googleTaskListId");
+    let frontmatter = yaml_to_json(&parse_frontmatter(&raw).meta);
+    let note_list_id = string_field(&frontmatter, "googleTaskListId")
+        .or_else(|| string_field(&frontmatter, "google_task_list_id"));
     let current_list_id = record
         .google_task_list_id
         .as_deref()
@@ -501,12 +503,12 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     let updated_note = if note_list_id.as_deref() == Some(default_task_list_id) {
         raw.clone()
     } else {
-        update_frontmatter_content(
-            &raw,
-            "googleTaskListId",
-            Some(FrontmatterValue::String(default_task_list_id.to_string())),
-        )
-        .map_err(repair_conflict)?
+        update_frontmatter_content(&raw, "google_task_list_id", None)
+            .and_then(|raw| {
+                let list = FrontmatterValue::String(default_task_list_id.to_string());
+                update_frontmatter_content(&raw, "googleTaskListId", Some(list))
+            })
+            .map_err(repair_conflict)?
     };
     record.google_task_list_id = Some(default_task_list_id.to_string());
     // Write the note first: a record must never advertise a linkage that the
@@ -2495,6 +2497,58 @@ mod tests {
             };
             assert_eq!(fs::read_to_string(&file).unwrap(), repaired, "{target}");
         }
+    }
+
+    /// Both spellings of a property count, and the repair leaves one of them.
+    #[test]
+    fn repair_reads_the_other_spelling_of_a_link() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        const PATH: &str = "tasks/active/task.md";
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        for (now, repaired) in [
+            // The retry would change the linked task, not make a new one.
+            ("google_task_id: g-1\ngoogleTaskListId: invalid-list", false),
+            ("google_task_list_id: invalid-list", true),
+        ] {
+            let (tmp, _) = setup("upsert", PATH, raw);
+            let record = blocked_web_upsert(&tmp);
+            let linked = raw.replace("googleTaskListId: invalid-list", now);
+            fs::write(tmp.path().join(PATH), &linked).unwrap();
+
+            let outcome = repair(&tmp, &record, "current-list");
+            let note = fs::read_to_string(tmp.path().join(PATH)).unwrap();
+            let stored = read_record(tmp.path(), &record.id).unwrap();
+            if repaired {
+                assert!(outcome.unwrap().changed);
+                assert_eq!(note, raw.replace("invalid-list", "current-list"));
+                assert_eq!(stored.google_task_list_id.as_deref(), Some("current-list"));
+            } else {
+                assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
+                assert_eq!((note, stored), (linked, record));
+            }
+        }
+    }
+
+    #[test]
+    fn repair_names_the_notes_that_hold_the_retry() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let record = blocked_web_upsert(&tmp);
+        let line = format!("status: active\ngoogleTaskInsert: {}", record.id);
+        fs::create_dir_all(tmp.path().join("tasks/done")).unwrap();
+        fs::remove_file(tmp.path().join("tasks/active/task.md")).unwrap();
+        let notes = ["tasks/done/one.md", "tasks/done/two.md"];
+        for note in notes {
+            fs::write(tmp.path().join(note), raw.replace("status: active", &line)).unwrap();
+        }
+        let error = repair(&tmp, &record, "current-list").unwrap_err();
+        for note in notes {
+            assert!(error.message.contains(note), "{}", error.message);
+        }
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
     }
 
     /// The note moved after the web action was queued, and another task without an
