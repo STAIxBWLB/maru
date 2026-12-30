@@ -855,17 +855,69 @@ fn an_insert_that_ends_unsent_takes_its_line_out_of_the_note() {
 fn a_refused_insert_takes_its_line_out_of_a_copy_made_during_the_call() {
     let copy = "tasks/active/copy.md";
     let fx = Fixture::new();
-    fx.note(PATH, &task("active", "Ship it", ""));
-    let record = fx.queue(OutboxOp::Upsert, PATH, "");
-    let body = format!(
-        "cd '{}' && grep -q {} {PATH} && cp {PATH} {copy}\necho '{{\"error\":{{\"code\":400,\"message\":\"Invalid Value\"}}}}'; exit 1\n",
-        fx.work().display(),
-        record.id
+    let record = refused_while(
+        &fx,
+        &format!("grep -q googleTaskInsert {PATH} && cp {PATH} {copy}"),
     );
-    fx.drain(&fx.gws("gws", &body), NOW);
+    assert!(fx.work().join(copy).exists());
     for rel in [PATH, copy] {
         assert!(!fx.read(rel).contains(&record.id), "{}", fx.read(rel));
     }
+}
+
+/// Refuses the insert after `during` ran in the workspace, and says what the next
+/// run makes of the request.
+fn refused_while(fx: &Fixture, during: &str) -> OutboxRecord {
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let body = format!(
+        "cd '{}' && {during}\necho '{{\"error\":{{\"code\":400,\"message\":\"Invalid Value\"}}}}'; exit 1\n",
+        fx.work().display(),
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    fx.stored(fx.record(&record.id), |record| record.next_retry_at = None)
+}
+
+/// The order in which the folders are read must not matter.
+#[test]
+#[cfg(unix)]
+fn a_copy_that_keeps_the_line_of_a_refused_insert_is_not_sent() {
+    use std::os::unix::fs::PermissionsExt;
+    for dir in ["tasks/backlog", "tasks/done", "tasks/scheduled", "tasks/z"] {
+        let fx = Fixture::new();
+        let copy = format!("{dir}/copy.md");
+        let row = refused_while(
+            &fx,
+            &format!("mkdir -p {dir} && cp {PATH} {copy} && chmod 500 {dir}"),
+        );
+        let open = fs::Permissions::from_mode(0o700);
+        fs::set_permissions(fx.work().join(dir), open).unwrap();
+        let error = row.last_error.as_deref().unwrap_or_default();
+        assert!(error.contains(&copy), "{error}");
+        held((fx.drained(&row), fx.log()), &[PATH, &copy, &row.id]);
+    }
+}
+
+/// Neither note is at the path of the call, so only a person can say which one is
+/// the item.
+#[test]
+fn a_note_copied_and_moved_during_a_refused_insert_keeps_the_line_for_a_choice() {
+    let (copy, moved) = ("tasks/done/copy.md", "tasks/active/moved.md");
+    let fx = Fixture::new();
+    let row = refused_while(
+        &fx,
+        &format!("mkdir -p tasks/done && cp {PATH} {copy} && mv {PATH} {moved}"),
+    );
+    held((fx.drained(&row), fx.log()), &[moved, copy, &row.id]);
+
+    let line = format!("googleTaskInsert: {}\n", row.id);
+    fs::write(fx.work().join(copy), fx.read(copy).replace(&line, "")).unwrap();
+    let row = fx.stored(fx.record(&row.id), |record| record.next_retry_at = None);
+    let row = fx.drained(&row);
+    assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
+    assert_eq!(fx.calls("insert"), 1);
+    assert!(fx.read(moved).contains("googleTaskId: "));
+    assert!(!fx.read(copy).contains("googleTaskId: "));
 }
 
 #[test]

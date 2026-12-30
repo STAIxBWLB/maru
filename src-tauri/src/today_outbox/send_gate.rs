@@ -1074,7 +1074,8 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 
 /// Remove the line after Google refused the insert, also from a note that moved
 /// within the folders the guard reads. The answer is the path of the one note that
-/// had it: without the line, only that path leads to the note.
+/// had it: without the line, only that path leads to the note. While a copy keeps
+/// the line, the note keeps it too, or the next run would send the copy.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1092,7 +1093,16 @@ pub(super) fn unmark_refused(
             format!("{line}. {reason}")
         })?;
     }
-    let carriers = guard.carriers(record);
+    let mut carriers = guard.carriers(record);
+    // The note of the call comes last, so that a write that fails, or a stop
+    // between two writes, never leaves the line in a copy alone.
+    carriers.sort_by_key(|note| note.has_name(&record.task_path));
+    if carriers.len() > 1 && !carriers.iter().any(|note| note.has_name(&record.task_path)) {
+        return Err(format!(
+            "{line}, because {} have it and Maru cannot say which one is the item. Remove it from every note that is not this item; the next sync then tries again",
+            names_of(&carriers),
+        ));
+    }
     for note in &carriers {
         unmark_note(workspace, lease, work, note, record)?;
     }
