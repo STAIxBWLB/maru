@@ -664,6 +664,54 @@ fn two_possible_notes_of_an_unknown_insert_ask_for_its_line() {
     assert!(!fx.read(other).contains("list-9"));
 }
 
+/// Two requests know a note with this name, and the ID written by hand does not say
+/// which of them made its item.
+#[test]
+fn an_id_by_hand_does_not_end_one_of_two_unknown_inserts() {
+    const OTHER: &str = "tasks/backlog/task.md";
+    for (list, chosen) in [
+        (Some("list-8"), false),
+        (Some("list-8"), true),
+        (None, false),
+    ] {
+        let fx = Fixture::new();
+        let first = unknown(&fx, OutboxOp::Upsert);
+        let second = fx.stored(fx.queue(OutboxOp::Upsert, OTHER, ""), |record| {
+            record.google_task_list_id = list.map(str::to_string);
+            record.status = OutboxStatus::AuthBlocked;
+            record.last_error = Some(send_gate::unknown_insert_text(record, ""));
+        });
+        let raw = task("backlog", "Ship it", "googleTaskId: g-9\n");
+        fx.note(OTHER, &raw);
+        let gws = fx.gws("gws", OK);
+        let clear = |record: &OutboxRecord, reason: &str| {
+            for needle in [OTHER, &first.id, &second.id] {
+                assert!(reason.contains(needle), "{}: {reason}", record.id);
+            }
+        };
+        for record in [&first, &second] {
+            if chosen {
+                // A chosen row keeps its record, and the run says why.
+                let outcome = fx.drain_ids(&gws, NOW, &[&record.id]).unwrap();
+                clear(record, &outcome.unfinished[0].reason);
+            } else {
+                fx.drain(&gws, NOW);
+                clear(record, &fx.record(&record.id).last_error.unwrap());
+            }
+        }
+        assert_eq!((fx.read(OTHER), fx.log()), (raw, String::new()));
+        for record in [&first, &second] {
+            assert_eq!(fx.record(&record.id).status, OutboxStatus::AuthBlocked);
+        }
+
+        // Its line says which one it is.
+        fx.set(OTHER, "googleTaskInsert", Some(&first.id));
+        settled((fx.drained(&first), fx.log()));
+        let note = fx.read(OTHER);
+        assert!(note.contains("googleTaskListId: list-9"), "{note}");
+    }
+}
+
 #[test]
 fn an_owed_event_id_comes_with_the_calendar_that_has_the_event() {
     let fx = Fixture::new();

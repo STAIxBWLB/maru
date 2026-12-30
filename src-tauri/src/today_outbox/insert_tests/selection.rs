@@ -5,7 +5,12 @@ use super::*;
 const HOUR_LATER: &str = "2026-07-21T10:00:00+09:00";
 
 impl Fixture {
-    fn drain_ids(&self, gws: &str, now: &str, ids: &[&str]) -> Result<DrainOutcome, String> {
+    pub(super) fn drain_ids(
+        &self,
+        gws: &str,
+        now: &str,
+        ids: &[&str],
+    ) -> Result<DrainOutcome, String> {
         let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
         drain_counting(
             self.work_path(),

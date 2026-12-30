@@ -486,6 +486,24 @@ impl Note {
     fn has_line_of(&self, record: &OutboxRecord) -> bool {
         request_in(record.op, &self.header).as_deref() == Some(record.id.as_str())
     }
+
+    /// The same by the text of a header that cannot be read. Elsewhere in the note
+    /// the ID is only a mention.
+    fn may_have_line_of(&self, record: &OutboxRecord) -> bool {
+        let text = self.raw.trim_start_matches('\u{feff}');
+        let text = text.replace("\r\n", "\n");
+        if let Ok(header) = strict_header(&text) {
+            return request_in(record.op, &header).as_deref() == Some(record.id.as_str());
+        }
+        let Ok((header, _)) = crate::frontmatter::split_yaml(&text) else {
+            return false;
+        };
+        header.lines().any(|line| {
+            let value = line.strip_prefix(request_key(record.op));
+            let value = value.and_then(|rest| rest.trim_start().strip_prefix(':'));
+            value.is_some_and(|value| value.trim().trim_matches(['"', '\'']) == record.id)
+        })
+    }
 }
 
 fn names_of(notes: &[&Note]) -> String {
@@ -632,8 +650,8 @@ pub(crate) struct InsertGuard<'a> {
     records: &'a [OutboxRecord],
     notes: OnceCell<Notes>,
     trash: OnceCell<Notes>,
-    /// Whether every file of the outbox can be read.
-    outbox: OnceCell<Result<(), String>>,
+    /// Every stored record, or why a file of the outbox cannot be read.
+    outbox: OnceCell<Result<Vec<OutboxRecord>, String>>,
 }
 
 impl<'a> InsertGuard<'a> {
@@ -915,14 +933,14 @@ fn all_records(work: &Path, so: &str) -> Result<Vec<OutboxRecord>, String> {
 pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuard>) -> Decision {
     // One reading gives the records and says whether it is complete: an insert that
     // only a second one finds would not count as an earlier one.
-    let (records, outbox) = match run {
-        Some(run) => (Err(()), run.outbox.clone()),
-        None => match all_records(work, note_check::NOT_SENT) {
-            Ok(records) => (Ok(records), OnceCell::from(Ok(()))),
-            Err(err) => (Err(()), OnceCell::from(Err(err))),
-        },
+    let outbox = match run {
+        Some(run) => run.outbox.clone(),
+        None => OnceCell::from(all_records(work, note_check::NOT_SENT)),
     };
-    let records = records.unwrap_or_else(|()| list_records(work).unwrap_or_default());
+    let records = match outbox.get() {
+        Some(Ok(records)) => records.clone(),
+        _ => list_records(work).unwrap_or_default(),
+    };
     let mut guard = InsertGuard::new(work, &records);
     guard.outbox = outbox;
     guard.decide(record)
@@ -1105,11 +1123,11 @@ pub(super) fn unmark_refused(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
-    // A note that cannot be read is no sign of the line, but at the path of the
-    // call it may be the note itself.
+    // A note that cannot be read is no sign of the line, and neither is a mention
+    // of its ID. At the path of the call it may be the note itself.
     let mut may_have = guard.notes().all.iter().filter(|note| {
         note.has_line_of(record)
-            || note.fault.is_some() && note.raw.contains(&record.id)
+            || note.fault.is_some() && note.may_have_line_of(record)
             || note.opaque && note.has_name(&record.task_path)
     });
     if let (Some(note), None) = (may_have.next(), may_have.next()) {

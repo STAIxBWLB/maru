@@ -1545,13 +1545,18 @@ fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
             "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
             false,
         ),
+        // Line endings that Maru does not write into.
+        ("status: active\ngoogleTaskInsert: ID\r", false),
         // Another note cannot be read, and nothing says that it has the line.
         (one_line, true),
     ] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
         let record = fx.queue(OutboxOp::Upsert, PATH, "");
-        let raw = format!("---\n{header}\n---\n# Ship it\n").replace("ID", &record.id);
+        let mut raw = format!("---\n{header}\n---\n# Ship it\n").replace("ID", &record.id);
+        if raw.contains('\r') {
+            raw = raw.replace('\r', "").replace('\n', "\r\n");
+        }
         fs::write(fx.work().join("saved.txt"), &raw).unwrap();
         let mut edit = format!("mkdir -p tasks/done && rm {PATH} && mv saved.txt {MOVED}");
         if unreadable {
@@ -1568,6 +1573,37 @@ fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
         sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
         assert!(fx.read(MOVED).contains("googleTaskId: g-1"), "{header}");
         assert_eq!(fx.read(PATH), other);
+    }
+}
+
+/// A damaged note tells of the request in its text. That is not the line.
+#[test]
+fn a_refused_insert_does_not_take_a_note_that_mentions_it_for_its_own() {
+    const OTHER: &str = "tasks/done/other.md";
+    for damaged in [
+        "---\r\ntitle: Ship it\r\nstatus: active\r\n---\r\ngoogleTaskInsert: ID\r\n",
+        "---\ntitle: [Ship it\nstatus: active\n---\ngoogleTaskInsert: ID\n",
+        "---\ntitle: [Ship it\nabout: |\n  googleTaskInsert: ID\n---\n# Ship it\n",
+    ] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        fs::write(fx.work().join("saved.txt"), task("active", "Ship it", "")).unwrap();
+        fs::write(
+            fx.work().join("other.txt"),
+            damaged.replace("ID", &record.id),
+        )
+        .unwrap();
+        let edit = format!("mkdir -p tasks/done && mv saved.txt {PATH} && mv other.txt {OTHER}");
+        fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+        assert_eq!(fx.record(&record.id).sent_from, None, "{damaged}");
+
+        let other = task("active", "Ship it", "due: 2026-08-01\n");
+        fx.note(OTHER, &other);
+        let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+        sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+        assert!(fx.read(PATH).contains("googleTaskId: g-1"));
+        assert_eq!(fx.read(OTHER), other);
     }
 }
 

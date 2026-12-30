@@ -73,12 +73,18 @@ impl InsertGuard<'_> {
                 if call.op == OutboxOp::CalendarDelete
                     || call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
-                let read = || all_records(self.work, NOT_SENT).map(|_| ());
-                self.outbox.get_or_init(read).clone().map(|()| decision)
+                self.outbox().map(|_| decision)
             }
             _ => Ok(decision),
         });
         decided.unwrap_or_else(Decision::Hold)
+    }
+
+    /// The whole outbox, also when the guard was asked about one record.
+    fn outbox(&self) -> Result<&[OutboxRecord], String> {
+        let read = || all_records(self.work, NOT_SENT);
+        let records = self.outbox.get_or_init(read).as_ref();
+        records.map(Vec::as_slice).map_err(String::clone)
     }
 
     /// The notes whose header names this ID.
@@ -119,11 +125,13 @@ impl InsertGuard<'_> {
                     ));
                 }
                 let unlisted = |link: Link| link.container.is_none();
+                let unlisted = note.link(record.op).is_some_and(unlisted);
+                if unlisted {
+                    self.sole_claim(record, note, so)?;
+                }
                 // Its list or calendar would be written into this note, which may
                 // be another one at the same path or with the same file name.
-                if container_of(record).0.is_some()
-                    && note.link(record.op).is_some_and(unlisted)
-                    && !self.has_title_of(record, note)
+                if unlisted && container_of(record).0.is_some() && !self.has_title_of(record, note)
                 {
                     return Err(format!(
                         "note_ambiguous: {} may be the note of this request but does not have its title, so {so}. If it is that note, write the line \"{}: {}\" into it; the next sync then tries again",
@@ -136,6 +144,32 @@ impl InsertGuard<'_> {
             }
         };
         Ok(note.link(record.op).map(|link| (note, link)))
+    }
+
+    /// An error when another unknown insert, into another list or calendar, may have
+    /// made the item of this note, which names none.
+    fn sole_claim(&self, record: &OutboxRecord, note: &Note, so: &str) -> Result<(), String> {
+        let claims = |other: &&OutboxRecord| {
+            other.id != record.id
+                && other.op == record.op
+                && other.status != OutboxStatus::Synced
+                && insert_unconfirmed(other)
+                && container_of(other).0 != container_of(record).0
+                && note.names().any(|name| may_be_its_note(other, name))
+                && self.carriers(other).is_empty()
+                && self.has_title_of(other, note)
+        };
+        let Some(other) = self.outbox()?.iter().find(claims) else {
+            return Ok(());
+        };
+        let key = request_key(record.op);
+        Err(format!(
+            "note_ambiguous: {rel} may be the note of this request or of the one for {path}, so {so}. Write the line \"{key}: {id}\" into it if this request made its item, or \"{key}: {other_id}\" if the other one did; the next sync then tries again",
+            rel = note.rel,
+            path = last_path(other),
+            id = record.id,
+            other_id = other.id,
+        ))
     }
 
     /// The note still has the title that this request was queued with.
