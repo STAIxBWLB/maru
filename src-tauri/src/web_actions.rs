@@ -450,6 +450,14 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     let sends = note_to_send(&work, &record);
     let rel = match &sends {
         Ok((rel, _)) => rel.clone(),
+        // The line is in other notes, so what is at the last path says nothing.
+        Err(reason)
+            if ["note_ambiguous:", "note_in_trash:"]
+                .iter()
+                .any(|kind| reason.starts_with(kind)) =>
+        {
+            return Err(repair_conflict(reason.clone()));
+        }
         Err(_) => last_path(&record).to_string(),
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
@@ -467,8 +475,9 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     }
 
     let frontmatter = yaml_to_json(&parse_frontmatter(&raw).meta);
-    let note_list_id = string_field(&frontmatter, "googleTaskListId")
-        .or_else(|| string_field(&frontmatter, "google_task_list_id"));
+    let other_spelling = string_field(&frontmatter, "google_task_list_id");
+    let normalized = other_spelling.is_none();
+    let note_list_id = string_field(&frontmatter, "googleTaskListId").or(other_spelling);
     let current_list_id = record
         .google_task_list_id
         .as_deref()
@@ -500,7 +509,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     }
     lease.ensure_covered([note.clone()])?;
 
-    let updated_note = if note_list_id.as_deref() == Some(default_task_list_id) {
+    let updated_note = if normalized && note_list_id.as_deref() == Some(default_task_list_id) {
         raw.clone()
     } else {
         update_frontmatter_content(&raw, "google_task_list_id", None)
@@ -2510,6 +2519,12 @@ mod tests {
             // The retry would change the linked task, not make a new one.
             ("google_task_id: g-1\ngoogleTaskListId: invalid-list", false),
             ("google_task_list_id: invalid-list", true),
+            // The person already wrote the new list.
+            ("google_task_list_id: current-list", true),
+            (
+                "googleTaskListId: current-list\ngoogle_task_list_id: current-list",
+                true,
+            ),
         ] {
             let (tmp, _) = setup("upsert", PATH, raw);
             let record = blocked_web_upsert(&tmp);
@@ -2544,9 +2559,16 @@ mod tests {
         for note in notes {
             fs::write(tmp.path().join(note), raw.replace("status: active", &line)).unwrap();
         }
-        let error = repair(&tmp, &record, "current-list").unwrap_err();
-        for note in notes {
-            assert!(error.message.contains(note), "{}", error.message);
+        // Also when another, linked task is at the old path by then.
+        let linked = raw.replace("---\n# Task", "googleTaskId: g-1\n---\n# Other");
+        for other in [None, Some(linked)] {
+            if let Some(other) = other {
+                fs::write(tmp.path().join("tasks/active/task.md"), other).unwrap();
+            }
+            let error = repair(&tmp, &record, "current-list").unwrap_err();
+            for note in notes {
+                assert!(error.message.contains(note), "{}", error.message);
+            }
         }
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
     }
