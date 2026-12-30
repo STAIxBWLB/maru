@@ -188,7 +188,10 @@ fn the_lock_covers_a_note_behind_a_link_under_any_tasks_root() {
             .replace("Invalid Value", "Not Found");
         fx.drain(&fx.gws("gws", &gone), NOW);
         let row = fx.record(&record.id);
-        assert!(!fx.read(&rel).contains("g-1"), "{root}: {row:?}");
+        let reason = row.last_error.unwrap();
+        assert!(reason.starts_with("item_not_found: "), "{root}: {reason}");
+        assert!(reason.contains(&rel), "{root}: {reason}");
+        assert!(fx.read(&rel).contains("g-1"), "{root}: {}", fx.read(&rel));
     }
 }
 

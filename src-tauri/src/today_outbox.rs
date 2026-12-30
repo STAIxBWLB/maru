@@ -46,6 +46,7 @@ static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
 // An outcome-unknown Upsert without a provider ID must never offer ordinary retry.
 pub(crate) const PROVIDER_OUTCOME_UNKNOWN: &str = "provider_outcome_unknown:";
+/// Older versions stored this when they were about to make a missing item again.
 const UPSERT_RECREATING: &str = "upsert_task_missing_recreating";
 const PROVIDER_LOCAL_COMMIT_FAILED: &str = "provider_succeeded_local_commit_failed:";
 
@@ -181,10 +182,6 @@ pub struct OutboxRecord {
     /// The note this insert was sent from, when it was no longer at `task_path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
-    /// The ID of the item that Google confirmed as gone from the stored list or
-    /// calendar. The insert that replaces it goes only there.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gone_item: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -643,7 +640,6 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         last_error: None,
         link_pending: Some(false),
         sent_from: None,
-        gone_item: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
         record_revision: None,
@@ -1163,10 +1159,9 @@ fn write_back_task_id(
     send_gate::replace_note(workspace, work, record.op, &record.task_path, raw, &updated)
 }
 
-/// True when a terminal provider failure should recreate the task rather than
-/// discharge the record: an `Upsert` that was patching a `googleTaskId` the
-/// provider no longer knows.
-fn upsert_needs_recreate(record: &OutboxRecord) -> bool {
+/// An update of an item that has an ID. It still has to land when Google does not
+/// have the item, unlike a complete or a delete, so it is never dropped for that.
+fn updates_item(record: &OutboxRecord) -> bool {
     record.op.creates_remote() && !record.google_task_id.is_empty()
 }
 
@@ -1469,9 +1464,6 @@ fn drain_record(
                 // Without its line, the note is found only by a path from now on.
                 let moved = call.task_path != current.task_path;
                 current.sent_from = moved.then(|| call.task_path.clone());
-            } else {
-                // What Google said before is not the answer to this call.
-                current.gone_item = None;
             }
             // Durable before the provider call: even a moved root or revoked
             // policy cannot later turn an unknown result into an automatic insert.
@@ -1709,35 +1701,10 @@ fn drain_record(
                         record.last_error = Some(send_gate::unknown_insert_text(&record, &detail));
                         OutboxStatus::AuthBlocked
                     } else if holds_for_person(&detail) {
+                        let detail = send_gate::with_next_step(&call, detail);
                         record.last_error = Some(send_gate::with_kept_line(detail, &unmarked));
                         OutboxStatus::AuthBlocked
-                    } else if is_terminal_error(&detail) && upsert_needs_recreate(&record) {
-                        // The item is gone, but an update is not satisfied by its
-                        // absence the way a complete or a delete is: it still has
-                        // to land. Only Google's own code proves it. On other text
-                        // the ID stays, and the retry patches again. If the list
-                        // itself is what 404s, the insert 404s too and falls
-                        // through to the discharge below, so this converges.
-                        if matches!(crate::gmail_gws::gws_error_code(&detail), Some(404 | 410)) {
-                            // Stored first: after a stop, only this tells the note that
-                            // lost the gone ID from one whose link a person removed.
-                            record.gone_item = Some(record.google_task_id.clone());
-                            write_record_in_transaction(lease, work, &record)?;
-                            last_owned_revision = record_revision(&record);
-                            match send_gate::forget_item(&workspace, lease, work, &call) {
-                                Ok(true) => record.google_task_id = String::new(),
-                                // The note lost the ID meanwhile or names another list
-                                // or calendar; the retry decides.
-                                Ok(false) => record.gone_item = None,
-                                Err(err) => {
-                                    back_off(&mut record, format!("{err}\n{detail}"))?;
-                                    return Ok(OutboxStatus::RetryNeeded);
-                                }
-                            }
-                        }
-                        back_off(&mut record, format!("{UPSERT_RECREATING}: {detail}"))?;
-                        return Ok(OutboxStatus::RetryNeeded);
-                    } else if is_terminal_error(&detail) {
+                    } else if is_terminal_error(&detail) && !updates_item(&record) {
                         // Remote task/list is gone: the op is moot. Discharge the
                         // record (delete + event) instead of retrying forever. It
                         // counts as drained, but a new item was asked for and does
@@ -1773,6 +1740,7 @@ fn drain_record(
                         }
                         return Ok(OutboxStatus::Synced);
                     } else {
+                        let detail = send_gate::with_next_step(&call, detail);
                         back_off(&mut record, send_gate::with_kept_line(detail, &unmarked))?;
                         return Ok(OutboxStatus::RetryNeeded);
                     }
@@ -2947,11 +2915,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn upsert_patch_against_a_missing_task_recreates_instead_of_discharging() {
+    fn upsert_patch_against_a_missing_task_is_held_instead_of_discharged() {
         let tmp = tempfile::tempdir().unwrap();
         let work_path = tmp.path().to_string_lossy().to_string();
         let log = tmp.path().join("gws-args.log");
-        // 404 on patch, success on insert — the two calls this test drives.
+        // 404 on patch; an insert would succeed, and must not run.
         let fake = write_fake_gws(
             tmp.path(),
             "gws-404-then-ok",
@@ -2961,56 +2929,36 @@ pub(crate) mod tests {
             ),
         );
         upsert_record(tmp.path(), "g-stale");
-        // The note names the list, so the ID cannot be in another one.
-        fs::write(
-            tmp.path().join("tasks/active/task.md"),
-            "---\nstatus: active\ngoogleTaskId: g-stale\ngoogleTaskListId: list-7\n---\n# Ship it\n",
-        )
-        .unwrap();
+        let raw =
+            "---\nstatus: active\ngoogleTaskId: g-stale\ngoogleTaskListId: list-7\n---\n# Ship it\n";
+        fs::write(tmp.path().join("tasks/active/task.md"), raw).unwrap();
 
-        // First drain: the patch 404s. The op is NOT satisfied by the task
-        // being gone, so the record survives with the stale id cleared.
-        let outcome = task_integrations_drain(
-            work_path.clone(),
-            NOW.to_string(),
-            Some(fake.to_string_lossy().to_string()),
-        )
-        .unwrap();
-        assert_eq!(outcome.failed, 1);
-        assert_eq!(outcome.drained, 0);
-        let record = &read_task_integrations(work_path.clone()).unwrap()[0];
-        assert_eq!(record.status, OutboxStatus::RetryNeeded);
-        assert_eq!(record.google_task_id, "");
-        assert!(record
-            .last_error
-            .as_deref()
-            .unwrap()
-            .starts_with("upsert_task_missing_recreating"));
-
-        // Second drain, once the backoff elapses: it inserts and writes the
-        // new id back into the note.
-        let outcome = task_integrations_drain(
-            work_path.clone(),
-            "2026-07-21T09:05:00+09:00".to_string(),
-            Some(fake.to_string_lossy().to_string()),
-        )
-        .unwrap();
-        assert_eq!(outcome.drained, 1);
-        let record = &read_task_integrations(work_path).unwrap()[0];
-        assert_eq!(record.status, OutboxStatus::Synced);
-        assert_eq!(record.google_task_id, "g-recreated");
-        assert!(fs::read_to_string(tmp.path().join("tasks/active/task.md"))
-            .unwrap()
-            .contains("googleTaskId: g-recreated"));
+        // The op is NOT satisfied by the task being gone, so the record survives
+        // with its ID, and each later try is the same update.
+        for now in [NOW, "2026-07-21T09:05:00+09:00"] {
+            let outcome = task_integrations_drain(
+                work_path.clone(),
+                now.to_string(),
+                Some(fake.to_string_lossy().to_string()),
+            )
+            .unwrap();
+            assert_eq!((outcome.drained, outcome.failed), (0, 1));
+            let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+            assert_eq!(record.status, OutboxStatus::RetryNeeded);
+            assert_eq!(record.google_task_id, "g-stale");
+            let reason = record.last_error.as_deref().unwrap();
+            assert!(reason.starts_with("item_not_found: "), "{reason}");
+        }
+        let note = fs::read_to_string(tmp.path().join("tasks/active/task.md")).unwrap();
+        assert_eq!(note, raw);
         let logged = fs::read_to_string(&log).unwrap();
-        assert!(logged.contains("tasks tasks patch"));
-        assert!(logged.contains("tasks tasks insert"));
+        assert_eq!(logged.matches("tasks tasks patch").count(), 2, "{logged}");
+        assert!(!logged.contains("tasks tasks insert"), "{logged}");
     }
 
     #[test]
-    fn a_404_on_the_recreated_insert_still_discharges_the_record() {
-        // The tasklist itself is gone: clearing the id cannot help, so the
-        // record must not retry forever.
+    fn a_404_on_an_insert_discharges_the_record() {
+        // The tasklist itself is gone, so the record must not retry forever.
         let tmp = tempfile::tempdir().unwrap();
         let work_path = tmp.path().to_string_lossy().to_string();
         let fake = write_fake_gws(

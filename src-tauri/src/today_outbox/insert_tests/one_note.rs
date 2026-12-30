@@ -503,26 +503,23 @@ fn an_id_in_one_note_and_the_line_in_another_hold_the_request() {
 }
 
 #[test]
-fn an_item_is_created_again_only_after_every_note_was_read() {
+fn a_copy_that_comes_during_a_refused_update_holds_the_next_try() {
     let fx = Fixture::new();
-    let link = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
-    let raw = task("active", "Ship it", link);
+    let raw = task("active", "Ship it", "googleTaskId: g-1\n");
     fx.note(PATH, &raw);
     fx.note("copy.txt", &raw.replace('\n', "\r\n"));
     let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
-    let gone = "case \"$*\" in *patch*) echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1;; esac\necho '{\"id\":\"g-new\"}'\n";
+    let gone = "echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1\n";
     fx.drain(&during(&fx, &format!("cp copy.txt {COPY}"), gone), NOW);
+    fx.drain(&fx.gws("gws", OK), LATER);
     let reason = fx.record(&record.id).last_error.unwrap();
     assert!(reason.contains(COPY), "{reason}");
     assert_eq!(fx.read(PATH), raw);
-    assert_eq!(fx.calls("tasks insert"), 0);
 
     fs::remove_file(fx.work().join(COPY)).unwrap();
-    for now in [LATER, "2026-07-22T12:00:00+09:00"] {
-        fx.drain(&fx.gws("gws", gone), now);
-    }
-    assert!(fx.read(PATH).contains("googleTaskId: g-new"));
-    assert_eq!(fx.calls("tasks insert"), 1);
+    fx.drain(&fx.gws("gws", OK), "2026-07-22T12:00:00+09:00");
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert_eq!((fx.calls("patch"), fx.calls("insert")), (2, 0));
 }
 
 #[test]
@@ -1022,8 +1019,8 @@ fn the_line_of_a_request_that_makes_no_item_does_not_name_the_list() {
 }
 
 #[test]
-fn the_line_of_an_insert_that_replaces_another_item_does_not_name_the_list() {
-    // The new item for g-0 is not made yet, so g-2 is not in the list of that insert.
+fn the_line_of_an_insert_that_did_not_run_does_not_name_the_list() {
+    // The new item is not made yet, so g-2 is not in the list of that insert.
     // Once the insert may have run, g-2 can be its item, written by a person.
     for (error, list) in [
         (None, "list-7"),
@@ -1032,7 +1029,6 @@ fn the_line_of_an_insert_that_replaces_another_item_does_not_name_the_list() {
         let fx = Fixture::new();
         let waiting = fx.stored(fx.queue(OutboxOp::Upsert, COPY, ""), |record| {
             record.google_task_list_id = Some("list-other".to_string());
-            record.gone_item = Some("g-0".to_string());
             record.last_error = error.map(str::to_string);
         });
         let extra = format!("googleTaskId: g-2\ngoogleTaskInsert: {}\n", waiting.id);

@@ -32,13 +32,6 @@ impl Fixture {
         })
     }
 
-    /// An update whose item is gone from list-7, as Google said.
-    pub(super) fn gone(&self, id: &str) -> OutboxRecord {
-        self.stored(self.queue(OutboxOp::Upsert, PATH, id), |record| {
-            record.gone_item = Some(id.to_string());
-        })
-    }
-
     pub(super) fn with_line(&self, record: &OutboxRecord, extra: &str) -> String {
         let line = format!("googleTaskInsert: {}\n{extra}", record.id);
         task("active", "Ship it", &line)
@@ -105,42 +98,141 @@ fn an_id_that_the_person_removed_after_the_write_is_not_written_again() {
 }
 
 #[test]
-fn a_gone_item_is_created_again_only_when_the_note_names_its_list() {
-    let fx = Fixture::new();
-    let note = task("active", "Ship it", "googleTaskId: g-1\n");
-    fx.note(PATH, &note);
-    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
-    fx.drain(&fx.gws("gws", GONE), NOW);
-    fx.drain(&fx.gws("gws", GONE), LATER);
-    let row = fx.record(&record.id);
-    assert_eq!(row.google_task_id, "g-1");
-    let reason = row.last_error.unwrap();
-    for needle in ["googleTaskListId", PATH] {
-        assert!(reason.contains(needle), "{reason}");
-    }
-    assert_eq!(fx.calls("tasks insert"), 0);
-    assert_eq!(fx.read(PATH), note);
+fn an_update_without_an_item_at_google_waits_and_makes_no_new_one() {
+    for (op, id, container, named) in LINKS {
+        for code in ["404", "410"] {
+            for listed in [true, false] {
+                let case = format!("{op:?} {code} {listed}");
+                let list = format!("{container}: {named}\n");
+                let (fx, record, raw) = linked(op, if listed { &list } else { "" });
+                let gone = GONE.replace("404", code);
+                for (now, attempts) in [(NOW, 1), (LATER, 2), (NEXT_DAY, 3)] {
+                    assert_eq!(fx.drain(&fx.gws("gws", &gone), now).failed, 1, "{case}");
+                    let row = fx.record(&record.id);
+                    assert_eq!(row.status, OutboxStatus::RetryNeeded, "{case}");
+                    assert_eq!(
+                        (row.attempts, row.google_task_id.as_str()),
+                        (attempts, "g-1")
+                    );
+                    let reason = row.last_error.unwrap();
+                    assert!(reason.starts_with("item_not_found: "), "{case}: {reason}");
+                    for needle in ["g-1", PATH, id, container, "Not Found"] {
+                        assert!(reason.contains(needle), "{needle} is not in {reason}");
+                    }
+                    assert_eq!(fx.read(PATH), raw, "{case}");
+                }
+                assert_eq!((fx.calls("patch"), fx.calls("insert")), (3, 0), "{case}");
 
-    fx.set(PATH, "googleTaskListId", Some("list-7"));
-    fx.drain(&fx.gws("gws", GONE), "2026-07-22T12:00:00+09:00");
-    let between = fx.read(PATH);
-    assert!(between.contains(&record.id), "{between}");
-    assert!(!between.contains("g-1"), "{between}");
-    fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
-    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
-    assert_eq!(fx.calls("tasks insert"), 1);
-    assert!(fx.read(PATH).contains("googleTaskId: g-new"));
+                // The item is there again.
+                fx.drain(&fx.gws("gws", OK), LAST);
+                assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced, "{case}");
+                assert_eq!((fx.calls("patch"), fx.calls("insert")), (4, 0), "{case}");
+            }
+        }
+    }
 }
 
 #[test]
-fn a_stop_between_the_note_and_the_record_continues_as_the_new_insert() {
+fn the_path_of_the_note_does_not_decide_how_a_missing_item_waits() {
+    let rel = "tasks/active/oauth-token-scope.md";
     let fx = Fixture::new();
-    // The note has lost the gone ID; the record still names it.
-    let record = fx.gone("g-old");
+    fx.note(rel, &task("active", "Ship it", "googleTaskId: g-1\n"));
+    let record = fx.queue(OutboxOp::Upsert, rel, "g-1");
+    for now in [NOW, LATER] {
+        fx.drain(&fx.gws("gws", GONE), now);
+        let row = fx.record(&record.id);
+        assert_eq!(row.status, OutboxStatus::RetryNeeded);
+        let reason = row.last_error.unwrap();
+        assert!(reason.contains(rel) && !needs_sign_in(&reason), "{reason}");
+    }
+}
+
+#[test]
+fn an_edit_made_while_the_update_waits_is_sent_with_it() {
+    let (fx, record, raw) = linked(OutboxOp::Upsert, "");
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    fx.note(PATH, &raw.replace("Ship it", "Ship v2"));
+    fx.drain(&fx.gws("gws", OK), LATER);
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("Ship v2"), 1, "{}", fx.log());
+}
+
+#[test]
+fn a_new_item_is_made_only_after_the_id_was_taken_out_of_the_note() {
+    for (op, id, ..) in LINKS {
+        let (fx, record, _) = linked(op, "");
+        fx.drain(&fx.gws("gws", GONE), NOW);
+        fx.set(PATH, id, None);
+        fx.drain(&fx.gws("gws", GONE), LATER);
+        // The update ends without a call. A new request makes the new item.
+        assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced, "{op:?}");
+        assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 0), "{op:?}");
+        let new = fx.queue(op, PATH, "");
+        for now in [NEXT_DAY, LAST] {
+            fx.drain(&fx.gws("gws", GONE), now);
+        }
+        assert_eq!(fx.record(&new.id).status, OutboxStatus::Synced, "{op:?}");
+        assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 1), "{op:?}");
+        assert!(fx.read(PATH).contains(&format!("{id}: g-new")), "{op:?}");
+    }
+}
+
+#[test]
+fn a_request_an_older_version_would_create_again_updates_the_id_of_its_note() {
+    // That version cleared the ID of the record and left it in the note.
+    let recreating = |fx: &Fixture, op| {
+        fx.stored(fx.queue(op, PATH, ""), |record| {
+            record.link_pending = None;
+            record.status = OutboxStatus::RetryNeeded;
+            record.attempts = 1;
+            record.last_error = Some(
+                "upsert_task_missing_recreating: {\"error\":{\"code\":404,\"message\":\"Not Found\"}}"
+                    .to_string(),
+            );
+        })
+    };
+    let fx = Fixture::new();
+    let raw = task("active", "Ship it", "googleTaskId: g-1\n");
+    fx.note(PATH, &raw);
+    let record = recreating(&fx, OutboxOp::Upsert);
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!(row.status, OutboxStatus::RetryNeeded, "{row:?}");
+    assert_eq!(row.google_task_id, "g-1");
+    assert!(row.last_error.unwrap().starts_with("item_not_found: "));
+    assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 0));
+    assert_eq!(fx.read(PATH), raw);
+    fx.drain(&fx.gws("gws", OK), LATER);
+    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+    assert_eq!((fx.calls("patch"), fx.calls("insert")), (2, 0));
+
+    // The next calendar sync compares an event with its note, so this one ends.
+    let fx = Fixture::new();
+    fx.config();
+    fx.note(PATH, &event("Meet", "calendarEventId: g-1\n"));
+    let record = recreating(&fx, OutboxOp::CalendarUpsert);
+    settled((fx.drained(&record), fx.log()));
+
+    // Without an ID in the note, it is an insert that did not run yet.
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = recreating(&fx, OutboxOp::Upsert);
+    sent((fx.drained(&record), fx.log()), &["tasks insert"]);
+}
+
+#[test]
+fn a_stored_request_with_a_field_this_version_does_not_have_is_still_read() {
+    let fx = Fixture::new();
+    // An unreleased version stored the gone ID and took it out of the note.
+    let record = fx.queue(OutboxOp::Upsert, PATH, "g-old");
+    let path = record_path(fx.work(), &record.id);
+    let mut stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    stored["goneItem"] = "g-old".into();
+    fs::write(&path, stored.to_string()).unwrap();
     fx.note(PATH, &fx.with_line(&record, "googleTaskListId: list-7\n"));
-    let row = fx.drained(&record);
-    sent((row, fx.log()), &["tasks insert", "list-7"]);
-    assert!(fx.read(PATH).contains("googleTaskId: g-1"));
+    let needles = ["note_unlinked", PATH, &record.id, "g-old"];
+    held((fx.drained(&record), fx.log()), &needles);
 }
 
 #[test]
@@ -525,7 +617,7 @@ fn a_run_without_gws_does_not_read_the_notes_again_for_each_request() {
 }
 
 #[test]
-fn a_note_that_names_another_list_by_now_is_not_created_again() {
+fn an_update_goes_to_the_list_its_note_names_by_now() {
     let fx = Fixture::new();
     fx.config();
     fx.note(
@@ -550,7 +642,7 @@ fn a_note_that_names_another_list_by_now_is_not_created_again() {
 }
 
 #[test]
-fn a_note_that_names_another_calendar_by_now_is_not_created_again() {
+fn an_update_goes_to_the_calendar_its_note_names_by_now() {
     let fx = Fixture::new();
     let main = "        main: { id: c-main, label: Main }\n";
     let other = format!("{main}        other: {{ id: c-8, label: Other }}\n");
@@ -572,17 +664,6 @@ fn a_note_that_names_another_calendar_by_now_is_not_created_again() {
         "{log} {row:?}"
     );
     assert!(!log.contains("insert"), "{log}");
-}
-
-#[test]
-fn the_key_of_the_settings_is_the_calendar_that_google_answered_for() {
-    let fx = Fixture::new();
-    fx.config();
-    let link = "calendarEventId: e-1\ncalendarId: main\n";
-    fx.note(PATH, &event("Meet", link));
-    fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
-    fx.drain(&fx.gws("gws", GONE), NOW);
-    assert!(!fx.read(PATH).contains("e-1"), "{}", fx.read(PATH));
 }
 
 /// Google has no item with this ID, and the person edits the note meanwhile.
@@ -650,17 +731,10 @@ fn an_id_written_by_hand_into_a_note_outside_the_tasks_folder_is_completed() {
 fn an_insert_that_ends_unsent_takes_its_line_out_of_the_note() {
     let fx = Fixture::new();
     fx.config();
-    let link = "calendarEventId: e-1\ncalendarId: main\n";
-    fx.note(PATH, &event("Meet", link));
-    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
-    // Google no longer has the event, so the next try would create it again.
-    fx.drain(&fx.gws("gws", GONE), NOW);
-    let raw = fx.read(PATH);
-    assert!(raw.contains(&record.id), "{raw}");
-    // The person cancels it before that try.
-    let raw = raw.replacen("---\n", "---\nstatus: cancelled\n", 1);
-    fx.note(PATH, &raw);
-    let _ = fs::remove_file(&fx.calls);
+    let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "");
+    // An earlier try left its line, and the person cancels the event before the next.
+    let line = format!("status: cancelled\ncalendarEventInsert: {}\n", record.id);
+    fx.note(PATH, &event("Meet", &line));
     fx.drain(&fx.gws("gws", CREATED), LATER);
     assert_eq!(fx.log(), "");
     let row = fx.record(&record.id);
@@ -860,63 +934,47 @@ fn a_refused_update_says_why_although_its_note_lost_the_link_meanwhile() {
 }
 
 #[test]
-fn a_gone_item_is_created_again_only_in_the_list_google_answered_for() {
-    let fx = Fixture::new();
-    let link = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
-    fx.note(PATH, &task("active", "Ship it", link));
-    let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+fn a_corrected_list_gets_the_update() {
+    let (fx, record, _) = linked(OutboxOp::Upsert, "googleTaskListId: list-7\n");
     fx.drain(&fx.gws("gws", GONE), NOW);
-    assert!(fx.read(PATH).contains(&record.id), "{}", fx.read(PATH));
-
-    // The person moves the task before the new item is made.
-    fx.set(PATH, "googleTaskListId", Some("list-8"));
-    fx.drain(&fx.gws("gws", GONE), LATER);
-    assert_eq!(fx.calls("tasks insert"), 0, "{}", fx.log());
     let reason = fx.record(&record.id).last_error.unwrap();
-    for needle in ["container_changed", "g-1", "list-7", "list-8", PATH] {
-        assert!(reason.contains(needle), "{needle} is not in {reason}");
-    }
-
-    fx.set(PATH, "googleTaskListId", Some("list-7"));
-    fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
-    assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
-    assert_eq!(fx.calls("tasks insert"), 1);
+    assert!(reason.contains("in list-7"), "{reason}");
+    fx.set(PATH, "googleTaskListId", Some("list-8"));
+    let _ = fs::remove_file(&fx.calls);
+    fx.drain(&fx.gws("gws", OK), LATER);
+    sent(
+        (fx.record(&record.id), fx.log()),
+        &["patch", "list-8", "g-1"],
+    );
 }
 
 #[test]
-fn a_gone_event_is_created_again_only_in_the_calendar_google_answered_for() {
+fn a_corrected_calendar_gets_the_update() {
     let main = "        main: { id: c-main, label: Main }\n";
     let other = format!(
         "{main}        other: {{ id: c-8, label: Other }}\n        \"678\": {{ id: c-6, label: Digits }}\n"
     );
-    for (named, inserts) in [
-        ("calendarId: main", 1),
-        ("calendarId: c-main", 1),
-        ("calendarId: other", 0),
-        ("calendarId: c-8", 0),
+    for (named, calendar) in [
+        ("calendarId: main", "c-main"),
+        ("calendarId: c-main", "c-main"),
+        ("calendarId: other", "c-8"),
+        ("calendarId: c-8", "c-8"),
         // YAML reads digits without quotes as a number.
-        ("calendarId: 678", 0),
-        ("calendar_id: 678", 0),
+        ("calendarId: 678", "c-6"),
+        ("calendar_id: 678", "c-6"),
     ] {
-        let fx = Fixture::new();
+        let (fx, record, raw) = linked(OutboxOp::CalendarUpsert, "calendarId: main\n");
         fx.note("workspace.config.yaml", &CONFIG.replace(main, &other));
-        let link = "calendarEventId: e-1\ncalendarId: main\n";
-        fx.note(PATH, &event("Meet", link));
-        let record = fx.queue(OutboxOp::CalendarUpsert, PATH, "e-1");
         fx.drain(&fx.gws("gws", GONE), NOW);
-        assert!(!fx.read(PATH).contains("e-1"), "{}", fx.read(PATH));
-        let unlinked = fx.read(PATH);
-        assert!(unlinked.contains("calendarId: main\n"), "{unlinked}");
-        fx.note(PATH, &unlinked.replace("calendarId: main", named));
-        fx.drain(&fx.gws("gws", GONE), LATER);
-        let row = fx.record(&record.id);
-        assert_eq!(fx.calls("insert"), inserts, "{named}: {row:?}");
-        if inserts == 0 {
-            let reason = row.last_error.unwrap();
-            assert!(reason.contains("container_changed"), "{reason}");
-            let kept = fx.read(PATH);
-            assert!(kept.contains(&format!("{named}\n")), "{kept}");
-        }
+        let reason = fx.record(&record.id).last_error.unwrap();
+        assert!(reason.contains("in c-main"), "{reason}");
+        fx.note(PATH, &raw.replace("calendarId: main", named));
+        let _ = fs::remove_file(&fx.calls);
+        fx.drain(&fx.gws("gws", OK), LATER);
+        sent(
+            (fx.record(&record.id), fx.log()),
+            &["patch", calendar, "g-1"],
+        );
     }
 }
 
@@ -968,18 +1026,10 @@ fn a_request_line_without_the_id_does_not_prove_that_the_item_is_gone() {
 }
 
 #[test]
-fn an_older_answer_does_not_prove_that_the_item_of_a_later_call_is_gone() {
-    let fx = Fixture::new();
-    // Google said that the item is gone, but it is there again by the next call.
-    let record = fx.gone("g-1");
-    let link = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
-    fx.note(PATH, &fx.with_line(&record, link));
-    let busy = "echo '{\"error\":{\"code\":503,\"message\":\"Busy\"}}'; exit 1\n";
-    fx.drain(&fx.gws("gws", busy), NOW);
-    assert_eq!(fx.calls("patch"), 1, "{}", fx.log());
-    assert_eq!(fx.record(&record.id).gone_item, None);
-
-    fx.set(PATH, "googleTaskId", None);
+fn a_missing_item_does_not_say_what_the_line_without_the_id_means() {
+    let (fx, record, _) = linked(OutboxOp::Upsert, "");
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    fx.note(PATH, &fx.with_line(&record, "googleTaskListId: list-7\n"));
     fx.drain(&fx.gws("gws", GONE), LATER);
     assert_eq!(fx.calls("tasks insert"), 0, "{}", fx.log());
     let reason = fx.record(&record.id).last_error.unwrap();
@@ -1002,60 +1052,33 @@ const LINKS: [(OutboxOp, &str, &str, &str); 2] = [
     ),
 ];
 
-/// A note whose item Google confirmed as gone: it has the line of the request and
-/// its list or calendar, and no ID. With the text it had before.
-fn replacing(op: OutboxOp) -> (Fixture, OutboxRecord, String) {
-    let (_, id, container, named) = LINKS.into_iter().find(|link| link.0 == op).unwrap();
+const NEXT_DAY: &str = "2026-07-22T12:00:00+09:00";
+const LAST: &str = "2026-07-23T12:00:00+09:00";
+
+/// A note with the item `g-1`, and an update of that item.
+fn linked(op: OutboxOp, extra: &str) -> (Fixture, OutboxRecord, String) {
     let fx = Fixture::new();
     fx.config();
-    let link = format!("{id}: g-1\n{container}: {named}\n");
     let raw = if op.is_calendar() {
-        event("Meet", &link)
+        event("Meet", &format!("calendarEventId: g-1\n{extra}"))
     } else {
-        task("active", "Ship it", &link)
+        task("active", "Ship it", &format!("googleTaskId: g-1\n{extra}"))
     };
     fx.note(PATH, &raw);
     let record = fx.queue(op, PATH, "g-1");
-    fx.drain(&fx.gws("gws", GONE), NOW);
-    let between = fx.read(PATH);
-    assert!(between.contains(&record.id), "{between}");
-    assert!(!between.contains("g-1"), "{between}");
     (fx, record, raw)
 }
 
 #[test]
-fn a_gone_item_is_not_created_again_while_its_note_names_no_list_or_calendar() {
-    for (op, _, container, named) in LINKS {
-        let (fx, record, _) = replacing(op);
-        // The person moves the note and removes the key before the new item is made.
-        fx.rename(PATH, "tasks/active/moved.md");
-        fx.set("tasks/active/moved.md", container, None);
-        fx.drain(&fx.gws("gws", GONE), LATER);
-        let row = fx.record(&record.id);
-        assert_eq!(fx.calls("insert"), 0, "{op:?}: {row:?}");
-        assert_eq!(row.status, OutboxStatus::RetryNeeded);
-        let reason = row.last_error.unwrap();
-        for needle in ["container_changed", "g-1", container, "moved.md"] {
-            assert!(reason.contains(needle), "{needle} is not in {reason}");
-        }
-
-        fx.set("tasks/active/moved.md", container, Some(named));
-        fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
-        assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
-        assert_eq!(fx.calls("insert"), 1);
-    }
-}
-
-#[test]
-fn a_gone_item_is_not_created_again_while_another_file_may_have_its_id() {
+fn a_copy_that_comes_while_the_update_waits_holds_it() {
     for (op, ..) in LINKS {
         for crlf in [false, true] {
-            let (fx, record, raw) = replacing(op);
+            let (fx, record, raw) = linked(op, "");
+            fx.drain(&fx.gws("gws", GONE), NOW);
             let copy = if crlf { raw.replace('\n', "\r\n") } else { raw };
             fx.note(COPY, &copy);
-            fx.drain(&fx.gws("gws", GONE), LATER);
+            fx.drain(&fx.gws("gws", OK), LATER);
             let row = fx.record(&record.id);
-            assert_eq!(fx.calls("insert"), 0, "{op:?} {crlf}: {row:?}");
             assert_eq!(row.status, OutboxStatus::RetryNeeded);
             let reason = row.last_error.unwrap();
             for needle in ["g-1", COPY] {
@@ -1064,104 +1087,43 @@ fn a_gone_item_is_not_created_again_while_another_file_may_have_its_id() {
             assert_eq!(fx.read(COPY), copy);
 
             fs::remove_file(fx.work().join(COPY)).unwrap();
-            fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
+            fx.drain(&fx.gws("gws", OK), NEXT_DAY);
             assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
-            assert_eq!(fx.calls("insert"), 1);
+            assert_eq!((fx.calls("patch"), fx.calls("insert")), (2, 0));
         }
     }
 }
 
 #[test]
-fn a_copy_with_the_gone_id_gets_no_new_item_while_the_first_one_waits() {
+fn two_notes_of_a_missing_item_make_no_new_one() {
     for (op, id, ..) in LINKS {
-        // Maru may have stopped before it took the gone ID out of the record, and
-        // the item may be the first note or the copy.
-        for (stopped, copy_is_it) in [(false, false), (false, true), (true, false)] {
-            let case = format!("{op:?} {stopped} {copy_is_it}");
-            let (fx, first, raw) = replacing(op);
-            if stopped {
-                let mut record = fx.record(&first.id);
-                record.google_task_id = "g-1".to_string();
-                write_record(fx.work(), &record).unwrap();
-            }
-            fx.note(COPY, &raw);
-            let second = fx.queue(op, COPY, "g-1");
-            for now in [LATER, "2026-07-22T12:00:00+09:00"] {
-                fx.drain(&fx.gws("gws", GONE), now);
-            }
-            assert_eq!(fx.calls("insert"), 0, "{case}: {}", fx.log());
-            assert_eq!(fx.calls("patch"), 1, "{case}: {}", fx.log());
-            assert_eq!(fx.read(COPY), raw);
-            for row in [&first, &second].map(|record| fx.record(&record.id)) {
-                assert_eq!(row.status, OutboxStatus::RetryNeeded);
-                let reason = row.last_error.unwrap();
-                for needle in ["g-1", PATH, COPY] {
-                    assert!(reason.contains(needle), "{needle} is not in {reason}");
-                }
-            }
-
-            // The person says which note is the item: only that one gets the new ID.
-            fx.set(COPY, id, None);
-            if copy_is_it {
-                let key = ["googleTaskInsert", "calendarEventInsert"][op.is_calendar() as usize];
-                fx.set(PATH, key, None);
-                fx.set(COPY, key, Some(&first.id));
-            }
-            for now in ["2026-07-24T12:00:00+09:00", "2026-07-25T12:00:00+09:00"] {
-                fx.drain(&fx.gws("gws", GONE), now);
-            }
-            for row in [&first, &second].map(|record| fx.record(&record.id)) {
-                assert_eq!(row.status, OutboxStatus::Synced, "{case}: {row:?}");
-            }
-            assert_eq!(fx.calls("insert"), 1, "{case}: {}", fx.log());
-            assert_eq!(fx.read(COPY).contains("g-new"), copy_is_it, "{case}");
-            assert_eq!(fx.read(PATH).contains("g-new"), !copy_is_it, "{case}");
-        }
-    }
-}
-
-#[test]
-fn an_item_whose_new_id_is_in_no_note_is_not_created_again() {
-    for (op, id, ..) in LINKS {
-        let (fx, first, raw) = replacing(op);
-        let second = fx.queue(op, PATH, "g-1");
-        // While the new item is made, an editor saves the note as it was before.
-        fx.note("old.txt", &raw);
-        let old = format!("cd '{}' && cp old.txt {PATH}\n", fx.work().display());
-        let gws = fx.gws("gws", &format!("{old}{GONE}"));
-        let ids = [first.id.clone()];
-        let run = drain_counting(
-            fx.work_path(),
-            LATER.into(),
-            Some(gws),
-            Some(&ids[..]),
-            |_| true,
-        );
-        assert!(run.unwrap_err().contains("local_commit_failed"), "{op:?}");
-        let row = fx.record(&first.id);
-        assert_eq!(row.google_task_id, "g-new", "{op:?}: {row:?}");
-        assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 1), "{op:?}");
-        assert_eq!(fx.read(PATH), raw);
-
-        let moved = "tasks/active/new-name.md";
-        fx.rename(PATH, moved);
-        for now in ["2026-07-22T12:00:00+09:00", "2026-07-23T12:00:00+09:00"] {
+        let (fx, first, raw) = linked(op, "");
+        fx.drain(&fx.gws("gws", GONE), NOW);
+        fx.note(COPY, &raw);
+        let second = fx.queue(op, COPY, "g-1");
+        for now in [LATER, NEXT_DAY] {
             fx.drain(&fx.gws("gws", GONE), now);
         }
-        let calls = (fx.calls("patch"), fx.calls("insert"));
-        assert_eq!(calls, (1, 1), "{op:?}: {}", fx.log());
-        assert_eq!(fx.read(moved), raw);
-        let reason = fx.record(&second.id).last_error.unwrap();
-        for needle in ["g-1", "g-new", moved, id] {
-            assert!(reason.contains(needle), "{needle} is not in {reason}");
+        assert_eq!((fx.calls("patch"), fx.calls("insert")), (1, 0), "{op:?}");
+        for row in [&first, &second].map(|record| fx.record(&record.id)) {
+            assert_eq!(row.status, OutboxStatus::RetryNeeded);
+            let reason = row.last_error.unwrap();
+            for needle in ["g-1", PATH, COPY] {
+                assert!(reason.contains(needle), "{needle} is not in {reason}");
+            }
         }
 
-        // The person writes the new ID in place of the old one.
-        fx.set(moved, id, Some("g-new"));
-        fx.drain(&fx.gws("gws", GONE), "2026-07-24T12:00:00+09:00");
-        assert_eq!(fx.record(&first.id).status, OutboxStatus::Synced, "{op:?}");
-        let calls = (fx.calls("patch"), fx.calls("insert"));
-        assert_eq!(calls, (1, 1), "{op:?}: {}", fx.log());
+        // The person says which note is the item.
+        fx.set(PATH, id, None);
+        for now in [LAST, "2026-07-24T12:00:00+09:00"] {
+            fx.drain(&fx.gws("gws", OK), now);
+        }
+        for row in [&first, &second].map(|record| fx.record(&record.id)) {
+            assert_eq!(row.status, OutboxStatus::Synced, "{op:?}: {row:?}");
+        }
+        assert_eq!(fx.calls("insert"), 0, "{op:?}: {}", fx.log());
+        assert!(!fx.read(PATH).contains("g-1"));
+        assert!(fx.read(COPY).contains("g-1"));
     }
 }
 
@@ -1176,49 +1138,5 @@ fn an_ignored_note_with_two_different_calendars_holds_the_delete_of_its_event() 
         let record = fx.queue(op, PATH, "e-1");
         let needles = ["note_ambiguous", PATH, "main", "project"];
         held((fx.drained(&record), fx.log()), &needles);
-    }
-}
-
-/// Google said that `g-1` is gone, so a note that names it again (an editor saved its
-/// older text during the call) does not say which item the lost reply was about.
-#[test]
-fn the_gone_id_does_not_answer_the_insert_that_replaces_it() {
-    let fx = Fixture::new();
-    let old = task(
-        "active",
-        "Ship it",
-        "googleTaskId: g-1\ngoogleTaskListId: list-7\n",
-    );
-    fx.note(PATH, &old);
-    let id = fx.queue(OutboxOp::Upsert, PATH, "g-1").id;
-    fx.drain(&fx.gws("gws-gone", GONE), NOW);
-    assert_eq!(fx.record(&id).gone_item.as_deref(), Some("g-1"));
-    let moved = "tasks/active/renamed.md";
-    fx.rename(PATH, moved);
-    let saved = format!(
-        "printf '%s' '{old}' > '{}'\necho lost\n",
-        fx.work().join(moved).display()
-    );
-    fx.drain(&fx.gws("gws-lost", &saved), LATER);
-    assert_eq!(fx.read(moved), old);
-    let row = fx.record(&id);
-    assert!(send_gate::insert_unconfirmed(&row), "{:?}", row.last_error);
-
-    // Neither this request nor a newer one of the note makes another item.
-    let next = fx.queue(OutboxOp::Upsert, moved, "g-1").id;
-    fx.drain(&fx.gws("gws", GONE), LATER);
-    assert_eq!(fx.calls("insert"), 1);
-    assert!(send_gate::insert_unconfirmed(&fx.record(&id)));
-    let reason = fx.record(&next).last_error.unwrap();
-    assert!(reason.contains("g-1"), "{reason}");
-    assert_eq!(fx.read(moved), old);
-
-    // The new ID does, and so does the old one in a list that Google never denied.
-    for link in [("g-new", "list-7"), ("g-1", "list-8")] {
-        let answered = old.replace("g-1", link.0).replace("list-7", link.1);
-        fx.note(moved, &answered);
-        let row = fx.record(&id);
-        assert_eq!(fx.drained(&row).status, OutboxStatus::Synced, "{link:?}");
-        write_record(fx.work(), &row).unwrap();
     }
 }

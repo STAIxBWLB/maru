@@ -360,8 +360,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     also when they say the same: remove it from the copy. Maru does not change a
     note in the trash, so a request line there waits for you as well. A new ID and its list or calendar go only into the
     note with the request line, also when that note moved during the call. If
-    Google no longer has an item, Maru creates it again only when the note
-    names `googleTaskListId` or `calendarId`. A failed insert from an older
+    Google does not have the item of an update (404 or 410), the update waits,
+    the note stays as it is and Maru makes no new item. If the item is in another
+    list or calendar, write that one into the note as `googleTaskListId` or
+    `calendarId`. If it is gone and you want a new one, take `googleTaskId` or
+    `calendarEventId` out of the note: a later calendar sync makes the event, and
+    a task needs to be saved again. Then retry the request if it is held. A failed insert from an older
     version that may have reached Google is held as well.
   - A calendar sync shows each note that waits for an earlier request and each
     request that failed or was held in this run, with the reason. It also sends

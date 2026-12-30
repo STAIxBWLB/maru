@@ -19,10 +19,10 @@
 // an unresolved destination is an error and calendars under `read_only` are
 // refused, so the retired personal calendar can never be written by accident.
 //
-// Existence check: none is needed. A patch against an event that was deleted
-// remotely answers 404/410, which the outbox classifies as terminal and turns
-// into a fresh insert (the upsert-recreate path). The sync stays inside the
-// declared `calendar.write` capability.
+// Existence check: none is needed. When a patch gets 404/410, the outbox holds
+// the request and leaves the note as it is: the event may be in another calendar.
+// A person who wants a new event takes the ID out of the note, and a later sync
+// plans the insert. The sync stays inside the declared `calendar.write` capability.
 //
 // Adoption: a note that already carries `calendarEventId` (imported by the
 // task-management skill) but is unknown to the ledger is adopted without a
@@ -1443,49 +1443,90 @@ mod tests {
         assert!(!report.contains("Attention"), "{report}");
     }
 
-    #[test]
-    fn an_event_google_no_longer_has_keeps_the_calendar_of_its_note() {
-        let tmp = fixture();
-        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+    /// `focus.md` has an event and a changed time, and Google answered that it does
+    /// not have that event. Returns the text of the note.
+    fn update_without_an_event(tmp: &tempfile::TempDir, banner: bool) -> String {
+        const REL: &str = "tasks/active/focus.md";
+        write(&tmp.path().join(REL), FOCUS);
         let (gws, _) = fake_gws(tmp.path(), "gws", "evt-1");
-        run(&tmp, &gws, NOW);
-        let text = note(&tmp, "tasks/active/focus.md");
-        write(
-            &tmp.path().join("tasks/active/focus.md"),
-            &text.replace("T11:00", "T12:00"),
-        );
+        run(tmp, &gws, NOW);
+        let text = note(tmp, REL).replace("T11:00", "T12:00");
+        write(&tmp.path().join(REL), &text);
         let gone = tmp.path().join("gws-gone");
-        let script = "#!/bin/sh\necho '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
+        let script = if banner {
+            crate::today_outbox::tests::gws_failure_script(404, "gone")
+        } else {
+            "#!/bin/sh\necho '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n".into()
+        };
         crate::test_support::write_executable_fixture(&gone, script, 0o755).unwrap();
-        let outcome = run(&tmp, &gone, "2026-07-21T12:00:00+09:00");
-        assert_eq!((outcome.patches, outcome.failed), (1, 1));
-        let text = note(&tmp, "tasks/active/focus.md");
-        assert!(!text.contains("calendarEventId"), "{text}");
-        assert!(text.contains(&format!("calendarId: {CHU_AIO}")), "{text}");
+        let outcome = run(tmp, &gone, "2026-07-21T12:00:00+09:00");
+        assert_eq!(outcome.patches, 1);
+        let shown = outcome.changes.iter().find_map(|row| row.reason.clone());
+        assert!(shown.unwrap().contains("item_not_found: "));
+        assert_eq!(note(tmp, REL), text);
+        text
+    }
 
-        // A sync to another calendar leaves the note alone. The request itself
-        // creates the event again, in the calendar it was for.
-        let config = tmp.path().join("workspace.config.yaml");
-        let other = CONFIG
-            .replace("default_calendar: chu_aio", "default_calendar: other")
-            .replace(
-                "      calendars:\n",
-                "      calendars:\n        other: { id: c_other@group.calendar.google.com, label: Other }\n",
-            );
-        write(&config, &other);
+    fn open_requests(tmp: &tempfile::TempDir) -> Vec<OutboxRecord> {
+        let rows = read_task_integrations(tmp.path().to_string_lossy().into_owned()).unwrap();
+        rows.into_iter()
+            .filter(|row| row.status != OutboxStatus::Synced)
+            .collect()
+    }
+
+    #[test]
+    fn an_update_of_a_missing_event_waits_and_is_not_queued_twice() {
+        let tmp = fixture();
+        let text = update_without_an_event(&tmp, false);
+        let ledger = fs::read_to_string(ledger_path(tmp.path())).unwrap();
+        assert!(ledger.contains("evt-1"), "{ledger}");
+        let gone = tmp.path().join("gws-gone");
+        let outcome = run(&tmp, &gone, "2026-07-21T13:00:00+09:00");
+        assert_eq!((outcome.patches, outcome.inserts), (0, 0));
+        assert_eq!(open_requests(&tmp).len(), 1);
+        assert_eq!(note(&tmp, "tasks/active/focus.md"), text);
+
+        // The event is there again.
         let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
-        let outcome = run(&tmp, &gws, "2026-07-21T13:00:00+09:00");
-        assert_eq!((outcome.skipped_foreign, outcome.inserts), (1, 0));
-        let logged = fs::read_to_string(&log).unwrap();
-        let insert = logged.lines().find(|line| line.contains("events insert"));
-        assert!(insert.unwrap().contains(CHU_AIO), "{logged}");
-        assert_eq!(count(&log, "c_other"), 0);
-        assert_eq!(count(&log, "events insert"), 1);
-        assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
-        write(&config, CONFIG);
-        let outcome = run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
-        assert_eq!((outcome.unchanged, outcome.inserts), (1, 0));
-        assert_eq!(count(&log, "events insert"), 1);
+        run(&tmp, &gws, "2026-07-21T15:00:00+09:00");
+        assert!(open_requests(&tmp).is_empty());
+        let outcome = run(&tmp, &gws, "2026-07-21T16:00:00+09:00");
+        assert_eq!(outcome.unchanged, 1);
+        assert_eq!((count(&log, "patch"), count(&log, "insert")), (1, 0));
+        assert_eq!(note(&tmp, "tasks/active/focus.md"), text);
+    }
+
+    #[test]
+    fn a_missing_event_is_made_again_once_after_its_id_was_taken_out_of_the_note() {
+        for banner in [false, true] {
+            let tmp = fixture();
+            let text = update_without_an_event(&tmp, banner);
+            let held = open_requests(&tmp).remove(0);
+            write(
+                &tmp.path().join("tasks/active/focus.md"),
+                &text.replace("calendarEventId: evt-1\n", ""),
+            );
+            let (gws, log) = fake_gws(tmp.path(), "gws-next", "evt-2");
+            run(&tmp, &gws, "2026-07-21T15:00:00+09:00");
+            if banner {
+                // A held request waits for the person, who retries it.
+                assert_eq!(held.status, OutboxStatus::AuthBlocked);
+                assert_eq!(count(&log, "insert"), 0);
+                let work = tmp.path().to_string_lossy().into_owned();
+                let now = "2026-07-21T15:30:00+09:00".to_string();
+                task_integrations_retry(work, Some(vec![held.id.clone()]), now).unwrap();
+            }
+            for now in ["2026-07-21T16:00:00+09:00", "2026-07-21T17:00:00+09:00"] {
+                run(&tmp, &gws, now);
+            }
+            assert!(open_requests(&tmp).is_empty(), "{:?}", open_requests(&tmp));
+            let logged = fs::read_to_string(&log).unwrap();
+            assert_eq!(count(&log, "events insert"), 1, "{logged}");
+            assert_eq!(count(&log, "events patch"), 0, "{logged}");
+            assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-2"));
+            let outcome = run(&tmp, &gws, "2026-07-21T18:00:00+09:00");
+            assert_eq!((outcome.unchanged, outcome.inserts), (1, 0));
+        }
     }
 
     #[test]
@@ -1775,10 +1816,8 @@ mod tests {
     fn an_edit_during_the_write_after_a_call_is_kept() {
         const REL: &str = "tasks/active/focus.md";
         const EDIT: &str = "A line written meanwhile.\n";
-        let gone = "echo '{\"error\":{\"code\":404,\"message\":\"gone\"}}'\nexit 1\n";
         for (name, body, change) in [
             ("insert", "echo '{\"id\":\"evt-1\"}'\n", None),
-            ("gone", gone, Some(("T11:00", "T12:00"))),
             (
                 "delete",
                 "exit 0\n",
@@ -1815,13 +1854,11 @@ mod tests {
             assert!(text.contains(EDIT), "{name}: {text}");
 
             run(&tmp, &ok, "2026-07-21T15:00:00+09:00");
-            // The insert is not repeated and its ID is written without a call. The
-            // refused change is sent again.
+            // The insert is not repeated and its ID is written without a call.
             assert_eq!(
                 (count(&log, "events insert"), count(&log, "events patch")),
                 match name {
                     "insert" => (0, 0),
-                    "gone" => (1, 1),
                     _ => (1, 0),
                 },
                 "{name}"

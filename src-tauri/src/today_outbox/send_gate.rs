@@ -12,7 +12,6 @@ use std::cell::OnceCell;
 use std::process::{Child, Output, Stdio};
 
 mod note_check;
-use note_check::one;
 pub(super) use note_check::Decision;
 
 /// A gws call without a result. `started` separates a request that was never
@@ -196,7 +195,8 @@ fn note_detail(error: &str) -> &str {
 
 /// An insert that an older version stored without the mark for its result. It
 /// was sent unless the row is as it was queued, and it may exist unless Google
-/// refused it.
+/// refused it. After a refused update, that version cleared the ID and stored
+/// `UPSERT_RECREATING`; the insert was not sent while the row says so.
 fn older_insert_may_exist(record: &OutboxRecord) -> bool {
     let as_queued = record.status == OutboxStatus::Ready
         && record.attempts == 0
@@ -206,7 +206,10 @@ fn older_insert_may_exist(record: &OutboxRecord) -> bool {
         && record.link_pending.is_none()
         && record.status != OutboxStatus::Prepared
         && !as_queued
-        && !record.last_error.as_deref().is_some_and(refused_by_google)
+        && !record
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(UPSERT_RECREATING) || refused_by_google(error))
 }
 
 /// The new ID of an insert is not in the note yet. Records from versions
@@ -1178,8 +1181,8 @@ pub(super) fn note_stayed(work: &Path, call: &OutboxRecord) -> bool {
     notes.is_empty() || notes.iter().any(|note| note.has_name(&call.task_path))
 }
 
-/// Google has no item for this insert, or no longer has the one it replaces, so
-/// its line says nothing once the record ends.
+/// Google has no item for this insert, so its line says nothing once the record
+/// ends.
 fn made_nothing(work: &Path, record: &OutboxRecord) -> bool {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     record.op.creates_remote()
@@ -1292,54 +1295,28 @@ pub(super) fn settle_deleted_event(
     crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
 }
 
-/// Google no longer has the item an update names. Its note takes the line of the
-/// insert that replaces it and loses the ID in one write. False when no note
-/// names the ID any more, or when the note names another list or calendar than
-/// the one Google answered for: the next try goes there.
-pub(super) fn forget_item(
-    workspace: &AtaskWorkspaceLock,
-    lease: &PathTransactionLease,
-    work: &Path,
-    call: &OutboxRecord,
-) -> Result<bool, String> {
-    let guard = InsertGuard::new(work, std::slice::from_ref(call));
-    let naming = guard.naming(call.op, &call.google_task_id);
-    let so = "it was not created again";
-    let note = guard
-        .sure_of_none(&call.google_task_id, so)
-        .and_then(|()| one(&call.google_task_id, &naming, so))
-        .map_err(|err| format!("write_back_failed: {err}"))?;
-    let Some(note) = note else {
-        return Ok(false);
-    };
-    let (rel, raw) = (note.rel.as_str(), note.raw.as_str());
-    lease.ensure_covered([work.join(rel)])?;
+/// Google does not have the item of this update where Maru looked. Only its own
+/// code says so. The item may be in another list or calendar, so Maru changes
+/// nothing and says in front of the answer what the person can do.
+pub(super) fn with_next_step(call: &OutboxRecord, detail: String) -> String {
+    let code = crate::gmail_gws::gws_error_code(&detail);
+    if !call.op.creates_remote()
+        || call.google_task_id.is_empty()
+        || !matches!(code, Some(404 | 410))
+    {
+        return detail;
+    }
     let (app, field) = target(call.op);
-    let (_, container) = container_of(call);
-    let link = link_to_item(work, call, raw);
-    let Some(link) = link.map_err(|err| format!("{err} ({rel})"))? else {
-        return Ok(false);
+    let (container, key) = container_of(call);
+    let (place, again) = if call.op.is_calendar() {
+        ("calendar", "a later calendar sync then makes a new event")
+    } else {
+        ("list", "saving the task again then makes a new one")
     };
-    if link.container.is_none() {
-        return Err(format!(
-            "item_not_found: {app} does not have {id} where Maru looked, and {rel} has no {container}, so the item may be somewhere else and was not created again. Write its {container} into the note, or remove {field} from it if the item is gone; the next sync then tries again",
-            id = call.google_task_id,
-        ));
-    }
-    let mut updated = with_request(raw, call).map_err(|err| {
-        format!(
-            "write_back_failed: Maru cannot change {rel}: {err}; the next sync then tries again"
-        )
-    })?;
-    let [id_keys, _] = link_keys(call.op);
-    for key in id_keys {
-        updated = update_frontmatter_content(&updated, key, None)?;
-    }
-    replace_note(workspace, work, call.op, rel, raw, &updated)
-        .map_err(|err| format!("write_back_failed: {err}"))?;
-    if call.op.is_calendar() {
-        crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
-            .map_err(|err| format!("write_back_failed: {err}"))?;
-    }
-    Ok(true)
+    format!(
+        "item_not_found: {app} does not have {id} in {looked}, so {rel} was not changed and no new item was made. If the item is in another {place}, write that one into the note as {key}, or correct {field}. If it is gone and you want a new one, remove {field} from the note; {again}. After the change, retry this request\n{detail}",
+        id = call.google_task_id,
+        looked = container.as_deref().unwrap_or(place),
+        rel = call.task_path,
+    )
 }
