@@ -1026,7 +1026,10 @@ fn gws_args(record: &OutboxRecord) -> Vec<String> {
             ],
         };
     }
-    let list = record.google_task_list_id.as_deref().unwrap_or(DEFAULT_TASK_LIST);
+    let list = record
+        .google_task_list_id
+        .as_deref()
+        .unwrap_or(DEFAULT_TASK_LIST);
     let params = json!({ "tasklist": list, "task": record.google_task_id }).to_string();
     match record.op {
         // No provider id yet: create. Otherwise patch in place, so a retry

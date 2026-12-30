@@ -150,14 +150,9 @@ impl InsertGuard<'_> {
         if link.container.is_some() || request_in(op, &note.header).is_some() {
             return None;
         }
-        // A task request without a list goes to the default one.
-        let sent_to = |container: Option<&str>| match container {
-            None if !op.is_calendar() => Some(DEFAULT_TASK_LIST.to_string()),
-            named => named.map(ToString::to_string),
-        };
-        let stored = sent_to(stored);
+        let stored = sent_to(op, stored);
         let may_have = |insert: &&OutboxRecord| {
-            let container = sent_to(container_of(insert).0.as_deref());
+            let container = sent_to(op, container_of(insert).0.as_deref());
             insert.op.is_calendar() == op.is_calendar()
                 && unresolved_insert(insert)
                 && container.is_some()
@@ -175,7 +170,7 @@ impl InsertGuard<'_> {
             "container_unknown: {rel} names no {field}, and the open request {request} into {container} may have made its item {id}, so nothing was sent. Write the {field} of the item into the note, and the line \"{key}: {request}\" if that request made it; the next sync then tries again",
             rel = note.rel,
             request = insert.id,
-            container = sent_to(container.as_deref()).unwrap_or_default(),
+            container = sent_to(op, container.as_deref()).unwrap_or_default(),
             key = request_key(insert.op),
         ))
     }

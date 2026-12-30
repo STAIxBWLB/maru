@@ -115,6 +115,12 @@ fn target(op: OutboxOp) -> (&'static str, &'static str) {
     }
 }
 
+/// Where a request that names this list or calendar goes. A task request without a
+/// list goes to the default one.
+fn sent_to(op: OutboxOp, container: Option<&str>) -> Option<&str> {
+    container.or((!op.is_calendar()).then_some(DEFAULT_TASK_LIST))
+}
+
 /// The list or calendar of a request, and the note field for it.
 fn container_of(record: &OutboxRecord) -> (&Option<String>, &'static str) {
     if record.op.is_calendar() {
@@ -1186,7 +1192,7 @@ fn keep_container(
         return Err("no note has its ID by now".into());
     };
     let (container, key) = container_of(record);
-    let Some(container) = container else {
+    let Some(container) = sent_to(record.op, container.as_deref()) else {
         return Ok(());
     };
     if link.container.is_some() {
@@ -1198,7 +1204,7 @@ fn keep_container(
     let updated = update_frontmatter_content(
         &unmarked,
         key,
-        Some(FrontmatterValue::String(container.clone())),
+        Some(FrontmatterValue::String(container.to_string())),
     )?;
     replace_note(workspace, work, record.op, rel, raw, &updated).map_err(|err| {
         if unmarked != raw {
