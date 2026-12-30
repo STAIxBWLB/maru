@@ -40,8 +40,8 @@ use crate::today::{
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
     belongs_to_web_action, has_unusable_task_list_linkage, last_path, list_records, new_record,
-    note_to_send, read_record, record_revision, web_action_record, write_record_in_transaction,
-    OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
+    note_to_send, read_record, record_revision, replace_note, web_action_record,
+    write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -449,10 +449,10 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // action was queued, and another task may be there now.
     let sends = note_to_send(&work, &record);
     let rel = match &sends {
-        Ok((rel, _)) => rel.as_str(),
-        Err(_) => last_path(&record),
+        Ok((rel, _)) => rel.clone(),
+        Err(_) => last_path(&record).to_string(),
     };
-    let note = resolve_inside_vault(&work_path, rel).map_err(repair_conflict)?;
+    let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
         return Err(repair_conflict("The matching task note is missing."));
     }
@@ -514,8 +514,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // as the shared frontmatter implementation produced them, and refuses a
     // note that changed since it was read.
     if updated_note != raw {
-        workspace
-            .replace(&note, &raw, &updated_note)
+        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note)
             .map_err(repair_conflict)?;
     }
     write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
@@ -2455,6 +2454,46 @@ mod tests {
             note_before
         );
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), repaired);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn repair_keeps_a_note_that_is_a_link_to_another_file() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        const MOVED: &str = "tasks/done/moved.md";
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let outside = tempfile::tempdir().unwrap();
+        for target in ["notes/task.md", "tasks/done/task.md", ""] {
+            let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+            let mut record = blocked_web_upsert(&tmp);
+            record.sent_from = Some(MOVED.to_string());
+            write_record(tmp.path(), &record).unwrap();
+            let record = read_record(tmp.path(), &record.id).unwrap();
+            let file = if target.is_empty() {
+                outside.path().join("task.md")
+            } else {
+                tmp.path().join(target)
+            };
+            let link = tmp.path().join(MOVED);
+            for path in [&file, &link] {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+            }
+            fs::rename(tmp.path().join("tasks/active/task.md"), &file).unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+
+            let outcome = repair(&tmp, &record, "current-list");
+            assert_eq!(fs::read_link(&link).unwrap(), file, "{target}");
+            let repaired = if target.is_empty() {
+                // Maru does not write outside the workspace.
+                assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
+                raw.to_string()
+            } else {
+                assert!(outcome.unwrap().changed);
+                raw.replace("invalid-list", "current-list")
+            };
+            assert_eq!(fs::read_to_string(&file).unwrap(), repaired, "{target}");
+        }
     }
 
     /// The note moved after the web action was queued, and another task without an
