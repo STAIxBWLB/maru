@@ -29,8 +29,8 @@ mod send_gate;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
-    insert_outcome, last_path, link_conflict, note_to_send, replace_note, run_gws, without_request,
-    InsertGuard, InsertOutcome,
+    insert_outcome, last_path, link_conflict, link_of, note_to_send, replace_note, run_gws,
+    without_request, InsertGuard, InsertOutcome,
 };
 
 use crate::atask_lock::AtaskWorkspaceLock;
@@ -1612,16 +1612,16 @@ fn drain_record(
             }
             // Google holds nothing, so the line has nothing left to say. Should it
             // stay, it names a record that proves the same.
+            let mut was_at = None;
             let unmarked = if refused {
-                send_gate::unmark_refused(&workspace, lease, work, &call).map(|found| {
-                    if let Some(rel) = found {
-                        // The note may have moved during the call.
-                        record.sent_from = (rel != record.task_path).then_some(rel);
-                    }
-                })
+                send_gate::unmark_refused(&workspace, lease, work, &call, &mut was_at)
             } else {
                 Ok(())
             };
+            if let Some(rel) = was_at {
+                // The note may have moved during the call.
+                record.sent_from = (rel != record.task_path).then_some(rel);
+            }
             let back_off = |record: &mut OutboxRecord, error: String| -> Result<(), String> {
                 record.attempts = record.attempts.saturating_add(1);
                 let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));

@@ -1477,3 +1477,54 @@ fn a_deleted_event_keeps_an_id_that_came_during_the_call_for_an_unknown_insert()
         }
     }
 }
+
+/// Without its list in the note, a later completion would go to the default list.
+#[test]
+fn a_copy_that_comes_during_an_update_does_not_lose_the_list() {
+    for list in ["", "googleTaskListId: list-7\n"] {
+        let fx = Fixture::new();
+        let raw = task("active", "Ship it", &format!("googleTaskId: g-1\n{list}"));
+        fx.note(PATH, &raw);
+        let record = fx.queue(OutboxOp::Upsert, PATH, "g-1");
+        fx.drain(&during(&fx, &format!("cp {PATH} {COPY}"), OK), NOW);
+        let row = fx.record(&record.id);
+        assert_eq!((fx.read(PATH), fx.read(COPY)), (raw.clone(), raw));
+        if !list.is_empty() {
+            // Nothing is left to write.
+            assert_eq!(row.status, OutboxStatus::Synced, "{:?}", row.last_error);
+            continue;
+        }
+        assert_eq!(row.status, OutboxStatus::RetryNeeded);
+        let reason = row.last_error.unwrap();
+        for needle in [PATH, COPY, "googleTaskListId: list-7"] {
+            assert!(reason.contains(needle), "{needle}: {reason}");
+        }
+
+        fs::remove_file(fx.work().join(COPY)).unwrap();
+        fx.drain(&fx.gws("gws", OK), LATER);
+        assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+        assert!(fx.read(PATH).contains("googleTaskListId: list-7"));
+        assert_eq!((fx.calls("patch"), fx.calls("insert")), (2, 0));
+    }
+}
+
+/// The line in the trash keeps the request, and the note it goes to is still known.
+#[test]
+fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
+    const MOVED: &str = "tasks/done/moved.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let edit = format!(
+        "mkdir -p .maru/trash/tasks tasks/done && cp {PATH} {TRASHED} && mv {PATH} {MOVED}"
+    );
+    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+    assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(MOVED));
+
+    fs::remove_file(fx.work().join(TRASHED)).unwrap();
+    fx.note(PATH, &task("active", "Another task", ""));
+    let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+    assert!(fx.read(MOVED).contains("googleTaskId: g-1"));
+    assert!(!fx.read(PATH).contains("googleTaskId"));
+}

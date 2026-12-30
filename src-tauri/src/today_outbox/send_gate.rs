@@ -1088,15 +1088,17 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 }
 
 /// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads. The answer is the path of the one note that
-/// had it: without the line, only that path leads to the note. While a copy keeps
-/// the line, the note keeps it too, or the next run would send the copy.
+/// within the folders the guard reads. `was_at` gets the path of the note that had
+/// it, also when the trash keeps the line: without it, only that path leads to the
+/// note. While a copy keeps the line, the note keeps it too, or the next run would
+/// send the copy.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
-) -> Result<Option<String>, String> {
+    was_at: &mut Option<String>,
+) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
     // While a note that may have the line cannot be read, its record is the only
@@ -1121,11 +1123,11 @@ pub(super) fn unmark_refused(
     for note in &carriers {
         unmark_note(workspace, lease, work, note, record)?;
     }
+    if let [note] = carriers[..] {
+        *was_at = Some(note.path_for(record.op).to_string());
+    }
     match guard.deleted_carrier(record) {
-        None => Ok(match carriers[..] {
-            [note] => Some(note.path_for(record.op).to_string()),
-            _ => None,
-        }),
+        None => Ok(()),
         Some(note) => Err(format!(
             "{line} from {}, because Maru does not write into the trash. Restore that note or remove the line yourself; the next sync then tries again",
             note.rel,
@@ -1190,7 +1192,7 @@ fn keep_container(
 }
 
 /// The ID and the list or calendar that a note names.
-pub(super) fn link_of(op: OutboxOp, raw: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn link_of(op: OutboxOp, raw: &str) -> (Option<String>, Option<String>) {
     match link_in(op, &header_of(raw)) {
         Some(link) => (Some(link.id), link.container),
         None => (None, None),
@@ -1198,7 +1200,8 @@ pub(super) fn link_of(op: OutboxOp, raw: &str) -> (Option<String>, Option<String
 }
 
 /// The one note that gets what `call` brought, with the text that says so. None
-/// when that is not one note, or when the record owes it nothing.
+/// when the record owes no note anything. An error when it does and several notes
+/// have the ID: a completion of one without its list would go to the default one.
 pub(super) fn note_to_link(
     work: &Path,
     call: &OutboxRecord,
@@ -1212,7 +1215,16 @@ pub(super) fn note_to_link(
             *note
         }
         [] if call.link_pending == Some(true) => guard.note_with_line(call)?,
-        _ => return Ok(None),
+        naming => {
+            let (container, key) = container_of(call);
+            let mut links = naming.iter().filter_map(|note| note.link(call.op));
+            let owed = links.any(|link| link.container.is_none());
+            if let Some(container) = container.as_ref().filter(|_| owed) {
+                let so = format!("Maru cannot say which one gets \"{key}: {container}\"");
+                note_check::one(&call.google_task_id, naming, &so)?;
+            }
+            return Ok(None);
+        }
     };
     let rel = note.path_for(call.op).to_string();
     Ok(Some((rel, note.raw.clone())))
@@ -1256,7 +1268,7 @@ pub(super) fn finish_without_call(
         };
         let ended = kept.and_then(|()| {
             if made_nothing(work, record) {
-                unmark_refused(workspace, lease, work, record).map(drop)
+                unmark_refused(workspace, lease, work, record, &mut None)
             } else {
                 unmark_answered(workspace, lease, work, record)
             }
