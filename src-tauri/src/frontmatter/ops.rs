@@ -4,7 +4,7 @@
 // mangling on first save.
 
 use super::parse_yaml_mapping;
-use super::yaml::{format_yaml_field, FrontmatterValue};
+use super::yaml::{format_yaml_field, format_yaml_key, FrontmatterValue};
 use std::collections::BTreeMap;
 
 /// Neither blank nor a comment.
@@ -111,8 +111,10 @@ impl<'a> FieldUpdate<'a> {
         let Some(line) = line.0.strip_prefix(indent) else {
             return false;
         };
-        [key.to_string(), format!("\"{key}\""), format!("'{key}'")]
+        let quoted = [format!("\"{key}\""), format!("'{key}'")];
+        [key.to_string(), format_yaml_key(key)]
             .iter()
+            .chain(&quoted)
             .filter_map(|key| {
                 line.strip_prefix(key.as_str())?
                     .trim_start()

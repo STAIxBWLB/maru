@@ -44,9 +44,11 @@ impl<'a> YamlText<'a> {
             || matches!(serde_yaml::from_str(self.0), Ok(serde_yaml::Value::Number(_)))
     }
 
-    /// Quote a string value for YAML, escaping internal double quotes.
+    /// Quote a string value for YAML, escaping what a quoted text reads as an
+    /// escape or as its end.
     fn quoted(self) -> String {
-        format!("\"{}\"", self.0.replace('\"', "\\\""))
+        let escaped = self.0.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("\"{escaped}\"")
     }
 
     /// Format a single YAML list item as `  - "value"`.
@@ -155,6 +157,27 @@ mod tests {
             .map(|line| line.to_string())
             .collect::<Vec<_>>();
         assert_eq!(lines, expected_lines);
+    }
+
+    /// Saved twice through the header editor and read again.
+    #[test]
+    fn a_quoted_text_reads_back_as_it_was() {
+        use crate::frontmatter::update_frontmatter_content;
+        for text in ["@team\\notes", "`C:\\x` \"y\"", "a: \\", "@end\\"] {
+            let value = || Some(FrontmatterValue::String(text.to_string()));
+            let list = || Some(FrontmatterValue::List(vec![text.to_string()]));
+            let mut raw = "---\nstatus: active\n---\n# Body\n".to_string();
+            for _ in 0..2 {
+                raw = update_frontmatter_content(&raw, "title", value()).unwrap();
+                raw = update_frontmatter_content(&raw, "tags", list()).unwrap();
+                raw = update_frontmatter_content(&raw, text, value()).unwrap();
+            }
+            let header = raw.split("---\n").nth(1).unwrap();
+            let read: serde_yaml::Value = serde_yaml::from_str(header).unwrap();
+            for field in [&read["title"], &read["tags"][0], &read[text]] {
+                assert_eq!(field.as_str(), Some(text), "{raw}");
+            }
+        }
     }
 
     #[test]
