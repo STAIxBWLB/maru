@@ -2260,7 +2260,7 @@
     },
     {
       "path": "src-tauri/src/calendar_sync.rs",
-      "sha256": "9a70dfe24c1d2dfc365f0c71e8884858dddee8695eceafa927ffaa645ea9b6c4"
+      "sha256": "b1d024379d56f8eea4907907c3503e83d1879c86ef68174b72067df492eeed5b"
     },
     {
       "path": "src-tauri/src/content_search.rs",
@@ -2500,7 +2500,7 @@
     },
     {
       "path": "src-tauri/src/today_outbox.rs",
-      "sha256": "5e2225051bea6d325c1dec49e65b543819678201e67513a4c5873ca70eb6b47b"
+      "sha256": "4fdabbda8ae2c5ec885a39c7deb8becab1529c6fa7afc463f1099fedf96075c0"
     },
     {
       "path": "src-tauri/src/today_store.rs",
@@ -2532,7 +2532,7 @@
     },
     {
       "path": "src-tauri/src/web_actions.rs",
-      "sha256": "f77707e238056c218fde1f6074f784b9c42a14360ee8b13941ef63039ba9616b"
+      "sha256": "11be8dfcb79bd358a2e3268f36a3dbb62ed43ea10be9e0d90e58f3475166147b"
     },
     {
       "path": "src-tauri/src/workspace.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "5d48654e905f398f587151f292c00d882af471669b8a78c83661d1b28ee23308"
     }
   ],
-  "sourceCommit": "bbf6cdf65bd0406e50fe44b2d1fd183cc04a7e21"
+  "sourceCommit": "b36403e13c25da61bb126b68d0c9734abde02749"
 }
