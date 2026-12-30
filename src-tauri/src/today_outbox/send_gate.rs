@@ -483,6 +483,11 @@ impl Note {
         scanned.unwrap_or(&self.rel)
     }
 
+    /// Maru cannot read the header, and this may be in it.
+    fn may_name(&self, needle: &str) -> bool {
+        self.fault.is_some() && (self.opaque || self.raw.contains(needle))
+    }
+
     fn has_line_of(&self, record: &OutboxRecord) -> bool {
         request_in(record.op, &self.header).as_deref() == Some(record.id.as_str())
     }
@@ -862,16 +867,20 @@ impl<'a> InsertGuard<'a> {
     }
 
     /// The next run would take the note at this path as the one of this request.
-    /// Once that note has moved, what is at an older path is another item.
+    /// Once that note has moved, what is at an older path is another item. The
+    /// request may know the note under another of its names.
     pub(crate) fn is_at(&self, record: &OutboxRecord, rel: &str) -> bool {
         let carriers = self.carriers(record);
         let carried = carriers.iter().any(|note| note.has_name(rel));
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel));
+        let is_here = |path: &str| path == rel || note.is_some_and(|note| note.has_name(path));
         if unresolved_insert(record) {
             // Google may have the item, so every recorded path stays taken.
-            let recorded = recorded_paths(record).any(|path| path == rel);
+            let recorded = recorded_paths(record).any(is_here);
             return recorded && (carried || carriers.is_empty());
         }
-        carried || carriers.is_empty() && last_path(record) == rel
+        carried || carriers.is_empty() && is_here(last_path(record))
     }
 }
 
@@ -1088,10 +1097,10 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 }
 
 /// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads. `was_at` gets the path of the note that had
-/// it, also when the trash keeps the line: without it, only that path leads to the
-/// note. While a copy keeps the line, the note keeps it too, or the next run would
-/// send the copy.
+/// within the folders the guard reads. `was_at` gets the path of the one note that
+/// may have it, also when the line stays: once a person removes it, only that path
+/// leads to the note. While a copy keeps the line, the note keeps it too, or the
+/// next run would send the copy.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1101,6 +1110,11 @@ pub(super) fn unmark_refused(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
+    let mut may_have = (guard.notes().all.iter())
+        .filter(|note| note.has_line_of(record) || note.may_name(&record.id));
+    if let (Some(note), None) = (may_have.next(), may_have.next()) {
+        *was_at = Some(note.path_for(record.op).to_string());
+    }
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.
     let kept = "the line may still be there and Maru keeps this request";
@@ -1122,9 +1136,6 @@ pub(super) fn unmark_refused(
     }
     for note in &carriers {
         unmark_note(workspace, lease, work, note, record)?;
-    }
-    if let [note] = carriers[..] {
-        *was_at = Some(note.path_for(record.op).to_string());
     }
     match guard.deleted_carrier(record) {
         None => Ok(()),

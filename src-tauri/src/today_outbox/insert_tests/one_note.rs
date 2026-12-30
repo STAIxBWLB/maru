@@ -1532,6 +1532,34 @@ fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
     }
 }
 
+/// Maru cannot take the line out of the moved note, so the person does. The first
+/// path has another task with the same title by then.
+#[test]
+fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
+    const MOVED: &str = "tasks/done/moved.md";
+    for header in [
+        "{title: Ship it, status: active, googleTaskInsert: ID}",
+        "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
+    ] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        let raw = format!("---\n{header}\n---\n# Ship it\n").replace("ID", &record.id);
+        fs::write(fx.work().join("saved.txt"), &raw).unwrap();
+        let edit = format!("mkdir -p tasks/done && rm {PATH} && mv saved.txt {MOVED}");
+        fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+        assert_eq!(fx.read(MOVED), raw);
+
+        let other = task("active", "Ship it", "due: 2026-08-01\n");
+        fx.note(PATH, &other);
+        fx.note(MOVED, &task("active", "Ship it", ""));
+        let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+        sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+        assert!(fx.read(MOVED).contains("googleTaskId: g-1"), "{header}");
+        assert_eq!(fx.read(PATH), other);
+    }
+}
+
 /// The person wrote the ID of a waiting request into two notes.
 #[test]
 fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
