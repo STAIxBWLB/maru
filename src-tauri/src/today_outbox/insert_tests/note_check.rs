@@ -407,8 +407,11 @@ fn a_gone_item_is_not_created_while_an_outbox_file_cannot_be_read() {
     let fx = Fixture::new();
     // The note has lost the gone ID; the record still names it.
     let record = fx.gone("g-old");
-    let line = format!("googleTaskInsert: {}\n", record.id);
-    fx.note(PATH, &task("active", "Ship it", &line));
+    let link = format!(
+        "googleTaskInsert: {}\ngoogleTaskListId: list-7\n",
+        record.id
+    );
+    fx.note(PATH, &task("active", "Ship it", &link));
     let damaged = record_path(fx.work(), "damaged");
     fs::write(&damaged, "{").unwrap();
     held((fx.drained(&record), fx.log()), &["damaged"]);

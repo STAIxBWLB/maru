@@ -68,16 +68,46 @@ impl InsertGuard<'_> {
         };
         // A file of the outbox that cannot be read may be the insert of this note.
         let decided = decided.and_then(|decision| match &decision {
-            Decision::Send(call, _)
+            Decision::Send(call, raw)
                 if call.op.creates_remote() && call.google_task_id.is_empty() =>
             {
-                replaces_in_place(record, call)?;
+                replaces_in_place(record, call, &header_of(raw))?;
+                self.gone_id_is_out(record)?;
                 let read = || all_records(self.work).map(|_| ());
                 self.outbox.get_or_init(read).clone().map(|()| decision)
             }
             _ => Ok(decision),
         });
         decided.unwrap_or_else(Decision::Hold)
+    }
+
+    /// A gone item is made again only when no note has its ID: a copy that came back
+    /// may be the note of this item, and would get an item of its own.
+    fn gone_id_is_out(&self, record: &OutboxRecord) -> Result<(), String> {
+        let Some(gone) = &record.gone_item else {
+            return Ok(());
+        };
+        let naming = self.naming(record.op, gone);
+        if !naming.is_empty() {
+            return Err(self.came_back(record, gone, &naming));
+        }
+        self.sure_of_none(gone, NOT_SENT)
+    }
+
+    /// Why nothing is sent while notes name the gone item that `insert` replaces.
+    fn came_back(&self, insert: &OutboxRecord, gone: &str, naming: &[&Note]) -> String {
+        let (app, field) = target(insert.op);
+        let line = format!("{}: {}", request_key(insert.op), insert.id);
+        let carriers = self.carriers(insert);
+        let waiting = if carriers.is_empty() {
+            insert.task_path.clone()
+        } else {
+            names_of(&carriers)
+        };
+        format!(
+            "note_ambiguous: {app} no longer has {gone}, and {waiting} waits for the item that replaces it, but {named} names {gone}, so nothing was sent. Remove {field} from {named}; if that is the note of this item, also move the line \"{line}\" into it. The next sync then tries again",
+            named = names_of(naming),
+        )
     }
 
     /// The notes whose header names this ID.
@@ -353,6 +383,18 @@ impl InsertGuard<'_> {
         // One note is not all of them: the unread one may ask for something else.
         self.sure_of_none(id, NOT_SENT)?;
         if !naming.is_empty() && op.creates_remote() {
+            // Another request makes this gone item again. After one more answer that
+            // it is gone, each of the two notes would get a new item.
+            let replaces = |other: &&OutboxRecord| {
+                other.id != record.id
+                    && other.status != OutboxStatus::Synced
+                    && other.op == op
+                    && other.gone_item.as_deref() == Some(id)
+                    && (other.google_task_id.is_empty() || !self.carriers(other).is_empty())
+            };
+            if let Some(insert) = self.records.iter().find(replaces) {
+                return Err(self.came_back(insert, id, &naming));
+            }
             // The line may also be in a deleted or an unread note.
             self.carrier(record, NOT_SENT)?;
         }
@@ -532,11 +574,13 @@ impl InsertGuard<'_> {
     fn linked_event(&self, record: &OutboxRecord, naming: &[&Note]) -> Result<Decision, String> {
         let deletes = record.op == OutboxOp::CalendarDelete;
         let note = one(&record.google_task_id, naming, NOT_SENT)?;
+        // Also for a note that the scan ignores: its event is deleted.
+        let named = note.map(|note| named_container(record.op, note));
+        let named = named.transpose()?.flatten();
         let mut wanted = None;
         if let Some((note, rel)) = note.and_then(|note| Some((note, note.scanned_as.as_ref()?))) {
             // The calendar of a delete is the one that has the event, and the rules
             // decide about a calendar that the note names itself.
-            let named = named_container(record.op, note)?;
             let queued = if deletes || named.is_some() {
                 record.calendar_id.clone()
             } else {
@@ -574,21 +618,33 @@ impl InsertGuard<'_> {
 }
 
 /// The insert that replaces a gone item goes to the list or calendar that Google
-/// answered for. In another one the item may still exist.
-fn replaces_in_place(record: &OutboxRecord, call: &OutboxRecord) -> Result<(), String> {
+/// answered for, while the note names it. In another one the item may still exist.
+fn replaces_in_place(
+    record: &OutboxRecord,
+    call: &OutboxRecord,
+    header: &JsonValue,
+) -> Result<(), String> {
     let Some(gone) = &record.gone_item else {
         return Ok(());
     };
     let ((first, field), (now, _)) = (container_of(record), container_of(call));
-    if first == now {
+    let [_, keys] = link_keys(record.op);
+    let named = keys
+        .iter()
+        .any(|key| crate::tasks::string_field(header, key).is_some());
+    if named && first == now {
         return Ok(());
     }
     let (app, id_field) = target(record.op);
     let first = first.as_deref().unwrap_or_default();
+    let names = if named {
+        format!("names {}", now.as_deref().unwrap_or_default())
+    } else {
+        format!("names no {field}")
+    };
     Err(format!(
-        "container_changed: {app} has no {gone} in {first}, but {rel} names {now} by now, where it may still be, so nothing was sent. If it is there, write {gone} into the note as {id_field}; if it is gone, write {first} into the note as {field}. The next sync then tries again",
+        "container_changed: {app} has no {gone} in {first}, but {rel} {names} by now, so it may still be somewhere else and nothing was sent. If you find it, write {gone} into the note as {id_field}, with its {field}; if it is gone, write {first} into the note as {field}. The next sync then tries again",
         rel = call.task_path,
-        now = now.as_deref().unwrap_or_default(),
     ))
 }
 

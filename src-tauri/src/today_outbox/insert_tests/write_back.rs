@@ -921,3 +921,151 @@ fn an_older_answer_does_not_prove_that_the_item_of_a_later_call_is_gone() {
     let reason = fx.record(&record.id).last_error.unwrap();
     assert!(reason.contains("note_unlinked"), "{reason}");
 }
+
+const COPY: &str = "tasks/active/copy.md";
+const LINKS: [(OutboxOp, &str, &str, &str); 2] = [
+    (
+        OutboxOp::Upsert,
+        "googleTaskId",
+        "googleTaskListId",
+        "list-7",
+    ),
+    (
+        OutboxOp::CalendarUpsert,
+        "calendarEventId",
+        "calendarId",
+        "main",
+    ),
+];
+
+/// A note whose item Google confirmed as gone: it has the line of the request and
+/// its list or calendar, and no ID. With the text it had before.
+fn replacing(op: OutboxOp) -> (Fixture, OutboxRecord, String) {
+    let (_, id, container, named) = LINKS.into_iter().find(|link| link.0 == op).unwrap();
+    let fx = Fixture::new();
+    fx.config();
+    let link = format!("{id}: g-1\n{container}: {named}\n");
+    let raw = if op.is_calendar() {
+        event("Meet", &link)
+    } else {
+        task("active", "Ship it", &link)
+    };
+    fx.note(PATH, &raw);
+    let record = fx.queue(op, PATH, "g-1");
+    fx.drain(&fx.gws("gws", GONE), NOW);
+    let between = fx.read(PATH);
+    assert!(between.contains(&record.id), "{between}");
+    assert!(!between.contains("g-1"), "{between}");
+    (fx, record, raw)
+}
+
+#[test]
+fn a_gone_item_is_not_created_again_while_its_note_names_no_list_or_calendar() {
+    for (op, _, container, named) in LINKS {
+        let (fx, record, _) = replacing(op);
+        // The person moves the note and removes the key before the new item is made.
+        fx.rename(PATH, "tasks/active/moved.md");
+        fx.set("tasks/active/moved.md", container, None);
+        fx.drain(&fx.gws("gws", GONE), LATER);
+        let row = fx.record(&record.id);
+        assert_eq!(fx.calls("insert"), 0, "{op:?}: {row:?}");
+        assert_eq!(row.status, OutboxStatus::RetryNeeded);
+        let reason = row.last_error.unwrap();
+        for needle in ["container_changed", "g-1", container, "moved.md"] {
+            assert!(reason.contains(needle), "{needle} is not in {reason}");
+        }
+
+        fx.set("tasks/active/moved.md", container, Some(named));
+        fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
+        assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+        assert_eq!(fx.calls("insert"), 1);
+    }
+}
+
+#[test]
+fn a_gone_item_is_not_created_again_while_another_file_may_have_its_id() {
+    for (op, ..) in LINKS {
+        for crlf in [false, true] {
+            let (fx, record, raw) = replacing(op);
+            let copy = if crlf { raw.replace('\n', "\r\n") } else { raw };
+            fx.note(COPY, &copy);
+            fx.drain(&fx.gws("gws", GONE), LATER);
+            let row = fx.record(&record.id);
+            assert_eq!(fx.calls("insert"), 0, "{op:?} {crlf}: {row:?}");
+            assert_eq!(row.status, OutboxStatus::RetryNeeded);
+            let reason = row.last_error.unwrap();
+            for needle in ["g-1", COPY] {
+                assert!(reason.contains(needle), "{needle} is not in {reason}");
+            }
+            assert_eq!(fx.read(COPY), copy);
+
+            fs::remove_file(fx.work().join(COPY)).unwrap();
+            fx.drain(&fx.gws("gws", GONE), "2026-07-23T12:00:00+09:00");
+            assert_eq!(fx.record(&record.id).status, OutboxStatus::Synced);
+            assert_eq!(fx.calls("insert"), 1);
+        }
+    }
+}
+
+#[test]
+fn a_copy_with_the_gone_id_gets_no_new_item_while_the_first_one_waits() {
+    for (op, id, ..) in LINKS {
+        // Maru may have stopped before it took the gone ID out of the record, and
+        // the item may be the first note or the copy.
+        for (stopped, copy_is_it) in [(false, false), (false, true), (true, false)] {
+            let case = format!("{op:?} {stopped} {copy_is_it}");
+            let (fx, first, raw) = replacing(op);
+            if stopped {
+                let mut record = fx.record(&first.id);
+                record.google_task_id = "g-1".to_string();
+                write_record(fx.work(), &record).unwrap();
+            }
+            fx.note(COPY, &raw);
+            let second = fx.queue(op, COPY, "g-1");
+            for now in [LATER, "2026-07-22T12:00:00+09:00"] {
+                fx.drain(&fx.gws("gws", GONE), now);
+            }
+            assert_eq!(fx.calls("insert"), 0, "{case}: {}", fx.log());
+            assert_eq!(fx.calls("patch"), 1, "{case}: {}", fx.log());
+            assert_eq!(fx.read(COPY), raw);
+            for row in [&first, &second].map(|record| fx.record(&record.id)) {
+                assert_eq!(row.status, OutboxStatus::RetryNeeded);
+                let reason = row.last_error.unwrap();
+                for needle in ["g-1", PATH, COPY] {
+                    assert!(reason.contains(needle), "{needle} is not in {reason}");
+                }
+            }
+
+            // The person says which note is the item: only that one gets the new ID.
+            fx.set(COPY, id, None);
+            if copy_is_it {
+                let key = ["googleTaskInsert", "calendarEventInsert"][op.is_calendar() as usize];
+                fx.set(PATH, key, None);
+                fx.set(COPY, key, Some(&first.id));
+            }
+            for now in ["2026-07-24T12:00:00+09:00", "2026-07-25T12:00:00+09:00"] {
+                fx.drain(&fx.gws("gws", GONE), now);
+            }
+            for row in [&first, &second].map(|record| fx.record(&record.id)) {
+                assert_eq!(row.status, OutboxStatus::Synced, "{case}: {row:?}");
+            }
+            assert_eq!(fx.calls("insert"), 1, "{case}: {}", fx.log());
+            assert_eq!(fx.read(COPY).contains("g-new"), copy_is_it, "{case}");
+            assert_eq!(fx.read(PATH).contains("g-new"), !copy_is_it, "{case}");
+        }
+    }
+}
+
+#[test]
+fn an_ignored_note_with_two_different_calendars_holds_the_delete_of_its_event() {
+    for op in [OutboxOp::CalendarDelete, OutboxOp::CalendarUpsert] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(".maruignore", "tasks/active\n");
+        let days = "calendarEventId: e-1\ncalendarId: main\ncalendar_id: project\n";
+        fx.note(PATH, &event("Meet", days));
+        let record = fx.queue(op, PATH, "e-1");
+        let needles = ["note_ambiguous", PATH, "main", "project"];
+        held((fx.drained(&record), fx.log()), &needles);
+    }
+}
