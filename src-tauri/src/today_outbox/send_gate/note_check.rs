@@ -137,17 +137,19 @@ impl InsertGuard<'_> {
     }
 
     /// Why the list or calendar of an item is not `stored`, although its note names
-    /// none and has no line: an open insert into another one may have made it. The
-    /// name of the note is enough to hold a request, never to settle or to send one.
+    /// none and no line in it says so: an open insert into another one may have made
+    /// it. The name of the note is enough to hold a request, never to settle or to
+    /// send one. `so` is what that means for the request.
     pub(super) fn made_elsewhere(
         &self,
         op: OutboxOp,
         id: &str,
         note: &Note,
         stored: Option<&str>,
+        so: &str,
     ) -> Option<String> {
         let link = note.link(op).filter(|link| link.id == id)?;
-        if link.container.is_some() || request_in(op, &note.header).is_some() {
+        if link.container.is_some() {
             return None;
         }
         let stored = sent_to(op, stored);
@@ -167,7 +169,7 @@ impl InsertGuard<'_> {
         let insert = self.records.iter().find(may_have)?;
         let (container, field) = container_of(insert);
         Some(format!(
-            "container_unknown: {rel} names no {field}, and the open request {request} into {container} may have made its item {id}, so nothing was sent. Write the {field} of the item into the note, and the line \"{key}: {request}\" if that request made it; the next sync then tries again",
+            "container_unknown: {rel} names no {field}, and the open request {request} into {container} may have made its item {id}, so {so}. Write the {field} of the item into the note, and the line \"{key}: {request}\" if that request made it; the next sync then tries again",
             rel = note.rel,
             request = insert.id,
             container = sent_to(op, container.as_deref()).unwrap_or_default(),
@@ -439,7 +441,7 @@ impl InsertGuard<'_> {
             for note in &trashed {
                 lists.push(self.container(record, note)?);
             }
-            lists.dedup();
+            lists.dedup_by(|a, b| sent_to(op, a.as_deref()) == sent_to(op, b.as_deref()));
             if lists.len() > 1 {
                 return Err(format!(
                     "note_ambiguous: {} name the same Google item {id} in different lists, so nothing was sent. Correct the googleTaskListId or remove the ID from the note that is not this item; the next sync then tries again",
@@ -477,10 +479,13 @@ impl InsertGuard<'_> {
         if let Some(named) = named_container(record.op, note)? {
             return Ok(Some(named));
         }
+        let own = || {
+            let item = &record.google_task_id;
+            let made = self.made_elsewhere(record.op, item, note, stored.as_deref(), NOT_SENT);
+            made.map_or_else(|| Ok(stored.clone()), Err)
+        };
         let Some(id) = request_in(record.op, &note.header) else {
-            let made =
-                self.made_elsewhere(record.op, &record.google_task_id, note, stored.as_deref());
-            return made.map_or_else(|| Ok(stored.clone()), Err);
+            return own();
         };
         let line = format!("{}: {id}", request_key(record.op));
         // Without an ID, only an insert that Google may have carried out can have
@@ -503,7 +508,7 @@ impl InsertGuard<'_> {
                 }
                 return Ok(container_of(insert).0.clone());
             }
-            _ if !record.op.creates_remote() && stored.is_some() => return Ok(stored.clone()),
+            _ if !record.op.creates_remote() && stored.is_some() => return own(),
             Some(insert) if made_none(insert) => format!(
                 "its line \"{line}\" belongs to a request that made no item, so nothing was sent. Remove that line or write"
             ),
@@ -540,9 +545,10 @@ impl InsertGuard<'_> {
         self.trash().sure_of_none(&insert.id, NOT_SENT)
     }
 
-    /// An error when this note answers an event insert with an unknown result. The delete
-    /// takes the ID out of the note, and only that ID says what the insert made. `so` is
-    /// what that means for the delete.
+    /// An error when this note answers an event insert with an unknown result, or may be
+    /// the one of an open insert into another calendar. The delete takes the ID out of the
+    /// note, and only that ID says what the insert made. `so` is what that means for the
+    /// delete.
     pub(super) fn answers_no_insert(
         &self,
         record: &OutboxRecord,
@@ -556,7 +562,9 @@ impl InsertGuard<'_> {
                 && note.has_line_of(insert)
         };
         let Some(insert) = self.records.iter().find(waits) else {
-            return Ok(());
+            let (id, calendar) = (&record.google_task_id, record.calendar_id.as_deref());
+            let made = self.made_elsewhere(record.op, id, note, calendar, so);
+            return made.map_or(Ok(()), Err);
         };
         let all = self.notes().all.iter().chain(&self.trash().all);
         let with_line: Vec<_> = all.filter(|note| note.has_line_of(insert)).collect();
@@ -663,10 +671,6 @@ impl InsertGuard<'_> {
                 if let Some(note) = note {
                     let so = "the event was not deleted and nothing was sent";
                     self.answers_no_insert(record, note, so)?;
-                    let calendar = record.calendar_id.as_deref();
-                    let made =
-                        self.made_elsewhere(record.op, &record.google_task_id, note, calendar);
-                    made.map_or(Ok(()), Err)?;
                 }
                 let calendar = record.calendar_id.as_deref().unwrap_or_default();
                 if crate::calendar_sync::calendar_read_only(self.work, calendar)

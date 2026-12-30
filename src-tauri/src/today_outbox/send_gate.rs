@@ -854,13 +854,14 @@ impl<'a> InsertGuard<'a> {
         }
     }
 
-    /// The stored text of a held unknown insert no longer says what stands in the
-    /// way of its note.
+    /// The stored text of a held unknown insert does not ask to look in Google yet,
+    /// or no longer says what stands in the way of its note.
     pub(super) fn reason_changed(&self, record: &OutboxRecord) -> bool {
         let stored = record.last_error.as_deref().unwrap_or_default();
         record.status == OutboxStatus::AuthBlocked
             && insert_unconfirmed(record)
-            && note_detail(&self.held_now(record)) != note_detail(stored)
+            && (!asks_for_check(stored)
+                || note_detail(&self.held_now(record)) != note_detail(stored))
     }
 
     /// The note at this path has the line of this open insert.
@@ -873,7 +874,11 @@ impl<'a> InsertGuard<'a> {
     pub(crate) fn event_elsewhere(&self, rel: &str, id: &str, calendar: &str) -> Option<String> {
         let mut live = self.notes().all.iter();
         let note = live.find(|note| note.has_name(rel))?;
-        self.made_elsewhere(OutboxOp::CalendarUpsert, id, note, Some(calendar))
+        let op = OutboxOp::CalendarUpsert;
+        if request_in(op, &note.header).is_some() {
+            return None;
+        }
+        self.made_elsewhere(op, id, note, Some(calendar), note_check::NOT_SENT)
     }
 
     /// The next run would take the note at this path as the one of this request.
@@ -1110,10 +1115,10 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 /// Remove the line after Google refused the insert, also from a note that moved
 /// within the folders the guard reads. `was_at` gets the path of the note that has
 /// it, also when the line stays: once a person removes it, only that path leads to
-/// the note. It stays None when that note is not known for certain, so also when
-/// several have the line: the one at the path of the call may be a copy by now.
-/// While a copy keeps the line, the note keeps it too, or the next run would send
-/// the copy.
+/// the note. It stays None when that note is not known for certain. When several
+/// have the line, each keeps it until a person says which one is the item: the one
+/// at the path of the call may be a copy by now, and a write that fails between
+/// them would leave the line in one of them as if a person had chosen it.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1126,7 +1131,7 @@ pub(super) fn unmark_refused(
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.
     let kept = "the line may still be there and Maru keeps this request";
-    let mut carriers = guard.carriers(record);
+    let carriers = guard.carriers(record);
     let known = match carriers.as_slice() {
         [note] => Some(note),
         _ => None,
@@ -1139,10 +1144,7 @@ pub(super) fn unmark_refused(
             format!("{line}. {reason}")
         })?;
     }
-    // The note of the call comes last, so that a write that fails, or a stop
-    // between two writes, never leaves the line in a copy alone.
-    carriers.sort_by_key(|note| note.has_name(&record.task_path));
-    if carriers.len() > 1 && !carriers.iter().any(|note| note.has_name(&record.task_path)) {
+    if carriers.len() > 1 {
         return Err(format!(
             "{line}, because {} have it and Maru cannot say which one is the item. Remove it from every note that is not this item; the next sync then tries again",
             names_of(&carriers),

@@ -465,6 +465,8 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
         let ids = [record.id.clone()];
         let gws = fx.gws("gws", CREATED);
         fx.drain(&gws, LATER);
+        let stored = fx.record(&record.id).last_error.unwrap_or_default();
+        assert!(stored.contains(&record.id), "case {case}: {stored}");
         // Also when the person chooses it.
         let outcome = drain_counting(
             fx.work_path(),
@@ -1112,16 +1114,16 @@ fn an_insert_that_ends_unsent_takes_its_line_out_of_the_note() {
 }
 
 #[test]
-fn a_refused_insert_takes_its_line_out_of_a_copy_made_during_the_call() {
+fn a_copy_made_during_a_refused_insert_keeps_the_line_for_a_choice() {
     let copy = "tasks/active/copy.md";
     let fx = Fixture::new();
     let record = refused_while(
         &fx,
         &format!("grep -q googleTaskInsert {PATH} && cp {PATH} {copy}"),
     );
-    assert!(fx.work().join(copy).exists());
+    held((fx.drained(&record), fx.log()), &[PATH, copy, &record.id]);
     for rel in [PATH, copy] {
-        assert!(!fx.read(rel).contains(&record.id), "{}", fx.read(rel));
+        assert!(fx.read(rel).contains(&record.id), "{}", fx.read(rel));
     }
 }
 

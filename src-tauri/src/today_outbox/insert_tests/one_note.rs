@@ -291,6 +291,24 @@ fn deleted_notes_with_one_list_in_two_ways_agree_about_a_delete() {
 }
 
 #[test]
+fn deleted_notes_with_and_without_the_default_list_agree_about_a_delete() {
+    let fx = Fixture::new();
+    fx.trash(&task(
+        "done",
+        "Ship it",
+        "googleTaskId: g-1\ngoogleTaskListId: \"@default\"\n",
+    ));
+    fx.note(
+        ".maru/trash/tasks/new.md",
+        &task("done", "Ship it", "googleTaskId: g-1\n"),
+    );
+    let record = fx.stored(fx.queue(OutboxOp::Delete, PATH, "g-1"), |record| {
+        record.google_task_list_id = None;
+    });
+    sent((fx.drained(&record), fx.log()), &["delete", "g-1"]);
+}
+
+#[test]
 fn a_deleted_event_is_forgotten_only_after_every_note_was_read() {
     let fx = Fixture::new();
     fx.config();
@@ -1478,6 +1496,96 @@ fn a_deleted_event_keeps_an_id_that_came_during_the_call_for_an_unknown_insert()
     }
 }
 
+/// The ID that came during the call belongs to an insert into another calendar, which
+/// got the same one. Its note says so by its line, or is not known without it.
+#[test]
+fn a_deleted_event_keeps_the_id_of_an_insert_into_another_calendar() {
+    let new = "calendar/new.md";
+    for with_line in [false, true] {
+        let fx = Fixture::new();
+        fx.config();
+        let insert = fx.stored(unknown(&fx, OutboxOp::CalendarUpsert), |record| {
+            record.google_task_id = "g-1".to_string();
+            record.link_pending = Some(true);
+            record.status = OutboxStatus::RetryNeeded;
+            record.next_retry_at = Some(NEXT_DAY.to_string());
+            record.last_error = Some("write_back_failed: busy".to_string());
+        });
+        let line = format!("calendarEventInsert: {}\n", insert.id);
+        let cancelled = "status: cancelled\ncalendarEventId: g-1\n";
+        fx.note(
+            PATH,
+            &event("Old", &format!("{cancelled}calendarId: primary\n")),
+        );
+        fx.note(new, &event("Meet", &line));
+        let ledger = crate::calendar_sync::ledger_path(fx.work());
+        crate::calendar_sync::remember_event(fx.work(), &insert).unwrap();
+        let record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
+        let kept_line = if with_line { &line } else { "" };
+        let answer = event("Meet", &format!("calendarEventId: g-1\n{kept_line}"));
+        fx.note("answer", &answer);
+        let old = fx.read(PATH);
+        let ids = [record.id.clone()];
+        let gws = Some(during(&fx, &format!("cp answer {new}"), "echo '{}'\n"));
+        drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true).unwrap();
+        assert_eq!(fx.calls("events delete"), 1, "{with_line}: {}", fx.log());
+        assert_eq!(fx.read(new), answer, "{with_line}");
+        assert_eq!(fx.read(PATH), old, "{with_line}");
+        assert!(fs::read_to_string(&ledger).unwrap().contains("g-1"));
+        let row = fx.record(&record.id);
+        assert_eq!(row.status, OutboxStatus::RetryNeeded, "{with_line}");
+        let reason = row.last_error.unwrap();
+        for needle in [new, &insert.id, "c-9", "keeps the link"] {
+            assert!(reason.contains(needle), "{with_line} {needle}: {reason}");
+        }
+        assert!(!reason.contains("nothing was sent"), "{reason}");
+    }
+}
+
+/// The line in the note proves nothing about the list, so another insert that got the
+/// same ID in another list still counts.
+#[test]
+fn a_line_that_proves_nothing_does_not_hide_an_insert_into_another_list() {
+    for op in [OutboxOp::Complete, OutboxOp::Reopen] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship it", ""));
+        let refused = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.status = OutboxStatus::AuthBlocked;
+            record.last_error = Some("{\"error\":{\"code\":400}}".to_string());
+        });
+        let got = fx.stored(fx.queue(OutboxOp::Upsert, MOVED, ""), |record| {
+            record.google_task_id = "g-1".to_string();
+            record.google_task_list_id = Some("list-b".to_string());
+            record.link_pending = Some(true);
+            record.status = OutboxStatus::RetryNeeded;
+            record.next_retry_at = Some(NEXT_DAY.to_string());
+        });
+        let status = if op == OutboxOp::Complete {
+            "done"
+        } else {
+            "active"
+        };
+        let raw = fx.with_line(&refused, "googleTaskId: g-1\n");
+        fx.note(
+            PATH,
+            &raw.replace("status: active", &format!("status: {status}")),
+        );
+        let record = fx.queue(op, PATH, "g-1");
+        let gws = Some(fx.gws("gws", OK));
+        let ids = [record.id.clone()];
+        let run = drain_counting(fx.work_path(), NOW.into(), gws, Some(&ids[..]), |_| true);
+        let left = run.unwrap().unfinished;
+        assert_eq!(fx.log(), "", "{op:?}");
+        for needle in [PATH, "list-b", &got.id, "googleTaskListId"] {
+            assert!(
+                left[0].reason.contains(needle),
+                "{needle}: {}",
+                left[0].reason
+            );
+        }
+    }
+}
+
 /// Without its list in the note, a later completion would go to the default list.
 #[test]
 fn a_copy_that_comes_during_an_update_does_not_lose_the_list() {
@@ -1598,8 +1706,8 @@ fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
     }
 }
 
-/// The note moved during the call and left a copy with its title. Both lose the line,
-/// and then nothing says which of them is the item.
+/// The note moved during the call and left a copy with its title. Both keep the line
+/// until a person says which of them is the item.
 #[test]
 fn a_refused_insert_is_not_sent_from_a_copy_at_the_path_of_the_call() {
     const LAST: &str = "tasks/active/last.md";
@@ -1616,20 +1724,39 @@ fn a_refused_insert_is_not_sent_from_a_copy_at_the_path_of_the_call() {
         fs::write(fx.work().join("copy.txt"), copy(&line)).unwrap();
         let edit = format!("mv {sent_from} {LAST} && mv copy.txt {sent_from}");
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-        assert_eq!(fx.read(sent_from), copy(""));
-        assert!(!fx.read(LAST).contains(&record.id));
+        assert_eq!(fx.read(sent_from), copy(&line));
+        assert!(fx.read(LAST).contains(&record.id));
         assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
 
         let again = || {
             fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
             (fx.drained(&record), fx.log())
         };
-        held(again(), &[line.trim_end()]);
-        fx.set(LAST, "googleTaskInsert", Some(&record.id));
+        held(again(), &[line.trim_end(), LAST, sent_from]);
+        fx.set(sent_from, "googleTaskInsert", None);
         sent(again(), &["tasks insert", "Ship it"]);
         assert!(fx.read(LAST).contains("googleTaskId: g-1"));
         assert_eq!(fx.read(sent_from), copy(""));
     }
+}
+
+/// The line must not stay in the copy alone because only that write failed.
+#[test]
+#[cfg(unix)]
+fn a_refused_insert_is_not_sent_from_a_copy_that_could_not_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    const LAST: &str = "tasks/done/last.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    let edit = format!(
+        "mkdir -p tasks/done && mv {PATH} {LAST} && cp {LAST} {PATH} && chmod 500 tasks/active"
+    );
+    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+    let open = fs::Permissions::from_mode(0o700);
+    fs::set_permissions(fx.work().join("tasks/active"), open).unwrap();
+    fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    held((fx.drained(&record), fx.log()), &[PATH, LAST, &record.id]);
 }
 
 /// The note lost its line during the call, and another one mentions the request or
