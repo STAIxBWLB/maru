@@ -308,6 +308,29 @@ fn a_deleted_event_is_forgotten_only_after_every_note_was_read() {
 }
 
 #[test]
+fn a_deleted_event_is_not_forgotten_while_a_one_line_header_keeps_its_link() {
+    let fx = Fixture::new();
+    fx.config();
+    let raw =
+        "---\n{title: Meet, status: cancelled, calendarEventId: g-1, calendarId: main}\n---\n";
+    fx.note(PATH, raw);
+    let ledger = crate::calendar_sync::ledger_path(fx.work());
+    let update = fx.queue(OutboxOp::CalendarUpsert, PATH, "g-1");
+    crate::calendar_sync::remember_event(fx.work(), &update).unwrap();
+    fs::remove_file(record_path(fx.work(), &update.id)).unwrap();
+    let record = fx.queue(OutboxOp::CalendarDelete, PATH, "g-1");
+    fx.drain(&fx.gws("gws", "echo '{}'\n"), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!(row.status, OutboxStatus::RetryNeeded);
+    let reason = row.last_error.unwrap();
+    for needle in ["header_unsafe", PATH, "on each line"] {
+        assert!(reason.contains(needle), "{needle}: {reason}");
+    }
+    assert_eq!(fx.read(PATH), raw);
+    assert!(fs::read_to_string(&ledger).unwrap().contains("g-1"));
+}
+
+#[test]
 fn a_run_without_gws_reads_the_outbox_once_for_all_requests() {
     let reads = |requests: usize, damaged: bool| {
         let fx = Fixture::new();
@@ -767,6 +790,29 @@ fn a_copy_with_the_new_id_does_not_end_a_request_whose_line_is_in_the_trash() {
     fx.note(trash, &fx.with_line(&record, ""));
     fx.note(COPY, &copy);
     held((fx.drained(&record), fx.log()), &[trash, &record.id]);
+    assert_eq!(fx.read(COPY), copy);
+}
+
+#[test]
+fn a_new_id_in_a_copy_does_not_end_the_call_while_the_trash_has_its_line() {
+    let fx = Fixture::new();
+    let plain = task("active", "Ship it", "");
+    let copy = task("active", "Ship it", "googleTaskId: g-new\n");
+    for (name, raw) in [(PATH, &plain), ("plain.txt", &plain), ("copy.txt", &copy)] {
+        fx.note(name, raw);
+    }
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    // During the call the marked note goes to the trash and an editor saves the
+    // text it had before.
+    let edit = format!(
+        "mkdir -p .maru/trash/tasks && mv {PATH} {TRASHED} && cp plain.txt {PATH} && cp copy.txt {COPY}"
+    );
+    fx.drain(&during(&fx, &edit, CREATED), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!(row.google_task_id, "g-new");
+    assert_ne!(row.status, OutboxStatus::Synced);
+    let reason = row.last_error.unwrap();
+    assert!(reason.contains(TRASHED), "{reason}");
     assert_eq!(fx.read(COPY), copy);
 }
 

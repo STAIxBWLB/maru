@@ -302,7 +302,8 @@ pub(crate) fn forget_event(
         "calendarId",
         "calendar_id",
     ] {
-        updated = update_frontmatter_content(&updated, key, None)?;
+        updated = update_frontmatter_content(&updated, key, None)
+            .map_err(|err| format!("{err} ({rel_path})"))?;
     }
     let op = crate::today_outbox::OutboxOp::CalendarDelete;
     crate::today_outbox::replace_note(workspace, work, op, rel_path, raw, &updated)
