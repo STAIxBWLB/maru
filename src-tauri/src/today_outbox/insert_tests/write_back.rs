@@ -709,6 +709,9 @@ fn an_id_by_hand_does_not_end_one_of_two_unknown_inserts() {
         settled((fx.drained(&first), fx.log()));
         let note = fx.read(OTHER);
         assert!(note.contains("googleTaskListId: list-9"), "{note}");
+        // The other one sends nothing and leaves the note alone.
+        fx.drain(&gws, NOW);
+        assert_eq!((fx.read(OTHER), fx.log()), (note, String::new()));
     }
 }
 

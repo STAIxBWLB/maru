@@ -937,8 +937,9 @@ pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuar
         Some(run) => run.outbox.clone(),
         None => OnceCell::from(all_records(work, note_check::NOT_SENT)),
     };
+    // The one of a run is older than the rows that the run has ended since.
     let records = match outbox.get() {
-        Some(Ok(records)) => records.clone(),
+        Some(Ok(records)) if run.is_none() => records.clone(),
         _ => list_records(work).unwrap_or_default(),
     };
     let mut guard = InsertGuard::new(work, &records);
