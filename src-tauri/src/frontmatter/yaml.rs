@@ -28,10 +28,16 @@ impl<'a> YamlText<'a> {
         self.0.starts_with('[') || self.0.starts_with('{')
     }
 
+    /// YAML reserves these two; a plain value cannot start with one.
+    fn starts_with_reserved(self) -> bool {
+        self.0.starts_with(['@', '`'])
+    }
+
     /// Check whether a YAML string value needs quoting to avoid ambiguity.
     fn needs_quoting(self) -> bool {
         self.has_special_chars()
             || self.starts_as_collection()
+            || self.starts_with_reserved()
             || matches!(self.0, "true" | "false" | "null")
             || self.0.parse::<f64>().is_ok()
             // Such as `0o17` and `0x1f`, which only YAML reads as numbers.
@@ -165,6 +171,8 @@ mod tests {
             ("3.14", "\"3.14\""),
             ("0o123456", "\"0o123456\""),
             ("0x1f", "\"0x1f\""),
+            ("@default", "\"@default\""),
+            ("`code`", "\"`code`\""),
         ] {
             assert_string_yaml_value(input, expected);
         }

@@ -39,9 +39,9 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    belongs_to_web_action, has_unusable_task_list_linkage, list_records, new_record, read_record,
-    record_revision, web_action_record, write_record_in_transaction, OutboxOp, OutboxRecordDraft,
-    OutboxStatus, UpsertPayload,
+    belongs_to_web_action, has_unusable_task_list_linkage, last_path, list_records, new_record,
+    note_to_send, read_record, record_revision, web_action_record, write_record_in_transaction,
+    OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -445,7 +445,14 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
             "The matching web action no longer describes this task upsert.",
         ));
     }
-    let note = resolve_inside_vault(&work_path, &receipt.task_path).map_err(repair_conflict)?;
+    // The note that a retry would send. The receipt has the path from when the
+    // action was queued, and another task may be there now.
+    let sends = note_to_send(&work, &record);
+    let rel = match &sends {
+        Ok((rel, _)) => rel.as_str(),
+        Err(_) => last_path(&record),
+    };
+    let note = resolve_inside_vault(&work_path, rel).map_err(repair_conflict)?;
     if !note.is_file() {
         return Err(repair_conflict("The matching task note is missing."));
     }
@@ -482,6 +489,14 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
             ));
         }
     }
+
+    let (_, judged) = sends.map_err(repair_conflict)?;
+    if judged != raw {
+        return Err(repair_conflict(
+            "The task note changed during the repair. Refresh Today and repair it again.",
+        ));
+    }
+    lease.ensure_covered([note.clone()])?;
 
     let updated_note = if note_list_id.as_deref() == Some(default_task_list_id) {
         raw.clone()
@@ -2440,6 +2455,59 @@ mod tests {
             note_before
         );
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), repaired);
+    }
+
+    /// The note moved after the web action was queued, and another task without an
+    /// ID and with the same list is at its first path.
+    #[test]
+    fn repair_writes_only_into_the_note_that_the_retry_would_send() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        const FIRST: &str = "tasks/active/task.md";
+        const MOVED: &str = "tasks/done/moved.md";
+        let note = |title: &str, extra: &str| {
+            format!("---\nstatus: active\ngoogleTaskListId: invalid-list\n{extra}---\n# {title}\n")
+        };
+        for (title, extra, by_line, sent_from, repaired) in [
+            // Google refused the insert, which was sent from the new path.
+            ("Task", "", false, Some(MOVED), true),
+            // The line of the request still names the note.
+            ("Task", "", true, None, true),
+            ("Another task", "", false, Some(MOVED), false),
+            ("Task", "googleTaskId: g-1\n", false, Some(MOVED), false),
+            ("", "", false, Some(MOVED), false),
+            // Nothing leads to the note that moved after the refusal.
+            ("Task", "", false, None, false),
+        ] {
+            let case = format!("{title} {extra} {by_line} {sent_from:?}");
+            let (tmp, _) = setup("upsert", FIRST, &note("Task", ""));
+            let mut record = blocked_web_upsert(&tmp);
+            record.sent_from = sent_from.map(str::to_string);
+            write_record(tmp.path(), &record).unwrap();
+            let record = read_record(tmp.path(), &record.id).unwrap();
+            let line = format!("googleTaskInsert: {}\n", record.id);
+            let moved = note(title, if by_line { &line } else { extra });
+            let other = note("Unrelated", "");
+            fs::write(tmp.path().join(FIRST), &other).unwrap();
+            fs::create_dir_all(tmp.path().join("tasks/done")).unwrap();
+            if !title.is_empty() {
+                fs::write(tmp.path().join(MOVED), &moved).unwrap();
+            }
+
+            let outcome = repair(&tmp, &record, "current-list");
+            let read = |rel| fs::read_to_string(tmp.path().join(rel)).unwrap_or_default();
+            assert_eq!(read(FIRST), other, "{case}");
+            let stored = read_record(tmp.path(), &record.id).unwrap();
+            if repaired {
+                assert!(outcome.unwrap().changed, "{case}");
+                assert_eq!(read(MOVED), moved.replace("invalid-list", "current-list"));
+                assert_eq!(stored.google_task_list_id.as_deref(), Some("current-list"));
+            } else {
+                assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
+                assert_eq!(read(MOVED), if title.is_empty() { "" } else { &moved });
+                assert_eq!(stored, record, "{case}");
+            }
+        }
     }
 
     #[test]

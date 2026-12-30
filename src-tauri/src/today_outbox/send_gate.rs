@@ -260,12 +260,12 @@ fn unresolved_insert(record: &OutboxRecord) -> bool {
 }
 
 /// Where the note of this record was: when it was queued, and when it was sent.
-fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
+pub(super) fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
     std::iter::once(record.task_path.as_str()).chain(record.sent_from.as_deref())
 }
 
-/// The last of them, for a message.
-fn last_path(record: &OutboxRecord) -> &str {
+/// The last of them: where the note is, as far as the record knows.
+pub(crate) fn last_path(record: &OutboxRecord) -> &str {
     record.sent_from.as_deref().unwrap_or(&record.task_path)
 }
 
@@ -722,8 +722,8 @@ impl<'a> InsertGuard<'a> {
         Ok(live.first().copied())
     }
 
-    /// Every name of every note that an open record may write into: the one at its
-    /// path, and those with its line or its ID or the answer to an unknown insert.
+    /// Every name of every note that an open record may write into: the ones at its
+    /// paths, and those with its line or its ID or the answer to an unknown insert.
     pub(super) fn own_notes(&self) -> Vec<&str> {
         let open = |record: &&OutboxRecord| record.status != OutboxStatus::Synced;
         self.records
@@ -732,7 +732,9 @@ impl<'a> InsertGuard<'a> {
             .flat_map(|record| {
                 let mut notes = self.carriers(record);
                 let live = self.notes().all.iter();
-                notes.extend(live.filter(|note| note.has_name(&record.task_path)));
+                notes.extend(
+                    live.filter(|note| recorded_paths(record).any(|path| note.has_name(path))),
+                );
                 if !record.google_task_id.is_empty() {
                     notes.extend(self.naming(record.op, &record.google_task_id));
                 } else if insert_unconfirmed(record) {
@@ -907,6 +909,18 @@ pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuar
     guard.decide(record)
 }
 
+/// The note that this request would be sent for now, and its text. The error is
+/// why nothing would be sent.
+pub(crate) fn note_to_send(work: &Path, record: &OutboxRecord) -> Result<(String, String), String> {
+    match decide(work, record, None) {
+        Decision::Send(call, raw) => Ok((call.task_path, raw)),
+        Decision::Hold(reason) => Err(reason),
+        Decision::Settle | Decision::WriteBack => {
+            Err("This request needs no call any more. The next sync ends it".into())
+        }
+    }
+}
+
 /// Every write into a note goes through here, so that a conflict names what to do
 /// next for this kind of request.
 pub(crate) fn replace_note(
@@ -1059,13 +1073,14 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 }
 
 /// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads.
+/// within the folders the guard reads. The answer is the path of the one note that
+/// had it: without the line, only that path leads to the note.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
     // While a note that may have the line cannot be read, its record is the only
@@ -1077,11 +1092,15 @@ pub(super) fn unmark_refused(
             format!("{line}. {reason}")
         })?;
     }
-    for note in guard.carriers(record) {
+    let carriers = guard.carriers(record);
+    for note in &carriers {
         unmark_note(workspace, lease, work, note, record)?;
     }
     match guard.deleted_carrier(record) {
-        None => Ok(()),
+        None => Ok(match carriers[..] {
+            [note] => Some(note.path_for(record.op).to_string()),
+            _ => None,
+        }),
         Some(note) => Err(format!(
             "{line} from {}, because Maru does not write into the trash. Restore that note or remove the line yourself; the next sync then tries again",
             note.rel,
@@ -1212,7 +1231,7 @@ pub(super) fn finish_without_call(
         };
         let ended = kept.and_then(|()| {
             if made_nothing(work, record) {
-                unmark_refused(workspace, lease, work, record)
+                unmark_refused(workspace, lease, work, record).map(drop)
             } else {
                 unmark_answered(workspace, lease, work, record)
             }

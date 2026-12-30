@@ -1304,6 +1304,122 @@ fn a_refused_insert_of_a_moved_note_goes_only_to_the_note_it_was_sent_for() {
     }
 }
 
+/// Two inserts of one note, the newer with the new title. Google refused the newer
+/// one after the note had moved to `MOVED`. A copy is at the first path.
+#[test]
+fn a_newer_insert_that_was_sent_from_elsewhere_says_nothing_about_the_old_path() {
+    let fx = Fixture::new();
+    let raw = task("active", "Ship v2", "");
+    fx.note(PATH, &raw);
+    let titled = |title: &str| {
+        fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.payload.as_mut().unwrap().title = title.to_string();
+        })
+    };
+    let older = titled("Ship it");
+    let newer = titled("Ship v2");
+    let line = format!("googleTaskInsert: {}\n", newer.id);
+    fx.rename(PATH, MOVED);
+    fx.note(MOVED, &task("active", "Ship v2", &line));
+    // One chosen request; the calls are counted over all runs.
+    let one = |record: &OutboxRecord, body: &str, now: &str| {
+        let ids = [record.id.clone()];
+        task_integrations_retry(fx.work_path(), Some(ids.to_vec()), now.into()).unwrap();
+        let gws = Some(fx.gws("gws", body));
+        let outcome = drain_counting(fx.work_path(), now.into(), gws, Some(&ids[..]), |_| true);
+        let left = outcome.unwrap().unfinished;
+        left.first().map(|row| row.reason.clone())
+    };
+    one(&newer, &gws_failure_script(429, "Quota"), NOW);
+    assert_eq!(fx.calls("insert"), 1);
+    let refused = fx.record(&newer.id);
+    assert_eq!(refused.sent_from.as_deref(), Some(MOVED), "{refused:?}");
+
+    fx.note(PATH, &raw);
+    let held = one(&older, CREATED, LATER).unwrap();
+    assert!(held.contains("another title"), "{held}");
+    assert_eq!(fx.calls("insert"), 1, "the copy was sent");
+    assert_eq!(fx.read(PATH), raw);
+
+    assert_eq!(one(&newer, CREATED, LATER), None);
+    assert!(fx.read(MOVED).contains("googleTaskId: g-new"));
+    assert!(one(&older, CREATED, NEXT_DAY).is_some());
+    assert_eq!(fx.calls("insert"), 2, "the refused call and its retry");
+    assert_eq!(fx.read(PATH), raw);
+}
+
+/// The path lease has the note that a refused insert was sent from, also outside
+/// the task folder.
+#[test]
+fn a_refused_event_of_a_moved_note_does_not_stop_the_next_run() {
+    let (first, moved) = ("calendar/a.md", "calendar/b.md");
+    let fx = Fixture::new();
+    fx.config();
+    let record = fx.queue(OutboxOp::CalendarUpsert, first, "");
+    let line = format!("calendarEventInsert: {}\n", record.id);
+    fx.note(moved, &event("Meet", &line));
+    fx.drain(&fx.gws("gws", &gws_failure_script(429, "Quota")), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!(row.sent_from.as_deref(), Some(moved), "{row:?}");
+    assert!(!fx.read(moved).contains(&record.id));
+
+    let ids = Some(vec![record.id.clone()]);
+    task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
+    let _ = fs::remove_file(&fx.calls);
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    sent((fx.record(&record.id), fx.log()), &["events insert"]);
+    assert!(fx.read(moved).contains("calendarEventId: g-new"));
+}
+
+#[test]
+fn a_refused_insert_keeps_the_note_that_moved_during_the_call() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    // Another task takes the first path at once.
+    let other = task("active", "Another task", "googleTaskId: g-other\n");
+    fx.note("other.txt", &other);
+    let body = format!(
+        "(cd '{}' && mkdir -p tasks/done && mv {PATH} {MOVED} && cp other.txt {PATH})\n{}",
+        fx.work().display(),
+        gws_failure_script(429, "Quota"),
+    );
+    fx.drain(&fx.gws("gws", &body), NOW);
+    let row = fx.record(&record.id);
+    assert_eq!(fx.calls("insert"), 1);
+    assert_eq!(row.task_path, PATH, "the queued path stays");
+    assert_eq!(row.sent_from.as_deref(), Some(MOVED), "{row:?}");
+    assert!(!fx.read(MOVED).contains(&record.id));
+
+    let ids = Some(vec![record.id.clone()]);
+    task_integrations_retry(fx.work_path(), ids, NOW.into()).unwrap();
+    let _ = fs::remove_file(&fx.calls);
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    sent((fx.record(&record.id), fx.log()), &["tasks insert"]);
+    assert!(fx.read(MOVED).contains("googleTaskId: g-new"));
+    assert_eq!(fx.read(PATH), other);
+}
+
+/// A value that starts with `@` is no YAML without quotes.
+#[test]
+fn a_new_id_is_written_next_to_the_quoted_default_list() {
+    let fx = Fixture::new();
+    let list = "googleTaskListId: \"@default\"\n";
+    fx.note(PATH, &task("active", "Ship it", list));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    fx.drain(&fx.gws("gws", CREATED), NOW);
+    sent(
+        (fx.record(&record.id), fx.log()),
+        &["tasks insert", "@default"],
+    );
+    let raw = fx.read(PATH);
+    assert!(
+        raw.contains("googleTaskId: g-new") && raw.contains(list),
+        "{raw}"
+    );
+    assert!(!raw.contains(&record.id), "{raw}");
+}
+
 #[test]
 fn a_deleted_event_keeps_an_id_that_came_during_the_call_for_an_unknown_insert() {
     let moved = "calendar/new.md";

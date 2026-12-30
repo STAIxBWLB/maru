@@ -29,7 +29,8 @@ mod send_gate;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
-    insert_outcome, replace_note, run_gws, without_request, InsertGuard, InsertOutcome,
+    insert_outcome, last_path, note_to_send, replace_note, run_gws, without_request, InsertGuard,
+    InsertOutcome,
 };
 
 use crate::atask_lock::AtaskWorkspaceLock;
@@ -407,7 +408,7 @@ fn transaction_request_with(
     let guard = InsertGuard::new(work, &records);
     for rel in records
         .iter()
-        .map(|record| record.task_path.as_str())
+        .flat_map(send_gate::recorded_paths)
         .chain(guard.own_notes())
         .chain(sent)
     {
@@ -1612,7 +1613,12 @@ fn drain_record(
             // Google holds nothing, so the line has nothing left to say. Should it
             // stay, it names a record that proves the same.
             let unmarked = if refused {
-                send_gate::unmark_refused(&workspace, lease, work, &call)
+                send_gate::unmark_refused(&workspace, lease, work, &call).map(|found| {
+                    if let Some(rel) = found {
+                        // The note may have moved during the call.
+                        record.sent_from = (rel != record.task_path).then_some(rel);
+                    }
+                })
             } else {
                 Ok(())
             };

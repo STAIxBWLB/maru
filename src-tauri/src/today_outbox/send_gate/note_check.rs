@@ -290,7 +290,7 @@ impl InsertGuard<'_> {
         if !named && !queued(record) {
             // A newer request for this path shows that the note was renamed, once
             // the change that queued it is known to have happened. One that has an
-            // item, or its line in another note, is not about this note.
+            // item, or that was sent from another note, is not about this note.
             let newer = self.records.iter().filter(|other| {
                 !moved
                     && other.id != record.id
@@ -304,8 +304,10 @@ impl InsertGuard<'_> {
             });
             let mut renamed = false;
             for other in newer {
-                let line = self.carrier(other, NOT_SENT)?;
-                renamed |= line.is_none_or(|note| std::ptr::eq(note, found));
+                renamed |= self.carrier(other, NOT_SENT)?.map_or_else(
+                    || found.has_name(last_path(other)),
+                    |note| std::ptr::eq(note, found),
+                );
             }
             if !renamed {
                 return Err(name_it(format!(
