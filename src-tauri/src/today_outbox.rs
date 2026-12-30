@@ -29,8 +29,8 @@ mod send_gate;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
-    insert_outcome, last_path, note_to_send, replace_note, run_gws, without_request, InsertGuard,
-    InsertOutcome,
+    insert_outcome, last_path, link_conflict, note_to_send, replace_note, run_gws, without_request,
+    InsertGuard, InsertOutcome,
 };
 
 use crate::atask_lock::AtaskWorkspaceLock;

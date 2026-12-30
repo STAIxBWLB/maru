@@ -369,6 +369,17 @@ fn one_value(header: &JsonValue, [key, other]: [&str; 2]) -> Result<(), String> 
     }
 }
 
+/// Why the link in the header of this note is unclear: the two spellings of its ID,
+/// or of its list or calendar, differ.
+pub(crate) fn link_conflict(op: OutboxOp, rel: &str, header: &JsonValue) -> Option<String> {
+    let mut results = link_keys(op)
+        .into_iter()
+        .map(|keys| one_value(header, keys));
+    results
+        .find_map(Result::err)
+        .map(|err| format!("{err} ({rel})"))
+}
+
 /// Both spellings of the ID, and of the list or calendar.
 fn link_keys(op: OutboxOp) -> [[&'static str; 2]; 2] {
     if op.is_calendar() {

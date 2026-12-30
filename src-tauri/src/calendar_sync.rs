@@ -38,8 +38,8 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    drain_counting, enqueue_record_locked, list_records, CalendarPayload, InsertGuard, OutboxOp,
-    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
+    drain_counting, enqueue_record_locked, link_conflict, list_records, CalendarPayload,
+    InsertGuard, OutboxOp, OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -344,6 +344,8 @@ struct Scan {
     timed: Vec<TimedNote>,
     /// Every note carrying a `calendarEventId`, timed or not: event id → paths.
     backrefs: HashMap<String, Vec<String>>,
+    /// Notes whose link is unclear: path → reason and every event ID in the note.
+    unclear: BTreeMap<String, (String, Vec<String>)>,
 }
 
 /// The event a note asks for, `None` without a parseable `calendarStart`.
@@ -481,6 +483,12 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
                 continue;
             };
             let frontmatter = note_frontmatter(&raw);
+            if let Some(reason) = link_conflict(OutboxOp::CalendarUpsert, &rel_path, &frontmatter) {
+                let ids = EVENT_KEYS.iter();
+                let ids = ids.filter_map(|key| crate::tasks::string_field(&frontmatter, key));
+                scan.unclear
+                    .insert(rel_path.clone(), (reason, ids.collect()));
+            }
             let event_id = link_value(&frontmatter, EVENT_KEYS);
             if let Some(id) = &event_id {
                 scan.backrefs
@@ -655,6 +663,12 @@ pub fn calendar_sync_run(
 
     for note in &scan.timed {
         outcome.scanned += 1;
+        if let Some((reason, _)) = scan.unclear.get(&note.rel_path) {
+            // Taking one of the two could change or delete an event of another item.
+            outcome.pending += 1;
+            change(&note.rel_path, "pending", None, Some(reason.clone()));
+            continue;
+        }
         if let Some(calendar) = &note.calendar_id {
             if !destinations.is_destination(calendar, &destination) {
                 outcome.skipped_foreign += 1;
@@ -732,8 +746,20 @@ pub fn calendar_sync_run(
 
     // Sweep: a ledger event no live timed note claims any more (times removed,
     // note cancelled or deleted) is deleted remotely and its backref cleared.
+    let mut reported: HashSet<&str> = (scan.timed.iter())
+        .map(|note| note.rel_path.as_str())
+        .collect();
     for (event_id, entry) in &ledger.events {
         if live_events.contains(event_id) || pending_events.contains(event_id.as_str()) {
+            continue;
+        }
+        let unclear = (scan.unclear.iter()).find(|(_, (_, ids))| ids.contains(event_id));
+        if let Some((rel_path, (reason, _))) = unclear {
+            // A person first says which of its events the note is about.
+            if reported.insert(rel_path) {
+                outcome.pending += 1;
+                change(rel_path, "pending", None, Some(reason.clone()));
+            }
             continue;
         }
         let rel_path = scan
@@ -784,8 +810,10 @@ pub fn calendar_sync_run(
             return true;
         }
         let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
-        let event_id = link_value(&note_frontmatter(&raw), EVENT_KEYS);
-        let reason = waits(&records, &guard, &change.rel_path, event_id.as_deref());
+        let header = note_frontmatter(&raw);
+        let event_id = link_value(&header, EVENT_KEYS);
+        let reason = link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header)
+            .or_else(|| waits(&records, &guard, &change.rel_path, event_id.as_deref()));
         change.reason = reason.clone().filter(|reason| !reason.is_empty());
         reason.is_some()
     });
@@ -1360,6 +1388,81 @@ mod tests {
         assert_eq!(count(&log, "events insert"), 2);
         assert_eq!(count(&log, CHU_AIO), 0);
         assert_eq!(read_task_integrations(work).unwrap().len(), 1);
+    }
+
+    /// `FOCUS` with more header lines.
+    fn focus_with(lines: &str) -> String {
+        FOCUS.replace("---\n# Body", &format!("{lines}---\n# Body"))
+    }
+
+    /// Adopting one of the two would let the sweep delete that event as soon as
+    /// the person removes its line.
+    #[test]
+    fn a_note_with_two_event_ids_is_not_adopted_and_loses_neither_event() {
+        for (first, second) in [("123", "right456"), ("right456", "123")] {
+            let tmp = fixture();
+            let (gws, log) = fake_gws(tmp.path(), "gws", "unused");
+            let focus = tmp.path().join("tasks/active/focus.md");
+            let lines = [
+                format!("calendarEventId: {first}\n"),
+                format!("calendar_event_id: {second}\n"),
+            ];
+            write(&focus, &focus_with(&lines.concat()));
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!((outcome.adopted, outcome.pending), (0, 1), "{outcome:?}");
+            let reason = outcome.changes[0].reason.clone().unwrap_or_default();
+            assert!(
+                reason.contains(first) && reason.contains(second),
+                "{reason}"
+            );
+            assert!(load_ledger(tmp.path()).unwrap().events.is_empty());
+
+            for line in &lines {
+                write(&focus, &focus_with(line));
+                fs::remove_file(ledger_path(tmp.path())).ok();
+                let outcome = run(&tmp, &gws, NOW);
+                assert_eq!((outcome.adopted, outcome.pending), (1, 0), "{outcome:?}");
+            }
+            assert_eq!(count(&log, "events"), 0);
+        }
+    }
+
+    #[test]
+    fn the_sweep_keeps_both_events_of_a_note_that_names_two() {
+        let ids = "calendarEventId: 123\ncalendar_event_id: right456\n";
+        let untimed = format!("---\ntitle: Focus\n{ids}---\n# Body\n");
+        let cancelled = focus_with(&format!("status: cancelled\n{ids}"));
+        for raw in [focus_with(ids), cancelled, untimed] {
+            let tmp = fixture();
+            let (gws, log) = fake_gws(tmp.path(), "gws", "unused");
+            let (one, two) = ("tasks/active/one.md", "tasks/active/two.md");
+            write(&tmp.path().join(one), &focus_with("calendarEventId: 123\n"));
+            write(
+                &tmp.path().join(two),
+                &focus_with("calendarEventId: right456\n"),
+            );
+            assert_eq!(run(&tmp, &gws, NOW).adopted, 2);
+            fs::remove_file(tmp.path().join(two)).unwrap();
+            write(&tmp.path().join(one), &raw);
+
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!((outcome.deletes, outcome.pending), (0, 1), "{outcome:?}");
+            assert_eq!(outcome.changes.len(), 1, "{outcome:?}");
+            assert_eq!(load_ledger(tmp.path()).unwrap().events.len(), 2);
+            assert_eq!(count(&log, "events"), 0);
+        }
+    }
+
+    #[test]
+    fn one_event_id_in_both_spellings_is_adopted() {
+        let tmp = fixture();
+        let (gws, _) = fake_gws(tmp.path(), "gws", "unused");
+        write(
+            &tmp.path().join("tasks/active/focus.md"),
+            &focus_with("calendarEventId: 123\ncalendar_event_id: \"123\"\n"),
+        );
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.adopted, outcome.pending), (1, 0), "{outcome:?}");
     }
 
     #[test]
