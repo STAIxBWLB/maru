@@ -125,7 +125,7 @@ fn container_of(record: &OutboxRecord) -> (&Option<String>, &'static str) {
 }
 
 /// The note field that carries the record ID of an insert.
-fn request_key(op: OutboxOp) -> &'static str {
+pub(super) fn request_key(op: OutboxOp) -> &'static str {
     if op.is_calendar() {
         "calendarEventInsert"
     } else {
@@ -261,12 +261,15 @@ fn unresolved_insert(record: &OutboxRecord) -> bool {
 
 /// Where the note of this record was: when it was queued, and when it was sent.
 pub(super) fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
-    std::iter::once(record.task_path.as_str()).chain(record.sent_from.as_deref())
+    let sent_from = record.sent_from.as_deref();
+    std::iter::once(record.task_path.as_str()).chain(sent_from.filter(|path| !path.is_empty()))
 }
 
-/// The last of them: where the note is, as far as the record knows.
-pub(crate) fn last_path(record: &OutboxRecord) -> &str {
-    record.sent_from.as_deref().unwrap_or(&record.task_path)
+/// The last of them: where the note is, as far as the record knows. None after a
+/// refusal that left that open; only the line of the request leads to the note then.
+pub(crate) fn last_path(record: &OutboxRecord) -> Option<&str> {
+    let last = record.sent_from.as_deref().unwrap_or(&record.task_path);
+    Some(last).filter(|path| !path.is_empty())
 }
 
 /// The note of this record is at `rel_path`, or may be.
@@ -402,7 +405,7 @@ fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
         "insert_waits: {rel_path} waits for the request \"{key}: {id}\" of {path}, which has no result yet, so nothing was sent. The next sync tries again",
         key = request_key(other.op),
         id = other.id,
-        path = last_path(other),
+        path = last_path(other).unwrap_or(&other.task_path),
     )
 }
 
@@ -485,24 +488,6 @@ impl Note {
 
     fn has_line_of(&self, record: &OutboxRecord) -> bool {
         request_in(record.op, &self.header).as_deref() == Some(record.id.as_str())
-    }
-
-    /// The same by the text of a header that cannot be read. Elsewhere in the note
-    /// the ID is only a mention.
-    fn may_have_line_of(&self, record: &OutboxRecord) -> bool {
-        let text = self.raw.trim_start_matches('\u{feff}');
-        let text = text.replace("\r\n", "\n");
-        if let Ok(header) = strict_header(&text) {
-            return request_in(record.op, &header).as_deref() == Some(record.id.as_str());
-        }
-        let Ok((header, _)) = crate::frontmatter::split_yaml(&text) else {
-            return false;
-        };
-        header.lines().any(|line| {
-            let value = line.strip_prefix(request_key(record.op));
-            let value = value.and_then(|rest| rest.trim_start().strip_prefix(':'));
-            value.is_some_and(|value| value.trim().trim_matches(['"', '\'']) == record.id)
-        })
     }
 }
 
@@ -752,7 +737,7 @@ impl<'a> InsertGuard<'a> {
     }
 
     /// Every name of every note that an open record may write into: the ones at its
-    /// paths, and those with its line or its ID or the answer to an unknown insert.
+    /// paths, and those with its line or its ID.
     pub(super) fn own_notes(&self) -> Vec<&str> {
         let open = |record: &&OutboxRecord| record.status != OutboxStatus::Synced;
         self.records
@@ -766,8 +751,6 @@ impl<'a> InsertGuard<'a> {
                 );
                 if !record.google_task_id.is_empty() {
                     notes.extend(self.naming(record.op, &record.google_task_id));
-                } else if insert_unconfirmed(record) {
-                    notes.extend(self.answer(record).ok().flatten().map(|(note, _)| note));
                 }
                 notes
             })
@@ -839,7 +822,7 @@ impl<'a> InsertGuard<'a> {
                 }
                 format!(
                     "insert_waits: Google may already have an item for {path}, and no live note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
-                    path = last_path(other),
+                    path = last_path(other).unwrap_or(&other.task_path),
                     key = request_key(op),
                     id = other.id,
                 )
@@ -879,6 +862,14 @@ impl<'a> InsertGuard<'a> {
         unresolved_insert(record) && self.carriers(record).iter().any(|note| note.has_name(rel))
     }
 
+    /// Why the calendar of the event that the note at this path names is not the one
+    /// of the scan.
+    pub(crate) fn event_elsewhere(&self, rel: &str, id: &str, calendar: &str) -> Option<String> {
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel))?;
+        self.made_elsewhere(OutboxOp::CalendarUpsert, id, note, Some(calendar))
+    }
+
     /// The next run would take the note at this path as the one of this request.
     /// Once that note has moved, what is at an older path is another item. The
     /// request may know the note under another of its names.
@@ -893,7 +884,7 @@ impl<'a> InsertGuard<'a> {
             let recorded = recorded_paths(record).any(is_here);
             return recorded && (carried || carriers.is_empty());
         }
-        carried || carriers.is_empty() && is_here(last_path(record))
+        carried || carriers.is_empty() && last_path(record).is_some_and(is_here)
     }
 }
 
@@ -1111,10 +1102,10 @@ fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
 }
 
 /// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads. `was_at` gets the path of the one note that
-/// may have it, also when the line stays: once a person removes it, only that path
-/// leads to the note. While a copy keeps the line, the note keeps it too, or the
-/// next run would send the copy.
+/// within the folders the guard reads. `was_at` gets the path of the note that has
+/// it, also when the line stays: once a person removes it, only that path leads to
+/// the note. It stays None when that note is not known for certain. While a copy
+/// keeps the line, the note keeps it too, or the next run would send the copy.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1124,26 +1115,22 @@ pub(super) fn unmark_refused(
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
-    // A note that cannot be read is no sign of the line, and neither is a mention
-    // of its ID. At the path of the call it may be the note itself.
-    let mut may_have = guard.notes().all.iter().filter(|note| {
-        note.has_line_of(record)
-            || note.fault.is_some() && note.may_have_line_of(record)
-            || note.opaque && note.has_name(&record.task_path)
-    });
-    if let (Some(note), None) = (may_have.next(), may_have.next()) {
-        *was_at = Some(note.path_for(record.op).to_string());
-    }
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.
     let kept = "the line may still be there and Maru keeps this request";
+    let mut carriers = guard.carriers(record);
+    let known = match carriers.as_slice() {
+        [note] => Some(note),
+        several => several.iter().find(|note| note.has_name(&record.task_path)),
+    };
+    let known = known.filter(|_| guard.sure_of_none(&record.id, kept).is_ok());
+    *was_at = known.map(|note| note.path_for(record.op).to_string());
     for notes in [guard.notes(), guard.trash()] {
         notes.sure_of_none(&record.id, kept).map_err(|reason| {
             let reason = reason.trim_start_matches("note_unreadable: ");
             format!("{line}. {reason}")
         })?;
     }
-    let mut carriers = guard.carriers(record);
     // The note of the call comes last, so that a write that fails, or a stop
     // between two writes, never leaves the line in a copy alone.
     carriers.sort_by_key(|note| note.has_name(&record.task_path));
@@ -1182,8 +1169,8 @@ pub(super) fn unmark_answered(
         .try_for_each(|note| unmark_note(workspace, lease, work, note, record))
 }
 
-/// The person wrote only the ID into the note of an unknown insert. The item is
-/// in the list or calendar of the record, not in the default one.
+/// The person wrote only the ID into the note with the line of an unknown insert.
+/// The item is in the list or calendar of the record, not in the default one.
 fn keep_container(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -1396,15 +1383,18 @@ pub(super) fn settle_deleted_event(
     crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
 }
 
-/// Google does not have the item of this update where Maru looked. Only its own
-/// code says so. The item may be in another list or calendar, so Maru changes
-/// nothing and says in front of the answer what the person can do.
+/// Google does not have the item where Maru looked. Only its own code says so: the
+/// words "not found" are also in the error of a missing gws and in other answers.
+pub(super) fn item_gone(detail: &str) -> bool {
+    let code = crate::gmail_gws::gws_error_code(detail);
+    matches!(code, Some(404 | 410))
+}
+
+/// Google does not have the item of this update where Maru looked. The item may be
+/// in another list or calendar, so Maru changes nothing and says in front of the
+/// answer what the person can do.
 pub(super) fn with_next_step(call: &OutboxRecord, detail: String) -> String {
-    let code = crate::gmail_gws::gws_error_code(&detail);
-    if !call.op.creates_remote()
-        || call.google_task_id.is_empty()
-        || !matches!(code, Some(404 | 410))
-    {
+    if !call.op.creates_remote() || call.google_task_id.is_empty() || !item_gone(&detail) {
         return detail;
     }
     let (app, field) = target(call.op);

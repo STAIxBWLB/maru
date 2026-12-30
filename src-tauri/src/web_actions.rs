@@ -458,7 +458,11 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         {
             return Err(repair_conflict(reason.clone()));
         }
-        Err(_) => last_path(&record).to_string(),
+        // After a refusal that left its note open, no path leads to it.
+        Err(reason) => match last_path(&record) {
+            Some(last) => last.to_string(),
+            None => return Err(repair_conflict(reason.clone())),
+        },
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
@@ -476,7 +480,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
 
     let frontmatter = yaml_to_json(&parse_frontmatter(&raw).meta);
     let other_spelling = string_field(&frontmatter, "google_task_list_id");
-    let normalized = other_spelling.is_none();
+    let normalized = frontmatter.get("google_task_list_id").is_none();
     let note_list_id = string_field(&frontmatter, "googleTaskListId").or(other_spelling);
     let current_list_id = record
         .google_task_list_id
@@ -2517,6 +2521,7 @@ mod tests {
         const PATH: &str = "tasks/active/task.md";
         let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
         let both = "googleTaskListId: current-list\ngoogle_task_list_id: current-list";
+        let empty = "googleTaskListId: current-list\ngoogle_task_list_id:";
         for (now, stored_list, repaired) in [
             // The retry would change the linked task, not make a new one.
             (
@@ -2531,6 +2536,8 @@ mod tests {
             // The request has it too.
             ("google_task_list_id: current-list", "current-list", true),
             (both, "current-list", true),
+            (empty, "invalid-list", true),
+            (empty, "current-list", true),
         ] {
             let (tmp, _) = setup("upsert", PATH, raw);
             let mut record = blocked_web_upsert(&tmp);
@@ -2603,6 +2610,9 @@ mod tests {
             ("", "", false, Some(MOVED), false),
             // Nothing leads to the note that moved after the refusal.
             ("Task", "", false, None, false),
+            // The refusal left its note open.
+            ("Task", "", false, Some(""), false),
+            ("Task", "", true, Some(""), true),
         ] {
             let case = format!("{title} {extra} {by_line} {sent_from:?}");
             let (tmp, _) = setup("upsert", FIRST, &note("Task", ""));

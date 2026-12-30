@@ -1533,22 +1533,30 @@ fn a_refused_insert_knows_its_moved_note_while_the_trash_has_its_line() {
 }
 
 /// Maru cannot take the line out of the moved note, so the person does. The first
-/// path has another task with the same title by then.
+/// path has another task with the same title by then. Only a line that Maru could
+/// read leads to the moved note; otherwise the request waits for it.
 #[test]
-fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
+fn a_refused_insert_is_not_sent_from_a_note_that_is_not_known() {
     const MOVED: &str = "tasks/done/moved.md";
     const OTHER: &str = "tasks/done/other.md";
     let one_line = "{title: Ship it, status: active, googleTaskInsert: ID}";
-    for (header, unreadable) in [
-        (one_line, false),
+    for (header, unreadable, known) in [
+        (one_line, false, true),
+        // The header cannot be read, whatever its text says. Nor can one with these
+        // line endings.
+        ("status: active\ngoogleTaskInsert: ID\r", false, false),
         (
             "status: active\ntitle: [Ship it\ngoogleTaskInsert: ID",
             false,
+            false,
         ),
-        // Line endings that Maru does not write into.
-        ("status: active\ngoogleTaskInsert: ID\r", false),
-        // Another note cannot be read, and nothing says that it has the line.
-        (one_line, true),
+        (
+            "  status: active\n  title: [Ship it\n  googleTaskInsert: ID",
+            false,
+            false,
+        ),
+        // Another note cannot be read, and may have the line too.
+        (one_line, true, false),
     ] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
@@ -1564,68 +1572,68 @@ fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
         }
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
         assert_eq!(fx.read(MOVED), raw);
+        let sent_from = fx.record(&record.id).sent_from;
+        assert_eq!(
+            sent_from.as_deref(),
+            Some(if known { MOVED } else { "" }),
+            "{header}"
+        );
         fx.note(OTHER, &task("active", "Another task", ""));
 
         let other = task("active", "Ship it", "due: 2026-08-01\n");
         fx.note(PATH, &other);
         fx.note(MOVED, &task("active", "Ship it", ""));
-        let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
-        sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+        let again = |fx: &Fixture| {
+            fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+            (fx.drained(&record), fx.log())
+        };
+        if !known {
+            held(again(&fx), &[&format!("googleTaskInsert: {}", record.id)]);
+            assert_eq!(fx.read(PATH), other);
+            fx.set(MOVED, "googleTaskInsert", Some(&record.id));
+        }
+        sent(again(&fx), &["tasks insert", "Ship it"]);
         assert!(fx.read(MOVED).contains("googleTaskId: g-1"), "{header}");
         assert_eq!(fx.read(PATH), other);
     }
 }
 
-/// A damaged note tells of the request in its text. That is not the line.
+/// The note lost its line during the call, and another one mentions the request or
+/// cannot be read. Neither leads to the note.
 #[test]
-fn a_refused_insert_does_not_take_a_note_that_mentions_it_for_its_own() {
+fn a_refused_insert_without_its_line_waits_for_it() {
     const OTHER: &str = "tasks/done/other.md";
     for damaged in [
         "---\r\ntitle: Ship it\r\nstatus: active\r\n---\r\ngoogleTaskInsert: ID\r\n",
         "---\ntitle: [Ship it\nstatus: active\n---\ngoogleTaskInsert: ID\n",
         "---\ntitle: [Ship it\nabout: |\n  googleTaskInsert: ID\n---\n# Ship it\n",
+        "",
     ] {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
         let record = fx.queue(OutboxOp::Upsert, PATH, "");
         fs::write(fx.work().join("saved.txt"), task("active", "Ship it", "")).unwrap();
-        fs::write(
-            fx.work().join("other.txt"),
-            damaged.replace("ID", &record.id),
-        )
-        .unwrap();
+        let mut bytes = damaged.replace("ID", &record.id).into_bytes();
+        if bytes.is_empty() {
+            bytes.push(0xff);
+        }
+        fs::write(fx.work().join("other.txt"), bytes).unwrap();
         let edit = format!("mkdir -p tasks/done && mv saved.txt {PATH} && mv other.txt {OTHER}");
         fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-        assert_eq!(fx.record(&record.id).sent_from, None, "{damaged}");
+        assert_eq!(fx.record(&record.id).sent_from.as_deref(), Some(""));
 
         let other = task("active", "Ship it", "due: 2026-08-01\n");
         fx.note(OTHER, &other);
-        let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
-        sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+        let again = |fx: &Fixture| {
+            fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+            (fx.drained(&record), fx.log())
+        };
+        held(again(&fx), &[&format!("googleTaskInsert: {}", record.id)]);
+        fx.set(PATH, "googleTaskInsert", Some(&record.id));
+        sent(again(&fx), &["tasks insert", "Ship it"]);
         assert!(fx.read(PATH).contains("googleTaskId: g-1"));
         assert_eq!(fx.read(OTHER), other);
     }
-}
-
-/// The note lost its line during the call, and a note that cannot be read appeared.
-/// Nothing says that the line is in that one.
-#[test]
-fn a_refused_insert_does_not_take_an_unreadable_note_for_its_own() {
-    const OTHER: &str = "tasks/done/other.md";
-    let fx = Fixture::new();
-    fx.note(PATH, &task("active", "Ship it", ""));
-    let record = fx.queue(OutboxOp::Upsert, PATH, "");
-    fs::write(fx.work().join("saved.txt"), task("active", "Ship it", "")).unwrap();
-    let edit = format!("mkdir -p tasks/done && mv saved.txt {PATH} && printf '\\377' > {OTHER}");
-    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
-    assert_eq!(fx.record(&record.id).sent_from, None);
-
-    let other = task("active", "Ship it", "due: 2026-08-01\n");
-    fx.note(OTHER, &other);
-    let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
-    sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
-    assert!(fx.read(PATH).contains("googleTaskId: g-1"));
-    assert_eq!(fx.read(OTHER), other);
 }
 
 /// The person wrote the ID of a waiting request into two notes.

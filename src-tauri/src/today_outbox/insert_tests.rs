@@ -196,10 +196,15 @@ fn a_moved_note_gets_no_second_insert_while_the_first_is_unknown() {
         let reason = waiting.last_error.unwrap();
         assert!(reason.contains("tasks/active/focus-2.md"), "{reason}");
 
-        // The person writes the ID into the moved note: both records end.
+        // The person writes the ID and the line into the moved note: both records end.
+        let first = list_records(fx.work()).unwrap();
+        let first = first.iter().find(|row| row.id != second).unwrap();
         fx.note(
             moved,
-            "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Ship it\n",
+            &format!(
+                "---\nstatus: active\ngoogleTaskId: g-1\ngoogleTaskInsert: {}\n---\n# Ship it\n",
+                first.id
+            ),
         );
         fx.drain(&ok, LATER);
         assert_eq!(fx.calls("insert"), 1, "{moved}");
@@ -230,10 +235,12 @@ fn an_id_in_the_note_ends_an_unknown_insert_without_a_call() {
         let id = fx.insert("tasks/active/task.md").id;
         let gws = fx.gws("gws", BANNER);
         fx.drain(&gws, NOW);
-        fx.note(
-            "tasks/active/task.md",
-            "---\nstatus: active\ngoogleTaskId: g-found\n---\n# Ship it\n",
-        );
+        let raw = "---\nstatus: active\ngoogleTaskId: g-found\n---\n# Ship it\n";
+        fx.note("tasks/active/task.md", raw);
+        // The ID alone does not say which request made the item.
+        assert_eq!(fx.drain(&gws, NOW).drained, 0);
+        assert_eq!(fx.record(&id).status, OutboxStatus::AuthBlocked);
+        fx.set("tasks/active/task.md", "googleTaskInsert", Some(&id));
         if retry_first {
             task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap();
         }
@@ -565,8 +572,9 @@ fn a_lost_reply_holds_the_note_at_the_path_it_was_sent_from() {
     assert!(reason.contains(&id), "{reason}");
     assert!(!reason.contains("task.md"), "names the old path: {reason}");
 
-    // Its ID, written into that note by hand, ends it.
+    // Its ID and its line, written into that note by hand, end it.
     fx.set(renamed, "googleTaskId", Some("g-9"));
+    fx.set(renamed, "googleTaskInsert", Some(&id));
     fx.drain(&fx.gws("gws", CREATED), LATER);
     assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
     assert_eq!(fx.calls("insert"), 1);
@@ -609,7 +617,7 @@ fn another_note_does_not_answer_an_insert_whose_note_has_a_newer_line() {
     let held = fx.record(&first);
     assert!(send_gate::insert_unconfirmed(&held));
     let reason = held.last_error.unwrap();
-    assert!(reason.contains(rel) && reason.contains(other), "{reason}");
+    assert!(reason.contains(&first), "{reason}");
 }
 
 #[test]

@@ -181,6 +181,7 @@ pub struct OutboxRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_pending: Option<bool>,
     /// The note this insert was sent from, when it was no longer at `task_path`.
+    /// Empty after a refusal that left open which note that is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
     pub created_at: String,
@@ -1618,9 +1619,13 @@ fn drain_record(
             } else {
                 Ok(())
             };
-            if let Some(rel) = was_at {
-                // The note may have moved during the call.
-                record.sent_from = (rel != record.task_path).then_some(rel);
+            if refused {
+                // The note may have moved during the call. Without its line, what is
+                // at a recorded path may be another one.
+                record.sent_from = match was_at {
+                    Some(rel) => (rel != record.task_path).then_some(rel),
+                    None => Some(String::new()),
+                };
             }
             let back_off = |record: &mut OutboxRecord, error: String| -> Result<(), String> {
                 record.attempts = record.attempts.saturating_add(1);
@@ -1715,7 +1720,10 @@ fn drain_record(
                         let detail = send_gate::with_next_step(&call, detail);
                         record.last_error = Some(send_gate::with_kept_line(detail, &unmarked));
                         OutboxStatus::AuthBlocked
-                    } else if is_terminal_error(&detail) && !updates_item(&record) {
+                    } else if is_terminal_error(&detail)
+                        && !updates_item(&record)
+                        && (record.op != OutboxOp::CalendarDelete || send_gate::item_gone(&detail))
+                    {
                         // Remote task/list is gone: the op is moot. Discharge the
                         // record (delete + event) instead of retrying forever. It
                         // counts as drained, but a new item was asked for and does

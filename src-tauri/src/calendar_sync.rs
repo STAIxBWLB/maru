@@ -595,6 +595,7 @@ fn waits(
     guard: &InsertGuard,
     rel_path: &str,
     event_id: Option<&str>,
+    destination: &str,
 ) -> Option<String> {
     let own = records.iter().find(|record| {
         record.op.is_calendar()
@@ -609,8 +610,10 @@ fn waits(
         // Stored before the call, for the case that no answer comes.
         Some(record) if record.status == OutboxStatus::Syncing => Some(String::new()),
         Some(record) => Some(record.last_error.clone().unwrap_or_default()),
-        None if event_id.is_some() => None,
-        None => guard.blocker(OutboxOp::CalendarUpsert, rel_path, None),
+        None => match event_id {
+            Some(id) => guard.event_elsewhere(rel_path, id, destination),
+            None => guard.blocker(OutboxOp::CalendarUpsert, rel_path, None),
+        },
     }
 }
 
@@ -690,7 +693,8 @@ pub fn calendar_sync_run(
             // Not live: the sweep below deletes its event if the ledger knows it.
             continue;
         }
-        if let Some(reason) = waits(&records, &guard, &note.rel_path, note.event_id.as_deref()) {
+        let event_id = note.event_id.as_deref();
+        if let Some(reason) = waits(&records, &guard, &note.rel_path, event_id, &destination) {
             outcome.pending += 1;
             let reason = Some(reason).filter(|reason| !reason.is_empty());
             // The sweep must not take its event for one that no note has.
@@ -820,8 +824,11 @@ pub fn calendar_sync_run(
         let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
         let header = note_frontmatter(&raw);
         let event_id = link_value(&header, EVENT_KEYS);
-        let reason = link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header)
-            .or_else(|| waits(&records, &guard, &change.rel_path, event_id.as_deref()));
+        let reason =
+            link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header).or_else(|| {
+                let event_id = event_id.as_deref();
+                waits(&records, &guard, &change.rel_path, event_id, &destination)
+            });
         change.reason = reason.clone().filter(|reason| !reason.is_empty());
         reason.is_some()
     });
@@ -1400,6 +1407,7 @@ mod tests {
         if back {
             let (first, moved) = (tmp.path().join(first), tmp.path().join(moved));
             fs::rename(&moved, &first).unwrap();
+            #[cfg(unix)]
             std::os::unix::fs::symlink(&first, &moved).unwrap();
             // The retry is not due yet, and the destination is the default one.
             run(&tmp, &refuses("gws-waits", ""), NOW);
@@ -1532,8 +1540,21 @@ mod tests {
         fs::remove_file(tmp.path().join("tasks/active/focus.md")).unwrap();
         let moved = "tasks/scheduled/focus.md";
         let linked = text.replacen("---\n", "---\ncalendarEventId: evt-9\n", 1);
-        write(&tmp.path().join(moved), &linked);
         let (gws, log) = fake_gws(tmp.path(), "gws", "evt-9");
+        // Without the line, nothing says which calendar has the event.
+        let kept: Vec<&str> = linked
+            .lines()
+            .filter(|line| !line.starts_with("calendarEventInsert: "))
+            .collect();
+        let without = kept.join("\n") + "\n";
+        write(&tmp.path().join(moved), &without);
+        let outcome = run(&tmp, &gws, "2026-07-21T11:00:00+09:00");
+        assert_eq!((outcome.adopted, outcome.pending), (0, 1), "{outcome:?}");
+        assert!(load_ledger(tmp.path()).unwrap().events.is_empty());
+        assert_eq!(note(&tmp, moved), without);
+        assert_eq!(count(&log, "evt-9") + count(&log, "events insert"), 0);
+
+        write(&tmp.path().join(moved), &linked);
         let outcome = run(&tmp, &gws, "2026-07-21T12:00:00+09:00");
         assert_eq!(outcome.adopted, 0);
         assert!(load_ledger(tmp.path()).unwrap().events.is_empty());

@@ -267,6 +267,7 @@ fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
         fs::remove_file(record_path(fx.work(), &second.id)).unwrap();
 
         fx.set(rel, "googleTaskId", Some("g-1"));
+        fx.set(rel, "googleTaskInsert", Some(&row.id));
         assert_eq!(fx.drain(&gws, LATER).drained, 1, "{status:?}");
         assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
         assert_eq!(fx.calls(""), 0, "{status:?}");
@@ -371,6 +372,7 @@ fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
     row.next_retry_at = Some(HOUR_LATER.into());
     write_record(fx.work(), &row).unwrap();
     fx.set(rel, "googleTaskId", Some("g-1"));
+    fx.set(rel, "googleTaskInsert", Some(&row.id));
     let before = fx.bytes(&row.id);
 
     // A run without IDs keeps the backoff.

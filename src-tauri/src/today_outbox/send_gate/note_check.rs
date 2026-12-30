@@ -96,93 +96,70 @@ impl InsertGuard<'_> {
         self.notes().sure_of_none(needle, so)
     }
 
-    /// The note that answers an unknown insert, with the ID it names: the one with
-    /// its line, else the only one it may be. The error is why that is not clear.
+    /// The note that answers an unknown insert, with the ID it names. Only the line
+    /// of the request says so; a name or a title never does. The error is why that is
+    /// not clear.
     pub(super) fn answer(&self, record: &OutboxRecord) -> Result<Option<(&Note, Link)>, String> {
         let so = "Maru cannot say which item this request made";
-        let note = match self.carrier(record, so)? {
-            Some(note) => note,
-            None => {
-                // The line of another request without its ID does not say which
-                // request made the item of the note.
-                let of_another = |note: &Note| {
-                    request_in(record.op, &note.header).is_some() && note.link(record.op).is_some()
-                };
-                let mut mine = self.notes().all.iter().filter(|note| {
-                    note.names().any(|name| may_be_its_note(record, name)) && !of_another(note)
-                });
-                let Some(note) = mine.next() else {
-                    return Ok(None);
-                };
-                let others: Vec<_> = mine.collect();
-                if !others.is_empty() {
-                    return Err(format!(
-                        "note_ambiguous: {} and {} may be the note of this request, so {so}. Write the line \"{}: {}\" into the one with its item; the next sync then tries again",
-                        note.rel,
-                        names_of(&others),
-                        request_key(record.op),
-                        record.id,
-                    ));
-                }
-                let unlisted = |link: Link| link.container.is_none();
-                let unlisted = note.link(record.op).is_some_and(unlisted);
-                if unlisted {
-                    self.sole_claim(record, note, so)?;
-                }
-                // Its list or calendar would be written into this note, which may
-                // be another one at the same path or with the same file name.
-                if unlisted && container_of(record).0.is_some() && !self.has_title_of(record, note)
-                {
-                    return Err(format!(
-                        "note_ambiguous: {} may be the note of this request but does not have its title, so {so}. If it is that note, write the line \"{}: {}\" into it; the next sync then tries again",
-                        note.rel,
-                        request_key(record.op),
-                        record.id,
-                    ));
-                }
-                note
-            }
+        let Some(note) = self.carrier(record, so)? else {
+            return Ok(None);
         };
-        Ok(note.link(record.op).map(|link| (note, link)))
-    }
-
-    /// An error when another unknown insert, into another list or calendar, may have
-    /// made the item of this note, which names none.
-    fn sole_claim(&self, record: &OutboxRecord, note: &Note, so: &str) -> Result<(), String> {
-        let claims = |other: &&OutboxRecord| {
-            other.id != record.id
-                && other.op == record.op
-                && other.status != OutboxStatus::Synced
-                && insert_unconfirmed(other)
-                && container_of(other).0 != container_of(record).0
-                && note.names().any(|name| may_be_its_note(other, name))
-                && self.carriers(other).is_empty()
-                && self.has_title_of(other, note)
+        let Some(link) = note.link(record.op) else {
+            return Ok(None);
         };
-        let Some(other) = self.outbox()?.iter().find(claims) else {
-            return Ok(());
+        let made = |other: &&OutboxRecord| {
+            other.op == record.op && link_pending(other) && other.google_task_id == link.id
         };
-        let key = request_key(record.op);
-        Err(format!(
-            "note_ambiguous: {rel} may be the note of this request or of the one for {path}, so {so}. Write the line \"{key}: {id}\" into it if this request made its item, or \"{key}: {other_id}\" if the other one did; the next sync then tries again",
-            rel = note.rel,
-            path = last_path(other),
-            id = record.id,
-            other_id = other.id,
-        ))
-    }
-
-    /// The note still has the title that this request was queued with.
-    fn has_title_of(&self, record: &OutboxRecord, note: &Note) -> bool {
-        if let Some(payload) = &record.payload {
-            return task_payload(&note.raw, &note.rel).title == payload.title;
+        if let Some(other) = self.records.iter().find(made) {
+            return Err(format!(
+                "note_ambiguous: {rel} has the line \"{key}: {id}\" of this request, but its ID {item} is the one that the request {other} got, so {so}. Remove that line if the note is not this item, or correct {field}; the next sync then tries again",
+                rel = note.rel,
+                key = request_key(record.op),
+                id = record.id,
+                item = link.id,
+                other = other.id,
+                field = target(record.op).1,
+            ));
         }
-        let event = note.scanned_as.as_ref().and_then(|rel| {
-            let rules = EventRules::load(self.work).ok()?;
-            rules.event(rel, &note.header, record.calendar_id.as_deref())
-        });
-        let queued = record.calendar.as_ref();
-        queued.is_some_and(|queued| event.is_some_and(|(now, _)| now.summary == queued.summary))
+        Ok(Some((note, link)))
+    }
+
+    /// Why the list or calendar of an item is not `stored`, although its note names
+    /// none and has no line: an open insert into another one may have made it. The
+    /// name of the note is enough to hold a request, never to settle or to send one.
+    pub(super) fn made_elsewhere(
+        &self,
+        op: OutboxOp,
+        id: &str,
+        note: &Note,
+        stored: Option<&str>,
+    ) -> Option<String> {
+        let link = note.link(op).filter(|link| link.id == id)?;
+        if link.container.is_some() || request_in(op, &note.header).is_some() {
+            return None;
+        }
+        let may_have = |insert: &&OutboxRecord| {
+            let (container, _) = container_of(insert);
+            insert.op.is_calendar() == op.is_calendar()
+                && unresolved_insert(insert)
+                && container.is_some()
+                && container.as_deref() != stored
+                && if insert.google_task_id.is_empty() {
+                    note.names().any(|name| may_be_its_note(insert, name))
+                        && self.carriers(insert).is_empty()
+                } else {
+                    insert.google_task_id == id
+                }
+        };
+        let insert = self.records.iter().find(may_have)?;
+        let (container, field) = container_of(insert);
+        Some(format!(
+            "container_unknown: {rel} names no {field}, and the open request {request} into {container} may have made its item {id}, so nothing was sent. Write the {field} of the item into the note, and the line \"{key}: {request}\" if that request made it; the next sync then tries again",
+            rel = note.rel,
+            request = insert.id,
+            container = container.as_deref().unwrap_or_default(),
+            key = request_key(insert.op),
+        ))
     }
 
     /// Google has the item; its ID is not in a note yet. No call is needed.
@@ -263,13 +240,20 @@ impl InsertGuard<'_> {
         // path since says nothing about it, and at the last one only its title does.
         let last = last_path(record);
         let moved = record.sent_from.is_some();
-        let found = carrier.or_else(|| live.find(|note| note.has_name(last)));
+        let found =
+            carrier.or_else(|| live.find(|note| last.is_some_and(|last| note.has_name(last))));
         let Some(found) = found else {
             if record.op.is_calendar() {
                 // The next scan plans the event of a note that moved.
                 return Ok(Decision::Settle);
             }
-            return Err(name_it(format!("no note is at \"{last}\"")));
+            return Err(name_it(match last {
+                Some(last) => format!("no note is at \"{last}\""),
+                None => {
+                    "Google refused this request, and Maru cannot say which note it was sent from"
+                        .into()
+                }
+            }));
         };
         let rel = found.rel.as_str();
         if let Some(cause) = &found.fault {
@@ -339,7 +323,7 @@ impl InsertGuard<'_> {
             let mut renamed = false;
             for other in newer {
                 renamed |= self.carrier(other, NOT_SENT)?.map_or_else(
-                    || found.has_name(last_path(other)),
+                    || last_path(other).is_some_and(|last| found.has_name(last)),
                     |note| std::ptr::eq(note, found),
                 );
             }
@@ -481,7 +465,9 @@ impl InsertGuard<'_> {
             return Ok(Some(named));
         }
         let Some(id) = request_in(record.op, &note.header) else {
-            return Ok(stored.clone());
+            let made =
+                self.made_elsewhere(record.op, &record.google_task_id, note, stored.as_deref());
+            return made.map_or_else(|| Ok(stored.clone()), Err);
         };
         let line = format!("{}: {id}", request_key(record.op));
         // Without an ID, only an insert that Google may have carried out can have
@@ -663,6 +649,10 @@ impl InsertGuard<'_> {
                 if let Some(note) = note {
                     let so = "the event was not deleted and nothing was sent";
                     self.answers_no_insert(record, note, so)?;
+                    let calendar = record.calendar_id.as_deref();
+                    let made =
+                        self.made_elsewhere(record.op, &record.google_task_id, note, calendar);
+                    made.map_or(Ok(()), Err)?;
                 }
                 let calendar = record.calendar_id.as_deref().unwrap_or_default();
                 if crate::calendar_sync::calendar_read_only(self.work, calendar)
