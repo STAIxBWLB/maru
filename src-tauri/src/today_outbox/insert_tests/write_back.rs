@@ -665,6 +665,36 @@ fn an_older_write_back_error_stays_while_a_copy_has_the_id() {
 }
 
 #[test]
+fn an_older_write_back_error_stays_while_the_note_with_the_line_is_unread() {
+    let trashed = ".maru/trash/tasks/old.md";
+    for original in ["tasks/active/original.md", trashed] {
+        let fx = Fixture::new();
+        let copy = "tasks/active/copy.md";
+        let record = failed_write_back(&fx);
+        let retry = || {
+            let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+            (fx.drained(&row), fx.log())
+        };
+        let text = fx.with_line(&record, "");
+        fx.note(original, &text.replace('\n', "\r\n"));
+        fx.note(copy, &task("active", "Ship it", "googleTaskId: g-1\n"));
+        for _ in 0..2 {
+            held(retry(), &[original]);
+        }
+        // The person saves the note as the message says, and takes the ID out of
+        // the copy.
+        fx.note(original, &text);
+        fx.note(copy, &task("active", "Another task", ""));
+        if original == trashed {
+            fx.rename(trashed, PATH);
+        }
+        settled(retry());
+        let note = fx.read(if original == trashed { PATH } else { original });
+        assert!(note.contains("googleTaskId: g-1"), "{note}");
+    }
+}
+
+#[test]
 fn a_refused_insert_stays_while_a_damaged_note_may_have_its_line() {
     let broken = "tasks/active/broken.md";
     let fx = Fixture::new();

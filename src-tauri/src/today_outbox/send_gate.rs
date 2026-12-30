@@ -228,7 +228,8 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
 /// `link_pending`, as it is stored from now on. A record of an older version
 /// owes nothing when a note has its ID already; it may still have an update to
 /// send. None while that may be a copy, because another note, also a deleted one,
-/// has the line of the request, or while a note without a match cannot be read.
+/// has the line of the request or may have it, or while a note without a match
+/// cannot be read.
 pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
     let owes = link_pending(record);
     if record.link_pending.is_some() || !owes {
@@ -236,7 +237,8 @@ pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
     }
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
     if !guard.with_id(record).ok()?.is_empty() {
-        return guard.deleted_carrier(record).is_none().then_some(false);
+        // The same question holds the record below, so its old error stays with it.
+        return guard.carrier(record, "").is_ok().then_some(false);
     }
     let unread = guard.sure_of_none(&record.google_task_id, "");
     unread.is_ok().then_some(true)

@@ -298,3 +298,38 @@ fn test_update_frontmatter_keeps_the_comments_below_the_value() {
         assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
     }
 }
+
+#[test]
+fn test_update_frontmatter_keeps_other_properties_of_an_unreadable_header() {
+    let set = || Some(FrontmatterValue::String("b".to_string()));
+    // YAML cannot say whether the deeper line is text or a property.
+    for header in [
+        "title: a\n googleTaskId: g-1\n",
+        "title: a\n  googleTaskId: g-1\n",
+        "title: a\n\tgoogleTaskId:\tg-1\n",
+    ] {
+        for value in [set(), None] {
+            let content = format!("---\n{header}---\n# Test\n");
+            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe"), "{err}");
+            assert!(err.contains("googleTaskId"), "{err}");
+        }
+    }
+    // Any other change of such a header is still saved.
+    for (header, expected) in [
+        (
+            "about: a: b\ntitle: a\nnext: 1\n",
+            "about: a: b\ntitle: b\nnext: 1",
+        ),
+        (
+            "about: a: b\ntitle:\n  - https://a.b\n  - c\nnext: 1\n",
+            "about: a: b\ntitle: b\nnext: 1",
+        ),
+        ("title: a: b\nnext: 1\n", "title: b\nnext: 1"),
+        ("title: a\ntitle: c\n", "title: b\ntitle: b"),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "title", set()).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}

@@ -40,6 +40,18 @@ fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
     line.is_empty() || line.starts_with([' ', '\t']) || line == "-" || line.starts_with("- ")
 }
 
+/// Whether a line below a value may be a property. Asked only when YAML cannot
+/// say it.
+fn looks_like_property(line: &str) -> bool {
+    let line = line.trim_start();
+    let mut colons = line.match_indices(':');
+    !line.starts_with(['#', '-'])
+        && colons.any(|(at, _)| {
+            let value = &line[at + 1..];
+            value.is_empty() || value.starts_with([' ', '\t'])
+        })
+}
+
 /// A `#` line is a comment when the header means the same without it. In a block
 /// scalar or a quoted text it is part of the value.
 fn is_comment(lines: &[FrontmatterLine<'_>], at: usize) -> bool {
@@ -194,7 +206,7 @@ impl<'a> FieldUpdate<'a> {
         };
         let lines: Vec<FrontmatterLine<'_>> = fm_content.lines().map(FrontmatterLine).collect();
         // The lines are edited, but YAML says what they mean. A header that was not
-        // readable before has nothing to compare with.
+        // readable before has nothing to compare with, so only its lines count.
         let key = self.key.as_str();
         let before = properties(fm_content);
         let known = before
@@ -213,6 +225,13 @@ impl<'a> FieldUpdate<'a> {
             if !safe || found != known {
                 return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
             }
+        } else if let Some(lost) = lines.iter().find(|line| {
+            looks_like_property(line.0)
+                && !self.matches_line(**line, root_indent(&lines))
+                && !new_lines.iter().any(|new| new == line.0)
+        }) {
+            let lost = lost.0.trim();
+            return Err(format!("header_unsafe: the header of this note is not valid YAML, and a change of \"{key}\" would remove the line \"{lost}\" below it, so nothing was saved. Correct the header, with one \"key: value\" on each line, then try again"));
         }
         Ok(format!("---\n{}\n---{}", new_fm, rest))
     }
