@@ -841,3 +841,54 @@ fn a_new_id_waits_when_its_header_cannot_be_changed_safely() {
     fx.drain(&fx.gws("gws", CREATED), LATER);
     assert_eq!(fx.calls("events insert"), 1);
 }
+
+#[test]
+fn a_deleted_note_is_not_live_when_the_workspace_is_the_tasks_folder() {
+    let named = "googleTaskId: g-1\ngoogleTaskListId: list-7\n";
+    for (op, folder, needles) in [
+        (OutboxOp::Upsert, "active", None),
+        (OutboxOp::Delete, "active", Some(["tasks delete", "g-1"])),
+    ] {
+        let fx = Fixture::new();
+        fx.note("workspace.config.yaml", "task_management:\n  root: .\n");
+        fx.trash(&task(folder, "Deleted text", named));
+        let record = fx.queue(op, "active/ship.md", "g-1");
+        let result = (fx.drained(&record), fx.log());
+        match needles {
+            None => settled(result),
+            Some(needles) => sent(result, &needles),
+        }
+    }
+}
+
+#[test]
+fn a_gone_item_leaves_a_note_with_two_different_ids_as_it_is() {
+    let gone = "echo '{\"error\":{\"code\":404,\"message\":\"Not Found\"}}'; exit 1\n";
+    let list = "googleTaskId: g-1\ngoogle_task_id: g-2\ngoogleTaskListId: list-7\n";
+    let day = "calendarEventId: g-1\ncalendar_event_id: g-2\ncalendarId: main\n";
+    let days = "calendarEventId: g-1\ncalendarId: main\ncalendar_id: project\n";
+    let cancelled = format!("status: cancelled\n{day}");
+    for (op, raw, other) in [
+        (OutboxOp::Upsert, task("active", "Ship it", list), "g-2"),
+        (OutboxOp::CalendarUpsert, event("Meet", day), "g-2"),
+        (OutboxOp::CalendarUpsert, event("Meet", days), "project"),
+        (OutboxOp::CalendarDelete, event("Meet", &cancelled), "g-2"),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        fx.note(PATH, &raw);
+        let record = fx.queue(op, PATH, "g-1");
+        for now in [NOW, LATER] {
+            fx.drain(&fx.gws("gws", gone), now);
+        }
+        let row = fx.record(&record.id);
+        assert_eq!(row.status, OutboxStatus::RetryNeeded);
+        assert_eq!(row.google_task_id, "g-1");
+        let reason = row.last_error.unwrap();
+        for needle in ["note_ambiguous", PATH, other, "Remove the wrong one"] {
+            assert!(reason.contains(needle), "{needle}: {reason}");
+        }
+        assert_eq!(fx.read(PATH), raw);
+        assert_eq!(fx.calls("insert"), 0);
+    }
+}

@@ -40,6 +40,20 @@ fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
     line.is_empty() || line.starts_with([' ', '\t']) || line == "-" || line.starts_with("- ")
 }
 
+/// A `#` line is a comment when the header means the same without it. In a block
+/// scalar or a quoted text it is part of the value.
+fn is_comment(lines: &[FrontmatterLine<'_>], at: usize) -> bool {
+    let header = |skipped: Option<usize>| {
+        let kept = lines
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != skipped);
+        let kept: String = kept.map(|(_, line)| format!("{}\n", line.0)).collect();
+        properties(&kept)
+    };
+    lines[at].0.trim_start().starts_with('#') && header(None) == header(Some(at))
+}
+
 #[derive(Clone, Copy)]
 enum SystemKey {
     Icon,
@@ -139,12 +153,18 @@ impl<'a> FieldUpdate<'a> {
 
             found_key = true;
             i += 1;
+            let mut comments = Vec::new();
             while i < lines.len() && is_value_continuation(lines[i], indent) {
+                if is_comment(lines, i) {
+                    // Any deeper, it could become text of the value above it.
+                    comments.push(format!("{indent}{}", lines[i].0.trim_start()));
+                }
                 i += 1;
             }
             if let Some(v) = self.value {
                 new_lines.extend(self.lines_at(indent, v));
             }
+            new_lines.extend(comments);
         }
 
         if let (false, Some(v)) = (found_key, self.value) {

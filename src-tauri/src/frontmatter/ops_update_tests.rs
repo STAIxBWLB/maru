@@ -268,3 +268,33 @@ fn test_update_frontmatter_edits_a_key_as_the_header_writes_it() {
         assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
     }
 }
+
+#[test]
+fn test_update_frontmatter_keeps_the_comments_below_the_value() {
+    let set = || Some(FrontmatterValue::String("b".to_string()));
+    for (header, value, expected) in [
+        (
+            "title: a\n # why\nnext: 1\n",
+            set(),
+            "title: b\n# why\nnext: 1",
+        ),
+        ("title: a\n  # why\nnext: 1\n", None, "# why\nnext: 1"),
+        ("title:\n  - a\n  # why\n  - c\n", set(), "title: b\n# why"),
+        // Not swallowed by the block above it.
+        (
+            "about: |\n  text\ntitle: a\n  # why\n",
+            None,
+            "about: |\n  text\n# why",
+        ),
+        (
+            "title: |\n    text\n    # text\n  # why\n",
+            set(),
+            "title: b\n# why",
+        ),
+        ("title: \"a\n  # text\"\n", set(), "title: b"),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "title", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}

@@ -227,18 +227,19 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
 
 /// `link_pending`, as it is stored from now on. A record of an older version
 /// owes nothing when a note has its ID already; it may still have an update to
-/// send. None while a note that cannot be read may be the one with the ID.
+/// send. None while that may be a copy, because another note, also a deleted one,
+/// has the line of the request, or while a note without a match cannot be read.
 pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
     let owes = link_pending(record);
     if record.link_pending.is_some() || !owes {
         return Some(owes);
     }
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    let id = &record.google_task_id;
-    if !guard.naming(record.op, id).is_empty() {
-        return Some(false);
+    if !guard.with_id(record).ok()?.is_empty() {
+        return guard.deleted_carrier(record).is_none().then_some(false);
     }
-    guard.sure_of_none(id, "").is_ok().then_some(true)
+    let unread = guard.sure_of_none(&record.google_task_id, "");
+    unread.is_ok().then_some(true)
 }
 
 /// Google may hold an item for this record that no note names yet.
@@ -316,22 +317,27 @@ fn request_in(op: OutboxOp, header: &JsonValue) -> Option<String> {
 }
 
 fn link_in(op: OutboxOp, header: &JsonValue) -> Option<Link> {
-    let field = |keys: &[&str]| {
+    let field = |keys: [&str; 2]| {
         keys.iter()
             .find_map(|key| crate::tasks::string_field(header, key))
     };
-    let (id, container) = if op.is_calendar() {
-        (
-            field(&["calendarEventId", "calendar_event_id"]),
-            field(&["calendarId", "calendar_id"]),
-        )
-    } else {
-        (
-            field(&["googleTaskId", "google_task_id"]),
-            field(&["googleTaskListId", "google_task_list_id"]),
-        )
-    };
+    let [id, container] = link_keys(op).map(field);
     Some(Link { id: id?, container })
+}
+
+/// Both spellings of the ID, and of the list or calendar.
+fn link_keys(op: OutboxOp) -> [[&'static str; 2]; 2] {
+    if op.is_calendar() {
+        [
+            ["calendarEventId", "calendar_event_id"],
+            ["calendarId", "calendar_id"],
+        ]
+    } else {
+        [
+            ["googleTaskId", "google_task_id"],
+            ["googleTaskListId", "google_task_list_id"],
+        ]
+    }
 }
 
 /// Why a note waits for an insert that is still being sent. What to do about an
@@ -454,6 +460,9 @@ impl Notes {
             let rel = path.strip_prefix(work).unwrap_or(path);
             rel.to_string_lossy().replace('\\', "/")
         };
+        // With the workspace itself as the tasks folder, a walk would take the
+        // deleted notes for live ones.
+        let own = work.join(".maru");
         for (root, scanned) in roots {
             if !walked.insert(root.clone()) {
                 continue;
@@ -466,7 +475,8 @@ impl Notes {
                 }
                 continue;
             }
-            for entry in walkdir::WalkDir::new(root) {
+            let walk = walkdir::WalkDir::new(root).into_iter();
+            for entry in walk.filter_entry(|entry| entry.path() != own) {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(err) => {
@@ -1150,13 +1160,15 @@ pub(super) fn finish_without_call(
 
 /// The link of this text to the item of the call. None when it names another
 /// item by now, or the same ID in another list or calendar. Every removal of a
-/// link asks this about the text that it replaces.
+/// link asks this about the text that it replaces. It removes both spellings, so
+/// the error is that they differ: one of them is the link to something else.
 pub(super) fn link_to_item(
     work: &Path,
     call: &OutboxRecord,
     raw: &str,
 ) -> Result<Option<Link>, String> {
-    let Some(link) = link_in(call.op, &header_of(raw)) else {
+    let header = header_of(raw);
+    let Some(link) = link_in(call.op, &header) else {
         return Ok(None);
     };
     let own = container_of(call).0.as_deref();
@@ -1168,7 +1180,20 @@ pub(super) fn link_to_item(
         }
         Some(_) => false,
     };
-    Ok((same && link.id == call.google_task_id).then_some(link))
+    if !same || link.id != call.google_task_id {
+        return Ok(None);
+    }
+    for [key, other] in link_keys(call.op) {
+        let value = |key| crate::tasks::string_field(&header, key);
+        if let (Some(first), Some(second)) = (value(key), value(other)) {
+            if first != second {
+                return Err(format!(
+                    "note_ambiguous: the note has \"{key}: {first}\" and \"{other}: {second}\", so Maru cannot say which one is right and changed nothing. Remove the wrong one; the next sync then tries again"
+                ));
+            }
+        }
+    }
+    Ok(Some(link))
 }
 
 /// The event is gone. Every note that names it loses its ID, wherever that note
@@ -1183,7 +1208,11 @@ pub(super) fn settle_deleted_event(
     // Without its link in the ledger, the scan cannot ask for this delete again.
     guard.sure_of_none(&call.google_task_id, "Maru keeps its link for now")?;
     for note in guard.naming(call.op, &call.google_task_id) {
-        if link_to_item(work, call, &note.raw)?.is_none() {
+        let link = link_to_item(work, call, &note.raw);
+        if link
+            .map_err(|err| format!("{err} ({})", note.rel))?
+            .is_none()
+        {
             continue;
         }
         lease.ensure_covered([work.join(&note.rel)])?;
@@ -1216,12 +1245,8 @@ pub(super) fn forget_item(
     lease.ensure_covered([work.join(rel)])?;
     let (app, field) = target(call.op);
     let (_, container) = container_of(call);
-    let keys: &[&str] = if call.op.is_calendar() {
-        &["calendarEventId", "calendar_event_id"]
-    } else {
-        &["googleTaskId", "google_task_id"]
-    };
-    let Some(link) = link_to_item(work, call, raw)? else {
+    let link = link_to_item(work, call, raw);
+    let Some(link) = link.map_err(|err| format!("{err} ({rel})"))? else {
         return Ok(false);
     };
     if link.container.is_none() {
@@ -1235,7 +1260,8 @@ pub(super) fn forget_item(
             "write_back_failed: Maru cannot change {rel}: {err}; the next sync then tries again"
         )
     })?;
-    for key in keys {
+    let [id_keys, _] = link_keys(call.op);
+    for key in id_keys {
         updated = update_frontmatter_content(&updated, key, None)?;
     }
     replace_note(workspace, work, call.op, rel, raw, &updated)
