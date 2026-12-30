@@ -452,6 +452,8 @@ impl EventRules {
 fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
     let ignore_patterns = load_maruignore(work);
     let mut scan = Scan::default();
+    // One root may be a link into the other. A note then counts once, by its first name.
+    let mut seen = HashSet::new();
     for root in COMMITMENT_ROOTS {
         let root_path = work.join(root);
         if !root_path.is_dir() {
@@ -477,6 +479,9 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
                 .to_string_lossy()
                 .replace('\\', "/");
             if matches_maruignore(Path::new(&rel_path), &ignore_patterns) {
+                continue;
+            }
+            if !seen.insert(path.canonicalize().unwrap_or_else(|_| path.clone())) {
                 continue;
             }
             let Ok(raw) = fs::read_to_string(&path) else {
@@ -638,7 +643,7 @@ pub fn calendar_sync_run(
         .filter(|record| record.op.is_calendar() && record.status != OutboxStatus::Synced)
         .collect();
     let guard = InsertGuard::new(&work, &records);
-    let pending_events: HashSet<&str> = in_flight
+    let mut pending_events: HashSet<&str> = in_flight
         .iter()
         .map(|record| record.google_task_id.as_str())
         .filter(|id| !id.is_empty())
@@ -688,6 +693,8 @@ pub fn calendar_sync_run(
         if let Some(reason) = waits(&records, &guard, &note.rel_path, note.event_id.as_deref()) {
             outcome.pending += 1;
             let reason = Some(reason).filter(|reason| !reason.is_empty());
+            // The sweep must not take its event for one that no note has.
+            pending_events.extend(note.event_id.as_deref());
             change(&note.rel_path, "pending", note.event_id.as_deref(), reason);
             continue;
         }
@@ -1767,8 +1774,28 @@ mod tests {
             // The held delete keeps the note waiting, and nothing is made twice.
             let unchanged = usize::from(!banner);
             assert_eq!((outcome.unchanged, outcome.inserts), (unchanged, 0));
+            assert_eq!((outcome.deletes, outcome.drained), (0, 0));
             assert_eq!(count(&log, "events insert"), 1);
         }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_calendar_folder_that_leads_to_tasks_plans_each_note_once() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let calendar = tmp.path().join("calendar");
+        let _ = fs::remove_dir_all(&calendar);
+        std::os::unix::fs::symlink("tasks/active", &calendar).unwrap();
+        let (gws, log) = fake_gws(tmp.path(), "gws", "evt-1");
+        let script = fs::read_to_string(&gws).unwrap().replace(
+            "echo '{\"id\"",
+            "echo '{\"error\":{\"code\":429,\"message\":\"Quota exceeded\"}}'; exit 1\necho '{\"id\"",
+        );
+        crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.scanned, outcome.inserts), (1, 1));
+        assert_eq!(count(&log, "events insert"), 1);
     }
 
     #[test]
