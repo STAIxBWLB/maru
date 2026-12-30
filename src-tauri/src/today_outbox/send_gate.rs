@@ -1113,7 +1113,10 @@ pub(super) fn unmark_refused(
     let mut may_have = (guard.notes().all.iter())
         .filter(|note| note.has_line_of(record) || note.may_name(&record.id));
     if let (Some(note), None) = (may_have.next(), may_have.next()) {
-        *was_at = Some(note.path_for(record.op).to_string());
+        // A note that only cannot be read is no sign of the line.
+        if note.has_line_of(record) || note.raw.contains(&record.id) {
+            *was_at = Some(note.path_for(record.op).to_string());
+        }
     }
     // While a note that may have the line cannot be read, its record is the only
     // proof that nothing was created. A copy does not stand in for that note.

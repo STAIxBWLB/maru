@@ -1560,6 +1560,27 @@ fn a_refused_insert_knows_its_moved_note_when_the_person_removes_the_line() {
     }
 }
 
+/// The note lost its line during the call, and a note that cannot be read appeared.
+/// Nothing says that the line is in that one.
+#[test]
+fn a_refused_insert_does_not_take_an_unreadable_note_for_its_own() {
+    const OTHER: &str = "tasks/done/other.md";
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship it", ""));
+    let record = fx.queue(OutboxOp::Upsert, PATH, "");
+    fs::write(fx.work().join("saved.txt"), task("active", "Ship it", "")).unwrap();
+    let edit = format!("mkdir -p tasks/done && mv saved.txt {PATH} && printf '\\377' > {OTHER}");
+    fx.drain(&during(&fx, &edit, &refused("Invalid Value")), NOW);
+    assert_eq!(fx.record(&record.id).sent_from, None);
+
+    let other = task("active", "Ship it", "due: 2026-08-01\n");
+    fx.note(OTHER, &other);
+    let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
+    sent((fx.drained(&row), fx.log()), &["tasks insert", "Ship it"]);
+    assert!(fx.read(PATH).contains("googleTaskId: g-1"));
+    assert_eq!(fx.read(OTHER), other);
+}
+
 /// The person wrote the ID of a waiting request into two notes.
 #[test]
 fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
