@@ -744,22 +744,23 @@ pub fn calendar_sync_run(
         }
     }
 
+    // A note without a time is not in the loop above.
+    for (rel_path, (reason, ids)) in &scan.unclear {
+        let timed = scan.timed.iter().any(|note| note.rel_path == *rel_path);
+        if !timed && !ids.is_empty() {
+            outcome.pending += 1;
+            change(rel_path, "pending", None, Some(reason.clone()));
+        }
+    }
+
     // Sweep: a ledger event no live timed note claims any more (times removed,
     // note cancelled or deleted) is deleted remotely and its backref cleared.
-    let mut reported: HashSet<&str> = (scan.timed.iter())
-        .map(|note| note.rel_path.as_str())
-        .collect();
     for (event_id, entry) in &ledger.events {
         if live_events.contains(event_id) || pending_events.contains(event_id.as_str()) {
             continue;
         }
-        let unclear = (scan.unclear.iter()).find(|(_, (_, ids))| ids.contains(event_id));
-        if let Some((rel_path, (reason, _))) = unclear {
+        if (scan.unclear.values()).any(|(_, ids)| ids.contains(event_id)) {
             // A person first says which of its events the note is about.
-            if reported.insert(rel_path) {
-                outcome.pending += 1;
-                change(rel_path, "pending", None, Some(reason.clone()));
-            }
             continue;
         }
         let rel_path = scan
@@ -1451,6 +1452,18 @@ mod tests {
             assert_eq!(load_ledger(tmp.path()).unwrap().events.len(), 2);
             assert_eq!(count(&log, "events"), 0);
         }
+    }
+
+    #[test]
+    fn a_note_that_names_two_events_is_shown_without_a_ledger() {
+        let tmp = fixture();
+        let (gws, _) = fake_gws(tmp.path(), "gws", "unused");
+        let raw = "---\ntitle: Focus\ncalendarEventId: 123\ncalendar_event_id: right456\n---\n";
+        write(&tmp.path().join("tasks/active/focus.md"), raw);
+        let outcome = run(&tmp, &gws, NOW);
+        assert_eq!((outcome.pending, outcome.deletes), (1, 0), "{outcome:?}");
+        assert_eq!(outcome.changes[0].rel_path, "tasks/active/focus.md");
+        assert!(outcome.changes[0].reason.is_some(), "{outcome:?}");
     }
 
     #[test]
