@@ -352,6 +352,36 @@ fn an_older_insert_follows_the_title_a_newer_request_names() {
 }
 
 #[test]
+fn a_newer_request_is_one_of_a_later_moment() {
+    // The times of the older insert and of the other request.
+    for (older, other, renamed) in [
+        ("2026-07-21T10:00:00+09:00", "2026-07-21T02:00:00Z", true),
+        ("2026-07-21T02:00:00Z", "2026-07-21T10:00:00+09:00", false),
+        ("2026-07-21T02:00:00Z", "2026-07-21T02:00:00+00:00", true),
+        ("2026-07-21T02:00:00Z", "tomorrow", false),
+        ("some day", "2026-07-21T02:00:00Z", false),
+    ] {
+        let fx = Fixture::new();
+        fx.note(PATH, &task("active", "Ship v2", ""));
+        let first = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.created_at = older.to_string();
+        });
+        let second = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+            record.created_at = other.to_string();
+            record.payload.as_mut().unwrap().title = "Ship v2".to_string();
+        });
+        let records = [first.clone(), second];
+        match InsertGuard::new(fx.work(), &records).decide(&first) {
+            send_gate::Decision::Send(..) => assert!(renamed, "{older} {other}"),
+            send_gate::Decision::Hold(reason) => {
+                assert!(!renamed && reason.contains("another title"), "{reason}");
+            }
+            _ => panic!("{older} {other}"),
+        }
+    }
+}
+
+#[test]
 fn a_web_request_without_its_receipt_does_not_show_a_new_title() {
     let fx = Fixture::new();
     fx.note(PATH, &task("active", "Ship v2", ""));
@@ -458,7 +488,14 @@ fn a_reopen_goes_to_the_list_of_the_insert_whose_line_the_note_has() {
 
 fn goes_to_the_list_of_the_insert(op: OutboxOp, status: &str) {
     let fx = Fixture::new();
-    let insert = fx.queue(OutboxOp::Upsert, "tasks/active/first.md", "");
+    // Google may have made the item, so its line says where that item is.
+    let insert = fx.stored(
+        fx.queue(OutboxOp::Upsert, "tasks/active/first.md", ""),
+        |record| {
+            record.status = OutboxStatus::AuthBlocked;
+            record.last_error = Some(PROVIDER_OUTCOME_UNKNOWN.to_string());
+        },
+    );
     let mut request = fx.queue(op, PATH, "g-1");
     request.google_task_list_id = None;
     write_record(fx.work(), &request).unwrap();
@@ -617,6 +654,7 @@ fn linked_by_an_insert_elsewhere(op: OutboxOp, status: &str, rel: &str) -> (Outb
     let mut insert = fx.queue(OutboxOp::Upsert, "tasks/active/first.md", "");
     insert.google_task_list_id = Some("list-insert".to_string());
     insert.status = OutboxStatus::AuthBlocked;
+    insert.last_error = Some(PROVIDER_OUTCOME_UNKNOWN.to_string());
     write_record(fx.work(), &insert).unwrap();
     let link = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
     fx.note(rel, &task(status, "Ship v2", &link));

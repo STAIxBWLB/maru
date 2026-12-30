@@ -614,6 +614,8 @@ editing; unsupported or undecodable files are rejected without lossy conversion.
 ## Safety Contracts
 
 - `src-tauri/src/frontmatter/ops.rs` is the only allowed frontmatter write path.
+  It refuses (`header_unsafe`) to change a header that is not valid YAML, or a
+  property whose change would alter another one. Correct the header by hand first.
 - `resolve_inside_vault` and shared containment helpers stay lexical. Deliberate
   symlinks inside a workspace remain supported.
 - Managed writes pass `vault_guard::validate_managed_write`, create a snapshot,

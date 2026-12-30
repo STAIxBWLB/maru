@@ -1047,3 +1047,44 @@ fn the_line_of_an_insert_that_replaces_another_item_does_not_name_the_list() {
         sent((fx.record(&done.id), fx.log()), &[list, "g-2"]);
     }
 }
+
+#[test]
+fn the_line_of_an_insert_that_made_nothing_does_not_name_the_list() {
+    // Never sent, or refused by Google, and the line is still in the note. The person
+    // then linked the note to a task of another list.
+    let refused = "echo '{\"error\":{\"code\":400,\"message\":\"Invalid Value\"}}'; exit 1\n";
+    for was_refused in [true, false] {
+        for op in [OutboxOp::Complete, OutboxOp::Upsert] {
+            let fx = Fixture::new();
+            fx.note(PATH, &task("active", "Ship it", ""));
+            let insert = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
+                record.google_task_list_id = Some("list-other".to_string());
+            });
+            if was_refused {
+                fx.drain(&fx.gws("gws", refused), NOW);
+                let row = fx.record(&insert.id);
+                assert!(row.last_error.unwrap().contains("Invalid Value"));
+            }
+            let extra = format!("googleTaskId: g-1\ngoogleTaskInsert: {}\n", insert.id);
+            fx.note(PATH, &task("done", "Ship it", &extra));
+            let record = fx.queue(op, PATH, "g-1");
+            let _ = fs::remove_file(&fx.calls);
+            let ids = [record.id.clone()];
+            let gws = Some(fx.gws("gws", OK));
+            let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+                true
+            })
+            .unwrap();
+            if op == OutboxOp::Complete {
+                sent((fx.record(&record.id), fx.log()), &["list-7", "g-1"]);
+                continue;
+            }
+            // A chosen request that is held is reported, not saved.
+            let reason = &run.unfinished[0].reason;
+            for needle in ["googleTaskListId", &insert.id, "made no item"] {
+                assert!(reason.contains(needle), "{needle} is not in {reason}");
+            }
+            assert_eq!(fx.log(), "", "no call");
+        }
+    }
+}

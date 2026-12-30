@@ -232,9 +232,14 @@ pub(crate) fn write_back_event_id(
     record: &OutboxRecord,
     raw: &str,
 ) -> Result<(), String> {
+    // Read as the check before the call reads them, so also an ID without quotes.
     let frontmatter = note_frontmatter(raw);
+    let missing = |keys: [&str; 2]| {
+        keys.iter()
+            .all(|key| crate::tasks::string_field(&frontmatter, key).is_none())
+    };
     let mut updated = crate::today_outbox::without_request(raw, record)?;
-    let new_id = string_field(&frontmatter, &["calendarEventId", "calendar_event_id"]).is_none();
+    let new_id = missing(["calendarEventId", "calendar_event_id"]);
     if new_id {
         updated = update_frontmatter_content(
             &updated,
@@ -245,7 +250,7 @@ pub(crate) fn write_back_event_id(
     // A new ID comes with the calendar that has the event, whatever the note names
     // now and in whichever spelling.
     let calendar = record.calendar_id.clone();
-    let unnamed = string_field(&frontmatter, &["calendarId", "calendar_id"]).is_none();
+    let unnamed = missing(["calendarId", "calendar_id"]);
     if new_id || (unnamed && calendar.is_some()) {
         updated = update_frontmatter_content(&updated, "calendar_id", None)?;
         updated = update_frontmatter_content(

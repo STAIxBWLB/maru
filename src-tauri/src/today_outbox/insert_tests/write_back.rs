@@ -484,6 +484,27 @@ fn an_owed_event_id_comes_with_the_calendar_that_has_the_event() {
 }
 
 #[test]
+fn an_owed_event_id_leaves_a_link_of_digits_as_it_is() {
+    // YAML reads such an ID as a number. The check before the call reads it too.
+    for (id, calendar) in [
+        ("calendarEventId: 12345", "calendarId: project"),
+        ("calendar_event_id: 12345", "calendar_id: 678"),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        let record = fx.stored(fx.queue(OutboxOp::CalendarUpsert, PATH, ""), |record| {
+            record.google_task_id = "12345".to_string();
+            record.link_pending = Some(true);
+        });
+        let line = format!("calendarEventInsert: {}\n", record.id);
+        fx.note(PATH, &event("Meet", &format!("{id}\n{calendar}\n{line}")));
+        settled((fx.drained(&record), fx.log()));
+        let raw = event("Meet", &format!("{id}\n{calendar}\n"));
+        assert_eq!(fx.read(PATH), raw);
+    }
+}
+
+#[test]
 fn a_run_without_gws_does_not_read_the_notes_again_for_each_request() {
     let reads = |requests: usize| {
         let fx = Fixture::new();

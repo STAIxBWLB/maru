@@ -316,7 +316,7 @@ impl InsertGuard<'_> {
                     && other.google_task_id.is_empty()
                     && other.task_path == record.task_path
                     && other.status != OutboxStatus::Synced
-                    && other.created_at >= record.created_at
+                    && is_newer(other, record)
                     && queued(other)
                     && crate::web_actions::receipt_intent::pending(self.work, other) == Ok(false)
             });
@@ -480,13 +480,11 @@ impl InsertGuard<'_> {
             return Ok(stored.clone());
         };
         let line = format!("{}: {id}", request_key(record.op));
-        // An insert that replaces another gone item has made nothing before it is sent.
+        // Without an ID, only an insert that Google may have carried out can have
+        // made this item. One that was never sent or was refused made nothing.
         let made_none = |insert: &OutboxRecord| {
-            let gone = insert.gone_item.as_ref();
             !insert.op.creates_remote()
-                || insert.google_task_id.is_empty()
-                    && gone.is_some_and(|gone| *gone != record.google_task_id)
-                    && !insert_unconfirmed(insert)
+                || insert.google_task_id.is_empty() && !insert_unconfirmed(insert)
         };
         let cause = match self.records.iter().find(|other| other.id == id) {
             // The line of a request that made another item says nothing about this one.
@@ -615,6 +613,15 @@ impl InsertGuard<'_> {
         }
         Ok(Decision::Send(Box::new(call), raw))
     }
+}
+
+/// `other` was not queued before `record`, whatever offset each time has. A time
+/// that cannot be read proves nothing.
+fn is_newer(other: &OutboxRecord, record: &OutboxRecord) -> bool {
+    let at = |record: &OutboxRecord| DateTime::parse_from_rfc3339(&record.created_at).ok();
+    at(other)
+        .zip(at(record))
+        .is_some_and(|(other, record)| other >= record)
 }
 
 /// The insert that replaces a gone item goes to the list or calendar that Google

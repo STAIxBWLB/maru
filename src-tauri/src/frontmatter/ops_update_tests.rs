@@ -300,61 +300,41 @@ fn test_update_frontmatter_keeps_the_comments_below_the_value() {
 }
 
 #[test]
-fn test_update_frontmatter_keeps_other_properties_of_an_unreadable_header() {
-    let set = || Some(FrontmatterValue::String("b".to_string()));
-    // YAML cannot say whether the deeper line is text or a property.
+fn test_update_frontmatter_sets_each_line_of_a_repeated_key() {
+    let value = Some(FrontmatterValue::String("b".to_string()));
+    let content = "---\ntitle: a\ntitle: c\n---\n# Test\n";
+    let updated = update_frontmatter_content(content, "title", value).unwrap();
+    assert_eq!(updated, "---\ntitle: b\ntitle: b\n---\n# Test\n");
+}
+
+#[test]
+fn test_update_frontmatter_does_not_change_an_unreadable_header() {
+    // YAML cannot say which lines belong to a property, so each guess can lose one.
     for header in [
         "title: a\n googleTaskId: g-1\n",
-        "title: a\n  googleTaskId: g-1\n",
         "title: a\n\tgoogleTaskId:\tg-1\n",
-        // The same line elsewhere does not keep this one.
         "about: x: y\nother:\n googleTaskId: g-1\ntitle: a\n googleTaskId: g-1\n",
-        "title: a\n -googleTaskId: g-1\n",
-        "title: a\n - googleTaskId: g-1\n",
         "title: a\n- - googleTaskId: g-1\n",
-        "title: a\n -\tgoogleTaskId: g-1\n",
-    ] {
-        for value in [set(), None] {
-            let content = format!("---\n{header}---\n# Test\n");
-            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
-            assert!(err.starts_with("header_unsafe"), "{err}");
-            assert!(err.contains("googleTaskId"), "{err}");
-        }
-    }
-    // A key in braces or quotes, and a line that cannot be part of the value.
-    for header in [
         "title: \"a\"\n - {\"project\":\"keep\"}\n",
-        "about: x: y\ntitle: a\n - {\"project\":\"keep\"}\n",
         "about: x: y\ntitle:\n - [\"project\":\"keep\"]\n",
-        "title: \"a\"\n - keep\n",
         "title: \"a\"\n\n keep\n",
-    ] {
-        for value in [set(), None] {
-            let content = format!("---\n{header}---\n# Test\n");
-            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
-            assert!(err.starts_with("header_unsafe"), "{err}");
-            assert!(err.contains("keep"), "{err}");
-        }
-    }
-    // Any other change of such a header is still saved.
-    for (header, expected) in [
-        (
-            "about: a: b\ntitle: a\nnext: 1\n",
-            "about: a: b\ntitle: b\nnext: 1",
-        ),
-        (
-            "about: a: b\ntitle:\n  - https://a.b\n  - c\nnext: 1\n",
-            "about: a: b\ntitle: b\nnext: 1",
-        ),
-        (
-            "about: a: b\ntitle: \"a\n  c\"\nnext: 1\n",
-            "about: a: b\ntitle: b\nnext: 1",
-        ),
-        ("title: a: b\nnext: 1\n", "title: b\nnext: 1"),
-        ("title: a\ntitle: c\n", "title: b\ntitle: b"),
+        // The second title is inside the braces.
+        "title: root\nmeta: {\ntitle : keep,\n}\nbad: [\n",
+        "about: a: b\ntitle: a\nnext: 1\n",
+        "title: a: b\nnext: 1\n",
     ] {
         let content = format!("---\n{header}---\n# Test\n");
-        let updated = update_frontmatter_content(&content, "title", set()).unwrap();
-        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+        for value in [Some(FrontmatterValue::String("b".to_string())), None] {
+            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
+            for needle in ["header_unsafe", "title", "not valid YAML"] {
+                assert!(err.contains(needle), "{needle}: {err}");
+            }
+        }
+        // A new property is a change too; one that is nowhere needs no removal.
+        let value = Some(FrontmatterValue::Bool(true));
+        let err = update_frontmatter_content(&content, "Owner", value).unwrap_err();
+        assert!(err.starts_with("header_unsafe"), "{err}");
+        let same = update_frontmatter_content(&content, "Owner", None).unwrap();
+        assert_eq!(same, content);
     }
 }
