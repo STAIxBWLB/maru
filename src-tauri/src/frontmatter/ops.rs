@@ -49,11 +49,26 @@ fn looks_like_property(line: &str) -> bool {
         line = item.trim_start();
     }
     let mut colons = line.match_indices(':');
+    // In braces or after a quote, a key needs no space behind its colon.
     !line.starts_with('#')
-        && colons.any(|(at, _)| {
-            let value = &line[at + 1..];
-            value.is_empty() || value.starts_with([' ', '\t'])
-        })
+        && (line.contains('{')
+            || colons.any(|(at, _)| {
+                let value = &line[at + 1..];
+                value.is_empty()
+                    || value.starts_with([' ', '\t'])
+                    || line[..at].ends_with(['"', '\''])
+            }))
+}
+
+/// The first line below a property that may not be part of its value, from the
+/// property with the lines below it.
+fn not_its_value<'l>(own: &[&'l str]) -> Option<&'l str> {
+    let mut below = own[1..].iter().filter(|line| !line.trim().is_empty());
+    // As in `title: "a"` with a list item below.
+    let broken = properties(&own.join("\n")).is_none();
+    below
+        .find(|line| broken || looks_like_property(line))
+        .copied()
 }
 
 /// A `#` line is a comment when the header means the same without it. In a block
@@ -152,13 +167,14 @@ impl<'a> FieldUpdate<'a> {
         format!("---\n{}\n---\n{}", field_lines.join("\n"), content.0)
     }
 
-    /// The new lines, whether the key was found, and the lines below it that went
-    /// with its value. A key that the lines do not have is added at the end.
+    /// The new lines, whether the key was found, and its own line with the lines
+    /// below it that went with its value, each time it is there. A key that the
+    /// lines do not have is added at the end.
     fn apply_to_lines<'l>(
         self,
         lines: &[FrontmatterLine<'l>],
         known: bool,
-    ) -> (Vec<String>, bool, Vec<&'l str>) {
+    ) -> (Vec<String>, bool, Vec<Vec<&'l str>>) {
         let indent = root_indent(lines);
         let mut new_lines: Vec<String> = Vec::new();
         let mut found_key = false;
@@ -173,6 +189,7 @@ impl<'a> FieldUpdate<'a> {
             }
 
             found_key = true;
+            let mut own = vec![lines[i].0];
             i += 1;
             let mut comments = Vec::new();
             while i < lines.len() && is_value_continuation(lines[i], indent) {
@@ -180,10 +197,11 @@ impl<'a> FieldUpdate<'a> {
                     // Any deeper, it could become text of the value above it.
                     comments.push(format!("{indent}{}", lines[i].0.trim_start()));
                 } else {
-                    removed.push(lines[i].0);
+                    own.push(lines[i].0);
                 }
                 i += 1;
             }
+            removed.push(own);
             if let Some(v) = self.value {
                 new_lines.extend(self.lines_at(indent, v));
             }
@@ -236,7 +254,7 @@ impl<'a> FieldUpdate<'a> {
             if !safe || found != known {
                 return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
             }
-        } else if let Some(lost) = removed.iter().find(|line| looks_like_property(line)) {
+        } else if let Some(lost) = removed.iter().find_map(|own| not_its_value(own)) {
             let lost = lost.trim();
             return Err(format!("header_unsafe: the header of this note is not valid YAML, and a change of \"{key}\" would remove the line \"{lost}\" below it, so nothing was saved. Correct the header, with one \"key: value\" on each line, then try again"));
         }

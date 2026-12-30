@@ -321,6 +321,21 @@ fn test_update_frontmatter_keeps_other_properties_of_an_unreadable_header() {
             assert!(err.contains("googleTaskId"), "{err}");
         }
     }
+    // A key in braces or quotes, and a line that cannot be part of the value.
+    for header in [
+        "title: \"a\"\n - {\"project\":\"keep\"}\n",
+        "about: x: y\ntitle: a\n - {\"project\":\"keep\"}\n",
+        "about: x: y\ntitle:\n - [\"project\":\"keep\"]\n",
+        "title: \"a\"\n - keep\n",
+        "title: \"a\"\n\n keep\n",
+    ] {
+        for value in [set(), None] {
+            let content = format!("---\n{header}---\n# Test\n");
+            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe"), "{err}");
+            assert!(err.contains("keep"), "{err}");
+        }
+    }
     // Any other change of such a header is still saved.
     for (header, expected) in [
         (
@@ -329,6 +344,10 @@ fn test_update_frontmatter_keeps_other_properties_of_an_unreadable_header() {
         ),
         (
             "about: a: b\ntitle:\n  - https://a.b\n  - c\nnext: 1\n",
+            "about: a: b\ntitle: b\nnext: 1",
+        ),
+        (
+            "about: a: b\ntitle: \"a\n  c\"\nnext: 1\n",
             "about: a: b\ntitle: b\nnext: 1",
         ),
         ("title: a: b\nnext: 1\n", "title: b\nnext: 1"),

@@ -352,6 +352,18 @@ fn an_older_insert_follows_the_title_a_newer_request_names() {
 }
 
 #[test]
+fn a_web_request_without_its_receipt_does_not_show_a_new_title() {
+    let fx = Fixture::new();
+    fx.note(PATH, &task("active", "Ship v2", ""));
+    let older = fx.queue(OutboxOp::Upsert, PATH, "");
+    let mut newer = fx.queue(OutboxOp::Upsert, PATH, "");
+    newer.payload.as_mut().unwrap().title = "Ship v2".to_string();
+    newer.web_action_id = Some("7b0c3f0e-5d3a-4c55-9a43-0d6d4a1f2b11".to_string());
+    write_record(fx.work(), &newer).unwrap();
+    held((fx.drained(&older), fx.log()), &[PATH, "another title"]);
+}
+
+#[test]
 fn a_note_whose_header_maru_would_double_is_held_and_keeps_its_text() {
     let raw = task("active", "Ship it", "").replace('\n', "\r\n");
     held_untouched(&raw, "CRLF");

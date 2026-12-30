@@ -592,6 +592,29 @@ fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
 }
 
 #[test]
+fn another_note_does_not_answer_an_insert_whose_note_has_a_newer_line() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    fx.note(rel, NOTE);
+    let first = fx.insert(rel).id;
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    let second = fx.insert(rel).id;
+    fx.set(rel, "googleTaskInsert", Some(&second));
+    // An older task with the same file name and an item of its own.
+    let other = "tasks/archive/task.md";
+    fx.note(other, NOTE);
+    fx.set(other, "googleTaskId", Some("g-0"));
+    fx.set(other, "googleTaskListId", Some("list-7"));
+
+    assert_eq!(fx.drain(&fx.gws("gws-ok", CREATED), LATER).drained, 0);
+    assert_eq!(fx.calls("insert"), 1);
+    let held = fx.record(&first);
+    assert!(send_gate::insert_unconfirmed(&held));
+    let reason = held.last_error.unwrap();
+    assert!(reason.contains(rel) && reason.contains(other), "{reason}");
+}
+
+#[test]
 fn an_answered_insert_loses_its_line_wherever_its_note_is() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);

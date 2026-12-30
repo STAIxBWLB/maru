@@ -50,6 +50,19 @@ fn a_second_name_does_not_hide_a_note_from_the_calendar() {
 }
 
 #[test]
+fn a_linked_calendar_folder_is_seen_below_any_tasks_root() {
+    let fx = Fixture::new();
+    fx.note(
+        "workspace.config.yaml",
+        &CONFIG.replace("  timezone", "  root: .\n  timezone"),
+    );
+    fx.note("events/meet.md", &event("Meet", LINKED));
+    symlink(fx.work().join("events"), fx.work().join("calendar")).unwrap();
+    let record = fx.queue(OutboxOp::CalendarDelete, "calendar/meet.md", "g-1");
+    settled((fx.drained(&record), fx.log()));
+}
+
+#[test]
 fn a_delete_compares_the_calendar_it_is_sent_to_with_read_only() {
     let fx = Fixture::new();
     // The settings key `primary` now means another calendar.

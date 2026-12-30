@@ -95,9 +95,13 @@ impl InsertGuard<'_> {
         let note = match self.carrier(record, so)? {
             Some(note) => note,
             None => {
+                // The line of another request without its ID does not say which
+                // request made the item of the note.
+                let of_another = |note: &Note| {
+                    request_in(record.op, &note.header).is_some() && note.link(record.op).is_some()
+                };
                 let mut mine = self.notes().all.iter().filter(|note| {
-                    note.names().any(|name| may_be_its_note(record, name))
-                        && request_in(record.op, &note.header).is_none()
+                    note.names().any(|name| may_be_its_note(record, name)) && !of_another(note)
                 });
                 let Some(note) = mine.next() else {
                     return Ok(None);
@@ -271,7 +275,8 @@ impl InsertGuard<'_> {
                 .is_some_and(|payload| payload.title == now.title)
         };
         if !named && !queued(record) {
-            // A newer request for this path shows that the note was renamed.
+            // A newer request for this path shows that the note was renamed, once
+            // the change that queued it is known to have happened.
             let renamed = self.records.iter().any(|other| {
                 other.id != record.id
                     && other.op == OutboxOp::Upsert
@@ -279,6 +284,7 @@ impl InsertGuard<'_> {
                     && other.status != OutboxStatus::Synced
                     && other.created_at >= record.created_at
                     && queued(other)
+                    && crate::web_actions::receipt_intent::pending(self.work, other) == Ok(false)
             });
             if !renamed {
                 return Err(name_it(format!(

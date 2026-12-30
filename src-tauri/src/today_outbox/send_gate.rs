@@ -494,6 +494,7 @@ impl Notes {
     /// Each file is read once and keeps every name that leads to it. The calendar
     /// scan reads the roots with `true`.
     fn read(work: &Path, roots: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
+        let roots: Vec<_> = roots.into_iter().collect();
         let mut notes = Self::default();
         let mut seen = std::collections::HashMap::new();
         let mut walked = std::collections::HashSet::new();
@@ -510,16 +511,18 @@ impl Notes {
         // A linked bucket may lead to them too.
         let trash = own.join("trash");
         let deleted = trash.canonicalize().ok();
-        for (root, scanned) in roots {
+        for (root, _) in &roots {
+            // Another entry may name the same folder without the scan.
+            let scanned = roots.contains(&(root.clone(), true));
             let deleted = deleted.as_ref().filter(|_| !root.starts_with(&trash));
             if !walked.insert(root.clone()) {
                 continue;
             }
-            if let Err(err) = fs::symlink_metadata(&root) {
+            if let Err(err) = fs::symlink_metadata(root) {
                 // Only a folder that is not there has no notes.
                 use std::io::ErrorKind::{NotADirectory, NotFound};
                 if !matches!(err.kind(), NotFound | NotADirectory) {
-                    notes.unlisted.push((rel(&root), err.to_string()));
+                    notes.unlisted.push((rel(root), err.to_string()));
                 }
                 continue;
             }
@@ -863,6 +866,8 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
             .map_err(|err| waits(&path.to_string_lossy(), err))?;
         records.push(record);
     }
+    records.iter_mut().for_each(fill_wire_fields);
+    records.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(records)
 }
 
@@ -871,11 +876,18 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// workspaces make a sync slow. `run` is the guard of a run that sends nothing;
 /// its check of the outbox files counts here too.
 pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuard>) -> Decision {
-    let records = list_records(work).unwrap_or_default();
+    // One reading gives the records and says whether it is complete: an insert that
+    // only a second one finds would not count as an earlier one.
+    let (records, outbox) = match run {
+        Some(run) => (Err(()), run.outbox.clone()),
+        None => match all_records(work) {
+            Ok(records) => (Ok(records), OnceCell::from(Ok(()))),
+            Err(err) => (Err(()), OnceCell::from(Err(err))),
+        },
+    };
+    let records = records.unwrap_or_else(|()| list_records(work).unwrap_or_default());
     let mut guard = InsertGuard::new(work, &records);
-    if let Some(run) = run {
-        guard.outbox = run.outbox.clone();
-    }
+    guard.outbox = outbox;
     guard.decide(record)
 }
 
