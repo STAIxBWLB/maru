@@ -260,7 +260,7 @@ describe("TodaySyncStatus", () => {
     expect(contextReload).toHaveBeenCalled();
   });
 
-  it("applying web actions drains and reloads, and never commits", async () => {
+  it("applying web actions asks, sends and reloads, and never commits", async () => {
     const container = await renderSection([], [webAction(), webAction({ id: "wa-2" })]);
     vi.mocked(webActionsApply).mockResolvedValue({
       applied: 1,
@@ -281,7 +281,9 @@ describe("TodaySyncStatus", () => {
     });
     expect(container.querySelector(".today-sync-web-summary")?.textContent).toContain("2");
     const apply = container.querySelector<HTMLButtonElement>(".today-sync-web .today-panel-link")!;
-    const loadsBefore = vi.mocked(readTaskIntegrations).mock.calls.length;
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-other", status: "ready" }), record({ id: "ob-web", status: "ready" })]),
+    );
     await act(async () => {
       apply.click();
     });
@@ -290,7 +292,12 @@ describe("TodaySyncStatus", () => {
       expect.any(String),
       "list-default",
     );
-    // Only the request of the applied action goes out in the same click.
+    // The question names only the request of the applied action, and nothing
+    // goes out before the answer.
+    expect(dialogRows()).toHaveLength(1);
+    expect(document.body.textContent).toContain(translate("ko", "today.sync.web.sendDescription"));
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    await press("today.sync.refreshConfirm");
     expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(taskIntegrationsDrain).toHaveBeenCalledWith(
       "/tmp/work",
@@ -298,7 +305,6 @@ describe("TodaySyncStatus", () => {
       "/opt/gws",
       ["ob-web"],
     );
-    expect(vi.mocked(readTaskIntegrations).mock.calls.length).toBe(loadsBefore + 1);
     // Result line reports every bucket, and points at Git Sync for the push.
     const result = container.querySelector(".today-sync-web-result")?.textContent ?? "";
     expect(result).toContain("Git Sync");
@@ -307,6 +313,83 @@ describe("TodaySyncStatus", () => {
     // reloads the snapshot so the plan on screen matches.
     expect(webActionsImportTop).toHaveBeenCalledWith("/tmp/work", "2026-08-16", false, 3);
     expect(contextReload).toHaveBeenCalled();
+  });
+
+  const APPLIED = { applied: 1, skipped: 0, stale: 0, invalid: 0, items: [], outboxIds: ["ob-web"] };
+
+  it("sends nothing when the question after an apply is cancelled", async () => {
+    const container = await renderSection([], [webAction()]);
+    vi.mocked(webActionsApply).mockResolvedValue(APPLIED);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-web", status: "ready" })]),
+    );
+    await press("today.sync.web.apply");
+    await press("dialog.cancel");
+    expect(dialogRows()).toHaveLength(0);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    // What was applied stays on the screen, and the request can go out later.
+    expect(results(container)).toHaveLength(1);
+    expect(results(container)[0]).toContain("Git Sync");
+    expect(container.querySelector(".today-sync-status-row")?.textContent).toContain(
+      translate("ko", "today.sync.status.waiting"),
+    );
+    await press("today.sync.refresh");
+    expect(dialogRows()).toHaveLength(1);
+    expect(document.body.textContent).toContain(translate("ko", "today.sync.refreshDescription"));
+  });
+
+  it("asks and sends nothing when the requests of an apply cannot be read", async () => {
+    const container = await renderSection([], [webAction()]);
+    vi.mocked(webActionsApply).mockResolvedValue(APPLIED);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(readTaskIntegrations).mockRejectedValue(new Error("unreadable"));
+    await press("today.sync.web.apply");
+    expect(dialogRows()).toHaveLength(0);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    expect(results(container)).toContain(
+      translate("ko", "today.sync.listUnreadable", { reason: "unreadable" }),
+    );
+  });
+
+  it("does not ask when no applied change has a request", async () => {
+    const waiting = record({ id: "ob-other", status: "ready" });
+    const container = await renderSection([waiting], [webAction()]);
+    vi.mocked(webActionsApply).mockResolvedValue({ ...APPLIED, outboxIds: [] });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.web.apply");
+    expect(dialogRows()).toHaveLength(0);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the panel was closed before the question", async () => {
+    const container = await renderSection([], [webAction()]);
+    let answer: () => void = () => {};
+    vi.mocked(webActionsApply).mockImplementationOnce(
+      () => new Promise((resolve) => { answer = () => resolve(APPLIED); }),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.web.apply");
+    await closePanel();
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-web", status: "ready" })]),
+    );
+    await act(async () => {
+      answer();
+    });
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+    const reopened = await reopenPanel();
+    expect(dialogRows()).toHaveLength(0);
+    expect(results(reopened)[0]).toContain("Git Sync");
+    expect(reopened.querySelectorAll(".today-sync-status-row")).toHaveLength(1);
   });
 
   it("renders rows with op and status badges once expanded", async () => {
@@ -324,9 +407,9 @@ describe("TodaySyncStatus", () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain("alpha");
     expect(rows[0].textContent).toContain("동기화됨");
-    // In-flight states (prepared/ready/syncing) all read as "syncing".
+    // A request that nobody sends yet does not read as being sent (#782 D11).
     expect(rows[1].textContent).toContain("다시 열기");
-    expect(rows[1].textContent).toContain("동기화 중");
+    expect(rows[1].textContent).toContain("대기 중");
   });
 
   it("shows the guarded repair only for one blocked web upsert, then leaves provider work to Retry", async () => {
@@ -1001,7 +1084,11 @@ describe("TodaySyncStatus", () => {
       outboxIds: ["ob-web"],
     });
     vi.mocked(taskIntegrationsDrain).mockRejectedValue("cli_missing: gws CLI not found.");
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-web", status: "ready" })]),
+    );
     await press("today.sync.web.apply");
+    await press("today.sync.refreshConfirm");
     const shown = results(container);
     expect(shown).toHaveLength(2);
     expect(shown[0]).toContain("Git Sync");

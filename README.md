@@ -392,11 +392,13 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     on standard error. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
   - Each control in **Today > Sync status** sends only its own requests.
-    **Retry** sends the request on that row. **Apply web changes** sends the
-    requests of the web changes it just applied; a change that was applied
-    before sends nothing again. **Refresh all** first lists
-    every waiting request and what will happen to it. It sends nothing until
-    you confirm, and then only what it listed. A request that may already be in
+    **Retry** sends the request on that row. **Refresh all** first lists every
+    waiting request and what will happen to it. It sends nothing until you
+    confirm, and then only what it listed. **Apply web changes** puts the web
+    changes into the notes and the plan, then lists the requests of these
+    changes and asks in the same way. If you cancel, the changes stay and the
+    requests wait for **Refresh all**. A change that was applied before sends
+    nothing again. A request that may already be in
     Google stays held and does not stop the others. A request that Maru holds
     before the call keeps its record, and only the listed requests are checked
     for an interrupted send. Opening Today or a sync checks all of them, and so
