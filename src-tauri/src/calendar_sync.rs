@@ -38,8 +38,9 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    drain_reporting, enqueue_record_locked, link_conflict, list_records, CalendarPayload,
-    DrainOutcome, InsertGuard, OutboxOp, OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
+    drain_reporting, enqueue_record_locked, link_conflict, list_all_records, list_records,
+    CalendarPayload, DrainOutcome, InsertGuard, OutboxListing, OutboxOp, OutboxRecord,
+    OutboxRecordDraft, OutboxStatus, SentCounts,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -838,8 +839,8 @@ fn sync_reporting(
     outcome.task_blocked = drain.other_blocked;
     // The drain may have ended what a note was waiting for. Without the list,
     // the notes keep the answer from before it.
-    match list_records(&work) {
-        Ok(records) => {
+    match list_all_records(&work) {
+        Ok(OutboxListing { records, .. }) => {
             let guard = InsertGuard::new(&work, &records);
             outcome.changes.retain_mut(|change| {
                 if change.action != "pending" {
@@ -2036,6 +2037,10 @@ mod tests {
     #[test]
     fn a_list_that_cannot_be_read_after_the_sending_hides_no_result() {
         let tmp = fixture();
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        write(&tmp.path().join("tasks/active/waits.md"), FOCUS);
+        assert_eq!(run(&tmp, &lost, NOW).unconfirmed, 1);
         write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
         let work = tmp.path().to_string_lossy().to_string();
         let outbox = tmp.path().join(".maru/today/outbox");
@@ -2053,9 +2058,10 @@ mod tests {
         let (outcome, error) =
             sync_reporting(work, None, Some(gws), NOW.to_string(), false).unwrap();
         assert!(error.is_some());
-        assert_eq!(outcome.inserts, 1);
+        assert_eq!((outcome.inserts, outcome.pending), (1, 1), "{outcome:?}");
         let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
         assert!(printed.contains("tasks/active/focus.md"), "{printed}");
+        assert!(printed.contains("tasks/active/waits.md"), "{printed}");
     }
 
     #[test]

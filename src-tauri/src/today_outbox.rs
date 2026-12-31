@@ -532,7 +532,7 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 
 /// `list_records` for a caller that must not take a folder it cannot list for a
 /// shorter list. It also names the files that hold a request but cannot be read.
-fn list_all_records(work: &Path) -> Result<OutboxListing, String> {
+pub(crate) fn list_all_records(work: &Path) -> Result<OutboxListing, String> {
     let dir = outbox_dir_for(work);
     match fs::read_dir(&dir).and_then(all_listed) {
         Ok(entries) => Ok(records_in(

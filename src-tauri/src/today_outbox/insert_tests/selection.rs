@@ -352,6 +352,7 @@ fn every_outbox_file_that_cannot_be_read_is_named_beside_the_others() {
     let dir = outbox_dir_for(fx.work());
     fs::write(dir.join("ob-broken.json"), "{ not json").unwrap();
     fs::write(dir.join("ob-binary.json"), [0xff, 0xfe]).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink("no-such-file", dir.join("ob-link.json")).unwrap();
     // Not a request.
     fs::write(dir.join(".ob-1.json.maru-tmp-x"), "{").unwrap();
@@ -370,11 +371,14 @@ fn every_outbox_file_that_cannot_be_read_is_named_beside_the_others() {
             )
         })
         .collect();
-    let expected = ["ob-binary.json", "ob-broken.json", "ob-link.json"];
-    assert_eq!(
-        named,
-        expected.map(|name| (std::ffi::OsStr::new(name), true))
-    );
+    let mut expected = vec!["ob-binary.json", "ob-broken.json"];
+    if cfg!(unix) {
+        expected.push("ob-link.json");
+    }
+    let expected: Vec<_> = (expected.iter())
+        .map(|name| (std::ffi::OsStr::new(*name), true))
+        .collect();
+    assert_eq!(named, expected);
     // One that a sync removed after the folder was listed is no failure.
     let gone = records_in(vec![dir.join("ob-gone.json")]);
     assert_eq!(gone, OutboxListing::default());

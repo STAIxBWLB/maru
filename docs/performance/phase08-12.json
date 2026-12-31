@@ -357,7 +357,7 @@
       "disposition": "ISOLATED",
       "helperChain": [
         "src-tauri/src/today_outbox.rs::read_task_integrations retains its original synchronous domain API inside the worker.",
-        "src-tauri/src/today_outbox.rs::list_records preserves its existing domain work inside the owned blocking boundary."
+        "src-tauri/src/today_outbox.rs::list_all_records preserves its existing domain work inside the owned blocking boundary."
       ],
       "workerBoundary": "src-tauri/src/today_outbox.rs::ipc::read_task_integrations owns original String/Option/Vec/request values and awaits tauri::async_runtime::spawn_blocking before filesystem traversal, process execution or lock waits. The inner Result is unchanged; only JoinError gains contextual display-only error.",
       "syncCallers": [
