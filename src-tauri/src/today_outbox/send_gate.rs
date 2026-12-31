@@ -100,7 +100,6 @@ pub(crate) fn output_detail(output: &Output) -> String {
     } else {
         "gws ended without a reason"
     };
-    // The banner stays: it holds the request until the person has looked.
     format!("{detail}\n{ended} ({}). {GWS_SILENT_HINT}", output.status)
         .trim_start()
         .to_string()
@@ -1000,20 +999,21 @@ pub(crate) fn replace_note(
     })
 }
 
-/// Write the line of an insert into its note, before the call. The error is the
-/// reason to hold the record.
+/// Write the line of an insert into its note, before the call, and say whether it
+/// was not there yet. The error is the reason to hold the record.
 pub(super) fn mark_note(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
     raw: &str,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     with_request(raw, record)
         .and_then(|marked| {
             if marked == raw {
-                return Ok(());
+                return Ok(false);
             }
-            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)
+            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)?;
+            Ok(true)
         })
         .map_err(|err| {
             format!(

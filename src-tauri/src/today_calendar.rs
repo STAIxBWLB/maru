@@ -42,9 +42,7 @@ use crate::today::{
     parse_day_start, parse_sleep_start, parse_timezone, CalendarCommitment, CalendarSyncState,
     CalendarSyncStatus, PlanItemRef, ProposedBlock, TodayMutation, TodaySnapshot, UnconfirmedEvent,
 };
-use crate::today_outbox::{
-    holds_for_person, insert_outcome, needs_sign_in, resolve_gws, run_gws, InsertOutcome,
-};
+use crate::today_outbox::{insert_outcome, needs_sign_in, resolve_gws, run_gws, InsertOutcome};
 use crate::today_store::{
     append_task_event_for, check_revision, load_snapshot_with_raw, persist_snapshot,
     snapshot_revision, work_lock_for,
@@ -683,11 +681,11 @@ pub fn today_calendar_publish(
                 let state = inserts::unconfirmed_state(destination_id, &detail);
                 (Some(InsertResult::Unknown { detail }), Some(state))
             }
-            InsertOutcome::NotCreated(detail) if holds_for_person(&detail) => {
+            InsertOutcome::NotCreated(detail) if needs_sign_in(&detail) => {
                 // Leave this item (and the rest of the queue) `selected`:
                 // the user fixes the cause and republishes the same selection.
                 outcome.blocked = true;
-                outcome.sign_in_required = needs_sign_in(&detail);
+                outcome.sign_in_required = true;
                 outcome.blocked_error = without_gws_banner(&detail)
                     .lines()
                     .map(str::trim)
@@ -1336,9 +1334,10 @@ mod tests {
     }
 
     #[test]
-    fn publish_names_the_failure_that_stopped_it() {
+    fn only_a_sign_in_failure_stops_the_publish() {
         for (code, message, sign_in) in [
             (400, "Missing calendar ID", false),
+            (429, "Quota exceeded", false),
             (401, "Invalid Credentials", true),
         ] {
             let tmp = tempfile::tempdir().unwrap();
@@ -1360,17 +1359,20 @@ mod tests {
             let snapshot = select(&tmp, &snapshot, "a", true).unwrap();
 
             let outcome = publish(&tmp, &snapshot, &fake);
-            assert!(outcome.blocked);
-            assert_eq!(outcome.sign_in_required, sign_in);
+            assert_eq!(outcome.blocked, sign_in, "{code}");
+            assert_eq!(outcome.sign_in_required, sign_in, "{code}");
+            assert_eq!(outcome.failed, usize::from(!sign_in), "{code}");
             assert_eq!(
                 outcome.blocked_error,
-                Some(format!("error[api]: {message}"))
+                sign_in.then(|| format!("error[api]: {message}"))
             );
-            let plan = outcome.snapshot.plan.as_ref().unwrap();
-            assert_eq!(
-                plan.top[0].calendar_sync.status,
-                CalendarSyncStatus::Selected
-            );
+            let sync = &outcome.snapshot.plan.as_ref().unwrap().top[0].calendar_sync;
+            if sign_in {
+                assert_eq!(sync.status, CalendarSyncStatus::Selected);
+            } else {
+                assert_eq!(sync.status, CalendarSyncStatus::Error);
+                assert!(sync.message.as_deref().unwrap().contains(message));
+            }
         }
     }
 

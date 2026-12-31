@@ -544,16 +544,16 @@ pub fn classify_gws_auth_state(detail: &str) -> &'static str {
 
 /// A request that got no response proves nothing about the credentials: gws
 /// reports a token refresh that never reached Google as 401.
-/// Otherwise the code decides when it is conclusive. Any other code (403 covers both
-/// missing scopes and rate limits) falls back to the message text.
+/// Otherwise the code decides. Only 403, which covers both missing scopes and rate
+/// limits, and an answer without a code fall back to the message text.
 fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
     if detail.contains("error sending request for url") {
         return false;
     }
     match code {
         Some(401) => return true,
-        Some(400 | 404 | 410) => return false,
-        _ => {}
+        None | Some(403) => {}
+        Some(_) => return false,
     }
     legacy_gws_auth_text(&without_gws_banner(detail))
 }
@@ -564,7 +564,7 @@ pub(crate) const GWS_SILENT_HINT: &str = "To check the install and the sign-in, 
 
 /// The text-only rule. The keyring banner meets it too, so on raw gws output
 /// it is true for every failure.
-pub(crate) fn legacy_gws_auth_text(detail: &str) -> bool {
+fn legacy_gws_auth_text(detail: &str) -> bool {
     let lower = detail.replace(GWS_SILENT_HINT, "").to_lowercase();
     lower.contains("scope")
         || lower.contains("consent")
@@ -1030,12 +1030,14 @@ mod tests {
                 "error",
             ),
             (json(410, "token deleted"), "error"),
-            // Other codes keep the text rules, on text without the banner.
+            // 403 and an answer without a code keep the text rules, without the banner.
             (
                 json(403, "Insufficient authentication scopes"),
                 "auth_required",
             ),
             (json(403, "Rate limit exceeded"), "error"),
+            (json(429, "Too many token requests"), "error"),
+            (json(500, "auth backend error"), "error"),
             ("Using keyring backend: file\nnetwork down".into(), "error"),
             (
                 "Using keyring backend: keyring\ntoken expired".into(),

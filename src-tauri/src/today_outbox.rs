@@ -67,9 +67,7 @@ impl Drop for OutboxFlight {
 
 use crate::cli_path::{augmented_path, is_executable, resolve_program};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
-use crate::gmail_gws::{
-    classify_gws_auth_state, legacy_gws_auth_text, without_gws_banner, GWS_SILENT_HINT,
-};
+use crate::gmail_gws::{classify_gws_auth_state, without_gws_banner, GWS_SILENT_HINT};
 use crate::today_store::today_dir;
 use crate::vault::{normalize_existing_dir, parse_frontmatter};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
@@ -953,6 +951,16 @@ pub(crate) fn resolve_gws(override_path: Option<&str>) -> Result<PathBuf, String
     resolve_program("gws").ok_or_else(|| gws_missing("\"gws path\" in the Tasks settings (for `maru calendar-sync`: add it to PATH or pass --gws)"))
 }
 
+/// The reason when the gws that `resolve_gws` found does not start, for example
+/// because the interpreter in its first line is missing.
+fn gws_not_started(gws: &Path, error: &str) -> String {
+    format!(
+        "cli_missing: Maru cannot start gws at {} ({}). Reinstall it, or correct \"gws path\" in the Tasks settings (for `maru calendar-sync`: correct --gws or PATH)",
+        gws.display(),
+        error.trim_start_matches("gws_spawn_failed: "),
+    )
+}
+
 /// Request body for an `Upsert`: the note's title, a pointer back to the
 /// note, and the due date. Same shape the `task-management` skill sends, so
 /// the two producers converge on one provider task.
@@ -1188,36 +1196,14 @@ fn backoff_minutes(attempts: u32) -> i64 {
     }
 }
 
-/// Whether a failed request is held as `AuthBlocked` until the person retries
-/// it. This is not the reason shown to them, see `needs_sign_in`.
-/// ponytail: keeps the old text rule, which the keyring banner always meets, so
-/// no request is resent by itself; #790 decides which failures may retry.
-pub(crate) fn holds_for_person(detail: &str) -> bool {
-    legacy_gws_auth_text(detail)
-}
-
-/// Whether signing in again is the fix for a saved or returned gws failure.
+/// Whether signing in again is the fix for a saved or returned gws failure. A
+/// failed request then waits for the person as `AuthBlocked`; every other one is
+/// sent again after a while, except an insert that Google may have made.
 /// The reconciliation markers wrap local errors and paths, not a gws failure.
 pub(crate) fn needs_sign_in(detail: &str) -> bool {
     !detail.starts_with(PROVIDER_OUTCOME_UNKNOWN)
         && !detail.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
         && classify_gws_auth_state(detail) == "auth_required"
-}
-
-/// Provider failures that no amount of retrying can fix — the remote task
-/// (or its list) no longer exists, so the op is moot and the record must be
-/// discharged instead of retrying hourly forever.
-/// ponytail: substring match on gws output; switch to structured error codes
-/// if gws ever emits them.
-pub(crate) fn is_terminal_error(detail: &str) -> bool {
-    let lower = detail.to_lowercase();
-    lower.contains("404")
-        || lower.contains("not found")
-        || lower.contains("notfound")
-        // Calendar answers 410 for an event that was deleted remotely.
-        || lower.contains("\"code\": 410")
-        || lower.contains("\"code\":410")
-        || lower.contains("resource has been deleted")
 }
 
 // --- Commands -----------------------------------------------------------------
@@ -1393,6 +1379,7 @@ fn drain_record(
                 return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
             }
             let mut decision = send_gate::decide(work, &current, gws_bin.err());
+            let mut marked = false;
             if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
@@ -1402,8 +1389,9 @@ fn drain_record(
                 } else if call.op.creates_remote() && call.google_task_id.is_empty() {
                     lease.ensure_covered([work.join(&call.task_path)])?;
                     // The line is in the note before the record can become Syncing.
-                    if let Err(reason) = send_gate::mark_note(&workspace, work, call, raw) {
-                        decision = Decision::Hold(reason);
+                    match send_gate::mark_note(&workspace, work, call, raw) {
+                        Ok(written) => marked = written,
+                        Err(reason) => decision = Decision::Hold(reason),
                     }
                 }
             } else if matches!(decision, Decision::Settle | Decision::WriteBack) {
@@ -1532,10 +1520,11 @@ fn drain_record(
                     Ok((path, alias))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
-            Ok(Ok((current, call, selected_aliases, note_revision)))
+            Ok(Ok((current, call, selected_aliases, note_revision, marked)))
         },
     )?;
-    let (mut record, mut call, selected_aliases, note_revision) = match claimed {
+    let before = record;
+    let (mut record, mut call, selected_aliases, note_revision, marked) = match claimed {
         Ok(claimed) => claimed,
         Err(ended) => return Ok(ended),
     };
@@ -1546,9 +1535,10 @@ fn drain_record(
     let settlement_path = record_path(work, &settlement_id);
     let settlement_alias = alias_for(&settlement_path)?;
     drop(workspace);
+    // Never the fallback: a claim without gws ended above.
+    let gws_bin = gws_bin.unwrap_or(Path::new("gws"));
     let output = run_gws(
-        // Never the fallback: a claim without gws ended above.
-        Command::new(gws_bin.unwrap_or(Path::new("gws")))
+        Command::new(gws_bin)
             .env("PATH", augmented_path())
             .args(gws_args(&call))
             .no_window(),
@@ -1704,14 +1694,11 @@ fn drain_record(
                     if matches!(insert, Some(InsertOutcome::Unknown(_))) {
                         record.last_error = Some(send_gate::unknown_insert_text(&record, &detail));
                         OutboxStatus::AuthBlocked
-                    } else if holds_for_person(&detail) {
+                    } else if needs_sign_in(&detail) {
                         let detail = send_gate::with_next_step(&call, detail);
                         record.last_error = Some(detail);
                         OutboxStatus::AuthBlocked
-                    } else if is_terminal_error(&detail)
-                        && !updates_item(&record)
-                        && (record.op != OutboxOp::CalendarDelete || send_gate::item_gone(&detail))
-                    {
+                    } else if send_gate::item_gone(&detail) && !updates_item(&record) {
                         // Remote task/list is gone: the op is moot. Discharge the
                         // record (delete + event) instead of retrying forever. It
                         // counts as drained, but a new item was asked for and does
@@ -1756,6 +1743,21 @@ fn drain_record(
                         return Ok(OutboxStatus::RetryNeeded);
                     }
                 }
+                Err(err) if !err.started => {
+                    // No request was made, so the row and its note are again what
+                    // they were. The run then goes on as one without gws.
+                    let error = gws_not_started(gws_bin, &err.text);
+                    run.error = Some(error.clone());
+                    if marked {
+                        if let Err(line) = send_gate::unmark_refused(&workspace, lease, work, &call)
+                        {
+                            back_off(&mut record, format!("{error}\n{line}"))?;
+                            return Ok(OutboxStatus::RetryNeeded);
+                        }
+                    }
+                    write_record_in_transaction(lease, work, before)?;
+                    return Ok(OutboxStatus::Ready);
+                }
                 Err(err) if matches!(insert, Some(InsertOutcome::Unknown(_))) => {
                     record.last_error = Some(send_gate::unknown_insert_text(&record, &err.text));
                     OutboxStatus::AuthBlocked
@@ -1774,7 +1776,9 @@ fn drain_record(
             if provider_succeeded && status == OutboxStatus::Synced {
                 run.sent.add(op, inserted);
             }
-            Ok((status, Some(record)))
+            // `Ready` is a row that was put back as it was: nothing of it is saved.
+            let saved = (status != OutboxStatus::Ready).then_some(record);
+            Ok((status, saved))
         }
         Err(error) if provider_succeeded => {
             let detail = format!("{PROVIDER_LOCAL_COMMIT_FAILED} {error}");
@@ -1921,8 +1925,8 @@ fn drain_reporting(
         return Ok(outcome);
     }
     // A row that only its note ends needs no gws, so it cannot wait for one.
-    let gws_bin = resolve_gws(gws_path.as_deref());
-    let guard = InsertGuard::new(&work, &records);
+    let mut gws_bin = resolve_gws(gws_path.as_deref());
+    let mut guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
         .filter(|record| is_chosen(ids, record))
@@ -2027,6 +2031,12 @@ fn drain_reporting(
         );
         // Only an untouched record has nothing saved and is still ready.
         if status == OutboxStatus::Ready && saved.is_none() {
+            if gws_bin.is_ok() {
+                // This gws cannot be started. The rows left need a new reading of the
+                // notes, because the calls before this one may have changed some.
+                gws_bin = Err(outcome.error.clone().unwrap_or_default());
+                guard = InsertGuard::new(&work, &records);
+            }
             let error = gws_bin.clone().err().unwrap_or_default();
             outcome.leave(&record, UnfinishedState::NotSent, error.clone());
             outcome.error = Some(error);
@@ -2480,56 +2490,77 @@ pub(crate) mod tests {
         )
     }
 
+    /// What happens to a request that is no insert, by the answer of Google.
     #[test]
-    fn a_held_failure_keeps_its_status_and_calls_and_names_its_reason() {
-        for (code, sign_in) in [
-            (400, false),
-            (404, false),
-            (410, false),
-            (500, false),
-            (401, true),
+    fn the_code_of_google_decides_whether_a_request_waits_ends_or_is_held() {
+        let retry = Some((OutboxStatus::RetryNeeded, None));
+        let held = Some((OutboxStatus::AuthBlocked, Some(true)));
+        for (code, message, left) in [
+            (400, "synthetic", retry),
+            (403, "Rate limit exceeded", retry),
+            (404, "synthetic", None),
+            (408, "synthetic", retry),
+            (410, "synthetic", None),
+            (429, "synthetic", retry),
+            (500, "synthetic", retry),
+            (401, "synthetic", held),
+            (403, "Insufficient authentication scopes", held),
         ] {
-            let tmp = tempfile::tempdir().unwrap();
-            let work = tmp.path();
-            let work_path = work.to_string_lossy().to_string();
-            let calls = work.join("calls.log");
-            let script = gws_failure_script(code, "synthetic").replacen(
-                "#!/bin/sh\n",
-                &format!("#!/bin/sh\necho call >> '{}'\n", calls.display()),
-                1,
-            );
-            let fake = write_fake_gws(work, "gws-failure", &script);
-            let sample = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
-            let drain = || {
-                task_integrations_drain(
-                    work_path.clone(),
-                    NOW.to_string(),
-                    Some(fake.to_string_lossy().to_string()),
-                )
-                .unwrap()
-            };
+            for banner in [true, false] {
+                let case = format!("{code} {message}, banner {banner}");
+                let tmp = tempfile::tempdir().unwrap();
+                let work = tmp.path();
+                let work_path = work.to_string_lossy().to_string();
+                let calls = work.join("calls.log");
+                let mut script = gws_failure_script(code, message).replacen(
+                    "#!/bin/sh\n",
+                    &format!("#!/bin/sh\necho call >> '{}'\n", calls.display()),
+                    1,
+                );
+                if !banner {
+                    script = script.replace("Using keyring backend: keyring\n", "");
+                }
+                let fake = write_fake_gws(work, "gws-failure", &script);
+                let sample = sample_record(work, OutboxOp::Complete, OutboxStatus::Ready);
+                let drain = || {
+                    task_integrations_drain(
+                        work_path.clone(),
+                        NOW.to_string(),
+                        Some(fake.to_string_lossy().to_string()),
+                    )
+                    .unwrap()
+                };
 
-            let first = drain();
-            assert_eq!(
-                (first.blocked, first.failed, first.drained),
-                (1, 0, 0),
-                "{code}"
-            );
-            assert_eq!(first.sign_in_required, sign_in, "{code}");
+                let first = drain();
+                let is = |status| usize::from(left.is_some_and(|(left, _)| left == status));
+                assert_eq!(
+                    (first.blocked, first.failed, first.drained),
+                    (
+                        is(OutboxStatus::AuthBlocked),
+                        is(OutboxStatus::RetryNeeded),
+                        usize::from(left.is_none())
+                    ),
+                    "{case}"
+                );
+                assert_eq!(first.sign_in_required, left == held, "{case}");
+                let shown = read_task_integrations(work_path.clone()).unwrap();
+                let Some((status, sign_in)) = left else {
+                    assert!(shown.is_empty(), "{case}");
+                    continue;
+                };
+                assert_eq!(shown[0].status, status, "{case}");
+                assert_eq!(shown[0].sign_in_required, sign_in, "{case}");
+                assert_eq!(shown[0].next_retry_at.is_some(), left == retry, "{case}");
+                let path = record_path(work, &sample.id);
+                let stored = fs::read_to_string(&path).unwrap();
+                assert!(!stored.contains("signInRequired"), "{stored}");
 
-            let path = record_path(work, &sample.id);
-            let stored = fs::read_to_string(&path).unwrap();
-            assert!(!stored.contains("signInRequired"), "{stored}");
-            let shown = &read_task_integrations(work_path.clone()).unwrap()[0];
-            assert_eq!(shown.status, OutboxStatus::AuthBlocked);
-            assert_eq!(shown.sign_in_required, Some(sign_in), "{code}");
-            assert_eq!(fs::read_to_string(&path).unwrap(), stored);
-
-            // Held: a second drain sends nothing.
-            let second = drain();
-            assert_eq!((second.blocked, second.sign_in_required), (0, false));
-            assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
-            assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+                // Held or not yet due: a second drain sends nothing.
+                let second = drain();
+                assert_eq!((second.blocked, second.sign_in_required), (0, false));
+                assert_eq!(fs::read_to_string(&calls).unwrap().lines().count(), 1);
+                assert_eq!(fs::read_to_string(&path).unwrap(), stored);
+            }
         }
     }
 
@@ -2602,7 +2633,7 @@ pub(crate) mod tests {
         let fake = write_fake_gws(
             tmp.path(),
             "gws-404",
-            "#!/bin/sh\necho 'Error 404: task not found' >&2\nexit 1\n",
+            &gws_failure_script(404, "Task not found"),
         );
         sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
 
@@ -2619,6 +2650,25 @@ pub(crate) mod tests {
         let events =
             fs::read_to_string(tmp.path().join(".maru/today/events/2026-07.jsonl")).unwrap();
         assert!(events.contains("outbox_dropped_terminal"));
+    }
+
+    #[test]
+    fn words_about_a_missing_item_do_not_end_a_request() {
+        for text in ["Error 404: task not found", "Resource has been deleted"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let script = format!("#!/bin/sh\necho '{text}' >&2\nexit 1\n");
+            let fake = write_fake_gws(tmp.path(), "gws-words", &script);
+            sample_record(tmp.path(), OutboxOp::Complete, OutboxStatus::Ready);
+            let outcome = task_integrations_drain(
+                tmp.path().to_string_lossy().to_string(),
+                NOW.to_string(),
+                Some(fake.to_string_lossy().to_string()),
+            )
+            .unwrap();
+            assert_eq!((outcome.drained, outcome.failed), (0, 1), "{text}");
+            let left = list_records(tmp.path()).unwrap();
+            assert_eq!(left[0].status, OutboxStatus::RetryNeeded, "{text}");
+        }
     }
 
     #[test]

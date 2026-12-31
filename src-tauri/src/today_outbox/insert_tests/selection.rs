@@ -494,6 +494,50 @@ fn a_run_without_gws_says_so_for_each_request_that_needs_it() {
     );
 }
 
+/// The file is there and executable, but the system cannot run it.
+#[cfg(unix)]
+#[test]
+fn a_gws_that_does_not_start_leaves_every_request_and_note_as_before() {
+    let fx = Fixture::new();
+    // Its note gets the answer below, so it ends without a call.
+    let done = fx.row("tasks/active/done.md", OutboxStatus::Ready, None);
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // Google refused this one before, so its note has the line already.
+    let again = fx.row("tasks/active/again.md", OutboxStatus::Ready, None);
+    fx.drain(&fx.gws("gws-429", &gws_failure_script(429, "Quota")), NOW);
+    assert_eq!(fx.record(&again.id).status, OutboxStatus::RetryNeeded);
+    let first = fx.row("tasks/active/first.md", OutboxStatus::Ready, None);
+    fx.set("tasks/active/done.md", "googleTaskId", Some("g-1"));
+    task_integrations_retry(fx.work_path(), Some(vec![done.id.clone()]), LATER.into()).unwrap();
+    let waiting = [&first, &again];
+    let paths = ["tasks/active/first.md", "tasks/active/again.md"];
+    let read = |rel: &str| fs::read_to_string(fx.work().join(rel)).unwrap();
+    let before = (waiting.map(|row| fx.bytes(&row.id)), paths.map(read));
+
+    let gws = fx.work().join("gws-broken");
+    fs::write(&gws, "#!/no/such/interpreter\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&gws, fs::Permissions::from_mode(0o755)).unwrap();
+    let gws = gws.to_string_lossy().into_owned();
+    for chosen in [[&first, &again, &done], [&again, &first, &done]] {
+        let outcome = fx.report(&gws, &chosen);
+        let stopped = outcome.error.clone().unwrap();
+        assert!(stopped.starts_with("cli_missing: "), "{stopped}");
+        for part in [gws.as_str(), "gws path", "--gws", "PATH"] {
+            assert!(stopped.contains(part), "{part}: {stopped}");
+        }
+        for row in waiting {
+            assert_eq!(outcome.reason_of(&row.id), Some(&stopped));
+        }
+        assert_eq!((outcome.failed, outcome.blocked), (0, 0));
+        assert_eq!(
+            (waiting.map(|row| fx.bytes(&row.id)), paths.map(read)),
+            before
+        );
+        assert_eq!(fx.record(&done.id).status, OutboxStatus::Synced);
+    }
+}
+
 #[test]
 fn a_recovered_request_keeps_the_time_of_the_run_that_left_it() {
     let fx = Fixture::new();
