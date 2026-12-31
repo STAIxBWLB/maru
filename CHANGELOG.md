@@ -9,6 +9,25 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.40 - Sure Send (2026-12-31)
+
+- Google requests from Today and Tasks follow the note and say what happened to them:
+  - Completing or reopening a linked task uses a partial update instead of replacing the whole task (#784).
+  - A held request names its real cause. "Sign-in required" appears only for a sign-in failure (#779, #791).
+  - A new task or event whose result is unknown is never sent a second time. Today asks you to check Google first (#788, #792).
+  - Retry sends only its own request, Apply web changes sends only the changes it just applied, and Refresh all lists each waiting request and asks first (#796).
+  - Each request is checked against its note right before the call. It is sent with what the note says now, ended without a call, or held with a reason (#793, #801).
+  - A completion that is undone before a sync is not sent (#785, #801, #805).
+- Tasks shares one workspace lock with `atask` and rejects an edit that started from an older version of the note. Web changes are applied once, and interrupted ones are recovered when the local evidence is clear (#753, #757, #772, #773, #774).
+- The Today review queue lists failed `ajob` jobs with a link to the job (#780, #781).
+- The HWP editor bridge has new commands to inspect and build papers with figures, prepare a copy for blind review, and export PDF and HWP. No screen uses them yet (#747, #748, #756).
+- Graph uses the shared vmem graph client in every placement and can add links from the live source (#669, #755).
+- The rail, workspace tabs and Settings are simpler: Settings keeps search and Back visible, shows the active section and has a Close button (#770).
+- Cmd/Ctrl+F in Settings goes to the Settings search and no longer opens the find bar of the document behind it (#807, #808).
+- Inbox notices directories moved into a watched folder and changes under symlinked folders (#758, #765, #769, #771).
+- Agent Console opens with the Maru palette (#737, #745).
+- Shortened paths in Settings fields no longer start in the middle of a character (#741, #743, #744, #754).
+
 ## v1.1.39 - Tidy Rows (2026-12-06)
 
 - A long frontmatter `status` or `type` in the document list stays on one line ending in "..." with the full value on hover, so it no longer overlaps the title. The Tasks and Meetings Settings path fields fill the row and show the end of the path, and the workspace tab strip no longer repeats a label that matches the mode name (#738, #739).
