@@ -5,7 +5,12 @@ use super::*;
 const HOUR_LATER: &str = "2026-07-21T10:00:00+09:00";
 
 impl Fixture {
-    fn drain_ids(&self, gws: &str, now: &str, ids: &[&str]) -> Result<DrainOutcome, String> {
+    pub(super) fn drain_ids(
+        &self,
+        gws: &str,
+        now: &str,
+        ids: &[&str],
+    ) -> Result<DrainOutcome, String> {
         let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
         drain_counting(
             self.work_path(),
@@ -14,6 +19,17 @@ impl Fixture {
             Some(&ids),
             |_| true,
         )
+    }
+
+    /// The answer to a run with only this request, which must be held without a call.
+    #[track_caller]
+    pub(super) fn held_alone(&self, gws: &str, now: &str, record: &OutboxRecord) -> String {
+        let before = self.log();
+        let mut outcome = self.drain_ids(gws, now, &[&record.id]).unwrap();
+        assert_eq!(self.log(), before, "no call");
+        assert_eq!(outcome.blocked, 1);
+        assert_ne!(self.record(&record.id).status, OutboxStatus::Synced);
+        outcome.unfinished.remove(0).reason
     }
 
     /// The answer of the panel, which has an entry for each unfinished row.
@@ -37,6 +53,22 @@ impl Fixture {
         row.last_error = error.map(ToString::to_string);
         write_record(self.work(), &row).unwrap();
         row
+    }
+
+    /// Make `row` an update, and a gws in whose call its note gets another ID.
+    /// The run then stops with an error at this row.
+    fn relinked_during_the_call(&self, row: &mut OutboxRecord) -> String {
+        row.google_task_id = "g-1".into();
+        write_record(self.work(), row).unwrap();
+        self.set(&row.task_path, "googleTaskId", Some("g-1"));
+        let note = self.work().join(&row.task_path);
+        self.gws(
+            "gws-relink",
+            &format!(
+                "case \"$*\" in *patch*) sed -i.bak 's/g-1/g-other/' '{}';; esac\n{CREATED}",
+                note.display()
+            ),
+        )
     }
 
     fn bytes(&self, id: &str) -> Vec<u8> {
@@ -93,7 +125,7 @@ fn a_chosen_request_is_sent_although_it_is_blocked_or_waits_for_its_next_try() {
     );
     waiting.next_retry_at = Some(LATER.to_string());
     write_record(fx.work(), &waiting).unwrap();
-    let gws = fx.gws("gws", CREATED);
+    let gws = fx.gws("gws", CREATED_EACH);
 
     assert_eq!(fx.drain(&gws, HOUR_LATER).drained, 0);
     let ids = [blocked.id.as_str(), &waiting.id];
@@ -246,6 +278,7 @@ fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
         fs::remove_file(record_path(fx.work(), &second.id)).unwrap();
 
         fx.set(rel, "googleTaskId", Some("g-1"));
+        fx.set(rel, "googleTaskInsert", Some(&row.id));
         assert_eq!(fx.drain(&gws, LATER).drained, 1, "{status:?}");
         assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
         assert_eq!(fx.calls(""), 0, "{status:?}");
@@ -255,7 +288,7 @@ fn an_insert_that_an_older_version_could_not_save_is_never_sent_again() {
 #[test]
 fn a_run_with_ids_leaves_interrupted_requests_of_others_alone() {
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
+    let gws = fx.gws("gws", CREATED_EACH);
     let chosen = fx.row("tasks/active/chosen.md", OutboxStatus::Ready, None);
     let syncing = fx.row("tasks/active/syncing.md", OutboxStatus::Syncing, None);
     let mut prepared = fx.row("tasks/active/prepared.md", OutboxStatus::Prepared, None);
@@ -281,6 +314,7 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
     let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
+    fx.set(&row.task_path, "googleTaskId", Some("g-1"));
     // Without the keyring banner, which still holds every request (#790).
     let gws = fx.gws(
         "gws",
@@ -349,6 +383,7 @@ fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
     row.next_retry_at = Some(HOUR_LATER.into());
     write_record(fx.work(), &row).unwrap();
     fx.set(rel, "googleTaskId", Some("g-1"));
+    fx.set(rel, "googleTaskInsert", Some(&row.id));
     let before = fx.bytes(&row.id);
 
     // A run without IDs keeps the backoff.
@@ -361,12 +396,9 @@ fn a_chosen_insert_with_an_id_in_its_note_does_not_wait_for_its_next_try() {
     assert_eq!(fx.calls(""), 0);
 }
 
-#[cfg(unix)]
 #[test]
 fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
     let reason = format!("{PROVIDER_OUTCOME_UNKNOWN}: the line was cut");
     let held = fx.row(
         "tasks/active/held.md",
@@ -374,10 +406,7 @@ fn an_error_that_ends_a_run_also_names_the_requests_that_ended_before_it() {
         Some(&reason),
     );
     let mut broken = fx.row("tasks/active/broken.md", OutboxStatus::Ready, None);
-    broken.google_task_id = "g-1".into();
-    write_record(fx.work(), &broken).unwrap();
-    let note = fx.work().join(&broken.task_path);
-    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    let gws = fx.relinked_during_the_call(&mut broken);
 
     let error = fx
         .drain_ids(&gws, LATER, &[&held.id, &broken.id])
@@ -394,12 +423,9 @@ fn states(outcome: &DrainOutcome) -> Vec<(&str, UnfinishedState)> {
     rows.map(|row| (row.id.as_str(), row.state)).collect()
 }
 
-#[cfg(unix)]
 #[test]
 fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
-    use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
-    let gws = fx.gws("gws", CREATED);
     let mut rows = ["a", "b", "c"].map(|name| {
         fx.row(
             &format!("tasks/active/{name}.md"),
@@ -409,10 +435,14 @@ fn a_stopped_run_has_an_entry_for_every_request_it_left_behind() {
     });
     rows.sort_by(|a, b| a.id.cmp(&b.id));
     let [sent, broken, later] = &mut rows;
-    broken.google_task_id = "g-1".into();
-    write_record(fx.work(), broken).unwrap();
-    let note = fx.work().join(&broken.task_path);
-    fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+    // The call of the first one damages the saved second one.
+    let gws = fx.gws(
+        "gws-damage",
+        &format!(
+            "echo x > '{}'\n{CREATED}",
+            record_path(fx.work(), &broken.id).display()
+        ),
+    );
     let before = fx.bytes(&later.id);
 
     let outcome = fx.report(&gws, &[sent, broken, later]);
@@ -537,6 +567,7 @@ fn a_sign_in_problem_is_named_by_the_request_that_met_it() {
     let mut row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
+    fx.set(&row.task_path, "googleTaskId", Some("g-1"));
     let gws = fx.gws(
         "gws",
         "echo 'Using keyring backend: keyring' >&2; echo '{\"error\":{\"code\":401}}'; exit 1\n",

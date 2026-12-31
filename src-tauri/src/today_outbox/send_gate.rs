@@ -11,6 +11,9 @@ use serde_json::Value as JsonValue;
 use std::cell::OnceCell;
 use std::process::{Child, Output, Stdio};
 
+mod note_check;
+pub(super) use note_check::Decision;
+
 /// A gws call without a result. `started` separates a request that was never
 /// made from one that Google may have carried out.
 #[derive(Debug)]
@@ -67,13 +70,17 @@ pub(crate) fn insert_outcome(call: &Result<Output, CallError>) -> InsertOutcome 
             None => InsertOutcome::Unknown(detail),
         };
     }
-    let refused = crate::gmail_gws::gws_error_code(&detail)
-        .is_some_and(|code| (400..500).contains(&code) && code != 408);
-    if refused || detail.contains("client error (Connect)") {
+    if refused_by_google(&detail) || detail.contains("client error (Connect)") {
         InsertOutcome::NotCreated(detail)
     } else {
         InsertOutcome::Unknown(detail)
     }
+}
+
+/// Google's own code says that it did not carry out the request.
+fn refused_by_google(detail: &str) -> bool {
+    crate::gmail_gws::gws_error_code(detail)
+        .is_some_and(|code| (400..500).contains(&code) && code != 408)
 }
 
 /// Both streams of a finished gws call: the label is on stderr, the JSON on stdout.
@@ -108,8 +115,23 @@ fn target(op: OutboxOp) -> (&'static str, &'static str) {
     }
 }
 
+/// Where a request that names this list or calendar goes. A task request without a
+/// list goes to the default one.
+fn sent_to(op: OutboxOp, container: Option<&str>) -> Option<&str> {
+    container.or((!op.is_calendar()).then_some(DEFAULT_TASK_LIST))
+}
+
+/// The list or calendar of a request, and the note field for it.
+fn container_of(record: &OutboxRecord) -> (&Option<String>, &'static str) {
+    if record.op.is_calendar() {
+        (&record.calendar_id, "calendarId")
+    } else {
+        (&record.google_task_list_id, "googleTaskListId")
+    }
+}
+
 /// The note field that carries the record ID of an insert.
-fn request_key(op: OutboxOp) -> &'static str {
+pub(super) fn request_key(op: OutboxOp) -> &'static str {
     if op.is_calendar() {
         "calendarEventInsert"
     } else {
@@ -148,10 +170,57 @@ pub(super) fn insert_unconfirmed(record: &OutboxRecord) -> bool {
 /// Older versions stored a failed local save this way as well.
 pub(super) fn needs_check(record: &OutboxRecord) -> bool {
     record.google_task_id.trim().is_empty()
-        && record.last_error.as_deref().is_some_and(|error| {
-            error.starts_with(PROVIDER_OUTCOME_UNKNOWN)
-                || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
-        })
+        && (record.last_error.as_deref().is_some_and(asks_for_check)
+            || older_insert_may_exist(record))
+}
+
+fn asks_for_check(error: &str) -> bool {
+    error.starts_with(PROVIDER_OUTCOME_UNKNOWN) || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
+}
+
+/// Why this row stays, with the next step. A row that an older version stored
+/// has only the answer of Google.
+pub(super) fn held_reason(record: &OutboxRecord) -> String {
+    let error = record.last_error.as_deref().unwrap_or_default();
+    if !insert_unconfirmed(record) {
+        return error.to_string();
+    }
+    let error = &error[..error.len() - note_detail(error).len()];
+    if asks_for_check(error) {
+        error.to_string()
+    } else {
+        unknown_insert_text(record, error)
+    }
+}
+
+/// The part of the text of an unknown insert that is about its notes. Every run
+/// finds it again.
+fn note_detail(error: &str) -> &str {
+    error.find("\nnote_").map_or("", |at| &error[at..])
+}
+
+/// An insert that an older version stored without the mark for its result. It
+/// was sent unless the row is as it was queued, and it may exist unless Google
+/// refused it, or the version stored `UPSERT_RECREATING` before it sent it. That
+/// version kept the error of the last try while it sent the next one, so the
+/// error says nothing about a row that was cut off: `Syncing`, or `Ready` after
+/// the recovery.
+fn older_insert_may_exist(record: &OutboxRecord) -> bool {
+    let as_queued = record.status == OutboxStatus::Ready
+        && record.attempts == 0
+        && record.last_error.is_none()
+        && record.updated_at == record.created_at;
+    let call_ended = matches!(
+        record.status,
+        OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
+    );
+    let was_not_made =
+        |error: &str| error.starts_with(UPSERT_RECREATING) || refused_by_google(error);
+    record.op.creates_remote()
+        && record.link_pending.is_none()
+        && record.status != OutboxStatus::Prepared
+        && !as_queued
+        && !(call_ended && record.last_error.as_deref().is_some_and(was_not_made))
 }
 
 /// The new ID of an insert is not in the note yet. Records from versions
@@ -170,11 +239,41 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
     })
 }
 
+/// `link_pending`, as it is stored from now on. A record of an older version
+/// owes nothing when a note has its ID already; it may still have an update to
+/// send. None while that may be a copy, because another note, also a deleted one,
+/// has the line of the request or may have it, or while a note without a match
+/// cannot be read.
+pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
+    let owes = link_pending(record);
+    if record.link_pending.is_some() || !owes {
+        return Some(owes);
+    }
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    if !guard.with_id(record).ok()?.is_empty() {
+        // The same question holds the record below, so its old error stays with it.
+        return guard.carrier(record, "").is_ok().then_some(false);
+    }
+    let unread = guard.sure_of_none(&record.google_task_id, "");
+    unread.is_ok().then_some(true)
+}
+
 /// Google may hold an item for this record that no note names yet.
 fn unresolved_insert(record: &OutboxRecord) -> bool {
     record.op.creates_remote()
         && record.status != OutboxStatus::Synced
         && (insert_unconfirmed(record) || link_pending(record))
+}
+
+/// Where the note of this record was: when it was queued, and when it was sent.
+pub(super) fn recorded_paths(record: &OutboxRecord) -> impl Iterator<Item = &str> {
+    let sent_from = record.sent_from.as_deref();
+    std::iter::once(record.task_path.as_str()).chain(sent_from)
+}
+
+/// The note of this record is at `rel_path`, or may be.
+fn may_be_its_note(record: &OutboxRecord, rel_path: &str) -> bool {
+    recorded_paths(record).any(|recorded| may_be_same_note(recorded, rel_path))
 }
 
 /// `rel_path` is the note at `recorded`, or may be that note after bucket moves,
@@ -203,8 +302,14 @@ fn may_be_same_note(recorded: &str, rel_path: &str) -> bool {
         })
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static NOTE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static OUTBOX_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The Google ID a note names, with the list or calendar it is in.
-struct Link {
+pub(super) struct Link {
     id: String,
     container: Option<String>,
 }
@@ -213,11 +318,25 @@ fn header_of(raw: &str) -> JsonValue {
     crate::tasks::yaml_to_json(&parse_frontmatter(raw).meta)
 }
 
-/// The header of a note, null when it cannot be read.
-fn read_header(path: &Path) -> JsonValue {
-    fs::read_to_string(path)
-        .map(|raw| header_of(&raw))
-        .unwrap_or_default()
+/// The header of a note, empty without one. The error is why it cannot be read;
+/// `header_of` gives an empty header for that too. A write into such a note
+/// would put a second header before the first.
+fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
+    let text = raw.trim_start_matches('\u{feff}');
+    if !text.starts_with("---") {
+        return Ok(json!({}));
+    }
+    if text.len() != raw.len() {
+        return Err("it starts with a byte order mark; save it as UTF-8 without one");
+    }
+    if text.starts_with("---\r\n") {
+        return Err("it has CRLF line endings; save it with LF line endings");
+    }
+    crate::frontmatter::split_yaml(raw)
+        .ok()
+        .and_then(|(yaml, _)| crate::frontmatter::parse_yaml_mapping(yaml).ok())
+        .map(|meta| crate::tasks::yaml_to_json(&meta))
+        .ok_or("its header is not valid YAML")
 }
 
 fn request_in(op: OutboxOp, header: &JsonValue) -> Option<String> {
@@ -225,19 +344,57 @@ fn request_in(op: OutboxOp, header: &JsonValue) -> Option<String> {
 }
 
 fn link_in(op: OutboxOp, header: &JsonValue) -> Option<Link> {
-    let field = |keys: &[&str]| {
+    let field = |keys: [&str; 2]| {
         keys.iter()
             .find_map(|key| crate::tasks::string_field(header, key))
     };
-    let (id, container) = if op.is_calendar() {
-        (
-            field(&["calendarEventId", "calendar_event_id"]),
-            field(&["calendarId", "calendar_id"]),
-        )
-    } else {
-        (field(&["googleTaskId"]), field(&["googleTaskListId"]))
-    };
+    let [id, container] = link_keys(op).map(field);
     Some(Link { id: id?, container })
+}
+
+/// This header gives the ID, in either spelling.
+fn names_id(op: OutboxOp, header: &JsonValue, id: &str) -> bool {
+    let [keys, _] = link_keys(op);
+    let value = |key| crate::tasks::string_field(header, key);
+    keys.into_iter()
+        .any(|key| value(key).as_deref() == Some(id))
+}
+
+/// An error when the two spellings of one property differ.
+fn one_value(header: &JsonValue, [key, other]: [&str; 2]) -> Result<(), String> {
+    let value = |key| crate::tasks::string_field(header, key);
+    match (value(key), value(other)) {
+        (Some(first), Some(second)) if first != second => Err(format!(
+            "note_ambiguous: the note has \"{key}: {first}\" and \"{other}: {second}\", so Maru cannot say which one is right and changed nothing. Remove the wrong one; the next sync then tries again"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Why the link in the header of this note is unclear: the two spellings of its ID,
+/// or of its list or calendar, differ.
+pub(crate) fn link_conflict(op: OutboxOp, rel: &str, header: &JsonValue) -> Option<String> {
+    let mut results = link_keys(op)
+        .into_iter()
+        .map(|keys| one_value(header, keys));
+    results
+        .find_map(Result::err)
+        .map(|err| format!("{err} ({rel})"))
+}
+
+/// Both spellings of the ID, and of the list or calendar.
+fn link_keys(op: OutboxOp) -> [[&'static str; 2]; 2] {
+    if op.is_calendar() {
+        [
+            ["calendarEventId", "calendar_event_id"],
+            ["calendarId", "calendar_id"],
+        ]
+    } else {
+        [
+            ["googleTaskId", "google_task_id"],
+            ["googleTaskListId", "google_task_list_id"],
+        ]
+    }
 }
 
 /// Why a note waits for an insert that is still being sent. What to do about an
@@ -247,17 +404,227 @@ fn no_result_yet(other: &OutboxRecord, rel_path: &str) -> String {
         "insert_waits: {rel_path} waits for the request \"{key}: {id}\" of {path}, which has no result yet, so nothing was sent. The next sync tries again",
         key = request_key(other.op),
         id = other.id,
-        path = other.task_path,
+        path = other.sent_from.as_deref().unwrap_or(&other.task_path),
     )
 }
 
+/// One reading of a note.
+#[derive(Default)]
+pub(super) struct Note {
+    /// The first name of the file itself, or of a link to it when no folder that
+    /// was read has the file.
+    pub(super) rel: String,
+    /// Its other names, which links in the workspace give it.
+    also: Vec<String>,
+    /// The names that are a link to the file. Tasks does not list these.
+    links: Vec<String>,
+    /// The first name under which the calendar scan reads it, which .maruignore
+    /// does not exclude. A note without one gives no event.
+    scanned_as: Option<String>,
+    /// The text; for a file that is not UTF-8, what can be read of it.
+    raw: String,
+    /// Null when it cannot be read.
+    header: JsonValue,
+    /// Why the header cannot be read.
+    fault: Option<String>,
+    /// The text cannot be read either, so it may contain anything.
+    opaque: bool,
+}
+
+impl Note {
+    /// The only place that reads a note for the decision about a request, in the
+    /// live folders and in the trash. None when there is no such file.
+    fn read(path: &Path, rel: String) -> Option<Self> {
+        let mut note = Self {
+            rel,
+            ..Self::default()
+        };
+        match fs::read(path).map(String::from_utf8) {
+            Ok(Ok(raw)) => {
+                match strict_header(&raw) {
+                    Ok(header) => note.header = header,
+                    Err(cause) => note.fault = Some(cause.into()),
+                }
+                note.raw = raw;
+            }
+            Ok(Err(err)) => {
+                note.raw = String::from_utf8_lossy(err.as_bytes()).into_owned();
+                note.fault = Some("it is not UTF-8".into());
+                note.opaque = true;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(err) => {
+                note.fault = Some(err.to_string());
+                note.opaque = true;
+            }
+        }
+        Some(note)
+    }
+
+    fn link(&self, op: OutboxOp) -> Option<Link> {
+        link_in(op, &self.header)
+    }
+
+    fn names(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(&self.rel)
+            .chain(&self.also)
+            .map(String::as_str)
+    }
+
+    fn is_link(&self, name: &str) -> bool {
+        self.links.iter().any(|link| link == name)
+    }
+
+    fn has_name(&self, rel: &str) -> bool {
+        self.names().any(|name| name == rel)
+    }
+
+    /// The name under which a request of this kind knows the note.
+    fn path_for(&self, op: OutboxOp) -> &str {
+        let scanned = self.scanned_as.as_deref().filter(|_| op.is_calendar());
+        scanned.unwrap_or(&self.rel)
+    }
+
+    fn has_line_of(&self, record: &OutboxRecord) -> bool {
+        request_in(record.op, &self.header).as_deref() == Some(record.id.as_str())
+    }
+}
+
+fn names_of(notes: &[&Note]) -> String {
+    let names: Vec<_> = notes.iter().map(|note| note.rel.as_str()).collect();
+    names.join(" and ")
+}
+
+/// An error when one of these notes gives two different IDs.
+fn one_id_each(op: OutboxOp, notes: &[&Note]) -> Result<(), String> {
+    let [keys, _] = link_keys(op);
+    notes.iter().try_for_each(|note| {
+        one_value(&note.header, keys).map_err(|err| format!("{err} ({})", note.rel))
+    })
+}
+
+/// The list or calendar that this note names. An error when it names two.
+fn named_container(op: OutboxOp, note: &Note) -> Result<Option<String>, String> {
+    let [_, keys] = link_keys(op);
+    one_value(&note.header, keys).map_err(|err| format!("{err} ({})", note.rel))?;
+    let value = |key: &&str| crate::tasks::string_field(&note.header, key);
+    Ok(keys.iter().find_map(value))
+}
+
+/// The notes of the live folders or of the trash.
+#[derive(Default)]
 struct Notes {
-    /// Path and header of every note.
-    headers: Vec<(String, JsonValue)>,
-    /// Path and error of every note or folder that could not be read.
-    unread: Vec<(String, String)>,
-    /// False when a folder could not be listed.
-    complete: bool,
+    all: Vec<Note>,
+    /// Path and error of every folder that could not be listed.
+    unlisted: Vec<(String, String)>,
+}
+
+impl Notes {
+    /// Each file is read once and keeps every name that leads to it. The calendar
+    /// scan reads the roots with `true`.
+    fn read(work: &Path, roots: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
+        let roots: Vec<_> = roots.into_iter().collect();
+        let mut notes = Self::default();
+        let mut seen = std::collections::HashMap::new();
+        let mut walked = std::collections::HashSet::new();
+        let ignored = crate::vault::load_maruignore(work);
+        let seen_by_scan =
+            |name: &str| !crate::vault::matches_maruignore(Path::new(name), &ignored);
+        let rel = |path: &Path| {
+            let rel = path.strip_prefix(work).unwrap_or(path);
+            rel.to_string_lossy().replace('\\', "/")
+        };
+        // With the workspace itself as the tasks folder, a walk would take the
+        // deleted notes for live ones.
+        let own = work.join(".maru");
+        // A linked bucket may lead to them too.
+        let trash = own.join("trash");
+        let deleted = trash.canonicalize().ok();
+        for (root, _) in &roots {
+            // Another entry may name the same folder without the scan.
+            let scanned = roots.contains(&(root.clone(), true));
+            let deleted = deleted.as_ref().filter(|_| !root.starts_with(&trash));
+            if !walked.insert(root.clone()) {
+                continue;
+            }
+            if let Err(err) = fs::symlink_metadata(root) {
+                // Only a folder that is not there has no notes.
+                use std::io::ErrorKind::{NotADirectory, NotFound};
+                if !matches!(err.kind(), NotFound | NotADirectory) {
+                    notes.unlisted.push((rel(root), err.to_string()));
+                }
+                continue;
+            }
+            let walk = walkdir::WalkDir::new(root).into_iter();
+            for entry in walk.filter_entry(|entry| entry.path() != own) {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(err) => {
+                        let path = err.path().map(rel).unwrap_or_default();
+                        let cause = err.io_error().map(ToString::to_string);
+                        let cause = cause.unwrap_or_else(|| err.to_string());
+                        notes.unlisted.push((path, cause));
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                if entry.file_type().is_dir() || !crate::tasks::is_markdown(path) {
+                    continue;
+                }
+                let real = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+                if deleted.is_some_and(|deleted| real.starts_with(deleted)) {
+                    continue;
+                }
+                let name = rel(path);
+                let at = match seen.get(&real) {
+                    Some(at) => *at,
+                    None => {
+                        let Some(note) = Note::read(path, name.clone()) else {
+                            continue;
+                        };
+                        notes.all.push(note);
+                        seen.insert(real, notes.all.len() - 1);
+                        notes.all.len() - 1
+                    }
+                };
+                let note = &mut notes.all[at];
+                if scanned && entry.file_type().is_file() && seen_by_scan(&name) {
+                    note.scanned_as.get_or_insert_with(|| name.clone());
+                }
+                if !entry.file_type().is_file() {
+                    note.links.push(name.clone());
+                }
+                if !note.has_name(&name) {
+                    note.also.push(name);
+                    if note.links.contains(&note.rel) && entry.file_type().is_file() {
+                        let own = note.also.len() - 1;
+                        std::mem::swap(&mut note.rel, &mut note.also[own]);
+                    }
+                }
+            }
+        }
+        notes
+    }
+
+    fn naming(&self, op: OutboxOp, id: &str) -> Vec<&Note> {
+        let names = |note: &&Note| names_id(op, &note.header, id);
+        self.all.iter().filter(names).collect()
+    }
+
+    /// Why Maru cannot say that no other note has this ID, line or title. `so` is
+    /// what that means for the request.
+    fn sure_of_none(&self, needle: &str, so: &str) -> Result<(), String> {
+        let faulty = || self.all.iter().filter(|note| note.fault.is_some());
+        let note = faulty()
+            .find(|note| note.raw.contains(needle))
+            .or_else(|| faulty().find(|note| note.opaque));
+        let cause = |note: &'_ Note| note.fault.clone().unwrap_or_default();
+        let hit = note.map(|note| (note.rel.clone(), cause(note)));
+        hit.or_else(|| self.unlisted.first().cloned())
+            .map_or(Ok(()), |(rel, cause)| {
+                Err(format!("note_unreadable: Maru cannot read {rel} ({cause}). It may be the note with {needle}, so {so}. Repair that file or its permissions; the next sync then tries again"))
+            })
+    }
 }
 
 /// The outbox records next to the notes that carry them. The notes are read
@@ -266,6 +633,9 @@ pub(crate) struct InsertGuard<'a> {
     work: &'a Path,
     records: &'a [OutboxRecord],
     notes: OnceCell<Notes>,
+    trash: OnceCell<Notes>,
+    /// Every stored record, or the file of the outbox that cannot be read.
+    outbox: OnceCell<Result<Vec<OutboxRecord>, String>>,
 }
 
 impl<'a> InsertGuard<'a> {
@@ -274,86 +644,116 @@ impl<'a> InsertGuard<'a> {
             work,
             records,
             notes: OnceCell::new(),
+            trash: OnceCell::new(),
+            outbox: OnceCell::new(),
         }
     }
 
     fn notes(&self) -> &Notes {
         self.notes.get_or_init(|| {
+            #[cfg(test)]
+            NOTE_READS.with(|reads| reads.set(reads.get() + 1));
             // Every caller reads the same folders, also one that asks about a
             // single record.
             let stored = list_records(self.work).unwrap_or_default();
-            let mut roots = std::collections::BTreeSet::from(["calendar", "tasks"]);
-            roots.extend(
-                self.records
-                    .iter()
-                    .chain(&stored)
-                    .filter(|record| record.op.creates_remote())
-                    .filter_map(|record| record.task_path.split('/').next()),
-            );
-            let mut notes = Notes {
-                headers: Vec::new(),
-                unread: Vec::new(),
-                complete: true,
-            };
-            let rel = |path: &Path| {
-                let rel = path.strip_prefix(self.work).unwrap_or(path);
-                rel.to_string_lossy().replace('\\', "/")
-            };
-            for root in roots.into_iter().map(|root| self.work.join(root)) {
-                if fs::symlink_metadata(&root).is_err() {
-                    continue;
-                }
-                for entry in walkdir::WalkDir::new(root) {
-                    let entry = match entry {
-                        Ok(entry) => entry,
-                        Err(err) => {
-                            notes.complete = false;
-                            let path = err.path().map(rel).unwrap_or_default();
-                            let cause = err.io_error().map(ToString::to_string);
-                            let cause = cause.unwrap_or_else(|| err.to_string());
-                            notes.unread.push((path, cause));
-                            continue;
-                        }
-                    };
-                    let path = entry.path();
-                    if entry.file_type().is_dir() || !crate::tasks::is_markdown(path) {
-                        continue;
-                    }
-                    let header = match fs::read_to_string(path) {
-                        Ok(raw) => header_of(&raw),
-                        Err(err) => {
-                            if err.kind() != std::io::ErrorKind::NotFound {
-                                notes.unread.push((rel(path), err.to_string()));
-                            }
-                            JsonValue::Null
-                        }
-                    };
-                    notes.headers.push((rel(path), header));
-                }
-            }
-            notes
+            let tasks = crate::maru_dir::configured_tasks_root(self.work);
+            let tasks = tasks.as_deref().unwrap_or("tasks");
+            let tasks = crate::tasks::resolve_tasks_root(self.work, tasks)
+                .unwrap_or_else(|_| self.work.join("tasks"));
+            // The task list follows a bucket that is a linked folder; the walk below
+            // `tasks` does not. Its names come first, because they have the bucket.
+            use crate::tasks::TaskBucket::{Active, Archive, Backlog, Calendar};
+            let buckets = [Active, Backlog, Archive, Calendar];
+            let buckets = buckets.map(|bucket| tasks.join(bucket.as_str()));
+            let is_link = |path: &PathBuf| path.is_symlink() && path.is_dir();
+            let linked = buckets.into_iter().filter(is_link);
+            // The folders of the open requests, and the note of each one in case a
+            // link leads to it.
+            let open: Vec<&str> = self
+                .records
+                .iter()
+                .chain(&stored)
+                .filter(|record| record.status != OutboxStatus::Synced)
+                .flat_map(recorded_paths)
+                .filter(|path| !path.is_empty())
+                .collect();
+            let folders = open.iter().filter_map(|path| path.split('/').next());
+            let recorded = folders.chain(open.iter().copied());
+            let recorded = recorded.map(|path| self.work.join(path));
+            let scanned = ["tasks", "calendar"].map(|root| (self.work.join(root), true));
+            let read = |path| (path, false);
+            let own = scanned
+                .into_iter()
+                .chain([read(tasks)])
+                .chain(recorded.map(read));
+            let linked = linked.map(read);
+            Notes::read(self.work, linked.chain(own))
         })
     }
 
-    /// The notes with the line of this record.
-    fn carriers(&self, record: &OutboxRecord) -> Vec<&(String, JsonValue)> {
-        self.notes()
-            .headers
-            .iter()
-            .filter(|(_, header)| {
-                request_in(record.op, header).as_deref() == Some(record.id.as_str())
-            })
-            .collect()
+    /// The deleted task notes. They decide only when no live note has the ID.
+    fn trash(&self) -> &Notes {
+        let root = self.work.join(".maru/trash/tasks");
+        self.trash
+            .get_or_init(|| Notes::read(self.work, [(root, false)]))
     }
 
-    /// The notes Maru may write once the result of their insert is known. They
-    /// can be outside the folder of the record.
-    pub(super) fn unresolved_carriers(&self) -> Vec<&str> {
+    /// The live notes with the line of this record.
+    fn carriers(&self, record: &OutboxRecord) -> Vec<&Note> {
+        let notes = self.notes().all.iter();
+        notes.filter(|note| note.has_line_of(record)).collect()
+    }
+
+    /// The deleted note with the line of this record.
+    fn deleted_carrier(&self, record: &OutboxRecord) -> Option<&Note> {
+        let mut notes = self.trash().all.iter();
+        notes.find(|note| note.has_line_of(record))
+    }
+
+    /// The one note that the line of this record binds it to. The error is why
+    /// that is not clear; `so` is what it means for the request.
+    fn carrier(&self, record: &OutboxRecord, so: &str) -> Result<Option<&Note>, String> {
+        let line = format!("{}: {}", request_key(record.op), record.id);
+        let live = self.carriers(record);
+        if live.len() > 1 {
+            return Err(format!(
+                "note_ambiguous: {} have the line \"{line}\", so {so}. Remove it from every note that is not this item; the next sync then tries again",
+                names_of(&live),
+            ));
+        }
+        if let Some(deleted) = self.deleted_carrier(record) {
+            let live = live.first().map(|note| format!(" and in {}", note.rel));
+            return Err(format!(
+                "note_in_trash: the line \"{line}\" is in the deleted note {}{}, so {so}. Restore that note, or remove the line from it; the next sync then tries again. If no note needs this request, remove {}",
+                deleted.rel,
+                live.unwrap_or_default(),
+                self.file_of(record),
+            ));
+        }
+        self.notes().sure_of_none(&record.id, so)?;
+        self.trash().sure_of_none(&record.id, so)?;
+        Ok(live.first().copied())
+    }
+
+    /// Every name of every note that an open record may write into: the ones at its
+    /// paths, and those with its line or its ID.
+    pub(super) fn own_notes(&self) -> Vec<&str> {
+        let open = |record: &&OutboxRecord| record.status != OutboxStatus::Synced;
         self.records
             .iter()
-            .filter(|record| unresolved_insert(record))
-            .flat_map(|record| self.carriers(record))
-            .map(|(rel, _)| rel.as_str())
+            .filter(open)
+            .flat_map(|record| {
+                let mut notes = self.carriers(record);
+                let live = self.notes().all.iter();
+                notes.extend(
+                    live.filter(|note| recorded_paths(record).any(|path| note.has_name(path))),
+                );
+                if !record.google_task_id.is_empty() {
+                    notes.extend(self.naming(record.op, &record.google_task_id));
+                }
+                notes
+            })
+            .flat_map(Note::names)
             .collect()
     }
 
@@ -365,39 +765,54 @@ impl<'a> InsertGuard<'a> {
         own_id: Option<&str>,
     ) -> Option<String> {
         // Its own line allows the insert, but an older one can still be unknown.
-        let line = request_in(op, &read_header(&self.work.join(rel_path)))
+        let line = Note::read(&self.work.join(rel_path), String::new())
+            .and_then(|note| request_in(op, &header_of(&note.raw)))
             .filter(|id| Some(id.as_str()) != own_id);
         if let Some(id) = line {
             let other = self.records.iter().find(|other| other.id == id);
+            if let Some(other) = other.filter(|other| other.status == OutboxStatus::Syncing) {
+                return Some(no_result_yet(other, rel_path));
+            }
+            let key = request_key(op);
             // A line is written before the call, so it proves nothing about a
             // record that Google refused or that was never sent.
-            let left_nothing = other.is_some_and(|other| {
+            let unsent = other.filter(|other| {
                 other.google_task_id.is_empty()
                     && !needs_check(other)
                     && other.status != OutboxStatus::Synced
             });
-            if let Some(other) = other.filter(|other| other.status == OutboxStatus::Syncing) {
-                return Some(no_result_yet(other, rel_path));
-            }
-            if !left_nothing {
-                let (app, field) = target(op);
-                let item = match other.map(|other| other.google_task_id.as_str()) {
-                    Some(found) if !found.is_empty() => format!("write its ID {found}"),
-                    _ => format!("look for it in {app} and write its ID"),
-                };
+            if let Some(other) = unsent {
                 return Some(format!(
-                    "insert_waits: {rel_path} has the line \"{key}: {id}\", so Google may already have this item and nothing was sent. If it does, {item} into the note as {field}. If that line belongs to another note, delete it here. The next sync then tries again",
-                    key = request_key(op),
+                    "insert_waits: {rel_path} has the line \"{key}: {id}\" of an earlier request that is not settled yet, so nothing was sent. Settle that request first, or delete the line here if it belongs to another note. The next sync then tries again. Its record is {}",
+                    self.file_of(other),
                 ));
             }
+            let (app, field) = target(op);
+            let item = match other.map(|other| other.google_task_id.as_str()) {
+                Some(found) if !found.is_empty() => format!("write its ID {found}"),
+                _ => format!("look for it in {app} and write its ID"),
+            };
+            return Some(format!(
+                    "insert_waits: {rel_path} has the line \"{key}: {id}\", so Google may already have this item and nothing was sent. If it does, {item} into the note as {field}. If that line belongs to another note, delete it here. The next sync then tries again"
+                ));
         }
+        // The older request may know the note under another of its names.
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel_path));
+        let is_same = |other: &OutboxRecord| {
+            may_be_its_note(other, rel_path)
+                || note.is_some_and(|note| {
+                    let mut names = note.names();
+                    names.any(|name| may_be_its_note(other, name))
+                })
+        };
         self.records
             .iter()
             .find(|other| {
                 other.op == op
                     && Some(other.id.as_str()) != own_id
                     && unresolved_insert(other)
-                    && may_be_same_note(&other.task_path, rel_path)
+                    && is_same(other)
                     && self.carriers(other).is_empty()
             })
             .map(|other| {
@@ -405,72 +820,103 @@ impl<'a> InsertGuard<'a> {
                     return no_result_yet(other, rel_path);
                 }
                 format!(
-                    "insert_waits: Google may already have an item for {path}, and no note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
-                    path = other.task_path,
+                    "insert_waits: Google may already have an item for {path}, and no live note has the line \"{key}: {id}\" of that request, so nothing was sent. Settle the older record of {path} first, or add that line to the note it belongs to; the next sync then tries again",
+                    path = other.sent_from.as_deref().unwrap_or(&other.task_path),
                     key = request_key(op),
                     id = other.id,
                 )
             })
     }
 
-    /// The person has written an ID into the note of an unknown insert. Without
-    /// a line, every note it may be must have an ID, so that ending the wait can
-    /// never let another insert through.
-    fn answered(&self, record: &OutboxRecord) -> bool {
-        let linked = |header: &JsonValue| link_in(record.op, header).is_some();
-        let carriers = self.carriers(record);
-        if !carriers.is_empty() {
-            return carriers.iter().any(|(_, header)| linked(header));
-        }
-        let mut candidates = self
-            .notes()
-            .headers
-            .iter()
-            .filter(|(rel, _)| may_be_same_note(&record.task_path, rel))
-            .peekable();
-        self.notes().complete
-            && candidates.peek().is_some()
-            && candidates.all(|(_, header)| linked(header))
-    }
-
-    /// An unknown insert whose note has the ID now: a drain settles it without
-    /// a call.
-    pub(super) fn settled_by_note(&self, record: &OutboxRecord) -> bool {
-        insert_unconfirmed(record) && self.answered(record)
+    /// Google has the item, and a note ends this record without a call.
+    pub(super) fn needs_no_call(&self, record: &OutboxRecord) -> bool {
+        unresolved_insert(record)
+            && matches!(self.decide(record), Decision::Settle | Decision::WriteBack)
     }
 
     /// The same for a held row, which has no next try to wait for.
     pub(super) fn released(&self, record: &OutboxRecord) -> bool {
-        record.status == OutboxStatus::AuthBlocked && self.settled_by_note(record)
+        record.status == OutboxStatus::AuthBlocked && self.needs_no_call(record)
     }
 
-    /// The note of this request is no longer at its recorded path.
-    pub(crate) fn carried_by_another(&self, record: &OutboxRecord) -> bool {
-        if !unresolved_insert(record) {
-            return false;
+    /// Why a chosen row stays, by the notes of now.
+    pub(super) fn held_now(&self, record: &OutboxRecord) -> String {
+        match self.decide(record) {
+            Decision::Hold(reason) if insert_unconfirmed(record) => reason,
+            _ => held_reason(record),
         }
+    }
+
+    /// The stored text of a held unknown insert does not ask to look in Google yet,
+    /// or no longer says what stands in the way of its note.
+    pub(super) fn reason_changed(&self, record: &OutboxRecord) -> bool {
+        let stored = record.last_error.as_deref().unwrap_or_default();
+        record.status == OutboxStatus::AuthBlocked
+            && insert_unconfirmed(record)
+            && (!asks_for_check(stored)
+                || note_detail(&self.held_now(record)) != note_detail(stored))
+    }
+
+    /// The note at this path has the line of this open insert.
+    pub(crate) fn carried_by(&self, record: &OutboxRecord, rel: &str) -> bool {
+        unresolved_insert(record) && self.carriers(record).iter().any(|note| note.has_name(rel))
+    }
+
+    /// Why the calendar of the event that the note at this path names is not the one
+    /// of the scan.
+    pub(crate) fn event_elsewhere(&self, rel: &str, id: &str, calendar: &str) -> Option<String> {
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel))?;
+        let op = OutboxOp::CalendarUpsert;
+        if note.link(op).is_some_and(|link| link.container.is_none()) {
+            // Only the row of an insert says that the event is in another one.
+            if let Err(reason) = self.outbox(note_check::NOT_SENT) {
+                return Some(reason);
+            }
+        }
+        if request_in(op, &note.header).is_some() {
+            return None;
+        }
+        self.made_elsewhere(op, id, note, Some(calendar), note_check::NOT_SENT)
+    }
+
+    /// The next run would take the note at this path as the one of this request.
+    /// Once the request was sent, only its line leads to the note. The request may
+    /// know the note under another of its names.
+    pub(crate) fn is_at(&self, record: &OutboxRecord, rel: &str) -> bool {
         let carriers = self.carriers(record);
-        !carriers.is_empty() && carriers.iter().all(|(rel, _)| *rel != record.task_path)
+        let carried = carriers.iter().any(|note| note.has_name(rel));
+        let mut live = self.notes().all.iter();
+        let note = live.find(|note| note.has_name(rel));
+        let is_here = |path: &str| path == rel || note.is_some_and(|note| note.has_name(path));
+        if unresolved_insert(record) {
+            // Google may have the item, so every recorded path stays taken.
+            let recorded = recorded_paths(record).any(is_here);
+            return recorded && (carried || carriers.is_empty());
+        }
+        carried || carriers.is_empty() && record.sent_from.is_none() && is_here(&record.task_path)
     }
 }
 
-pub(super) enum Gate {
-    Send,
-    /// Nothing is left to send.
-    Settle,
-    /// No call; the text names the reason and the next step.
-    Hold(String),
+/// Why a request waits for a file of the outbox. `unread` is that file with the
+/// error, and `so` is what it means for the request.
+fn outbox_unreadable(unread: &str, so: &str) -> String {
+    format!("insert_waits: Maru cannot read the outbox record {unread}, which may be an insert of the same note, so {so}. Look for its item in Google, then repair or remove that file; the next sync then tries again")
 }
 
-/// Every record of the outbox, or the file that cannot be read. A listing that
-/// skips files cannot establish that no earlier insert exists.
+/// Every record of the outbox, or the file that cannot be read with the error. A
+/// listing that skips files cannot establish that no earlier insert exists.
 fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
-    let waits = |file: &str, err: String| {
-        format!("insert_waits: Maru cannot read the outbox record {file} ({err}), which may be an insert of the same note, so nothing was sent. Look for its item in Google, then repair or remove that file; the next sync then tries again")
-    };
+    let unread = |file: &str, err: String| format!("{file} ({err})");
     let dir = outbox_dir_for(work);
-    let list_failed = |err: std::io::Error| waits(&dir.to_string_lossy(), err.to_string());
+    let list_failed = |err: std::io::Error| unread(&dir.to_string_lossy(), err.to_string());
+    #[cfg(test)]
+    OUTBOX_READS.with(|reads| reads.set(reads.get() + 1));
     let mut records = Vec::new();
+    // A workspace without a request yet has no such folder.
+    if fs::symlink_metadata(&dir).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(records);
+    }
     for entry in fs::read_dir(&dir).map_err(list_failed)? {
         let path = entry.map_err(list_failed)?.path();
         if path.extension().is_none_or(|extension| extension != "json") {
@@ -481,47 +927,75 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
             .and_then(|raw| {
                 serde_json::from_str::<OutboxRecord>(&raw).map_err(|err| err.to_string())
             })
-            .map_err(|err| waits(&path.to_string_lossy(), err))?;
+            .map_err(|err| unread(&path.to_string_lossy(), err))?;
         records.push(record);
     }
+    records.iter_mut().for_each(fill_wire_fields);
+    records.sort_by(|a, b| a.id.cmp(&b.id));
     Ok(records)
 }
 
 /// Decide one record. Call it under the workspace lock, right before the claim.
-/// An insert whose note got an ID from another record becomes an update of it.
-pub(super) fn check(work: &Path, record: &mut OutboxRecord) -> Gate {
-    if !record.op.creates_remote() {
-        return Gate::Send;
-    }
-    if insert_unconfirmed(record) {
-        return if InsertGuard::new(work, std::slice::from_ref(record)).answered(record) {
-            Gate::Settle
-        } else {
-            Gate::Hold(record.last_error.clone().unwrap_or_default())
-        };
-    }
-    if !record.google_task_id.is_empty() {
-        return Gate::Send;
-    }
-    if let Some(link) = link_in(record.op, &read_header(&work.join(&record.task_path))) {
-        record.google_task_id = link.id;
-        if link.container.is_some() {
-            if record.op.is_calendar() {
-                record.calendar_id = link.container;
-            } else {
-                record.google_task_list_id = link.container;
-            }
-        }
-        return Gate::Send;
-    }
-    let records = match all_records(work) {
-        Ok(records) => records,
-        Err(reason) => return Gate::Hold(reason),
+/// ponytail: each row reads the notes again; share one reading per run if large
+/// workspaces make a sync slow. `run` is the guard of a run that sends nothing;
+/// its check of the outbox files counts here too.
+pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuard>) -> Decision {
+    // One reading gives the records and says whether it is complete: an insert that
+    // only a second one finds would not count as an earlier one.
+    let outbox = match run {
+        Some(run) => run.outbox.clone(),
+        None => OnceCell::from(all_records(work)),
     };
-    match InsertGuard::new(work, &records).blocker(record.op, &record.task_path, Some(&record.id)) {
-        Some(reason) => Gate::Hold(reason),
-        None => Gate::Send,
+    // The one of a run is older than the rows that the run has ended since.
+    let records = match outbox.get() {
+        Some(Ok(records)) if run.is_none() => records.clone(),
+        _ => list_records(work).unwrap_or_default(),
+    };
+    let mut guard = InsertGuard::new(work, &records);
+    guard.outbox = outbox;
+    guard.decide(record)
+}
+
+/// The note that this request would be sent for now, and its text. The error is
+/// why nothing would be sent.
+pub(crate) fn note_to_send(work: &Path, record: &OutboxRecord) -> Result<(String, String), String> {
+    match decide(work, record, None) {
+        Decision::Send(call, raw) => Ok((call.task_path, raw)),
+        Decision::Hold(reason) => Err(reason),
+        Decision::Settle | Decision::WriteBack => {
+            Err("This request needs no call any more. The next sync ends it".into())
+        }
     }
+}
+
+/// Every write into a note goes through here, so that a conflict names what to do
+/// next for this kind of request.
+pub(crate) fn replace_note(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    op: OutboxOp,
+    rel_path: &str,
+    raw: &str,
+    updated: &str,
+) -> Result<(), String> {
+    if let (Ok(_), Err(cause)) = (strict_header(raw), strict_header(updated)) {
+        return Err(format!("Maru cannot change the header of {rel_path} without damage ({cause}). Write the header with one \"key: value\" on each line"));
+    }
+    let mut path = work.join(rel_path);
+    if path.is_symlink() {
+        // The replace swaps the file at a path, which would end the link.
+        path = path
+            .canonicalize()
+            .map_err(|err| format!("Cannot follow the link {rel_path}: {err}"))?;
+    }
+    let written = workspace.replace(&path, raw, updated);
+    written.map_err(|err| {
+        if op.is_calendar() {
+            crate::calendar_sync::name_note(err, rel_path)
+        } else {
+            err
+        }
+    })
 }
 
 /// Write the line of an insert into its note, before the call. The error is the
@@ -530,30 +1004,53 @@ pub(super) fn mark_note(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
+    raw: &str,
 ) -> Result<(), String> {
-    let path = work.join(&record.task_path);
-    let write = || -> Result<(), String> {
-        let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-        let marked = update_frontmatter_content(
-            &raw,
-            request_key(record.op),
-            Some(FrontmatterValue::String(record.id.clone())),
-        )?;
-        // A malformed header takes the line and still cannot be read.
-        if request_in(record.op, &header_of(&marked)).as_deref() != Some(record.id.as_str()) {
-            return Err("its header is not valid YAML".into());
-        }
-        if marked == raw {
-            return Ok(());
-        }
-        workspace.replace(&path, &raw, &marked)
-    };
-    write().map_err(|err| {
-        format!(
-            "insert_note_unwritable: Maru cannot write this request into {} ({err}), so nothing was sent. Restore the note, its header or its permissions; the next sync then tries again",
-            record.task_path
-        )
+    with_request(raw, record)
+        .and_then(|marked| {
+            if marked == raw {
+                return Ok(());
+            }
+            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)
+        })
+        .map_err(|err| {
+            format!(
+                "insert_note_unwritable: Maru cannot write this request into {} ({err}), so nothing was sent. Restore the note, its header or its permissions; the next sync then tries again",
+                record.task_path
+            )
+        })
+}
+
+/// Why this request may not be sent: its note is no longer the text that was
+/// judged. A request without a live note has no such text.
+pub(super) fn note_changed(work: &Path, call: &OutboxRecord, raw: &str) -> Option<String> {
+    let rel = &call.task_path;
+    let same = || fs::read_to_string(work.join(rel)).is_ok_and(|now| now == raw);
+    (!raw.is_empty() && !same()).then(|| {
+        format!("note_changed: {rel} changed while Maru read it, so nothing was sent. The next sync tries again")
     })
+}
+
+/// The note with the line of this record, which must be readable there: only the
+/// line binds the request to its note.
+fn with_request(raw: &str, record: &OutboxRecord) -> Result<String, String> {
+    let key = request_key(record.op);
+    if let Some(other) = request_in(record.op, &header_of(raw)).filter(|id| *id != record.id) {
+        return Err(format!(
+            "it has the line \"{key}: {other}\" of another request"
+        ));
+    }
+    let line = FrontmatterValue::String(record.id.clone());
+    let marked = update_frontmatter_content(raw, key, Some(line))?;
+    let read = strict_header(&marked).map(|header| request_in(record.op, &header));
+    match read {
+        Ok(Some(id)) if id == record.id => Ok(marked),
+        read => Err(format!(
+            "the header cannot take the line \"{key}: {}\" ({}). Write the header with one \"key: value\" on each line",
+            record.id,
+            read.err().unwrap_or("Maru cannot read the line back"),
+        )),
+    }
 }
 
 /// The note without the line of this record. The line of another record stays.
@@ -566,14 +1063,6 @@ pub(crate) fn without_request(raw: &str, record: &OutboxRecord) -> Result<String
 
 const LINE_KEPT: &str = "Maru cannot remove the line";
 
-/// Google's answer first, then why the line of the refused insert stayed.
-pub(super) fn with_kept_line(answer: String, unmarked: &Result<(), String>) -> String {
-    match unmarked {
-        Ok(()) => answer,
-        Err(err) => format!("{answer}\n{err}"),
-    }
-}
-
 /// The part of a stored error that Google or gws wrote. The other part names a
 /// path, which the text rules must not read.
 pub(super) fn answer_in(error: &str) -> &str {
@@ -582,34 +1071,50 @@ pub(super) fn answer_in(error: &str) -> &str {
         .map_or(error, |at| &error[..at])
 }
 
+/// Why this record is held now. While the line of a refused insert may still be
+/// in a note, the answer of Google stays in front of the newest reason.
+pub(super) fn held_text(work: &Path, record: &OutboxRecord, reason: String) -> String {
+    let stored = record.last_error.as_deref().unwrap_or_default();
+    let answer = answer_in(stored);
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    if answer.len() == stored.len() || matches!(guard.carrier(record, ""), Ok(None)) {
+        return reason;
+    }
+    let reason = reason.trim_start_matches("note_unreadable: ");
+    let key = request_key(record.op);
+    format!("{answer}\n{LINE_KEPT} \"{key}: {}\". {reason}", record.id)
+}
+
 fn unmark_note(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
-    rel_path: &str,
+    note: &Note,
     record: &OutboxRecord,
 ) -> Result<(), String> {
-    let path = work.join(rel_path);
     let write = || -> Result<(), String> {
-        lease.ensure_covered([path.clone()])?;
-        let raw = fs::read_to_string(&path).map_err(|err| err.to_string())?;
-        let updated = without_request(&raw, record)?;
-        if updated == raw {
+        lease.ensure_covered([work.join(&note.rel)])?;
+        let updated = without_request(&note.raw, record)?;
+        if updated == note.raw {
             return Ok(());
         }
-        workspace.replace(&path, &raw, &updated)
+        replace_note(workspace, work, record.op, &note.rel, &note.raw, &updated)
     };
-    write().map_err(|err| {
-        format!(
-            "{LINE_KEPT} \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
-            request_key(record.op),
-            record.id,
-        )
-    })
+    write().map_err(|err| line_kept(record, &note.rel, &err))
 }
 
-/// Remove the line after Google refused the insert, also from a note that moved
-/// within the folders the guard reads.
+fn line_kept(record: &OutboxRecord, rel_path: &str, err: &str) -> String {
+    format!(
+        "{LINE_KEPT} \"{}: {}\" from {rel_path} ({err}). Check the permissions of the note or remove the line yourself; the next sync then tries again",
+        request_key(record.op),
+        record.id,
+    )
+}
+
+/// Remove the line of an insert that ends with nothing created, also from a note
+/// that moved within the folders the guard reads. When several notes have the line,
+/// each keeps it until a person says which one is the item. That is so for a note in
+/// the trash too, which Maru does not write.
 pub(super) fn unmark_refused(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
@@ -617,24 +1122,36 @@ pub(super) fn unmark_refused(
     record: &OutboxRecord,
 ) -> Result<(), String> {
     let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    let carriers = guard.carriers(record);
-    if !carriers.iter().any(|(rel, _)| *rel == record.task_path) {
-        // The line was written before the call. While the note that has it cannot
-        // be read, its record is the only proof that nothing was created. A copy
-        // does not stand in for that note.
-        let unread = &guard.notes().unread;
-        let own = unread.iter().find(|(rel, _)| *rel == record.task_path);
-        if let Some((rel, err)) = own.or(unread.first()) {
-            return Err(format!(
-                "{LINE_KEPT} \"{}: {}\", because it cannot read {rel} ({err}). Restore that file or its permissions; the next sync then tries again",
-                request_key(record.op),
-                record.id,
-            ));
-        }
+    let line = format!("{LINE_KEPT} \"{}: {}\"", request_key(record.op), record.id);
+    // While a note that may have the line cannot be read, its record is the only
+    // proof that nothing was created. A copy does not stand in for that note.
+    let kept = "the line may still be there and Maru keeps this request";
+    let mut carriers = guard.carriers(record);
+    if !carriers.is_empty() {
+        carriers.extend(guard.deleted_carrier(record));
     }
-    carriers
-        .into_iter()
-        .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
+    for notes in [guard.notes(), guard.trash()] {
+        notes.sure_of_none(&record.id, kept).map_err(|reason| {
+            let reason = reason.trim_start_matches("note_unreadable: ");
+            format!("{line}. {reason}")
+        })?;
+    }
+    if carriers.len() > 1 {
+        return Err(format!(
+            "{line}, because {} have it and Maru cannot say which one is the item. Remove it from every note that is not this item; the next sync then tries again",
+            names_of(&carriers),
+        ));
+    }
+    for note in &carriers {
+        unmark_note(workspace, lease, work, note, record)?;
+    }
+    match guard.deleted_carrier(record) {
+        None => Ok(()),
+        Some(note) => Err(format!(
+            "{line} from {}, because Maru does not write into the trash. Restore that note or remove the line yourself; the next sync then tries again",
+            note.rel,
+        )),
+    }
 }
 
 /// Remove the line from the notes the guard reads that have its ID now. A copy
@@ -650,70 +1167,255 @@ pub(super) fn unmark_answered(
     guard
         .carriers(record)
         .into_iter()
-        .filter(|(_, header)| link_in(record.op, header).is_some())
-        .try_for_each(|(rel, _)| unmark_note(workspace, lease, work, rel, record))
+        .filter(|note| note.link(record.op).is_some())
+        .try_for_each(|note| unmark_note(workspace, lease, work, note, record))
 }
 
-/// The note of a new item is no longer at its recorded path, and the note there
-/// now is another item. True when the moved note already has the ID.
-pub(super) fn settle_moved(
+/// The person wrote only the ID into the note with the line of an unknown insert.
+/// The item is in the list or calendar of the record, not in the default one.
+fn keep_container(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
-) -> Result<bool, String> {
-    let header = read_header(&work.join(&record.task_path));
-    let line = request_in(record.op, &header);
-    if link_in(record.op, &header).is_some() || line.as_ref() == Some(&record.id) {
-        return Ok(false);
-    }
-    let (app, field) = target(record.op);
-    let guard = InsertGuard::new(work, std::slice::from_ref(record));
-    if !guard.carried_by_another(record) {
-        // With the line of another insert it is the note of that insert.
-        return match line {
-            None => Ok(false),
-            Some(_) => Err(format!(
-                "note_moved: {app} has this item as {id}, but {rel} now waits for another insert. Put the note of this item back at that path; the next sync then writes the ID into it",
-                id = record.google_task_id,
-                rel = record.task_path,
-            )),
-        };
-    }
-    let carriers = guard.carriers(record);
-    if carriers.iter().any(|(_, header)| {
-        link_in(record.op, header).is_some_and(|link| link.id == record.google_task_id)
-    }) {
-        unmark_answered(workspace, lease, work, record)?;
-        return Ok(true);
-    }
-    Err(format!(
-        "note_moved: {app} has this item as {id}, but its note is now {rel}. Write {id} into that note as {field}; the next sync then ends this request",
-        id = record.google_task_id,
-        rel = carriers[0].0,
-    ))
-}
-
-/// Google no longer has the item an update names. Take its ID out of the note
-/// as well, or the note would answer for the insert that replaces it.
-pub(super) fn forget_item(
-    workspace: &AtaskWorkspaceLock,
-    work: &Path,
-    record: &OutboxRecord,
 ) -> Result<(), String> {
-    if record.op.is_calendar() {
-        return crate::calendar_sync::forget_event_id(workspace, work, record);
-    }
-    let path = work.join(&record.task_path);
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(err) => return Err(format!("Cannot read {}: {err}", record.task_path)),
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    // The ID was there when the request was judged. An editor may have saved an
+    // older text since, and then nothing answers the insert.
+    let Some((note, link)) = guard.answer(record)? else {
+        return Err("no note has its ID by now".into());
     };
-    let named = link_in(record.op, &header_of(&raw)).map(|link| link.id);
-    if named.as_deref() != Some(record.google_task_id.as_str()) {
+    let (container, key) = container_of(record);
+    let Some(container) = sent_to(record.op, container.as_deref()) else {
+        return Ok(());
+    };
+    if link.container.is_some() {
         return Ok(());
     }
-    let updated = update_frontmatter_content(&raw, "googleTaskId", None)?;
-    workspace.replace(&path, &raw, &updated)
+    let (rel, raw) = (note.rel.as_str(), note.raw.as_str());
+    lease.ensure_covered([work.join(rel)])?;
+    let unmarked = without_request(raw, record)?;
+    let updated = update_frontmatter_content(
+        &unmarked,
+        key,
+        Some(FrontmatterValue::String(container.to_string())),
+    )?;
+    replace_note(workspace, work, record.op, rel, raw, &updated).map_err(|err| {
+        if unmarked != raw {
+            return line_kept(record, rel, &err);
+        }
+        format!(
+            "Maru cannot write \"{key}: {container}\" into {rel} ({err}). Check the permissions of the note or write the line yourself; the next sync then tries again"
+        )
+    })
+}
+
+/// The ID and the list or calendar that a note names.
+pub(crate) fn link_of(op: OutboxOp, raw: &str) -> (Option<String>, Option<String>) {
+    match link_in(op, &header_of(raw)) {
+        Some(link) => (Some(link.id), link.container),
+        None => (None, None),
+    }
+}
+
+/// The one note that gets what `call` brought, with the text that says so. None
+/// when the record owes no note anything. An error when it does and several notes
+/// have the ID: a completion of one without its list would go to the default one.
+pub(super) fn note_to_link(
+    work: &Path,
+    call: &OutboxRecord,
+) -> Result<Option<(String, String)>, String> {
+    let guard = InsertGuard::new(work, std::slice::from_ref(call));
+    let (container, key) = container_of(call);
+    if container.is_some() && call.link_pending != Some(true) {
+        // The note of the item may have become unreadable during the call, so that
+        // only a copy of it is left. For a new item its line leads to the note.
+        guard.sure_of_none(&call.google_task_id, note_check::NOT_CLEAR)?;
+    }
+    let note = match guard.with_id(call)?.as_slice() {
+        [note] => {
+            if call.link_pending == Some(true) {
+                guard.carrier(call, note_check::NOT_CLEAR)?;
+            }
+            *note
+        }
+        [] if call.link_pending == Some(true) => guard.note_with_line(call)?,
+        naming => {
+            let mut links = naming.iter().filter_map(|note| note.link(call.op));
+            let owed = links.any(|link| link.container.is_none());
+            if let Some(container) = container.as_ref().filter(|_| owed) {
+                let so = format!("Maru cannot say which one gets \"{key}: {container}\"");
+                note_check::one(&call.google_task_id, naming, &so)?;
+            }
+            return Ok(None);
+        }
+    };
+    let rel = note.path_for(call.op).to_string();
+    Ok(Some((rel, note.raw.clone())))
+}
+
+/// False when the note of this call has moved, so that what is at its old path
+/// says nothing about it.
+pub(super) fn note_stayed(work: &Path, call: &OutboxRecord) -> bool {
+    let guard = InsertGuard::new(work, std::slice::from_ref(call));
+    let notes = if call.google_task_id.is_empty() {
+        guard.carriers(call)
+    } else {
+        guard.naming(call.op, &call.google_task_id)
+    };
+    notes.is_empty() || notes.iter().any(|note| note.has_name(&call.task_path))
+}
+
+/// Google has no item for this insert, so its line says nothing once the record
+/// ends.
+fn made_nothing(work: &Path, record: &OutboxRecord) -> bool {
+    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+    record.op.creates_remote()
+        && !insert_unconfirmed(record)
+        && (record.google_task_id.is_empty()
+            || guard.naming(record.op, &record.google_task_id).is_empty())
+}
+
+/// End a record that needs no call: write an ID that a note still lacks, and
+/// remove the line from the notes that have theirs.
+pub(super) fn finish_without_call(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &mut OutboxRecord,
+) -> Result<(), String> {
+    if !link_pending(record) {
+        let kept = if insert_unconfirmed(record) {
+            keep_container(workspace, lease, work, record)
+        } else {
+            Ok(())
+        };
+        let ended = kept.and_then(|()| {
+            if made_nothing(work, record) {
+                unmark_refused(workspace, lease, work, record)
+            } else {
+                unmark_answered(workspace, lease, work, record)
+            }
+        });
+        return ended.map_err(|reason| {
+            if insert_unconfirmed(record) {
+                // Still an unknown insert, so nothing can send it again.
+                unknown_insert_text(record, &reason)
+            } else {
+                reason
+            }
+        });
+    }
+    let mut call = record.clone();
+    write_back_provider_ids(workspace, lease, work, &mut call)
+        .map_err(|err| format!("write_back_failed: {err}"))?;
+    // Stored before the ledger, or a failure there would write an ID again that
+    // a person has removed since.
+    record.link_pending = Some(false);
+    write_record_in_transaction(lease, work, record)?;
+    // What Google got is not known here, so the next scan sends the event once.
+    call.calendar = call.calendar.map(|_| CalendarPayload {
+        summary: String::new(),
+        start_iso: String::new(),
+        end_iso: String::new(),
+        time_zone: String::new(),
+    });
+    crate::calendar_sync::remember_event(work, &call)
+        .map_err(|err| format!("write_back_failed: {err}"))
+}
+
+/// The link of this text to the item of the call. None when it names another
+/// item by now, or the same ID in another list or calendar. Every removal of a
+/// link asks this about the text that it replaces. It removes both spellings, so
+/// the error is that they differ: one of them is the link to something else.
+pub(super) fn link_to_item(
+    work: &Path,
+    call: &OutboxRecord,
+    raw: &str,
+) -> Result<Option<Link>, String> {
+    let header = header_of(raw);
+    let Some(link) = link_in(call.op, &header) else {
+        return Ok(None);
+    };
+    let own = container_of(call).0.as_deref();
+    let same = match link.container.as_deref() {
+        None => true,
+        Some(named) if own == Some(named) => true,
+        Some(named) if call.op.is_calendar() => {
+            own == crate::calendar_sync::calendar_named(work, named)?.as_deref()
+        }
+        Some(_) => false,
+    };
+    if !same || !names_id(call.op, &header, &call.google_task_id) {
+        return Ok(None);
+    }
+    for keys in link_keys(call.op) {
+        one_value(&header, keys)?;
+    }
+    Ok(Some(link))
+}
+
+/// The event is gone. Every note that names it loses its ID, wherever that note
+/// is now. A note that names another calendar by now has another event.
+pub(super) fn settle_deleted_event(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    call: &OutboxRecord,
+) -> Result<(), String> {
+    let kept = "Maru keeps the link of the deleted event for now";
+    // The person may have written the ID into the note of an unknown insert during
+    // the call, so the requests are read again.
+    let records = all_records(work).map_err(|unread| outbox_unreadable(&unread, kept))?;
+    let guard = InsertGuard::new(work, &records);
+    // Without its link in the ledger, the scan cannot ask for this delete again.
+    guard.sure_of_none(&call.google_task_id, kept)?;
+    // Every note is judged before the first one changes.
+    let mut linked = Vec::new();
+    for note in guard.naming(call.op, &call.google_task_id) {
+        let link = link_to_item(work, call, &note.raw);
+        if link
+            .map_err(|err| format!("{err} ({})", note.rel))?
+            .is_none()
+        {
+            continue;
+        }
+        guard.answers_no_insert(call, note, kept)?;
+        lease.ensure_covered([work.join(&note.rel)])?;
+        linked.push(note);
+    }
+    for note in linked {
+        crate::calendar_sync::forget_event(workspace, work, &note.rel, &note.raw)?;
+    }
+    crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
+}
+
+/// Google does not have the item where Maru looked. Only its own code says so: the
+/// words "not found" are also in the error of a missing gws and in other answers.
+pub(super) fn item_gone(detail: &str) -> bool {
+    let code = crate::gmail_gws::gws_error_code(detail);
+    matches!(code, Some(404 | 410))
+}
+
+/// Google does not have the item of this update where Maru looked. The item may be
+/// in another list or calendar, so Maru changes nothing and says in front of the
+/// answer what the person can do.
+pub(super) fn with_next_step(call: &OutboxRecord, detail: String) -> String {
+    if !call.op.creates_remote() || call.google_task_id.is_empty() || !item_gone(&detail) {
+        return detail;
+    }
+    let (app, field) = target(call.op);
+    let (container, key) = container_of(call);
+    let (place, item, again) = if call.op.is_calendar() {
+        let again = "a later calendar sync then makes a new event";
+        ("calendar", "event", again)
+    } else {
+        ("list", "task", "saving the task again then makes a new one")
+    };
+    format!(
+        "item_not_found: {app} does not have {id} in {looked}, so {rel} was not changed and no new item was made. If the item is in another {place}, write that one into the note as {key}. If {field} is wrong, correct it; this request then ends without a call, and the next change of the {item} goes to the right one. If it is gone and you want a new one, remove {field} from the note; {again}. After the change, retry this request\n{detail}",
+        id = call.google_task_id,
+        looked = container.as_deref().unwrap_or(place),
+        rel = call.task_path,
+    )
 }

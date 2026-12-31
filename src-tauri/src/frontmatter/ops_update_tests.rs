@@ -190,3 +190,176 @@ fn test_update_frontmatter_canonicalizes_system_metadata_keys() {
         assert_updated_content(case);
     }
 }
+
+#[test]
+fn test_update_frontmatter_leaves_text_below_another_key() {
+    let below = "about: |\n  Owner: example\n  kept\nmeta:\n  Owner: inner\n";
+    let content = format!("---\n{below}Owner: Luca\n---\n# Test\n");
+    let removed = update_frontmatter_content(&content, "Owner", None).unwrap();
+    assert_eq!(removed, format!("---\n{below}---\n# Test\n"));
+    let value = Some(FrontmatterValue::String("Mina".to_string()));
+    let added = update_frontmatter_content(&removed, "Owner", value).unwrap();
+    assert_eq!(added, format!("---\n{below}Owner: Mina\n---\n# Test\n"));
+}
+
+#[test]
+fn test_update_frontmatter_leaves_keys_that_only_begin_like_this_one() {
+    let other = "Owner:source: project\nmeta: {\nOwner: inner,\n  extra: kept,\n}\n";
+    let content = format!("---\n{other}---\n# Test\n");
+    let same = update_frontmatter_content(&content, "Owner", None).unwrap();
+    assert_eq!(same, content);
+    let value = Some(FrontmatterValue::String("Mina".to_string()));
+    let added = update_frontmatter_content(&content, "Owner", value).unwrap();
+    assert_eq!(added, format!("---\n{other}Owner: Mina\n---\n# Test\n"));
+}
+
+#[test]
+fn test_update_frontmatter_saves_only_a_change_of_this_key() {
+    // Each header is readable; the edited lines would change another key of it.
+    for header in [
+        "meta: {\nOwner: inner,\n}\nOwner: Luca\n",
+        "Owner: &name Luca\nauthor: *name\n",
+        "{Owner: Luca, extra: kept}\n",
+        "? Owner\n: Luca\n",
+        "Owner: [a,\nb]\n",
+        // Keys that are the same text but not the same key.
+        "meta: {1: {\nOwner : First,\n}, \"1\": Second}\nOwner: Third\n",
+        "1: {\nOwner : First,\n}\n\"1\": Second\nOwner: Third\n",
+        "meta: !a {\nOwner : First,\n}\nmeta: !b {}\nOwner: Third\n",
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        for value in [None, Some(FrontmatterValue::Bool(true))] {
+            let err = update_frontmatter_content(&content, "Owner", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe") && err.contains("Owner"));
+        }
+    }
+}
+
+#[test]
+fn test_update_frontmatter_does_not_choose_between_a_number_and_its_text() {
+    let set = || Some(FrontmatterValue::Bool(true));
+    for header in [
+        "1 :\n  child: keep\n\"1\": remove\n",
+        "\"1\": remove\n1:\n  child: keep\n",
+    ] {
+        let content = format!("---\n{header}title: a\n---\n# Test\n");
+        for value in [None, set()] {
+            let err = update_frontmatter_content(&content, "1", value).unwrap_err();
+            assert!(err.starts_with("header_unsafe"), "{err}");
+        }
+    }
+    // One of them alone is the property that the person sees, also when it is there twice.
+    for header in ["1: a\n", "\"1\": a\n", "1: a\n1: b\n"] {
+        let content = format!("---\n{header}title: a\n---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "1", None).unwrap();
+        assert_eq!(updated, "---\ntitle: a\n---\n# Test\n");
+    }
+}
+
+#[test]
+fn test_update_frontmatter_edits_a_key_as_the_header_writes_it() {
+    let list = Some(FrontmatterValue::List(vec!["b".to_string()]));
+    for (header, value, expected) in [
+        (
+            "  tags: a\n  next: 1\n",
+            list.clone(),
+            "  tags:\n    - \"b\"\n  next: 1",
+        ),
+        (
+            "tags:\n- a\n- c\nnext: 1\n",
+            list,
+            "tags:\n  - \"b\"\nnext: 1",
+        ),
+        ("tags:\n a: 1\nnext: 1\n", None, "next: 1"),
+        ("tags : a\nnext: 1\n", None, "next: 1"),
+        (
+            "  next: 1\n",
+            Some(FrontmatterValue::Bool(true)),
+            "  next: 1\n  tags: true",
+        ),
+        (
+            "# note\n",
+            Some(FrontmatterValue::Bool(true)),
+            "# note\ntags: true",
+        ),
+        (
+            "date: {{date}}\n",
+            Some(FrontmatterValue::Bool(true)),
+            "date: {{date}}\ntags: true",
+        ),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "tags", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}
+
+#[test]
+fn test_update_frontmatter_keeps_the_comments_below_the_value() {
+    let set = || Some(FrontmatterValue::String("b".to_string()));
+    for (header, value, expected) in [
+        (
+            "title: a\n # why\nnext: 1\n",
+            set(),
+            "title: b\n# why\nnext: 1",
+        ),
+        ("title: a\n  # why\nnext: 1\n", None, "# why\nnext: 1"),
+        ("title:\n  - a\n  # why\n  - c\n", set(), "title: b\n# why"),
+        // Not swallowed by the block above it.
+        (
+            "about: |\n  text\ntitle: a\n  # why\n",
+            None,
+            "about: |\n  text\n# why",
+        ),
+        (
+            "title: |\n    text\n    # text\n  # why\n",
+            set(),
+            "title: b\n# why",
+        ),
+        ("title: \"a\n  # text\"\n", set(), "title: b"),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "title", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}
+
+#[test]
+fn test_update_frontmatter_sets_each_line_of_a_repeated_key() {
+    let value = Some(FrontmatterValue::String("b".to_string()));
+    let content = "---\ntitle: a\ntitle: c\n---\n# Test\n";
+    let updated = update_frontmatter_content(content, "title", value).unwrap();
+    assert_eq!(updated, "---\ntitle: b\ntitle: b\n---\n# Test\n");
+}
+
+#[test]
+fn test_update_frontmatter_does_not_change_an_unreadable_header() {
+    // YAML cannot say which lines belong to a property, so each guess can lose one.
+    for header in [
+        "title: a\n googleTaskId: g-1\n",
+        "title: a\n\tgoogleTaskId:\tg-1\n",
+        "about: x: y\nother:\n googleTaskId: g-1\ntitle: a\n googleTaskId: g-1\n",
+        "title: a\n- - googleTaskId: g-1\n",
+        "title: \"a\"\n - {\"project\":\"keep\"}\n",
+        "about: x: y\ntitle:\n - [\"project\":\"keep\"]\n",
+        "title: \"a\"\n\n keep\n",
+        // The second title is inside the braces.
+        "title: root\nmeta: {\ntitle : keep,\n}\nbad: [\n",
+        "about: a: b\ntitle: a\nnext: 1\n",
+        "title: a: b\nnext: 1\n",
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        for value in [Some(FrontmatterValue::String("b".to_string())), None] {
+            let err = update_frontmatter_content(&content, "title", value).unwrap_err();
+            for needle in ["header_unsafe", "title", "not valid YAML"] {
+                assert!(err.contains(needle), "{needle}: {err}");
+            }
+        }
+        // A new property is a change too; one that is nowhere needs no removal.
+        let value = Some(FrontmatterValue::Bool(true));
+        let err = update_frontmatter_content(&content, "Owner", value).unwrap_err();
+        assert!(err.starts_with("header_unsafe"), "{err}");
+        let same = update_frontmatter_content(&content, "Owner", None).unwrap();
+        assert_eq!(same, content);
+    }
+}

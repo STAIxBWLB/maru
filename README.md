@@ -342,13 +342,43 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Google answered with a structured 4xx other than 408. Look for the item in
     Google Tasks or Calendar, and create it there if it is missing. Then write
     its ID into the note as `googleTaskId` or `calendarEventId` (or
-    `calendar_event_id`) and sync again. Later requests for the note wait.
+    `calendar_event_id`), beside the `googleTaskInsert` or `calendarEventInsert`
+    line of that request, and sync again. The ID alone does not end the hold. If
+    the line is gone, copy it from the message of the held request into that one
+    note. Later requests for the note wait.
     Before each insert Maru writes the ID of the outbox record into the note as
     `googleTaskInsert` or `calendarEventInsert`, so the hold follows a note that
     is renamed, moved or copied within `tasks/`, `calendar/` or the top folder of
-    an insert record. Maru removes the line once the result is known. If the
-    note cannot be read then, the request stays, names it and tries again.
-    If it cannot write the line, it sends nothing and names the note.
+    an insert record. Maru removes the line once the item is made, or once the
+    request ends without one. If a note that may have the line cannot be read
+    then, the request stays, names it and tries again. After Google refused an
+    insert, the line stays, and the request is sent again only from the note with
+    that line. If no note has it, a task request waits until you put it back; an
+    event request ends, and the next calendar sync plans the event again.
+    A task request that was never sent waits when the note at its path has another
+    title: add its line to the note it belongs to, or remove the record it names.
+    If Maru cannot write the line, it sends nothing and names the note.
+  - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
+    update sends the text or event that the note has now, and a completion, reopen,
+    update or delete that the note no longer asks for ends without a call. A
+    request whose note is unreadable or ambiguous waits, names the note and says
+    what to do; so does a task request whose note is missing. A delete whose note
+    is gone is sent. A delete waits while its note has the request line of an
+    event insert with an unknown result. While a file in `.maru/today/outbox/`
+    cannot be read, a new item, an event delete and a request whose note has an ID
+    but no list or calendar wait and name that file.
+    An event insert or update whose note is gone ends
+    without a call, and the next calendar sync plans what is left. Two notes with the same ID or request line are ambiguous,
+    also when they say the same: remove it from the copy. Maru does not change a
+    note in the trash, so a request line there waits for you as well. A new ID and its list or calendar go only into the
+    note with the request line, also when that note moved during the call. If
+    Google does not have the item of an update (404 or 410), the update waits,
+    the note stays as it is and Maru makes no new item. If the item is in another
+    list or calendar, write that one into the note as `googleTaskListId` or
+    `calendarId`. If it is gone and you want a new one, take `googleTaskId` or
+    `calendarEventId` out of the note: a later calendar sync makes the event, and
+    a task needs to be saved again. Then retry the request if it is held. A failed insert from an older
+    version that may have reached Google is held as well.
   - A calendar sync shows each note that waits for an earlier request and each
     request that failed or was held in this run, with the reason. It also sends
     the task requests that are due and counts them on their own.
@@ -603,6 +633,8 @@ editing; unsupported or undecodable files are rejected without lossy conversion.
 ## Safety Contracts
 
 - `src-tauri/src/frontmatter/ops.rs` is the only allowed frontmatter write path.
+  It refuses (`header_unsafe`) to change a header that is not valid YAML, or a
+  property whose change would alter another one. Correct the header by hand first.
 - `resolve_inside_vault` and shared containment helpers stay lexical. Deliberate
   symlinks inside a workspace remain supported.
 - Managed writes pass `vault_guard::validate_managed_write`, create a snapshot,

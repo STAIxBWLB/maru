@@ -53,6 +53,7 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 
 ## Things the agent gets wrong
 
+- **Google IDs in notes**: read with `tasks::string_field`; YAML makes unquoted digits a number.
 - **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; do not let a suffix change detach policy. Restrict completion approval grants to native main webview/window labels too. Preserve UI-only policy and reject backend-evidence aliases; retain boundary, scope, restart and one-effect regressions.
 - **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable across shipped platforms and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and actual-byte accounting regressions; a final deadline check alone is insufficient.
 

@@ -3,7 +3,13 @@
 use super::tests::gws_failure_script;
 use super::*;
 
+mod note_check;
+#[cfg(unix)]
+mod note_places;
+#[cfg(unix)]
+mod one_note;
 mod selection;
+mod write_back;
 
 const NOW: &str = "2026-07-21T09:00:00+09:00";
 const LATER: &str = "2026-07-21T12:00:00+09:00";
@@ -103,6 +109,8 @@ impl Fixture {
 
 const BANNER: &str = "echo 'Using keyring backend: keyring' >&2; exit 1\n";
 const CREATED: &str = "echo '{\"id\":\"g-new\"}'\n";
+/// Google gives every item its own ID.
+const CREATED_EACH: &str = "echo \"{\\\"id\\\":\\\"g-new-$$\\\"}\"\n";
 
 #[test]
 fn an_insert_without_proof_of_its_result_is_sent_once() {
@@ -188,10 +196,15 @@ fn a_moved_note_gets_no_second_insert_while_the_first_is_unknown() {
         let reason = waiting.last_error.unwrap();
         assert!(reason.contains("tasks/active/focus-2.md"), "{reason}");
 
-        // The person writes the ID into the moved note: both records end.
+        // The person writes the ID and the line into the moved note: both records end.
+        let first = list_records(fx.work()).unwrap();
+        let first = first.iter().find(|row| row.id != second).unwrap();
         fx.note(
             moved,
-            "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Ship it\n",
+            &format!(
+                "---\nstatus: active\ngoogleTaskId: g-1\ngoogleTaskInsert: {}\n---\n# Ship it\n",
+                first.id
+            ),
         );
         fx.drain(&ok, LATER);
         assert_eq!(fx.calls("insert"), 1, "{moved}");
@@ -222,10 +235,12 @@ fn an_id_in_the_note_ends_an_unknown_insert_without_a_call() {
         let id = fx.insert("tasks/active/task.md").id;
         let gws = fx.gws("gws", BANNER);
         fx.drain(&gws, NOW);
-        fx.note(
-            "tasks/active/task.md",
-            "---\nstatus: active\ngoogleTaskId: g-found\n---\n# Ship it\n",
-        );
+        let raw = "---\nstatus: active\ngoogleTaskId: g-found\n---\n# Ship it\n";
+        fx.note("tasks/active/task.md", raw);
+        // The ID alone does not say which request made the item.
+        assert_eq!(fx.drain(&gws, NOW).drained, 0);
+        assert_eq!(fx.record(&id).status, OutboxStatus::AuthBlocked);
+        fx.set("tasks/active/task.md", "googleTaskInsert", Some(&id));
         if retry_first {
             task_integrations_retry(fx.work_path(), None, NOW.into()).unwrap();
         }
@@ -242,13 +257,13 @@ fn a_new_id_that_is_not_in_the_note_yet_holds_the_next_insert() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let id = fx.insert("tasks/active/task.md").id;
-    // The note moves to another bucket while the call runs.
+    // While the call runs, a copy of the note appears, so two notes have the line.
     let moving = format!(
-        "cd '{}' && mkdir -p tasks/done && mv tasks/active/task.md tasks/done/task.md\n{CREATED}",
+        "cd '{}' && mkdir -p tasks/done && cp tasks/active/task.md tasks/done/task.md\n{CREATED}",
         fx.work().display()
     );
     let gws = fx.gws("gws-move", &moving);
-    assert!(task_integrations_drain(fx.work_path(), NOW.into(), Some(gws)).is_err());
+    assert_eq!(fx.drain(&gws, NOW).failed, 1);
     let first = fx.record(&id);
     assert_eq!(first.google_task_id, "g-new");
     assert_eq!(first.link_pending, Some(true));
@@ -288,12 +303,19 @@ fn an_unknown_insert_is_not_offered_the_task_list_repair() {
 
 const LINE: &str = "googleTaskInsert: ";
 
+/// Without the banner, gws reports a missing list as what it is.
+fn without_banner(code: u16, message: &str) -> String {
+    gws_failure_script(code, message).replace("Using keyring backend: keyring\n", "")
+}
+
 #[test]
 fn the_note_carries_the_request_until_its_result_is_known() {
     for (name, body, left) in [
         ("created", CREATED.to_string(), false),
-        ("refused", gws_failure_script(429, "Quota"), false),
-        ("dropped", gws_failure_script(404, "List not found"), false),
+        ("refused", gws_failure_script(429, "Quota"), true),
+        ("dropped", without_banner(404, "List not found"), false),
+        // Stored as a sign-in problem, so the request stays.
+        ("banner", gws_failure_script(404, "List not found"), true),
         ("unknown", BANNER.to_string(), true),
     ] {
         let fx = Fixture::new();
@@ -373,27 +395,25 @@ fn an_id_in_the_moved_note_ends_the_request_next_to_a_note_of_the_same_name() {
 }
 
 #[test]
-fn the_id_google_no_longer_has_does_not_end_the_insert_that_replaces_it() {
+fn a_held_update_of_a_missing_item_says_what_to_do_and_makes_no_new_one() {
     let fx = Fixture::new();
-    fx.note(
-        "tasks/active/task.md",
-        "---\nstatus: active\ngoogleTaskId: g-old\n---\n# Ship it\n",
-    );
+    let raw = "---\nstatus: active\ngoogleTaskId: g-old\n---\n# Ship it\n";
+    fx.note("tasks/active/task.md", raw);
     let mut update = fx.insert("tasks/active/task.md");
     update.google_task_id = "g-old".into();
     write_record(fx.work(), &update).unwrap();
     // With the keyring line every failure is held until the person retries it.
-    let gone = gws_failure_script(404, "Not Found").replace("Using keyring backend: keyring\n", "");
+    let gone = gws_failure_script(404, "Not Found");
     fx.drain(&fx.gws("gws-404", &gone), NOW);
+    let row = fx.record(&update.id);
+    assert_eq!(row.status, OutboxStatus::AuthBlocked);
+    let reason = row.last_error.unwrap();
+    assert!(reason.starts_with("item_not_found: "), "{reason}");
+    assert!(!needs_sign_in(&reason), "{reason}");
+    fx.drain(&fx.gws("gws-ok", CREATED), LATER);
+    assert_eq!(fx.calls("insert"), 0);
     let note = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
-    assert!(!note.contains("g-old"), "{note}");
-
-    let lost = fx.gws("gws-lost", BANNER);
-    assert_eq!(fx.drain(&lost, LATER).unconfirmed, 1);
-    let ok = fx.gws("gws-ok", CREATED);
-    assert_eq!(fx.drain(&ok, LATER).drained, 0);
-    assert_eq!(fx.record(&update.id).status, OutboxStatus::AuthBlocked);
-    assert_eq!(fx.calls("insert"), 1);
+    assert_eq!(note, raw);
 }
 
 #[test]
@@ -531,6 +551,43 @@ fn a_lost_reply_holds_the_note_even_when_an_editor_dropped_the_line() {
 }
 
 #[test]
+fn a_lost_reply_holds_the_note_at_the_path_it_was_sent_from() {
+    let fx = Fixture::new();
+    let renamed = "tasks/active/renamed.md";
+    fx.note("tasks/active/task.md", NOTE);
+    let id = fx.insert("tasks/active/task.md").id;
+    fx.set("tasks/active/task.md", "googleTaskInsert", Some(&id));
+    fx.rename("tasks/active/task.md", renamed);
+    // An open editor saves its older text while the call runs.
+    let saved = format!(
+        "printf '%s' '{NOTE}' > '{}'\n{BANNER}",
+        fx.work().join(renamed).display()
+    );
+    fx.drain(&fx.gws("gws-lost", &saved), NOW);
+    let row = fx.record(&id);
+    assert_eq!(row.status, OutboxStatus::AuthBlocked);
+    assert_eq!(
+        row.task_path, "tasks/active/task.md",
+        "the queued path stays"
+    );
+    assert_eq!(fs::read_to_string(fx.work().join(renamed)).unwrap(), NOTE);
+
+    let next = fx.insert(renamed).id;
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.calls("insert"), 1);
+    let reason = fx.record(&next).last_error.unwrap();
+    assert!(reason.contains(&id), "{reason}");
+    assert!(!reason.contains("task.md"), "names the old path: {reason}");
+
+    // Its ID and its line, written into that note by hand, end it.
+    fx.set(renamed, "googleTaskId", Some("g-9"));
+    fx.set(renamed, "googleTaskInsert", Some(&id));
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 1);
+}
+
+#[test]
 fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
     let fx = Fixture::new();
     let rel = "tasks/active/task.md";
@@ -544,6 +601,29 @@ fn the_own_line_of_a_request_does_not_hide_an_older_unknown_insert() {
     assert_eq!(fx.drain(&fx.gws("gws-ok", CREATED), LATER).drained, 0);
     assert_eq!(fx.calls("insert"), 1);
     let reason = fx.record(&second).last_error.unwrap();
+    assert!(reason.contains(&first), "{reason}");
+}
+
+#[test]
+fn another_note_does_not_answer_an_insert_whose_note_has_a_newer_line() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    fx.note(rel, NOTE);
+    let first = fx.insert(rel).id;
+    fx.drain(&fx.gws("gws", BANNER), NOW);
+    let second = fx.insert(rel).id;
+    fx.set(rel, "googleTaskInsert", Some(&second));
+    // An older task with the same file name and an item of its own.
+    let other = "tasks/archive/task.md";
+    fx.note(other, NOTE);
+    fx.set(other, "googleTaskId", Some("g-0"));
+    fx.set(other, "googleTaskListId", Some("list-7"));
+
+    assert_eq!(fx.drain(&fx.gws("gws-ok", CREATED), LATER).drained, 0);
+    assert_eq!(fx.calls("insert"), 1);
+    let held = fx.record(&first);
+    assert!(send_gate::insert_unconfirmed(&held));
+    let reason = held.last_error.unwrap();
     assert!(reason.contains(&first), "{reason}");
 }
 
@@ -623,16 +703,9 @@ fn a_new_id_is_not_written_into_another_note_at_the_old_path() {
         fx.work().display()
     );
     let outcome = fx.drain(&fx.gws("gws", &body), NOW);
-    assert_eq!(outcome.failed, 1);
+    assert_eq!((outcome.drained, outcome.failed), (1, 0));
     let read = |rel: &str| fs::read_to_string(fx.work().join(rel)).unwrap();
-    assert!(!read("tasks/active/task.md").contains("g-new"));
-    let held = fx.record(&id);
-    assert_eq!(held.google_task_id, "g-new");
-    let message = held.last_error.unwrap();
-    assert!(message.contains("tasks/active/task-2.md"), "{message}");
-    assert!(message.contains("g-new"), "{message}");
-
-    fx.set("tasks/active/task-2.md", "googleTaskId", Some("g-new"));
+    assert!(read("tasks/active/task-2.md").contains("googleTaskId: g-new"));
     fx.drain(&fx.gws("gws-ok", CREATED), LATER);
     assert_eq!(fx.record(&id).status, OutboxStatus::Synced);
     assert!(!read("tasks/active/task-2.md").contains(&id));
@@ -656,13 +729,20 @@ fn a_new_id_is_not_written_into_a_note_that_waits_for_another_insert() {
             fx.work().display()
         );
         let outcome = fx.drain(&fx.gws("gws", &body), NOW);
-        assert_eq!(outcome.failed, 1, "kept: {kept}");
         let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
         assert!(!raw.contains("g-new"), "kept: {kept}: {raw}");
         let held = fx.record(&id);
         assert_eq!(held.google_task_id, "g-new");
+        if kept {
+            assert_eq!(outcome.drained, 1);
+            let moved = fs::read_to_string(fx.work().join("tasks/active/task-2.md")).unwrap();
+            assert!(moved.contains("googleTaskId: g-new"), "{moved}");
+            continue;
+        }
+        assert_eq!(outcome.failed, 1);
         let message = held.last_error.unwrap();
-        assert!(message.contains("note_moved"), "kept: {kept}: {message}");
+        assert!(message.contains("note_missing"), "{message}");
+        assert!(message.contains("g-new"), "{message}");
     }
 }
 
@@ -684,7 +764,7 @@ fn a_refusal_is_reported_although_the_note_changed_during_the_call() {
     assert!(reason.contains("Invalid Value"), "{reason}");
     let raw = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
     assert!(raw.contains("status: waiting"), "{raw}");
-    assert!(!raw.contains("googleTaskInsert"), "{raw}");
+    assert!(raw.contains(&format!("googleTaskInsert: {id}")), "{raw}");
 }
 
 #[cfg(unix)]
@@ -703,10 +783,11 @@ fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
         fx.note(rel, NOTE);
         let id = fx.insert(rel).id;
         let dir = fx.work().join("tasks/oauth");
-        let mut answer = gws_failure_script(code, message);
-        if !banner {
-            answer = answer.replace("Using keyring backend: keyring\n", "");
-        }
+        let answer = if banner {
+            gws_failure_script(code, message)
+        } else {
+            without_banner(code, message)
+        };
         let body = format!(
             "chmod 500 '{}'\n{}",
             dir.display(),
@@ -720,7 +801,14 @@ fn a_refusal_keeps_googles_answer_when_its_line_cannot_be_removed() {
         assert!(!send_gate::insert_unconfirmed(&kept), "{label}");
         let text = kept.last_error.unwrap();
         assert!(text.contains(message), "{label}: {text}");
-        assert!(text.contains(&format!("from {rel}")), "{label}: {text}");
+        // Only an insert that ends takes its line out.
+        let ends = code == 404;
+        assert_eq!(
+            text.contains(&format!("from {rel}")),
+            ends,
+            "{label}: {text}"
+        );
+        assert!(fx.read(rel).contains(&id), "{label}");
     }
 }
 
@@ -744,7 +832,7 @@ fn a_refusal_whose_note_cannot_be_read_keeps_the_request_until_it_can() {
                 String::new()
             },
             note.display(),
-            gws_failure_script(404, "Not Found").trim_start_matches("#!/bin/sh\n")
+            without_banner(404, "Not Found").trim_start_matches("#!/bin/sh\n")
         );
         fx.drain(&fx.gws("gws", &body), NOW);
         fs::set_permissions(&note, fs::Permissions::from_mode(0o600)).unwrap();
@@ -758,7 +846,7 @@ fn a_refusal_whose_note_cannot_be_read_keeps_the_request_until_it_can() {
             "{copied}: {text}"
         );
 
-        // The next sync removes the line, and the note can send again.
+        // The next sync makes the item and removes the line.
         let _ = fs::remove_file(&copy);
         task_integrations_retry(fx.work_path(), None, LATER.into()).unwrap();
         fx.drain(&fx.gws("gws-ok", CREATED), LATER);

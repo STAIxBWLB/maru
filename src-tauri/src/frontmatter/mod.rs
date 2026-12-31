@@ -8,6 +8,7 @@ mod ops;
 mod ops_update_tests;
 mod yaml;
 
+use serde::de::{Deserializer, Error, IgnoredAny, MapAccess, Visitor};
 use serde_yaml::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,11 +26,59 @@ pub(crate) fn split_yaml(content: &str) -> Result<(&str, &str), &'static str> {
 }
 
 pub(crate) fn parse_yaml_mapping(yaml: &str) -> Result<BTreeMap<String, Value>, serde_yaml::Error> {
-    serde_yaml::from_str::<BTreeMap<String, Value>>(yaml).map(|meta| {
-        meta.into_iter()
-            .map(|(key, value)| (key, json_safe_value(value)))
-            .collect()
-    })
+    let meta = serde_yaml::from_str::<BTreeMap<String, Value>>(yaml)?;
+    let mut meta: BTreeMap<_, _> = meta
+        .into_iter()
+        .map(|(key, value)| (key, json_safe_value(value)))
+        .collect();
+    for key in GOOGLE_ID_KEYS {
+        if let Some(value @ Value::Number(_)) = meta.get_mut(key) {
+            // It cannot be read as text when the property is there twice and one of
+            // them is a list. The number then stays, so the rest of the header does too.
+            if let Ok(spelled) =
+                serde_yaml::Deserializer::from_str(yaml).deserialize_map(Spelling(key))
+            {
+                *value = Value::String(spelled);
+            }
+        }
+    }
+    Ok(meta)
+}
+
+/// The properties that hold an ID from Google, in both spellings.
+const GOOGLE_ID_KEYS: [&str; 8] = [
+    "googleTaskId",
+    "google_task_id",
+    "googleTaskListId",
+    "google_task_list_id",
+    "calendarEventId",
+    "calendar_event_id",
+    "calendarId",
+    "calendar_id",
+];
+
+/// Reads one property as it is written. YAML takes an ID such as `0o123456` or
+/// `1e5` without quotes for a number, and that number is another ID.
+struct Spelling(&'static str);
+
+impl<'de> Visitor<'de> for Spelling {
+    type Value = String;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "a mapping with {}", self.0)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<String, A::Error> {
+        let mut spelled = None;
+        while let Some(key) = map.next_key::<String>()? {
+            if key == self.0 {
+                spelled = Some(map.next_value()?);
+            } else {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+        spelled.ok_or_else(|| A::Error::missing_field(self.0))
+    }
 }
 
 /// YAML mappings may carry non-string keys — template placeholders like
@@ -131,6 +180,24 @@ mod tests {
         let result = with_frontmatter("/nonexistent/path/file.md", |c| Ok(c.to_string()));
         assert!(result.is_err());
         assert!(result.unwrap_err().contains("does not exist"));
+    }
+
+    #[test]
+    fn a_google_id_that_reads_as_a_number_keeps_its_spelling() {
+        let yaml = "due: 1\ngoogleTaskId: 0o17 # synced\nnested: {googleTaskId: 5}\ncalendar_event_id: 1e5\ncalendarEventId: '0o17'\ngoogleTaskListId: 007\n";
+        let meta = parse_yaml_mapping(yaml).unwrap();
+        for (key, spelled) in [
+            ("googleTaskId", "0o17"),
+            ("calendar_event_id", "1e5"),
+            ("calendarEventId", "0o17"),
+            ("googleTaskListId", "007"),
+        ] {
+            assert_eq!(meta[key].as_str(), Some(spelled), "{key}");
+        }
+        assert_eq!(meta["due"].as_i64(), Some(1));
+        let twice = parse_yaml_mapping("due: 1\ngoogleTaskId: [1]\ngoogleTaskId: 5\n").unwrap();
+        assert_eq!(twice["due"].as_i64(), Some(1));
+        assert_eq!(twice["googleTaskId"].as_i64(), Some(5));
     }
 
     #[test]
