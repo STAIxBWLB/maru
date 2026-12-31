@@ -111,6 +111,34 @@ test("Ctrl+F stays in Settings after a shortcut field gave up the focus", async 
   await expect(overlay).toBeHidden();
 });
 
+test("Ctrl+F returns to Settings from a control behind it", async ({ page }) => {
+  await page.goto("/?window=settings&tab=appearance");
+  const overlay = page.locator(".settings-overlay");
+  const search = overlay.locator(".settings-search input");
+  await expect(page.locator(".document-tab-title").first()).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(overlay.locator(":focus")).toHaveCount(0);
+  await page.keyboard.press("Control+f");
+  await expect(page.locator(".editor-find-bar")).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(overlay).toBeHidden();
+});
+
+test("Ctrl+F in the command palette over Settings does nothing", async ({ page }) => {
+  await page.goto("/?window=settings&tab=appearance");
+  await expect(page.locator(".document-tab-title").first()).toBeVisible();
+  await expect(page.locator(".settings-search input")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  const input = page.locator('[role="dialog"]:not(.settings-overlay) input');
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(page.locator(".editor-find-bar")).toHaveCount(0);
+  await expect(input).toBeFocused();
+});
+
 test("accent survives Settings search, Escape and reload", async ({ page }) => {
   await page.goto("/?window=settings&tab=appearance");
   const overlay = page.locator(".settings-overlay");

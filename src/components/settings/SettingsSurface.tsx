@@ -60,25 +60,19 @@ export default function SettingsSurface({
     };
   }, []);
 
-  // Cmd/Ctrl+F stays in Settings: the app-wide shortcut would open the find bar
-  // of the document behind, and that bar takes the focus.
-  function focusSearchOnFind(
-    event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "key" | "preventDefault" | "stopPropagation">,
-  ) {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
-    event.preventDefault();
-    event.stopPropagation();
-    searchInputRef.current?.focus();
-  }
-
-  // A blurred field or a click on an empty area leaves the focus on the body,
-  // where the overlay does not see the key.
+  // Cmd/Ctrl+F stays in Settings wherever the focus is: the app-wide shortcut would
+  // open the find bar of the document behind, and that bar takes the focus.
   useEffect(() => {
-    const onBodyKeyDown = (event: KeyboardEvent) => {
-      if (event.target === document.body) focusSearchOnFind(event);
+    const onFindKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+      event.preventDefault();
+      event.stopPropagation();
+      // A dialog opened over Settings keeps its focus.
+      const dialog = (event.target as Element).closest?.('[role="dialog"], [role="alertdialog"]');
+      if (!dialog || dialog === overlayRef.current) searchInputRef.current?.focus();
     };
-    document.addEventListener("keydown", onBodyKeyDown, true);
-    return () => document.removeEventListener("keydown", onBodyKeyDown, true);
+    document.addEventListener("keydown", onFindKey, true);
+    return () => document.removeEventListener("keydown", onFindKey, true);
   }, []);
 
   return (
@@ -92,8 +86,6 @@ export default function SettingsSurface({
         if (event.key === "Escape") {
           event.preventDefault();
           closeSettings();
-        } else {
-          focusSearchOnFind(event);
         }
       }}
     >
