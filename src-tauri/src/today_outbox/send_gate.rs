@@ -321,15 +321,11 @@ fn header_of(raw: &str) -> JsonValue {
 /// `header_of` gives an empty header for that too. A write into such a note
 /// would put a second header before the first.
 fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
-    let text = raw.trim_start_matches('\u{feff}');
-    if !text.starts_with("---") {
+    if let Some((_, cause)) = crate::frontmatter::unread_header(raw) {
+        return Err(cause);
+    }
+    if !raw.trim_start_matches('\u{feff}').starts_with("---") {
         return Ok(json!({}));
-    }
-    if text.len() != raw.len() {
-        return Err("it starts with a byte order mark; save it as UTF-8 without one");
-    }
-    if text.starts_with("---\r\n") {
-        return Err("it has CRLF line endings; save it with LF line endings");
     }
     let invalid = "its header is not valid YAML";
     let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;

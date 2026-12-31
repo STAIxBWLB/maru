@@ -85,18 +85,36 @@ fn is_value_continuation(line: FrontmatterLine<'_>, indent: &str) -> bool {
     line.is_empty() || line.starts_with([' ', '\t']) || line == "-" || line.starts_with("- ")
 }
 
-/// A `#` line is a comment when the header means the same without it. In a block
-/// scalar or a quoted text it is part of the value.
-fn is_comment(lines: &[FrontmatterLine<'_>], at: usize) -> bool {
-    let header = |skipped: Option<usize>| {
-        let kept = lines
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| Some(*i) != skipped);
-        let kept: String = kept.map(|(_, line)| format!("{}\n", line.0)).collect();
-        properties(&kept)
+/// Also a comment line that stands further out, when the value goes on below it.
+fn continues_value(lines: &[FrontmatterLine<'_>], at: usize, indent: &str) -> bool {
+    is_value_continuation(lines[at], indent)
+        || lines[at].0.trim_start().starts_with('#')
+            && lines[at..]
+                .iter()
+                .find(|line| has_text(line.0))
+                .is_some_and(|line| is_value_continuation(*line, indent))
+}
+
+/// The comment on a line: from the first `#` without which the header means the
+/// same. In a block scalar or a quoted text a `#` is part of the value.
+fn comment<'a>(lines: &[FrontmatterLine<'a>], at: usize) -> Option<&'a str> {
+    let line = lines[at].0;
+    let header = |end: usize| {
+        let mut header = String::new();
+        for (i, other) in lines.iter().enumerate() {
+            let kept = if i == at { &line[..end] } else { other.0 };
+            if i != at || !kept.trim().is_empty() {
+                header.push_str(kept);
+                header.push('\n');
+            }
+        }
+        properties(&header)
     };
-    lines[at].0.trim_start().starts_with('#') && header(None) == header(Some(at))
+    line.match_indices('#')
+        .map(|(start, _)| start)
+        .filter(|start| *start == 0 || line[..*start].ends_with([' ', '\t']))
+        .find(|start| header(*start) == header(line.len()))
+        .map(|start| &line[start..])
 }
 
 #[derive(Clone, Copy)]
@@ -199,19 +217,23 @@ impl<'a> FieldUpdate<'a> {
             }
 
             found_key = true;
+            let mut behind = comment(lines, i);
             i += 1;
-            let mut comments = Vec::new();
-            while i < lines.len() && is_value_continuation(lines[i], indent) {
-                if is_comment(lines, i) {
-                    // Any deeper, it could become text of the value above it.
-                    comments.push(format!("{indent}{}", lines[i].0.trim_start()));
-                }
+            let mut below = Vec::new();
+            while i < lines.len() && continues_value(lines, i, indent) {
+                below.extend(comment(lines, i));
                 i += 1;
             }
             if let Some(v) = self.value {
-                new_lines.extend(self.lines_at(indent, v));
+                let mut field = self.lines_at(indent, v);
+                if let Some(text) = behind.take() {
+                    field[0] = format!("{} {text}", field[0].trim_end());
+                }
+                new_lines.extend(field);
             }
-            new_lines.extend(comments);
+            // Any deeper, a comment could become text of the value above it.
+            let comments = behind.into_iter().chain(below);
+            new_lines.extend(comments.map(|text| format!("{indent}{text}")));
         }
 
         if let (false, Some(v)) = (found_key, self.value) {
@@ -222,6 +244,13 @@ impl<'a> FieldUpdate<'a> {
     }
 
     fn apply_to_content(self, content: DocumentText<'_>) -> Result<String, String> {
+        let key = self.key.as_str();
+        if let Some((header, cause)) = super::unread_header(content.0) {
+            if self.value.is_none() && !header.contains(key) {
+                return Ok(content.0.to_string());
+            }
+            return Err(format!("header_unsafe: Maru cannot read the header of this note, so \"{key}\" was not changed and nothing was saved: {cause}. Then try again"));
+        }
         if !content.0.starts_with("---\n") {
             return match self.value {
                 Some(_) => Ok(self.prepend_to(content)),
@@ -241,8 +270,8 @@ impl<'a> FieldUpdate<'a> {
         };
         let lines: Vec<FrontmatterLine<'_>> = fm_content.lines().map(FrontmatterLine).collect();
         // The lines are edited, but YAML says what they mean.
-        let key = self.key.as_str();
-        let Some(mut before) = properties(fm_content) else {
+        // With its last line break, which is part of a block text at the end.
+        let Some(mut before) = properties(&format!("{fm_content}\n")) else {
             if self.value.is_none() && !fm_content.contains(key) {
                 return Ok(content.0.to_string());
             }
@@ -258,7 +287,7 @@ impl<'a> FieldUpdate<'a> {
         }
         let (new_lines, found) = self.apply_to_lines(&lines, known);
         let new_fm = new_lines.join("\n");
-        let safe = properties(&new_fm).is_some_and(|mut after| {
+        let safe = properties(&format!("{new_fm}\n")).is_some_and(|mut after| {
             take(&mut after, key).is_empty() == self.value.is_none() && after == before
         });
         if !safe || found != known {

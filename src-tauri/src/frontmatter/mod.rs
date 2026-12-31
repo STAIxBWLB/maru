@@ -17,8 +17,29 @@ use std::path::Path;
 pub use ops::update_frontmatter_content;
 pub use yaml::{format_yaml_field, FrontmatterValue};
 
+/// A header that `split_yaml` does not see, and what the person can do about it.
+/// Without this check a write would put a second header above it.
+pub(crate) fn unread_header(content: &str) -> Option<(&str, &'static str)> {
+    let text = content.trim_start_matches('\u{feff}');
+    let (first, rest) = text.split_once('\n')?;
+    if content.starts_with("---\n") || first.trim_end() != "---" {
+        return None;
+    }
+    let cause = if text.len() != content.len() {
+        "it starts with a byte order mark; save it as UTF-8 without one"
+    } else if first == "---\r" {
+        "it has CRLF line endings; save it with LF line endings"
+    } else {
+        "its first line has a space behind \"---\"; remove it and save it"
+    };
+    Some((rest.split("\n---").next().unwrap_or(rest), cause))
+}
+
 pub(crate) fn split_yaml(content: &str) -> Result<(&str, &str), &'static str> {
     let after_open = content.strip_prefix("---\n").ok_or("frontmatter_missing")?;
+    if let Some(body) = after_open.strip_prefix("---") {
+        return Ok(("", body));
+    }
     let (yaml, body) = after_open
         .split_once("\n---")
         .ok_or("frontmatter_unclosed")?;
