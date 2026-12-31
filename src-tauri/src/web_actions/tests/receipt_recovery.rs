@@ -523,6 +523,35 @@ fn legacy_matching_queue_finishes_acknowledgement_without_a_second_effect() {
     );
 }
 
+/// Versions up to 1.1.40 did not read `google_task_id`; the row of a later one has it.
+#[test]
+fn legacy_row_of_a_note_with_the_other_spelling_is_acknowledged() {
+    let _home = Home::new();
+    let content =
+        "---\nstatus: active\ngoogle_task_id: fake\ngoogle_task_list_id: list\n---\n# Test\n";
+    for (id, list, matches) in [
+        ("", None, true),
+        ("fake", Some("list"), true),
+        ("", Some("list"), false),
+        ("other", Some("list"), false),
+    ] {
+        let (tmp, pending) = setup("upsert", NOTE, content);
+        let work = tmp.path();
+        let file = legacy_row(work, "upsert", "ready");
+        let mut row: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        row["googleTaskId"] = id.into();
+        row["googleTaskListId"] = list.into();
+        fs::write(&file, row.to_string()).unwrap();
+        if matches {
+            assert_eq!(apply(&tmp).skipped, 1, "{id} {list:?}");
+            assert!(!pending.exists());
+        } else {
+            assert_held(&tmp, &pending);
+        }
+        assert_eq!(list_records(work).unwrap().len(), 1);
+    }
+}
+
 #[test]
 fn ambiguous_legacy_row_names_receipt_and_blocking_evidence_without_mutating_it() {
     let _home = Home::new();

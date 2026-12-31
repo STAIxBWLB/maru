@@ -402,9 +402,17 @@ fn legacy_applied(
                 return Err(hold("the upsert note no longer matches the receipt blob"));
             }
             let expected = upsert_draft(&raw, receipt, default_list);
+            // Up to 1.1.40 the row got the link from the first spelling only.
+            let fields = note_header(&raw);
+            let older = (
+                string_field(&fields, "googleTaskId").unwrap_or_default(),
+                string_field(&fields, "googleTaskListId")
+                    .or_else(|| super::default_list(default_list)),
+            );
+            let link = (&row.google_task_id, &row.google_task_list_id);
             if row.payload != expected.payload
-                || row.google_task_id != expected.google_task_id
-                || row.google_task_list_id != expected.google_task_list_id
+                || link != (&expected.google_task_id, &expected.google_task_list_id)
+                    && link != (&older.0, &older.1)
             {
                 return Err(hold(
                     "outbox payload or provider link differs from the receipt note",
