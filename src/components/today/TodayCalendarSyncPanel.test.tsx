@@ -123,6 +123,24 @@ describe("TodayCalendarSyncPanel", () => {
     );
   });
 
+  it("lets go of an event that Google refused, so that it can go to another calendar", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot.plan!.top[0].calendarSync = {
+      status: "error",
+      destination: "deleted-calendar",
+      message: "404 notFound",
+    };
+    const container = await renderPanel(snapshot);
+    expect(button(container, translate("ko", "today.calendar.retry"))).toBeDefined();
+    await act(async () => button(container, translate("ko", "today.calendar.remove"))!.click());
+    expect(mutate).toHaveBeenCalledExactlyOnceWith({
+      type: "setCalendarSync",
+      itemRef,
+      selected: false,
+      destination: null,
+    });
+  });
+
   it("shows unknown inserts and the notes that wait for them after a sync", async () => {
     vi.mocked(calendarSyncRun).mockResolvedValue({
       inserts: 3,

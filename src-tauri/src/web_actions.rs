@@ -316,8 +316,8 @@ pub struct WebActionLinkageRepairOutcome {
 /// starts a drain, changes an outbox status, stages Git work, or moves a
 /// receipt. The only possible writes are the record's `googleTaskListId` and
 /// the matching note's `googleTaskListId` through the byte-preserving
-/// frontmatter editor. The existing Retry control remains the sole provider
-/// actuator.
+/// frontmatter editor. The existing Retry control sends the request, or the next
+/// scheduled sync when it waits for its next try.
 pub fn web_action_repair_task_list_linkage(
     work_path: String,
     record_id: String,
@@ -2450,6 +2450,27 @@ mod tests {
         assert!(repair(&tmp, &current, "current-list").unwrap().changed);
         let stored = read_record(tmp.path(), &record.id).unwrap();
         assert_eq!(stored.google_task_list_id.as_deref(), Some("current-list"));
+    }
+
+    /// Another answer that waits for its next try says nothing about the list,
+    /// also when the request names none.
+    #[test]
+    fn repair_leaves_a_waiting_request_that_was_not_refused_for_its_list() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\n---\n# Body\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let mut record = blocked_web_upsert(&tmp);
+        record.status = OutboxStatus::RetryNeeded;
+        record.google_task_list_id = None;
+        record.last_error = Some("503 backendError".into());
+        write_record(tmp.path(), &record).unwrap();
+        let current = read_record(tmp.path(), &record.id).unwrap();
+        let error = repair(&tmp, &current, "current-list").unwrap_err();
+        assert!(error.message.contains("eligible"), "{}", error.message);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), current);
+        let note = tmp.path().join("tasks/active/task.md");
+        assert_eq!(fs::read_to_string(note).unwrap(), raw);
     }
 
     #[test]

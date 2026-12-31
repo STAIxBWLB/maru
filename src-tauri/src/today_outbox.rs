@@ -454,6 +454,8 @@ pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .is_none()
+        // A request that waits for its next try can have failed for any reason.
+        && record.status != OutboxStatus::RetryNeeded
     {
         return true;
     }

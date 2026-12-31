@@ -82,20 +82,22 @@ export function TodayCalendarSyncPanel() {
     })}`;
   };
 
+  const removeButton = (item: DailyPlanItem) => (
+    <button
+      type="button"
+      className="today-panel-link"
+      disabled={publishing}
+      onClick={() => void setSelected(item, false)}
+    >
+      <X size={12} aria-hidden="true" />
+      {t("today.calendar.remove")}
+    </button>
+  );
+
   const itemAction = (item: DailyPlanItem) => {
     switch (item.calendarSync.status) {
       case "selected":
-        return (
-          <button
-            type="button"
-            className="today-panel-link"
-            disabled={publishing}
-            onClick={() => void setSelected(item, false)}
-          >
-            <X size={12} aria-hidden="true" />
-            {t("today.calendar.remove")}
-          </button>
-        );
+        return removeButton(item);
       case "syncing":
         return (
           <span className="today-sync-badge">
@@ -125,17 +127,22 @@ export function TodayCalendarSyncPanel() {
             </button>
           );
         }
+        // A retry keeps the calendar of the item. Only an item that left the
+        // queue takes the calendar of the settings again.
         return (
-          <button
-            type="button"
-            className="today-panel-link"
-            disabled={publishing}
-            title={item.calendarSync.message ?? undefined}
-            onClick={() => void retryItem(item)}
-          >
-            <TriangleAlert size={12} aria-hidden="true" />
-            {t("today.calendar.retry")}
-          </button>
+          <span className="today-exec-actions">
+            <button
+              type="button"
+              className="today-panel-link"
+              disabled={publishing}
+              title={item.calendarSync.message ?? undefined}
+              onClick={() => void retryItem(item)}
+            >
+              <TriangleAlert size={12} aria-hidden="true" />
+              {t("today.calendar.retry")}
+            </button>
+            {removeButton(item)}
+          </span>
         );
       default:
         return (
