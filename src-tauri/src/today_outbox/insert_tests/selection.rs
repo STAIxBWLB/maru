@@ -397,7 +397,9 @@ fn a_chosen_request_that_cannot_be_read_is_not_reported_as_finished() {
         panic!("only the chosen request: {run:?}");
     };
     assert_eq!((&row.id, row.state), (&ids[0], UnfinishedState::NotSent));
-    assert_eq!(Path::new(&row.rel_path), dir.join("ob-broken.json"));
+    // The answer names the real folder; the temporary one can be behind a link.
+    let file = dir.canonicalize().unwrap().join("ob-broken.json");
+    assert_eq!(Path::new(&row.rel_path), file);
     assert!(row.reason.contains("cannot be read"), "{}", row.reason);
 }
 
