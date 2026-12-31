@@ -75,9 +75,40 @@ impl InsertGuard<'_> {
             {
                 self.outbox(NOT_SENT).map(|_| decision)
             }
+            Decision::Send(call, _) if self.already_sent(call) => Ok(Decision::Settle),
             _ => Ok(decision),
         });
         decided.unwrap_or_else(Decision::Hold)
+    }
+
+    /// Whether Google got the same completion or reopen from another row after this one
+    /// was created, and nothing opposite may have reached it since: the task was
+    /// completed, undone and completed again before a sync. In doubt it says no, because
+    /// a second one changes nothing there.
+    fn already_sent(&self, call: &OutboxRecord) -> bool {
+        let opposite = match call.op {
+            OutboxOp::Complete => OutboxOp::Reopen,
+            OutboxOp::Reopen => OutboxOp::Complete,
+            _ => return false,
+        };
+        if call.google_task_id.is_empty() {
+            return false;
+        }
+        let time = |at: &str| DateTime::parse_from_rfc3339(at).ok();
+        let others = || {
+            self.records
+                .iter()
+                .filter(|other| other.id != call.id && other.google_task_id == call.google_task_id)
+        };
+        let sent = others()
+            .filter(|other| other.op == call.op && other.status == OutboxStatus::Synced)
+            .filter_map(|other| time(&other.updated_at))
+            .max();
+        let before = |at: &str| time(at).is_some_and(|at| sent.is_some_and(|sent| at < sent));
+        before(&call.created_at)
+            && others()
+                .filter(|other| other.op == opposite)
+                .all(|other| before(&other.updated_at))
     }
 
     /// The whole outbox, also when the guard was asked about one record. `so` is what

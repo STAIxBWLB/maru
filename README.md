@@ -358,12 +358,11 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     A task request that was never sent waits when the note at its path has another
     title: add its line to the note it belongs to, or remove the record it names.
     If Maru cannot write the line, it sends nothing and names the note.
-  - Reopening a task removes its completion from the outbox if Google has not got
-    it. One that is being sent, has an unknown result or belongs to a web receipt
-    without an acknowledgement stays.
   - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
     update sends the text or event that the note has now, and a completion, reopen,
-    update or delete that the note no longer asks for ends without a call. A
+    update or delete that the note no longer asks for ends without a call. So does
+    a completion or reopen when Google got the same one after this one was made,
+    as when a task is completed, undone and completed again before a sync. A
     request whose note is unreadable or ambiguous waits, names the note and says
     what to do; so does a task request whose note is missing. A delete whose note
     is gone is sent. A delete waits while its note has the request line of an
