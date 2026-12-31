@@ -1334,6 +1334,323 @@ mod tests {
         assert!(list_records(tmp.path()).unwrap().is_empty());
     }
 
+    // --- An undone completion (#785) ------------------------------------------
+
+    const LINKED: &str = "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n";
+    const ACTIVE: &str = "tasks/active/task.md";
+    const ARCHIVED: &str = "tasks/archive/task.md";
+    /// Long after every back-off.
+    #[cfg(unix)]
+    const LATER: &str = "2026-07-23T09:00:00+09:00";
+
+    fn step_at(tmp: &tempfile::TempDir, kind: TaskTransitionKind, rel: &str, now: &str) {
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
+        let mut request = request(kind, &hash, rel);
+        request.now_iso = Some(now.to_string());
+        task_transition(work(tmp), request).unwrap();
+    }
+
+    fn step(tmp: &tempfile::TempDir, kind: TaskTransitionKind, rel: &str) {
+        step_at(tmp, kind, rel, NOW);
+    }
+
+    /// The first row, changed on disk the way a sync leaves it.
+    fn stored(tmp: &tempfile::TempDir, change: serde_json::Value) -> OutboxRecord {
+        let id = list_records(tmp.path()).unwrap().remove(0).id;
+        change_row(tmp, &id, &change)
+    }
+
+    fn change_row(tmp: &tempfile::TempDir, id: &str, change: &serde_json::Value) -> OutboxRecord {
+        let path = tmp.path().join(format!(".maru/today/outbox/{id}.json"));
+        let mut row: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for (key, value) in change.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        fs::write(path, row.to_string()).unwrap();
+        row_of(tmp, id)
+    }
+
+    fn row_of(tmp: &tempfile::TempDir, id: &str) -> OutboxRecord {
+        let mut rows = list_records(tmp.path()).unwrap().into_iter();
+        rows.find(|row| row.id == id).unwrap()
+    }
+
+    /// Sends what is due, or the chosen rows, through a stub. Returns the status of
+    /// each call.
+    #[cfg(unix)]
+    fn drained_at(tmp: &tempfile::TempDir, ids: Option<Vec<String>>, now: &str) -> Vec<String> {
+        let log = tmp.path().join("gws.log");
+        let gws = tmp.path().join("gws");
+        let script = "#!/bin/sh\necho \"$@\" >> \"$0.log\"\necho '{}'\n";
+        crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+        fs::write(&log, "").unwrap();
+        let gws = Some(gws.to_string_lossy().into_owned());
+        today_outbox::drain_counting(work(tmp), now.to_string(), gws, ids.as_deref(), |_| true)
+            .unwrap();
+        let calls = fs::read_to_string(log).unwrap();
+        let status = |call: &str| {
+            let known = ["completed", "needsAction"];
+            let found = known.iter().find(|status| call.contains(*status));
+            found.map_or_else(|| call.to_string(), ToString::to_string)
+        };
+        calls.lines().map(status).collect()
+    }
+
+    /// An automatic sync and then a retry of every row.
+    #[cfg(unix)]
+    fn drained(tmp: &tempfile::TempDir) -> Vec<String> {
+        let mut calls = drained_at(tmp, None, LATER);
+        let rows = list_records(tmp.path()).unwrap();
+        let ids = rows.into_iter().map(|row| row.id).collect();
+        calls.extend(drained_at(tmp, Some(ids), LATER));
+        calls
+    }
+
+    /// The same change can go out more than once, which changes nothing at Google.
+    #[cfg(unix)]
+    fn assert_only(calls: &[String], sent: &str) {
+        assert!(!calls.is_empty(), "nothing was sent");
+        assert!(calls.iter().all(|call| call == sent), "{calls:?}");
+    }
+
+    /// The states of a completion that Google did not get.
+    #[cfg(unix)]
+    fn unsent() -> [serde_json::Value; 4] {
+        [
+            json!({}),
+            json!({ "status": "prepared" }),
+            json!({ "status": "retryNeeded", "attempts": 2, "lastError": "Backend Error",
+                    "nextRetryAt": "2026-07-21T09:05:00+09:00" }),
+            json!({ "status": "authBlocked", "lastError": "invalid_grant" }),
+        ]
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undone_completion_is_not_sent() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        // An automatic sync, and a retry of the row before its back-off is over.
+        for (retry, now) in [(false, LATER), (true, "2026-07-21T09:01:00+09:00")] {
+            for change in unsent() {
+                let (tmp, _, _) = setup_task(LINKED);
+                step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+                let row = stored(&tmp, change.clone());
+                step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+                let ids = retry.then(|| vec![row.id.clone()]);
+                assert!(drained_at(&tmp, ids, now).is_empty(), "{change}");
+                if retry {
+                    // A prepared row that nothing asks for is removed.
+                    let rows = list_records(tmp.path()).unwrap();
+                    assert_eq!(rows.is_empty(), row.status == OutboxStatus::Prepared);
+                    assert!(rows.iter().all(|row| row.status == OutboxStatus::Synced));
+                }
+                let raw = fs::read_to_string(tmp.path().join(ACTIVE)).unwrap();
+                assert!(raw.contains("status: active"), "{change}: {raw}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_that_was_undone_and_repeated_is_sent() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        for change in unsent() {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            stored(&tmp, change.clone());
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            assert_only(&drained(&tmp), "completed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_change_that_google_has_to_follow_is_sent() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        let complete = TaskTransitionKind::Complete;
+        step_at(&tmp, complete, ACTIVE, "2026-07-21T09:00:00+09:00");
+        let sync = |now| drained_at(&tmp, None, now);
+        assert_eq!(sync("2026-07-21T09:01:00+09:00"), ["completed"]);
+        let reopen = TaskTransitionKind::Reopen;
+        step_at(&tmp, reopen, ARCHIVED, "2026-07-21T09:02:00+09:00");
+        assert_eq!(sync("2026-07-21T09:03:00+09:00"), ["needsAction"]);
+        step_at(&tmp, complete, ACTIVE, "2026-07-21T09:04:00+09:00");
+        assert_eq!(sync("2026-07-21T09:05:00+09:00"), ["completed"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repeated_changes_after_a_sent_completion_end_at_the_last_one() {
+        use TaskTransitionKind::{Complete, Reopen};
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        for (more, sent) in [
+            (vec![Reopen, Complete, Reopen], "needsAction"),
+            (vec![Reopen, Complete, Reopen, Complete], "completed"),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step_at(&tmp, Complete, ACTIVE, "2026-07-21T09:00:00+09:00");
+            let first = drained_at(&tmp, None, "2026-07-21T09:01:00+09:00");
+            assert_eq!(first, ["completed"]);
+            for (kind, minute) in more.into_iter().zip(2..) {
+                let rel = if kind == Reopen { ARCHIVED } else { ACTIVE };
+                step_at(
+                    &tmp,
+                    kind,
+                    rel,
+                    &format!("2026-07-21T09:0{minute}:00+09:00"),
+                );
+            }
+            assert_only(&drained(&tmp), sent);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_web_completion_from_before_a_reopen_that_google_may_have_is_sent() {
+        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let error = format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result");
+        let synced = json!({ "status": "synced" });
+        let unknown = json!({ "status": "authBlocked", "lastError": error });
+        // The file of the reopen is damaged: never, after the web change was
+        // applied, or before that.
+        for (change, damaged) in [
+            (&synced, None),
+            (&unknown, None),
+            (&synced, Some("after")),
+            (&synced, Some("before")),
+        ] {
+            let at = |minute: u8| format!("2026-07-21T09:0{minute}:00+09:00");
+            // With a list in the note, no other check needs every outbox file.
+            let id = "googleTaskId: g-1\n";
+            let listed = LINKED.replace(id, &format!("{id}googleTaskListId: l-1\n"));
+            assert_ne!(listed, LINKED);
+            let (tmp, _, _) = setup_task(&listed);
+            step_at(&tmp, TaskTransitionKind::Complete, ACTIVE, &at(0));
+            assert_eq!(drained_at(&tmp, None, &at(1)), ["completed"]);
+            step_at(&tmp, TaskTransitionKind::Reopen, ARCHIVED, &at(2));
+            assert_eq!(drained_at(&tmp, None, &at(3)), ["needsAction"]);
+            let mut rows = list_records(tmp.path()).unwrap().into_iter();
+            let reopen = rows.find(|row| row.op == OutboxOp::Reopen).unwrap();
+            change_row(&tmp, &reopen.id, change);
+            let file = tmp
+                .path()
+                .join(format!(".maru/today/outbox/{}.json", reopen.id));
+            let damage = |when| {
+                if damaged == Some(when) {
+                    fs::write(&file, "{").unwrap();
+                }
+            };
+
+            // The web change was made before both, and arrives after them.
+            let tapped = "2026-07-21T08:59:00+09:00";
+            let done = format!("status: done\ncompletedAt: \"{tapped}\"\ndone: {DAY}\n");
+            let note = tmp.path().join(ACTIVE);
+            fs::write(&note, listed.replace("status: active\n", &done)).unwrap();
+            let sha = crate::web_actions::blob_sha(&note).unwrap();
+            let action = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+            let folder = tmp.path().join("shared/web/task-actions/pending/2026-07");
+            fs::create_dir_all(&folder).unwrap();
+            let receipt = folder.join(format!("{action}.yaml"));
+            let body = format!(
+                "schemaVersion: maru.web-task-action.v1\nid: {action}\noperation: complete\n\
+                 taskPath: {ACTIVE}\nexpectedTaskBlobSha: {sha}\n\
+                 requestedAt: \"{tapped}\"\nrequestedBy: web:owner@example.com\n"
+            );
+            fs::write(&receipt, body).unwrap();
+            damage("before");
+            let applied = crate::web_actions::web_actions_apply(work(&tmp), at(4), None).unwrap();
+            if damaged == Some("before") {
+                // Held: Maru cannot tell whether that file belongs to this change.
+                assert_eq!((applied.applied, applied.stale), (0, 1), "{applied:?}");
+                assert!(applied.outbox_ids.is_empty() && receipt.is_file());
+                assert!(note.is_file());
+                continue;
+            }
+            assert_eq!(applied.applied, 1, "{applied:?}");
+            assert_eq!(applied.outbox_ids.len(), 1);
+            damage("after");
+            let calls = drained_at(&tmp, Some(applied.outbox_ids), &at(5));
+            assert_eq!(calls, ["completed"], "{change} {damaged:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_that_ended_without_a_call_is_no_proof_of_one() {
+        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let error = format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result");
+        let unknown = json!({ "status": "authBlocked", "lastError": error });
+        let later = json!({ "updatedAt": "2026-07-21T09:03:00+09:00" });
+        for (change, undo) in [
+            (&unknown, false),
+            (&unknown, true),
+            (&later, false),
+            (&later, true),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            let row = stored(&tmp, change.clone());
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            assert!(drained_at(&tmp, Some(vec![row.id.clone()]), LATER).is_empty());
+            assert_eq!(row_of(&tmp, &row.id).status, OutboxStatus::Synced);
+            // So it lets no reopen be queued.
+            assert!(!today_outbox::has_synced_complete(tmp.path(), "g-1").unwrap());
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            if undo {
+                step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+                let rows = list_records(tmp.path()).unwrap();
+                assert!(rows.iter().all(|row| row.op != OutboxOp::Reopen));
+                assert!(drained(&tmp).is_empty(), "{change}");
+            } else {
+                assert_eq!(drained(&tmp), ["completed"], "{change}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_after_a_reopen_that_stopped_halfway_is_sent() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let folder = tmp.path().join("tasks/active");
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap());
+        mode(0o500);
+        let reopen = request(TaskTransitionKind::Reopen, &hash, ARCHIVED);
+        let stopped = task_transition(work(&tmp), reopen);
+        mode(0o700);
+        stopped.unwrap_err();
+        // Active, but still in the archive.
+        let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
+        assert!(raw.contains("status: active"), "{raw}");
+        step(&tmp, TaskTransitionKind::Complete, ARCHIVED);
+        assert_only(&drained(&tmp), "completed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undoing_a_copy_keeps_the_completion_of_the_other_note() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let copy = tmp.path().join("tasks/archive/copy.md");
+        fs::copy(tmp.path().join(ARCHIVED), &copy).unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, "tasks/archive/copy.md");
+        // Two notes name the item, so Maru cannot say which one it is.
+        assert!(drained(&tmp).is_empty());
+        let copy = tmp.path().join("tasks/active/copy.md");
+        let raw = fs::read_to_string(&copy).unwrap();
+        fs::write(&copy, raw.replace("googleTaskId: g-1\n", "")).unwrap();
+        assert_eq!(drained(&tmp), ["completed"]);
+    }
+
     #[test]
     fn cancel_moves_to_archive_without_provider_ops() {
         let (tmp, hash, rel) = setup_task("---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n");
