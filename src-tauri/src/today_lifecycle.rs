@@ -1476,8 +1476,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_reopen_that_stops_leaves_the_note_and_the_completion_in_step() {
-        // Before the note is written: it stays done, so the completion is still owed.
+    fn a_reopen_that_cannot_write_the_note_keeps_the_completion() {
+        // The note stays done, so its completion is still owed.
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         let row = list_records(tmp.path()).unwrap();
@@ -1501,16 +1501,38 @@ mod tests {
         let calls = drained(&tmp);
         assert_eq!(calls.len(), 1, "{calls:?}");
         assert!(calls[0].contains("completed"), "{calls:?}");
+    }
 
-        // After it: the row is still there and the note is active, so no call is made.
-        let (tmp, _, _) = setup_task(LINKED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        let file = row_file(&tmp, &list_records(tmp.path()).unwrap()[0].id);
-        let row = fs::read(&file).unwrap();
-        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
-        fs::write(file, row).unwrap();
-        today_outbox::recover_outbox(tmp.path()).unwrap();
-        assert!(drained(&tmp).is_empty());
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_that_cannot_be_removed_is_not_sent_and_the_reopen_can_be_repeated() {
+        use std::os::unix::fs::PermissionsExt;
+        for repeat in [false, true] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            let row = list_records(tmp.path()).unwrap();
+            let outbox = tmp.path().join(".maru/today/outbox");
+            let mode = |mode| fs::set_permissions(&outbox, fs::Permissions::from_mode(mode));
+            let hash = revision_for(&fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap());
+            mode(0o500).unwrap();
+            let reopen = request(TaskTransitionKind::Reopen, &hash, ARCHIVED);
+            let error = task_transition(work(&tmp), reopen).unwrap_err();
+            mode(0o700).unwrap();
+            for part in [row[0].id.as_str(), ".maru/today/outbox", "reopen"] {
+                assert!(error.message.contains(part), "{}", error.message);
+            }
+            // The note is written but not moved yet, and the row is still there.
+            let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
+            assert!(raw.contains("status: active"), "{raw}");
+            assert_eq!(list_records(tmp.path()).unwrap(), row);
+            if repeat {
+                step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+                assert!(tmp.path().join(ACTIVE).is_file());
+                assert!(list_records(tmp.path()).unwrap().is_empty());
+            }
+            today_outbox::recover_outbox(tmp.path()).unwrap();
+            assert!(drained(&tmp).is_empty(), "repeat: {repeat}");
+        }
     }
 
     #[test]
