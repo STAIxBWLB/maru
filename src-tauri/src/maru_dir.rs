@@ -230,6 +230,7 @@ pub const MARU_LAYOUT: &[MaruLayoutEntry] = &[
             total_bytes: Some(64 * 1024 * 1024)
         }
     ),
+    layout!("send-locks", Home, Runtime, "today_outbox", false),
     layout!("env", Home, Legacy, "skill_host", false),
     layout!("skills", Home, Legacy, "maru_dir", true),
     layout!(

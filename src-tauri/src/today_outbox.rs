@@ -11,7 +11,8 @@
 //   aware: complete → note done, reopen → note no longer done, delete →
 //   note gone) is marked `ready` (sync is still owed); otherwise it is
 //   dropped (the mutation never happened, so nothing to sync).
-// - `syncing`: set while a gws call is in flight. A crash leaves it behind;
+// - `syncing`: set while a gws call is in flight. A crash leaves it behind, and
+//   only a process that sees that nobody sends (`send_lock`) recovers it;
 //   legacy markerless records recover as `ready`. A provider-outcome marker
 //   recovers as `authBlocked`, requiring explicit reconciliation/retry.
 // - `retryNeeded`: retried once `nextRetryAt <= now` on the backoff schedule
@@ -26,6 +27,7 @@
 // in that chain retries as a patch instead of a second insert.
 
 mod send_gate;
+mod send_lock;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
@@ -40,8 +42,9 @@ use crate::atomic_file::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
-// Only process-local ownership survives while a provider call runs. No domain or
-// path guard spans the subprocess; dead weak entries are crash/unwind recoverable.
+// Ownership inside this process while a provider call runs; `send_lock` tells the
+// other processes. No domain or path guard spans the subprocess; dead weak entries
+// are crash/unwind recoverable.
 static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // Persisted lastError prefixes, using existing schema fields. Plan26 must show
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
@@ -845,7 +848,10 @@ pub(crate) fn recover_outbox_in_transaction(
     now: &str,
 ) -> Result<OutboxRecovery, String> {
     admit_recovery(workspace, lease, work)?;
-    recover_admitted(lease, work, ids, now)
+    match recover_admitted(lease, work, ids, now)? {
+        (_, Some(unchecked)) => Err(unchecked),
+        (outcome, None) => Ok(outcome),
+    }
 }
 
 /// Every reason to refuse a recovery before it changes a row.
@@ -862,16 +868,20 @@ fn admit_recovery(
 }
 
 /// Only after `admit_recovery`. A failure can leave rows that it saved before.
+/// The text beside the outcome tells why `syncing` rows could not be checked; they
+/// stay as they are, and every other row is handled.
 fn recover_admitted(
     lease: &PathTransactionLease,
     work: &Path,
     ids: Option<&[String]>,
     now: &str,
-) -> Result<OutboxRecovery, String> {
+) -> Result<(OutboxRecovery, Option<String>), String> {
     let mut outcome = OutboxRecovery {
         recovered: 0,
         dropped: 0,
     };
+    // Taken for the first `syncing` row and freed on return, before this run sends.
+    let mut nobody_sends = None;
     for mut record in list_records(work)?
         .into_iter()
         .filter(|r| is_chosen(ids, r))
@@ -895,6 +905,12 @@ fn recover_admitted(
                     continue;
                 }
                 drop(active);
+                if !matches!(
+                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(work)),
+                    Ok(Some(_))
+                ) {
+                    continue;
+                }
                 if !send_gate::outcome_unknown(&record) && send_gate::insert_unconfirmed(&record) {
                     // An older version stored no mark, and `Ready` would hide that
                     // this insert was cut off during its call.
@@ -934,7 +950,10 @@ fn recover_admitted(
             _ => {}
         }
     }
-    Ok(outcome)
+    let unchecked = nobody_sends.and_then(Result::err).map(|error| {
+        format!("Cannot tell whether another Maru process is still sending a request, so an interrupted one was left as it is. {error}, then sync again")
+    });
+    Ok((outcome, unchecked))
 }
 
 /// Op-aware "did the local mutation land" predicate for prepared records.
@@ -1376,6 +1395,9 @@ fn drain_record(
         originals.push(PathTransactionParent::capture(existing)?);
     }
     let owner = OutboxFlight(Arc::new(()));
+    // Lives until this function returns: before the result is saved, the row still
+    // looks interrupted to every other process.
+    let mut send_lock = None;
     let claimed = with_path_transactions(
         outbox_transaction_request(work)?.require_parent_snapshot(caller_parent)?,
         |lease| {
@@ -1422,6 +1444,16 @@ fn drain_record(
             let mut marked = None;
             if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
                 return Ok(Err((OutboxStatus::Ready, None)));
+            }
+            if matches!(decision, Decision::Send(..)) {
+                match send_lock::sending(work) {
+                    Ok(lock) => send_lock = Some(lock),
+                    Err(error) => {
+                        decision = Decision::Hold(format!(
+                            "Nothing was sent. {error}; the next sync tries this request again"
+                        ));
+                    }
+                }
             }
             if let Decision::Send(call, raw) = &decision {
                 if let Some(reason) = send_gate::note_changed(work, call, raw) {
@@ -1988,6 +2020,7 @@ pub(crate) fn drain_reporting(
             });
         }
     }
+    let unchecked = recovery.as_ref().ok().and_then(|(_, error)| error.clone());
     if let Err(error) = recovery {
         for record in records
             .iter()
@@ -2038,7 +2071,11 @@ pub(crate) fn drain_reporting(
                 let reason = guard.held_now(&record);
                 outcome.leave(&record, UnfinishedState::Held, reason);
             } else if chosen && record.status != OutboxStatus::Synced {
-                outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
+                let reason = unchecked
+                    .clone()
+                    .filter(|_| record.status == OutboxStatus::Syncing)
+                    .unwrap_or_else(|| OTHER_SYNC.into());
+                outcome.leave(&record, UnfinishedState::NotSent, reason);
             }
             continue;
         }
@@ -2065,9 +2102,6 @@ pub(crate) fn drain_reporting(
         outcome.leave(&record, UnfinishedState::Held, reason);
     }
     drop(workspace);
-    if due.is_empty() {
-        return Ok(outcome);
-    }
     // The rows that a note ends come first, so no other row can stop them.
     due.sort_by_key(|(answered, _)| !answered);
     let mut stopped: Option<(String, String)> = None;
@@ -2179,6 +2213,8 @@ pub(crate) fn drain_reporting(
             _ => *outcome.failed_for(counts) += 1,
         }
     }
+    // It stopped no other row, so an error of the run itself comes before it.
+    outcome.error = outcome.error.or(unchecked);
     Ok(outcome)
 }
 
