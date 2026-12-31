@@ -39,8 +39,8 @@ use crate::today_calendar::{
 };
 use crate::today_outbox::{
     drain_reporting, enqueue_record_locked, link_conflict, list_all_records, list_records,
-    CalendarPayload, DrainOutcome, InsertGuard, OutboxListing, OutboxOp, OutboxRecord,
-    OutboxRecordDraft, OutboxStatus, SentCounts,
+    outbox_dir_for, CalendarPayload, DrainOutcome, InsertGuard, OutboxListing, OutboxOp,
+    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -837,31 +837,50 @@ fn sync_reporting(
     outcome.sent = std::mem::take(&mut drain.sent);
     outcome.task_failed = drain.other_failed;
     outcome.task_blocked = drain.other_blocked;
-    // The drain may have ended what a note was waiting for. Without the list,
-    // the notes keep the answer from before it.
-    match list_all_records(&work) {
-        Ok(OutboxListing { records, .. }) => {
-            let guard = InsertGuard::new(&work, &records);
-            outcome.changes.retain_mut(|change| {
-                if change.action != "pending" {
-                    return true;
-                }
-                let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
-                let header = note_frontmatter(&raw);
-                let event_id = link_value(&header, EVENT_KEYS);
-                let reason = link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header)
-                    .or_else(|| {
-                        let event_id = event_id.as_deref();
-                        waits(&records, &guard, &change.rel_path, event_id, &destination)
-                    });
-                change.reason = reason.clone().filter(|reason| !reason.is_empty());
-                reason.is_some()
-            });
+    // The drain may have ended what a note was waiting for. A request that cannot
+    // be read now still waits, unless this run ended it.
+    let (mut listing, complete) = match list_all_records(&work) {
+        Ok(listing) => {
+            // A folder that is gone lists as an empty one.
+            let complete = listing.unreadable.is_empty() && outbox_dir_for(&work).is_dir();
+            (listing, complete)
         }
         Err(unread) => {
             error.get_or_insert_with(|| drain.named_in(unread));
+            (OutboxListing::default(), false)
         }
+    };
+    if !complete {
+        let read: HashSet<String> = listing.records.iter().map(|r| r.id.clone()).collect();
+        listing.records.extend(
+            records
+                .iter()
+                .filter(|r| !read.contains(&r.id) && !drain.ended.contains(&r.id))
+                .cloned(),
+        );
     }
+    let guard = InsertGuard::new(&work, &listing.records);
+    outcome.changes.retain_mut(|change| {
+        if change.action != "pending" {
+            return true;
+        }
+        let raw = fs::read_to_string(work.join(&change.rel_path)).unwrap_or_default();
+        let header = note_frontmatter(&raw);
+        let event_id = link_value(&header, EVENT_KEYS);
+        let reason =
+            link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header).or_else(|| {
+                let event_id = event_id.as_deref();
+                waits(
+                    &listing.records,
+                    &guard,
+                    &change.rel_path,
+                    event_id,
+                    &destination,
+                )
+            });
+        change.reason = reason.clone().filter(|reason| !reason.is_empty());
+        reason.is_some()
+    });
     outcome.pending = outcome
         .changes
         .iter()
@@ -2036,31 +2055,48 @@ mod tests {
 
     #[test]
     fn a_list_that_cannot_be_read_after_the_sending_hides_no_result() {
-        const SOON: &str = "2026-07-21T12:00:01+09:00";
-        let tmp = fixture();
-        // The changed time of this event waits for its next try.
-        update_without_an_event(&tmp, false);
-        write(&tmp.path().join("tasks/active/new.md"), FOCUS);
-        let work = tmp.path().to_string_lossy().to_string();
-        let outbox = tmp.path().join(".maru/today/outbox");
-        let bin = tmp.path().join("gws-breaks-the-outbox");
-        crate::test_support::write_executable_fixture(
-            &bin,
-            format!(
-                "#!/bin/sh\nmv {0} {0}.moved\necho x > {0}\necho '{{\"id\":\"ev-1\"}}'\n",
-                outbox.display()
-            ),
-            0o755,
-        )
-        .unwrap();
-        let gws = bin.to_string_lossy().to_string();
-        let (outcome, error) =
-            sync_reporting(work, None, Some(gws), SOON.to_string(), false).unwrap();
-        assert!(error.is_some());
-        assert_eq!((outcome.inserts, outcome.pending), (1, 1), "{outcome:?}");
-        let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
-        assert!(printed.contains("tasks/active/new.md"), "{printed}");
-        assert!(printed.contains("tasks/active/focus.md"), "{printed}");
+        const EARLY: &str = "2026-07-21T12:00:01+09:00";
+        const DUE: &str = "2026-07-21T13:00:00+09:00";
+        // What the insert of the new note leaves in the place of the folder.
+        for (left, retried) in [
+            ("mv outbox moved; echo x > outbox", false),
+            ("mv outbox moved", false),
+            ("for f in outbox/*; do echo x > \"$f\"; done", false),
+            ("mv outbox moved; echo x > outbox", true),
+            ("mv outbox moved", true),
+            ("for f in outbox/*; do echo x > \"$f\"; done", true),
+        ] {
+            let tmp = fixture();
+            // The changed time of this event waits for its next try.
+            update_without_an_event(&tmp, false);
+            write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+            let work = tmp.path().to_string_lossy().to_string();
+            let bin = tmp.path().join("gws-breaks-the-outbox");
+            let script = format!(
+                "#!/bin/sh\nset -e\ncase \"$*\" in\n*'events insert'*)\ncd \"$(dirname \"$0\")/.maru/today\"\n{left}\necho '{{\"id\":\"ev-1\"}}' ;;\n*) echo '{{\"id\":\"evt-1\"}}' ;;\nesac\n"
+            );
+            crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+            let gws = bin.to_string_lossy().to_string();
+            let now = if retried { DUE } else { EARLY };
+            let (outcome, error) =
+                sync_reporting(work, None, Some(gws), now.to_string(), false).unwrap();
+            let case = format!("{left}, retried {retried}: {outcome:?}");
+            assert!(error.is_some(), "{case}");
+            // Google confirmed both, although Maru could not store the new one.
+            let sent = (outcome.sent.inserts, outcome.sent.patches);
+            assert_eq!(sent, (1, usize::from(retried)), "{case}");
+            assert_eq!(outcome.drained, usize::from(retried), "{case}");
+            assert_eq!(outcome.blocked, 1, "{case}");
+            // Only a request that this run ended is no longer waited for.
+            assert_eq!(outcome.pending, usize::from(!retried), "{case}");
+            let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
+            assert!(printed.contains("tasks/active/new.md"), "{printed}");
+            assert_eq!(
+                printed.contains("tasks/active/focus.md"),
+                !retried,
+                "{printed}"
+            );
+        }
     }
 
     #[test]

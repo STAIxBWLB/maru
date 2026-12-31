@@ -215,8 +215,12 @@ pub struct DrainOutcome {
     /// Inserts of this run whose result nobody knows, included in `blocked`.
     #[serde(default)]
     pub unconfirmed: usize,
+    /// What Google confirmed, also when Maru could not store the answer.
     #[serde(skip)]
     pub sent: SentCounts,
+    /// Requests that this run ended, so no note waits for them any more.
+    #[serde(skip)]
+    pub ended: Vec<String>,
     /// New items Google refused for good. Their records are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<RefusedInsert>,
@@ -361,7 +365,7 @@ pub struct OutboxRecovery {
 
 // --- Storage ----------------------------------------------------------------
 
-fn outbox_dir_for(work: &Path) -> PathBuf {
+pub(crate) fn outbox_dir_for(work: &Path) -> PathBuf {
     today_dir(work).join("outbox")
 }
 
@@ -1595,6 +1599,10 @@ fn drain_record(
     } else {
         Some(record.google_task_id.clone())
     };
+    // Without an ID, nobody knows whether an insert made an item.
+    if provider_succeeded && provider_id.is_some() {
+        run.sent.add(op, inserted);
+    }
     let commit = || {
         let workspace = AtaskWorkspaceLock::acquire(work)?;
         let mut request = transaction_request_with(work, Some(&call.task_path))?;
@@ -1767,6 +1775,7 @@ fn drain_record(
                             now_iso.to_string(),
                         );
                         if refused {
+                            run.ended.push(record.id.clone());
                             run.refused.push(RefusedInsert {
                                 rel_path: call.task_path.clone(),
                                 reason: detail,
@@ -1819,9 +1828,6 @@ fn drain_record(
     };
     match commit() {
         Ok(status) => {
-            if provider_succeeded && status == OutboxStatus::Synced {
-                run.sent.add(op, inserted);
-            }
             // `Ready` is a row that was put back as it was: nothing of it is saved.
             let saved = (status != OutboxStatus::Ready).then_some(record);
             Ok((status, saved))
@@ -2052,6 +2058,9 @@ pub(crate) fn drain_reporting(
             &caller_parent,
             &mut outcome,
         );
+        if !counts {
+            outcome.sent = before;
+        }
         let (status, saved) = match drained {
             Ok(drained) => drained,
             Err(error) => {
@@ -2088,9 +2097,6 @@ pub(crate) fn drain_reporting(
             outcome.error = Some(error);
             continue;
         }
-        if !counts {
-            outcome.sent = before;
-        }
         // The record of a refused insert is gone and was never saved with this
         // status; `refused` has its reason.
         let stored = match status {
@@ -2118,7 +2124,10 @@ pub(crate) fn drain_reporting(
             });
         }
         match status {
-            OutboxStatus::Synced => outcome.drained += usize::from(counts),
+            OutboxStatus::Synced => {
+                outcome.drained += usize::from(counts);
+                outcome.ended.push(record.id);
+            }
             OutboxStatus::AuthBlocked => {
                 *outcome.blocked_for(counts) += 1;
                 // A held chosen row was not saved and is still what it was.
