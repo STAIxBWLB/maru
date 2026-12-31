@@ -9,6 +9,7 @@ import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import type {
   DrainOutcome,
+  OutboxListing,
   OutboxRecord,
   TodaySnapshot,
   UnfinishedRequest,
@@ -91,13 +92,18 @@ function webAction(overrides: Partial<WebActionSummary> = {}): WebActionSummary 
 const contextReload = vi.fn(async () => null);
 const roots: Root[] = [];
 
+const listing = (
+  records: OutboxRecord[],
+  unreadable: OutboxListing["unreadable"] = [],
+): OutboxListing => ({ records, unreadable });
+
 async function renderSection(
   records: OutboxRecord[],
   pending: WebActionSummary[] = [],
   topPending = false,
   topTruncated = 0,
 ): Promise<HTMLElement> {
-  vi.mocked(readTaskIntegrations).mockResolvedValue(records);
+  vi.mocked(readTaskIntegrations).mockResolvedValue(listing(records));
   vi.mocked(webActionsScan).mockResolvedValue(pending);
   vi.mocked(webActionsImportTop).mockResolvedValue(
     topPending
@@ -393,7 +399,7 @@ describe("TodaySyncStatus", () => {
       headerButton(container).click();
     });
     // The request is gone, so the list is empty after the reload.
-    vi.mocked(readTaskIntegrations).mockResolvedValue([]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([]));
     const retry = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.includes(translate("ko", "today.sync.retry")),
     )!;
@@ -634,9 +640,9 @@ describe("TodaySyncStatus", () => {
     const container = await renderSection([refused]);
     await act(async () => headerButton(container).click());
     vi.mocked(webActionRepairTaskListLinkage).mockResolvedValue({ changed: true });
-    vi.mocked(readTaskIntegrations).mockResolvedValue([
-      { ...refused, googleTaskListId: "list-default" },
-    ]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([{ ...refused, googleTaskListId: "list-default" }]),
+    );
     const repair = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.includes(translate("ko", "today.sync.repairTaskList")),
     );
@@ -801,10 +807,10 @@ describe("TodaySyncStatus", () => {
     expect(rows[0]).toContain("tasks/active/ready.md");
 
     // A request that arrives while the question is open is not sent.
-    vi.mocked(readTaskIntegrations).mockResolvedValue([
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([
       ...waiting,
       record({ id: "ob-late", status: "ready" }),
-    ]);
+    ]));
     await press("today.sync.refreshConfirm");
     expect(taskIntegrationsDrain).toHaveBeenCalledTimes(1);
     expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws", [
@@ -1056,7 +1062,40 @@ describe("TodaySyncStatus", () => {
     ]);
 
     // A read that works takes the line away.
-    vi.mocked(readTaskIntegrations).mockResolvedValue([]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([]));
+    await press("today.sync.refresh");
+    expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
+  });
+
+  it("names each outbox file that cannot be read, also when nothing else is shown", async () => {
+    const container = await renderSection([]);
+    const files = [
+      { file: "/tmp/other/.maru/today/outbox/ob-1.json", reason: "expected value" },
+      { file: "/tmp/other/.maru/today/outbox/ob-2.json", reason: "Permission denied" },
+    ];
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], files));
+    await renderWorkspace(roots[0], "/tmp/other");
+    expect(headerButton(container).textContent).toContain(
+      translate("ko", "today.sync.unreadable"),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const lines = files.map((entry) => translate("ko", "today.sync.fileUnreadable", entry));
+    expect(results(container)).toEqual(lines);
+
+    // The other requests stay in the list, and only they can be sent.
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ status: "ready" })], files),
+    );
+    await press("today.sync.refresh");
+    expect(dialogRows()).toHaveLength(1);
+    await press("dialog.cancel");
+    expect(container.querySelectorAll(".today-sync-status-row")).toHaveLength(1);
+    expect(results(container)).toEqual(lines);
+
+    // The lines go once the files are repaired or removed.
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([]));
     await press("today.sync.refresh");
     expect(results(container)).toEqual([translate("ko", "today.sync.refreshNothing")]);
   });
@@ -1311,7 +1350,7 @@ describe("TodaySyncStatus", () => {
   it("does not call a request unsent that another sync finished before a rejected run", async () => {
     const container = await renderSection([record({ status: "retryNeeded", lastError: "503" })]);
     vi.mocked(taskIntegrationsDrain).mockRejectedValueOnce("workspace is read-only");
-    vi.mocked(readTaskIntegrations).mockResolvedValue([record({ status: "synced" })]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([record({ status: "synced" })]));
     await act(async () => {
       headerButton(container).click();
     });
@@ -1349,9 +1388,9 @@ describe("TodaySyncStatus", () => {
   ) {
     const container = await renderSection([record(before)]);
     vi.mocked(taskIntegrationsDrain).mockImplementationOnce(async (_work, at) => {
-      vi.mocked(readTaskIntegrations).mockResolvedValue([
+      vi.mocked(readTaskIntegrations).mockResolvedValue(listing([
         record({ ...before, updatedAt: at, ...after(at) }),
-      ]);
+      ]));
       return { drained: 0, failed: 0, blocked: 0, unfinished: [unfinished(entry)] };
     });
     await act(async () => {
@@ -1445,9 +1484,9 @@ describe("TodaySyncStatus", () => {
     await press("today.sync.retry");
     expect(results(container)).toHaveLength(1);
 
-    vi.mocked(readTaskIntegrations).mockResolvedValue([
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([
       record({ status: "retryNeeded", lastError: "Backend Error", updatedAt: "2099-01-01T00:00:00Z" }),
-    ]);
+    ]));
     await closePanel();
     container = await reopenPanel();
     const row = container.querySelector(".today-sync-status-row")!;
@@ -1459,7 +1498,7 @@ describe("TodaySyncStatus", () => {
   it("does not let an older read replace the list of a later one", async () => {
     const container = await renderSection([record({ status: "retryNeeded" })]);
     vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ drained: 1, failed: 0, blocked: 0 });
-    let older: (records: OutboxRecord[]) => void = () => {};
+    let older: (current: OutboxListing) => void = () => {};
     vi.mocked(readTaskIntegrations).mockImplementationOnce(
       () => new Promise((resolve) => { older = resolve; }),
     );
@@ -1467,10 +1506,10 @@ describe("TodaySyncStatus", () => {
       headerButton(container).click();
     });
     await press("today.sync.retry");
-    vi.mocked(readTaskIntegrations).mockResolvedValue([record({ status: "synced" })]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([record({ status: "synced" })]));
     await press("today.sync.refresh");
     await act(async () => {
-      older([record({ status: "retryNeeded" })]);
+      older(listing([record({ status: "retryNeeded" })]));
     });
     expect(container.querySelector(".today-sync-badge")?.textContent).toBe(
       translate("ko", "today.sync.status.synced"),

@@ -368,7 +368,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     delete waits while its note has the request line of an event insert with an
     unknown result. While a file in `.maru/today/outbox/`
     cannot be read, a new item, an event delete and a request whose note has an ID
-    but no list or calendar wait and name that file.
+    but no list or calendar wait and name that file. **Today > Sync status**
+    names each such file with the reason and the next step.
     An event insert or update whose note is gone ends
     without a call, and the next calendar sync plans what is left. Two notes with the same ID or request line are ambiguous,
     also when they say the same: remove it from the copy. Maru does not change a
@@ -385,7 +386,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     request that failed or was held in this run, with the reason. It also sends
     the task requests that are due and counts them on their own.
     `maru calendar-sync` exits with 1 when a request failed or was held in this
-    run, with and without `--json`. A request held since an earlier run does not
+    run, and when an error such as a missing gws stopped the sending, with and
+    without `--json`. Once the sending starts, the JSON result is printed in every
+    such case; an error before that prints no result. The error is
+    on standard error. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
   - Each control in **Today > Sync status** sends only its own requests.
     **Retry** sends the request on that row. **Apply web changes** sends the

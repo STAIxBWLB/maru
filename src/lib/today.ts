@@ -681,8 +681,14 @@ export async function taskIntegrationsRetry(
   return todayInvoke<RetryOutcome>("task_integrations_retry", { workPath, ids: ids ?? null, nowIso });
 }
 
-export async function readTaskIntegrations(workPath: string): Promise<OutboxRecord[]> {
-  return todayInvoke<OutboxRecord[]>("read_task_integrations", { workPath });
+/** The stored requests, and the outbox files that Maru cannot read. */
+export interface OutboxListing {
+  records: OutboxRecord[];
+  unreadable: { file: string; reason: string }[];
+}
+
+export async function readTaskIntegrations(workPath: string): Promise<OutboxListing> {
+  return todayInvoke<OutboxListing>("read_task_integrations", { workPath });
 }
 
 export async function webActionsScan(workPath: string): Promise<WebActionSummary[]> {

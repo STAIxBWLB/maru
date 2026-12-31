@@ -30,7 +30,7 @@
 // calendar are never touched.
 
 use crate::atask_lock::AtaskWorkspaceLock;
-use crate::atomic_file::write_atomic;
+use crate::atomic_file::{write_atomic, PathTransactionParent};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::inbox_settings::workspace_config_path;
 use crate::today::parse_timezone;
@@ -38,8 +38,9 @@ use crate::today_calendar::{
     parse_event_time, string_field, CalendarPublishReservation, COMMITMENT_ROOTS,
 };
 use crate::today_outbox::{
-    drain_counting, enqueue_record_locked, link_conflict, list_records, CalendarPayload,
-    InsertGuard, OutboxOp, OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
+    drain_reporting, enqueue_record_locked, link_conflict, list_all_records, list_records,
+    outbox_dir_for, CalendarPayload, DrainOutcome, InsertGuard, OutboxListing, OutboxOp,
+    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts, UnfinishedState,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -515,8 +516,8 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
 pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
-    /// | `refused`, or `held` | `failed` for a request of this run that Google
-    /// did not carry out, task requests included
+    /// | `refused`, or `held` | `failed` | `not sent` for a request of this run
+    /// that Google did not carry out, task requests included
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
@@ -628,6 +629,21 @@ pub fn calendar_sync_run(
     now_iso: String,
     dry_run: bool,
 ) -> Result<CalendarSyncOutcome, String> {
+    match sync_reporting(work_path, destination, gws_path, now_iso, dry_run)? {
+        (_, Some(error)) => Err(error),
+        (outcome, None) => Ok(outcome),
+    }
+}
+
+/// The same run, with the outcome also when an error stopped the sending or the
+/// list could not be read after it. The error names the requests that ended.
+fn sync_reporting(
+    work_path: String,
+    destination: Option<String>,
+    gws_path: Option<String>,
+    now_iso: String,
+    dry_run: bool,
+) -> Result<(CalendarSyncOutcome, Option<String>), String> {
     let work = normalize_existing_dir(&work_path)?;
     DateTime::parse_from_rfc3339(&now_iso)
         .map_err(|err| format!("now_iso must be RFC3339: {err}"))?;
@@ -796,7 +812,7 @@ pub fn calendar_sync_run(
     }
 
     let Some(workspace) = workspace else {
-        return Ok(outcome);
+        return Ok((outcome, None));
     };
     if ledger_dirty {
         save_ledger(&work, &ledger)?;
@@ -805,18 +821,57 @@ pub fn calendar_sync_run(
         enqueue_record_locked(&workspace, &work, draft, &now_iso)?;
     }
     drop(workspace);
-    let drain = drain_counting(work_path, now_iso, gws_path, None, |op| op.is_calendar())?;
+    let folder = PathTransactionParent::capture(&outbox_dir_for(&work));
+    let run = drain_reporting(work_path, now_iso, gws_path, None, |op| op.is_calendar());
+    let (mut drain, mut error) = match run {
+        Ok(mut drain) => {
+            let error = drain.error.take().map(|error| drain.named_in(error));
+            (drain, error)
+        }
+        Err(error) => (DrainOutcome::default(), Some(error)),
+    };
     outcome.drained = drain.drained;
     outcome.failed = drain.failed;
     outcome.blocked = drain.blocked;
     outcome.sign_in_required = drain.sign_in_required;
     outcome.unconfirmed = drain.unconfirmed;
-    outcome.sent = drain.sent;
+    outcome.sent = std::mem::take(&mut drain.sent);
     outcome.task_failed = drain.other_failed;
     outcome.task_blocked = drain.other_blocked;
-    // The drain may have ended what a note was waiting for.
-    let records = list_records(&work)?;
-    let guard = InsertGuard::new(&work, &records);
+    // The drain may have ended what a note was waiting for. A request that cannot
+    // be read now still waits, unless this run ended it.
+    let (mut listing, complete) = match list_all_records(&work) {
+        Ok(listing) => {
+            // A folder that is gone or was replaced lists as an empty one.
+            let complete = listing.unreadable.is_empty()
+                && folder.is_ok_and(|folder| folder.revalidate().is_ok());
+            (listing, complete)
+        }
+        Err(unread) => {
+            error.get_or_insert_with(|| drain.named_in(unread));
+            (OutboxListing::default(), false)
+        }
+    };
+    if !complete {
+        let read: HashSet<String> = listing.records.iter().map(|r| r.id.clone()).collect();
+        listing.records.extend(
+            records
+                .iter()
+                .filter(|r| !read.contains(&r.id) && !drain.ended.contains(&r.id))
+                .cloned()
+                .map(|mut record| {
+                    // What this run learned replaces the reason from before it.
+                    let tried = drain.unfinished.iter().find(|request| {
+                        request.id == record.id && request.state != UnfinishedState::NotSent
+                    });
+                    if let Some(request) = tried {
+                        record.last_error = Some(request.reason.clone());
+                    }
+                    record
+                }),
+        );
+    }
+    let guard = InsertGuard::new(&work, &listing.records);
     outcome.changes.retain_mut(|change| {
         if change.action != "pending" {
             return true;
@@ -827,7 +882,13 @@ pub fn calendar_sync_run(
         let reason =
             link_conflict(OutboxOp::CalendarUpsert, &change.rel_path, &header).or_else(|| {
                 let event_id = event_id.as_deref();
-                waits(&records, &guard, &change.rel_path, event_id, &destination)
+                waits(
+                    &listing.records,
+                    &guard,
+                    &change.rel_path,
+                    event_id,
+                    &destination,
+                )
             });
         change.reason = reason.clone().filter(|reason| !reason.is_empty());
         reason.is_some()
@@ -862,7 +923,7 @@ pub fn calendar_sync_run(
             });
         }
     }
-    Ok(outcome)
+    Ok((outcome, error))
 }
 
 // --- CLI -----------------------------------------------------------------------------
@@ -1056,8 +1117,8 @@ fn problem_records(work: &Path) -> Vec<ProblemRecord> {
 }
 
 /// `maru calendar-sync`: the daily job's entry point. Exit 1 when a request of
-/// this run failed or was held, 0 otherwise, 2 on usage errors. A request held
-/// since an earlier run does not count.
+/// this run failed or was held or an error stopped the run, 0 otherwise, 2 on
+/// usage errors. A request held since an earlier run does not count.
 pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
     let mut work: Option<String> = None;
     let mut destination: Option<String> = None;
@@ -1109,36 +1170,41 @@ pub(crate) fn run_calendar_sync(args: &[String]) -> i32 {
         Ok(path) => path,
         Err(err) => return crate::cli_output::fail(&format!("calendar-sync: {err}")),
     };
-    match calendar_sync_run(work, destination, gws, now_iso, dry_run) {
-        Ok(outcome) => {
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&outcome).unwrap_or_default()
-                );
-            } else {
-                println!(
-                    "{}",
-                    render_calendar_sync(
-                        &crate::cli_output::stdout_style(),
-                        &outcome,
-                        &if outcome.problems() > 0 {
-                            problem_records(&work_for_report)
-                        } else {
-                            Vec::new()
-                        },
-                        &work_for_report,
-                    )
-                );
+    match sync_reporting(work, destination, gws, now_iso, dry_run) {
+        Ok((outcome, error)) => {
+            if let Some(text) = run_output(&outcome, error.is_some(), json, &work_for_report) {
+                println!("{text}");
             }
-            if outcome.problems() == 0 {
-                0
-            } else {
-                1
+            match error {
+                Some(error) => crate::cli_output::fail(&format!("calendar-sync: {error}")),
+                None => i32::from(outcome.problems() > 0),
             }
         }
         Err(err) => crate::cli_output::fail(&format!("calendar-sync: {err}")),
     }
+}
+
+/// What a run prints on standard output. The text form of a run that an error
+/// stopped is that error, which names the requests on standard error.
+fn run_output(
+    outcome: &CalendarSyncOutcome,
+    stopped: bool,
+    json: bool,
+    work: &Path,
+) -> Option<String> {
+    if json {
+        return Some(serde_json::to_string_pretty(outcome).unwrap_or_default());
+    }
+    if stopped {
+        return None;
+    }
+    let problems = if outcome.problems() > 0 {
+        problem_records(work)
+    } else {
+        Vec::new()
+    };
+    let style = crate::cli_output::stdout_style();
+    Some(render_calendar_sync(&style, outcome, &problems, work))
 }
 
 pub mod ipc {
@@ -1167,7 +1233,7 @@ pub mod ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::today_outbox::{read_task_integrations, task_integrations_retry};
+    use crate::today_outbox::{stored_requests, task_integrations_retry};
 
     const NOW: &str = "2026-07-21T09:00:00+09:00";
     const CHU_AIO: &str = "c_chuaio@group.calendar.google.com";
@@ -1194,8 +1260,7 @@ mod tests {
         crate::test_support::write_executable_fixture(
             &bin,
             format!(
-                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"{event_id}\"}}'\nexit 0\n",
-                log.display()
+                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/{name}.log\"\necho '{{\"id\":\"{event_id}\"}}'\nexit 0\n"
             ),
             0o755,
         )
@@ -1310,7 +1375,7 @@ mod tests {
         assert_eq!((outcome.pending, outcome.inserts), (1, 0));
         assert_eq!(count(&log, "events insert"), 0);
         assert_eq!(
-            read_task_integrations(tmp.path().to_string_lossy().into())
+            stored_requests(tmp.path().to_string_lossy().into())
                 .unwrap()
                 .len(),
             1
@@ -1336,7 +1401,7 @@ mod tests {
             crate::test_support::write_executable_fixture(&refuses, script, 0o755).unwrap();
             run(&tmp, &refuses, NOW);
             let work = tmp.path().to_string_lossy().to_string();
-            let rows = read_task_integrations(work.clone()).unwrap();
+            let rows = stored_requests(work.clone()).unwrap();
             assert_eq!(rows.len(), 1);
             assert_eq!(rows[0].sent_from.as_deref(), Some(first), "{rows:?}");
             assert!(note(&tmp, moved).contains("calendarEventInsert"));
@@ -1355,7 +1420,7 @@ mod tests {
             run(&tmp, &gws, "2026-07-21T14:00:00+09:00");
             assert_eq!(count(&log, "events insert"), 1, "retried first: {retried}");
             assert!(note(&tmp, moved).contains("calendarEventId: evt-2"));
-            let rows = read_task_integrations(work).unwrap();
+            let rows = stored_requests(work).unwrap();
             let ended = rows.iter().all(|row| row.status == OutboxStatus::Synced);
             assert!(ended, "{rows:?}");
         }
@@ -1419,7 +1484,7 @@ mod tests {
         run(&tmp, &refuses("gws-refuses", ""), later);
         assert_eq!(count(&log, "events insert"), 2);
         assert_eq!(count(&log, CHU_AIO), 0);
-        assert_eq!(read_task_integrations(work).unwrap().len(), 1);
+        assert_eq!(stored_requests(work).unwrap().len(), 1);
     }
 
     /// `FOCUS` with more header lines.
@@ -1719,7 +1784,7 @@ mod tests {
     }
 
     fn open_requests(tmp: &tempfile::TempDir) -> Vec<OutboxRecord> {
-        let rows = read_task_integrations(tmp.path().to_string_lossy().into_owned()).unwrap();
+        let rows = stored_requests(tmp.path().to_string_lossy().into_owned()).unwrap();
         rows.into_iter()
             .filter(|row| row.status != OutboxStatus::Synced)
             .collect()
@@ -1958,6 +2023,168 @@ mod tests {
     }
 
     #[test]
+    fn a_run_without_gws_still_has_a_result_to_print() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let work = tmp.path().to_string_lossy().to_string();
+        let missing = tmp.path().join("no-gws").to_string_lossy().to_string();
+        let args = |json: bool| {
+            let mut args = vec!["--work", &work, "--gws", &missing];
+            args.extend(json.then_some("--json"));
+            args.into_iter().map(String::from).collect::<Vec<_>>()
+        };
+        let (outcome, error) = sync_reporting(
+            work.clone(),
+            None,
+            Some(missing.clone()),
+            NOW.to_string(),
+            false,
+        )
+        .unwrap();
+        let error = error.unwrap();
+        assert!(error.starts_with("cli_missing: "), "{error}");
+        assert!(error.contains(&missing), "{error}");
+        // Nothing failed or is held, so the counts alone do not show the problem.
+        assert_eq!((outcome.inserts, outcome.problems()), (1, 0));
+        let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
+        let printed: serde_json::Value = serde_json::from_str(&printed).unwrap();
+        assert_eq!(printed["inserts"], 1);
+        let changes = printed["changes"].as_array().unwrap();
+        let left = changes
+            .iter()
+            .find(|change| change["action"] == "not sent")
+            .unwrap();
+        assert_eq!(left["relPath"], "tasks/active/focus.md");
+        assert_eq!(left["reason"], error);
+        assert_eq!(run_output(&outcome, true, false, tmp.path()), None);
+        assert_eq!(run_calendar_sync(&args(true)), 1);
+        assert_eq!(run_calendar_sync(&args(false)), 1);
+        // The button of the app still gets the error alone.
+        let same = calendar_sync_run(work, None, Some(missing.clone()), NOW.to_string(), false);
+        assert_eq!(same, Err(error));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_after_the_sending_hides_no_result() {
+        const EARLY: &str = "2026-07-21T12:00:01+09:00";
+        const DUE: &str = "2026-07-21T13:00:00+09:00";
+        // What the insert of the new note leaves in the place of the folder.
+        for (left, retried) in [
+            ("mv outbox moved; echo x > outbox", false),
+            ("mv outbox moved", false),
+            ("mv outbox moved; mkdir outbox", false),
+            ("for f in outbox/*; do echo x > \"$f\"; done", false),
+            ("mv outbox moved; echo x > outbox", true),
+            ("mv outbox moved", true),
+            ("mv outbox moved; mkdir outbox", true),
+            ("for f in outbox/*; do echo x > \"$f\"; done", true),
+        ] {
+            let tmp = fixture();
+            // The changed time of this event waits for its next try.
+            update_without_an_event(&tmp, false);
+            write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+            let work = tmp.path().to_string_lossy().to_string();
+            let bin = tmp.path().join("gws-breaks-the-outbox");
+            let script = format!(
+                "#!/bin/sh\nset -e\ncase \"$*\" in\n*'events insert'*)\ncd \"$(dirname \"$0\")/.maru/today\"\n{left}\necho '{{\"id\":\"ev-1\"}}' ;;\n*) echo '{{\"id\":\"evt-1\"}}' ;;\nesac\n"
+            );
+            crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+            let gws = bin.to_string_lossy().to_string();
+            let now = if retried { DUE } else { EARLY };
+            let (outcome, error) =
+                sync_reporting(work, None, Some(gws), now.to_string(), false).unwrap();
+            let case = format!("{left}, retried {retried}: {outcome:?}");
+            assert!(error.is_some(), "{case}");
+            // Google confirmed both, although Maru could not store the new one.
+            let sent = (outcome.sent.inserts, outcome.sent.patches);
+            assert_eq!(sent, (1, usize::from(retried)), "{case}");
+            assert_eq!(outcome.drained, usize::from(retried), "{case}");
+            assert_eq!(outcome.blocked, 1, "{case}");
+            // Only a request that this run ended is no longer waited for.
+            assert_eq!(outcome.pending, usize::from(!retried), "{case}");
+            let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
+            assert!(printed.contains("tasks/active/new.md"), "{printed}");
+            assert_eq!(
+                printed.contains("tasks/active/focus.md"),
+                !retried,
+                "{printed}"
+            );
+        }
+    }
+
+    /// Run once with a gws that moves the outbox away during `call` and then
+    /// answers as given.
+    fn run_that_loses_the_outbox(
+        tmp: &tempfile::TempDir,
+        call: &str,
+        answer: &str,
+    ) -> CalendarSyncOutcome {
+        let bin = tmp.path().join("gws-moves-the-outbox");
+        let script = format!(
+            "#!/bin/sh\nset -e\ncase \"$*\" in\n*'{call}'*)\ncd \"$(dirname \"$0\")/.maru/today\"\nmv outbox moved\n{answer} ;;\nesac\n"
+        );
+        crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+        let (outcome, error) = sync_reporting(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            Some(bin.to_string_lossy().to_string()),
+            "2026-07-21T13:00:00+09:00".to_string(),
+            false,
+        )
+        .unwrap();
+        assert!(error.is_some(), "{outcome:?}");
+        outcome
+    }
+
+    #[test]
+    fn an_insert_nobody_knows_about_is_unconfirmed_also_when_it_cannot_be_stored() {
+        for (answer, counts) in [
+            ("echo '{}'", (1, 1, 0)),
+            ("echo 'connection reset' >&2; exit 1", (1, 1, 0)),
+            // Google refused this one, so there is nothing to look for.
+            (
+                "echo '{\"error\":{\"code\":400,\"message\":\"bad\"}}'; exit 1",
+                (0, 0, 1),
+            ),
+        ] {
+            let tmp = fixture();
+            write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+            let outcome = run_that_loses_the_outbox(&tmp, "events insert", answer);
+            assert_eq!(
+                (outcome.blocked, outcome.unconfirmed, outcome.failed),
+                counts,
+                "{answer}: {outcome:?}"
+            );
+            assert_eq!(outcome.sent, SentCounts::default(), "{answer}");
+            let told = (outcome.changes.iter())
+                .filter_map(|change| change.reason.as_deref())
+                .any(|reason| reason.contains("Google may have created this item"));
+            assert_eq!(told, counts.1 == 1, "{answer}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_google_confirmed_does_not_keep_the_reason_of_an_earlier_try() {
+        let tmp = fixture();
+        update_without_an_event(&tmp, false);
+        let outcome = run_that_loses_the_outbox(&tmp, "events patch", "echo '{\"id\":\"evt-1\"}'");
+        assert_eq!(
+            (outcome.sent.patches, outcome.blocked, outcome.pending),
+            (1, 1, 1),
+            "{outcome:?}"
+        );
+        let [change] = &outcome.changes[..] else {
+            panic!("one row for the note: {outcome:?}");
+        };
+        let reason = change.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("provider_succeeded_local_commit_failed:"),
+            "{reason}"
+        );
+        assert!(!reason.contains("item_not_found"), "{reason}");
+    }
+
+    #[test]
     fn calendar_sync_inserts_once_and_is_idempotent() {
         let tmp = fixture();
         let (gws, log) = fake_gws(tmp.path(), "gws-ok", "evt-1");
@@ -1986,7 +2213,7 @@ mod tests {
         assert_eq!(second.unchanged, 1);
         assert_eq!(count(&log, "events insert"), 1);
         assert_eq!(
-            read_task_integrations(tmp.path().to_string_lossy().to_string())
+            stored_requests(tmp.path().to_string_lossy().to_string())
                 .unwrap()
                 .len(),
             1
@@ -2142,7 +2369,7 @@ mod tests {
                 },
                 "{name}"
             );
-            let left = read_task_integrations(tmp.path().to_string_lossy().into_owned()).unwrap();
+            let left = stored_requests(tmp.path().to_string_lossy().into_owned()).unwrap();
             assert!(
                 left.iter().all(|row| row.status == OutboxStatus::Synced),
                 "{name}: {left:?}"
@@ -2297,7 +2524,7 @@ mod tests {
             (1, 1, 0)
         );
         let work_path = tmp.path().to_string_lossy().to_string();
-        let records = read_task_integrations(work_path.clone()).unwrap();
+        let records = stored_requests(work_path.clone()).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].status, OutboxStatus::AuthBlocked);
         assert_eq!(records[0].op, OutboxOp::CalendarUpsert);
@@ -2306,7 +2533,7 @@ mod tests {
         // A second run does not queue a duplicate while the record is blocked.
         let again = run(&tmp, &denied, "2026-07-21T09:05:00+09:00");
         assert_eq!((again.inserts, again.pending), (0, 1));
-        assert_eq!(read_task_integrations(work_path.clone()).unwrap().len(), 1);
+        assert_eq!(stored_requests(work_path.clone()).unwrap().len(), 1);
 
         // Re-auth: the existing outbox retry requeues and the next run drains it.
         task_integrations_retry(
@@ -2324,7 +2551,7 @@ mod tests {
         assert_eq!(count(&log, "events insert"), 1);
         assert!(note(&tmp, "tasks/active/focus.md").contains("calendarEventId: evt-1"));
         assert_eq!(
-            read_task_integrations(work_path).unwrap()[0].status,
+            stored_requests(work_path).unwrap()[0].status,
             OutboxStatus::Synced
         );
     }
@@ -2339,7 +2566,7 @@ mod tests {
         // Reproduce the crash window: the insert landed and the id is on the
         // record, but neither the note nor the ledger heard about it.
         let work_path = tmp.path().to_string_lossy().to_string();
-        let mut record = read_task_integrations(work_path.clone()).unwrap().remove(0);
+        let mut record = stored_requests(work_path.clone()).unwrap().remove(0);
         assert_eq!(record.google_task_id, "evt-1");
         record.status = OutboxStatus::RetryNeeded;
         record.link_pending = Some(true);
@@ -2391,11 +2618,9 @@ mod tests {
         assert_eq!(outcome.changes[0].action, "insert");
         assert!(!log.exists());
         assert!(!ledger_path(tmp.path()).exists());
-        assert!(
-            read_task_integrations(tmp.path().to_string_lossy().to_string())
-                .unwrap()
-                .is_empty()
-        );
+        assert!(stored_requests(tmp.path().to_string_lossy().to_string())
+            .unwrap()
+            .is_empty());
         assert_eq!(note(&tmp, "tasks/active/focus.md"), FOCUS);
     }
 

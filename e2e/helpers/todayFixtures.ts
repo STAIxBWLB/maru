@@ -942,7 +942,7 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
         return { drained: sent.length, failed: 0, blocked: 0 };
       },
       task_integrations_retry: () => ({ requeued: 0 }),
-      read_task_integrations: () => clone(state.outbox),
+      read_task_integrations: () => ({ records: clone(state.outbox), unreadable: [] }),
       today_calendar_commitments: () => clone(state.commitments),
       catalog_scan: () => {
         if (state.catalogScanFailUntilRecovery) {
