@@ -3,7 +3,7 @@
 // SettingsTabBody.tsx until the per-tab rewrite lands.
 
 import { ChevronRight, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   closeSettings,
   setSettingsTab,
@@ -60,6 +60,27 @@ export default function SettingsSurface({
     };
   }, []);
 
+  // Cmd/Ctrl+F stays in Settings: the app-wide shortcut would open the find bar
+  // of the document behind, and that bar takes the focus.
+  function focusSearchOnFind(
+    event: Pick<KeyboardEvent, "metaKey" | "ctrlKey" | "key" | "preventDefault" | "stopPropagation">,
+  ) {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+    event.preventDefault();
+    event.stopPropagation();
+    searchInputRef.current?.focus();
+  }
+
+  // A blurred field or a click on an empty area leaves the focus on the body,
+  // where the overlay does not see the key.
+  useEffect(() => {
+    const onBodyKeyDown = (event: KeyboardEvent) => {
+      if (event.target === document.body) focusSearchOnFind(event);
+    };
+    document.addEventListener("keydown", onBodyKeyDown, true);
+    return () => document.removeEventListener("keydown", onBodyKeyDown, true);
+  }, []);
+
   return (
     <div
       ref={overlayRef}
@@ -71,11 +92,8 @@ export default function SettingsSurface({
         if (event.key === "Escape") {
           event.preventDefault();
           closeSettings();
-        } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-          event.preventDefault();
-          // The app-wide Cmd/Ctrl+F would open the find bar of the document behind.
-          event.stopPropagation();
-          searchInputRef.current?.focus();
+        } else {
+          focusSearchOnFind(event);
         }
       }}
     >

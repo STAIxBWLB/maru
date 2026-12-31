@@ -98,6 +98,19 @@ test("Ctrl+F in Settings leaves the document behind it alone", async ({ page }) 
   await expect(overlay).toBeHidden();
 });
 
+test("Ctrl+F stays in Settings after a shortcut field gave up the focus", async ({ page }) => {
+  await page.goto("/?window=settings&tab=terminal");
+  const overlay = page.locator(".settings-overlay");
+  await expect(page.locator(".document-tab-title").first()).toBeVisible();
+  await overlay.locator(".terminal-shortcut-row input").first().press("Enter");
+  await expect(page.locator("body")).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(page.locator(".editor-find-bar")).toHaveCount(0);
+  await expect(overlay.locator(".settings-search input")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(overlay).toBeHidden();
+});
+
 test("accent survives Settings search, Escape and reload", async ({ page }) => {
   await page.goto("/?window=settings&tab=appearance");
   const overlay = page.locator(".settings-overlay");
