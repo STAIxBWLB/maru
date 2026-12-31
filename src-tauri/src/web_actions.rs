@@ -603,7 +603,7 @@ fn move_to_applied(work: &Path, receipt_path: &Path) -> Result<String, String> {
 /// hashes the raw bytes, which is what the web hashed. The bytes go through
 /// stdin: git cannot open the verbatim `\\?\` paths Windows canonicalizes to.
 #[cfg(test)]
-fn blob_sha(path: &Path) -> Result<String, String> {
+pub(crate) fn blob_sha(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path).map_err(|err| format!("git hash-object failed: {err}"))?;
     hash_blob(path, &bytes)
 }
