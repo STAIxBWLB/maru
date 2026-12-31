@@ -408,6 +408,18 @@ fn a_note_with_a_byte_order_mark_is_held_and_keeps_its_text() {
     held_untouched(&raw, "byte order mark");
 }
 
+#[test]
+fn a_note_whose_header_may_go_on_behind_its_end_is_held_and_keeps_its_text() {
+    for first in ["\n", "# mine\n"] {
+        let raw = task("active", "Ship it", "googleTaskId: g-1\n").replacen(
+            "---\n",
+            &format!("---\n{first}---custom: keep\n"),
+            1,
+        );
+        held_untouched(&raw, "has text behind it");
+    }
+}
+
 fn held_untouched(raw: &str, cause: &str) {
     let fx = Fixture::new();
     fx.note(PATH, raw);

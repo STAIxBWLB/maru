@@ -497,6 +497,16 @@ fn test_an_empty_header_ends_at_its_second_line() {
 }
 
 #[test]
+fn test_removing_the_last_property_leaves_an_empty_line_that_the_next_one_takes() {
+    let content = "---\nstatus: a\n---\n# Test\n";
+    let empty = update_frontmatter_content(content, "status", None).unwrap();
+    assert_eq!(empty, "---\n\n---\n# Test\n");
+    let value = Some(FrontmatterValue::String("a".to_string()));
+    let again = update_frontmatter_content(&empty, "status", value).unwrap();
+    assert_eq!(again, content);
+}
+
+#[test]
 fn test_a_first_property_that_starts_with_the_fence_is_not_an_empty_header() {
     let content = "---\n---custom: keep\ngoogleTaskId: g-1\n---\n# Test\n";
     let parts = crate::vault::parse_frontmatter(content);

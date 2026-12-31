@@ -271,7 +271,11 @@ impl<'a> FieldUpdate<'a> {
 
         let (fm_content, rest) = super::split_yaml(content.0)
             .map_err(|_| "Malformed frontmatter: no closing ---".to_string())?;
-        let lines: Vec<FrontmatterLine<'_>> = fm_content.lines().map(FrontmatterLine).collect();
+        // One empty line is what the last property left behind; see the end.
+        let lines: Vec<FrontmatterLine<'_>> = match fm_content {
+            "\n" => Vec::new(),
+            _ => fm_content.lines().map(FrontmatterLine).collect(),
+        };
         // The lines are edited, but YAML says what they mean.
         let Some(mut before) = properties(fm_content) else {
             if self.value.is_none() && !fm_content.contains(key) {
@@ -295,7 +299,9 @@ impl<'a> FieldUpdate<'a> {
         if !safe || found != known {
             return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
         }
-        Ok(format!("---\n{new_fm}---{rest}"))
+        // Not every reader of a header takes a second line `---` for its end.
+        let gap = if new_fm.is_empty() { "\n" } else { "" };
+        Ok(format!("---\n{new_fm}{gap}---{rest}"))
     }
 }
 
