@@ -1166,3 +1166,22 @@ fn completion_guard_r1_ordinary_suffix_exit_keeps_non_utf8_and_large_body_bytes(
         assert!(!fixture.work.join(".maru/task-execution").exists());
     }
 }
+
+#[test]
+fn completion_guard_text_below_an_empty_header_is_not_a_policy() {
+    let home = Home::new();
+    for (content, refused) in [
+        ("---\n---\nmaruCompletionRequired: is prose\n---\n", false),
+        ("---\nmaruCompletionRequired: [\n---\n", true),
+        ("---\nmaruCompletionRequired: true\n", true),
+    ] {
+        let fixture = Fixture::new(&home, None);
+        fs::write(fixture.work.join(TASK_PATH), content).unwrap();
+        let moved = crate::workspace_files::rename_workspace_entry(
+            fixture.work_path(),
+            TASK_PATH.into(),
+            "task.html".into(),
+        );
+        assert_eq!(moved.is_err(), refused, "{content}: {moved:?}");
+    }
+}

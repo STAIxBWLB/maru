@@ -447,6 +447,12 @@ fn test_update_frontmatter_keeps_the_comment_behind_a_value() {
             "title: b # why # so",
         ),
         ("title: a # why\n", list, "title: # why\n  - \"b\""),
+        // Without the first comment the second one would be text.
+        (
+            "title:\n  - |-\n    a\n# one\n    # two\n  - c\n",
+            text("b"),
+            "title: b\n# one\n# two",
+        ),
         (
             "title: # all\n  - a # one\n  - \"c # d\"\n",
             text("b"),
@@ -463,9 +469,43 @@ fn test_update_frontmatter_keeps_the_comment_behind_a_value() {
     }
 }
 
+/// Every property a reader gets, before and after an unrelated one is added and removed.
+#[test]
+fn test_update_frontmatter_keeps_what_a_reader_gets_from_a_block_text_at_the_end() {
+    let meta = |content: &str| crate::vault::parse_frontmatter(content).meta;
+    for header in ["about: |\n  text\n", "about: |+\n  text\n\n"] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let value = Some(FrontmatterValue::String("b".to_string()));
+        let added = update_frontmatter_content(&content, "status", value).unwrap();
+        assert_eq!(added, format!("---\n{header}status: b\n---\n# Test\n"));
+        assert_eq!(meta(&added)["about"], meta(&content)["about"]);
+        let removed = update_frontmatter_content(&added, "status", None).unwrap();
+        assert_eq!(removed, content);
+    }
+}
+
 #[test]
 fn test_an_empty_header_ends_at_its_second_line() {
-    let parts = crate::vault::parse_frontmatter("---\n---\ntext: a\n---\nmore\n");
+    let content = "---\n---\ntext: a\n---\nmore\n";
+    let parts = crate::vault::parse_frontmatter(content);
     assert!(parts.meta.is_empty(), "{:?}", parts.meta);
     assert_eq!(parts.body, "text: a\n---\nmore\n");
+    // The text is not the header.
+    let crlf = content.replace('\n', "\r\n");
+    let same = update_frontmatter_content(&crlf, "text", None).unwrap();
+    assert_eq!(same, crlf);
+}
+
+#[test]
+fn test_a_first_property_that_starts_with_the_fence_is_not_an_empty_header() {
+    let content = "---\n---custom: keep\ngoogleTaskId: g-1\n---\n# Test\n";
+    let parts = crate::vault::parse_frontmatter(content);
+    assert_eq!(parts.meta["googleTaskId"], "g-1");
+    assert_eq!(parts.body, "# Test\n");
+    let value = Some(FrontmatterValue::String("b".to_string()));
+    let updated = update_frontmatter_content(content, "title", value).unwrap();
+    assert_eq!(
+        updated,
+        "---\n---custom: keep\ngoogleTaskId: g-1\ntitle: b\n---\n# Test\n"
+    );
 }

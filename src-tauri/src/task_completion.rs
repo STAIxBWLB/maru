@@ -105,7 +105,7 @@ fn policy(content: &str) -> Result<Policy, IpcError> {
     // The existing parser tolerates malformed legacy YAML. A policy-bearing
     // malformed header must not be interpreted as an absent (disabled) policy.
     if parts.meta.is_empty() && content.starts_with("---\n") {
-        let header = content[4..].split("\n---").next().unwrap_or("");
+        let header = crate::frontmatter::split_yaml(content).map_or(content, |(yaml, _)| yaml);
         if header.contains(REQUIRED_KEY) || header.contains(POLICY_KEY) {
             return Err(refused(
                 "Task completion frontmatter cannot be parsed",
@@ -846,7 +846,8 @@ fn move_policy_header(source: &Path) -> Result<Option<Vec<u8>>, IpcError> {
         let search_from = header.len().saturating_sub(3).max(4);
         header.extend_from_slice(chunk);
         // This is exactly parse_frontmatter's delimiter search, including its
-        // offset after the opening marker. Do not parse or retain body bytes.
+        // offset after the opening marker. Do not parse or retain body bytes. Below an
+        // empty header it reads on; `policy` then leaves that text out.
         if let Some(offset) = header[search_from..].windows(4).position(|v| v == b"\n---") {
             let end = search_from + offset + 4;
             if end as u64 <= MAX_TASK_BYTES {

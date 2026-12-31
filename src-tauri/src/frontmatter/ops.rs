@@ -95,26 +95,37 @@ fn continues_value(lines: &[FrontmatterLine<'_>], at: usize, indent: &str) -> bo
                 .is_some_and(|line| is_value_continuation(*line, indent))
 }
 
-/// The comment on a line: from the first `#` without which the header means the
-/// same. In a block scalar or a quoted text a `#` is part of the value.
+/// The comment on a line: from the first `#` behind which one more letter changes
+/// nothing. In a block scalar or a quoted text a `#` is part of the value.
 fn comment<'a>(lines: &[FrontmatterLine<'a>], at: usize) -> Option<&'a str> {
     let line = lines[at].0;
-    let header = |end: usize| {
+    let starts: Vec<usize> = line
+        .match_indices('#')
+        .map(|(start, _)| start)
+        .filter(|start| *start == 0 || line[..*start].ends_with([' ', '\t']))
+        .collect();
+    let last = *starts.last()?;
+    let header = |letter: Option<usize>| {
         let mut header = String::new();
         for (i, other) in lines.iter().enumerate() {
-            let kept = if i == at { &line[..end] } else { other.0 };
-            if i != at || !kept.trim().is_empty() {
-                header.push_str(kept);
-                header.push('\n');
+            match letter {
+                Some(start) if i == at => {
+                    header.extend([&line[..=start], "x", &line[start + 1..]]);
+                }
+                _ => header.push_str(other.0),
             }
+            header.push('\n');
         }
         properties(&header)
     };
-    line.match_indices('#')
-        .map(|(start, _)| start)
-        .filter(|start| *start == 0 || line[..*start].ends_with([' ', '\t']))
-        .find(|start| header(*start) == header(line.len()))
-        .map(|start| &line[start..])
+    let before = header(None);
+    let is_comment = |start: usize| header(Some(start)) == before;
+    if !is_comment(last) {
+        return None;
+    }
+    // Behind the first one that starts a comment, all others are part of it.
+    let first = starts.partition_point(|start| !is_comment(*start));
+    Some(&line[starts[first]..])
 }
 
 #[derive(Clone, Copy)]
@@ -258,20 +269,11 @@ impl<'a> FieldUpdate<'a> {
             };
         }
 
-        let after_open = &content.0[4..];
-        let (fm_content, rest) = if let Some(stripped) = after_open.strip_prefix("---") {
-            ("", stripped)
-        } else {
-            let fm_end = after_open
-                .find("\n---")
-                .map(|i| i + 4)
-                .ok_or_else(|| "Malformed frontmatter: no closing ---".to_string())?;
-            (&content.0[4..fm_end], &content.0[fm_end + 4..])
-        };
+        let (fm_content, rest) = super::split_yaml(content.0)
+            .map_err(|_| "Malformed frontmatter: no closing ---".to_string())?;
         let lines: Vec<FrontmatterLine<'_>> = fm_content.lines().map(FrontmatterLine).collect();
         // The lines are edited, but YAML says what they mean.
-        // With its last line break, which is part of a block text at the end.
-        let Some(mut before) = properties(&format!("{fm_content}\n")) else {
+        let Some(mut before) = properties(fm_content) else {
             if self.value.is_none() && !fm_content.contains(key) {
                 return Ok(content.0.to_string());
             }
@@ -286,14 +288,14 @@ impl<'a> FieldUpdate<'a> {
             return Ok(content.0.to_string());
         }
         let (new_lines, found) = self.apply_to_lines(&lines, known);
-        let new_fm = new_lines.join("\n");
-        let safe = properties(&format!("{new_fm}\n")).is_some_and(|mut after| {
+        let new_fm: String = new_lines.iter().map(|line| format!("{line}\n")).collect();
+        let safe = properties(&new_fm).is_some_and(|mut after| {
             take(&mut after, key).is_empty() == self.value.is_none() && after == before
         });
         if !safe || found != known {
             return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
         }
-        Ok(format!("---\n{}\n---{}", new_fm, rest))
+        Ok(format!("---\n{new_fm}---{rest}"))
     }
 }
 
