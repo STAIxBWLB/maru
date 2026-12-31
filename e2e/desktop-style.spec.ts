@@ -84,6 +84,20 @@ for (const locale of ["ko", "en"] as const) {
   }
 }
 
+test("Ctrl+F in Settings leaves the document behind it alone", async ({ page }) => {
+  await page.goto("/?window=settings&tab=appearance");
+  const overlay = page.locator(".settings-overlay");
+  const search = overlay.locator(".settings-search input");
+  // The find bar only opens over a loaded document, so wait for one.
+  await expect(page.locator(".document-tab-title").first()).toBeVisible();
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(page.locator(".editor-find-bar")).toHaveCount(0);
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(overlay).toBeHidden();
+});
+
 test("accent survives Settings search, Escape and reload", async ({ page }) => {
   await page.goto("/?window=settings&tab=appearance");
   const overlay = page.locator(".settings-overlay");

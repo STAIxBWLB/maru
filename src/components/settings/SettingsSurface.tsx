@@ -73,6 +73,8 @@ export default function SettingsSurface({
           closeSettings();
         } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
           event.preventDefault();
+          // The app-wide Cmd/Ctrl+F would open the find bar of the document behind.
+          event.stopPropagation();
           searchInputRef.current?.focus();
         }
       }}
