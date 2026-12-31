@@ -603,6 +603,25 @@ describe("TodaySyncStatus", () => {
     },
   );
 
+  it.each([
+    ["a repaired request", { googleTaskListId: "list-b", listRepaired: true }],
+    ["a sign-in failure", { googleTaskListId: null, signInRequired: true, lastError: "401" }],
+  ])("offers no repair for %s", async (_name, fields) => {
+    const container = await renderSection([
+      record({
+        op: "upsert",
+        status: "authBlocked",
+        googleTaskId: "",
+        webActionId: "wa-1",
+        lastError: "Invalid task list ID",
+        ...fields,
+      }),
+    ]);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.sameTaskListHint"));
+  });
+
   it("offers no second repair once the request has the default list", async () => {
     const refused = record({
       op: "upsert",

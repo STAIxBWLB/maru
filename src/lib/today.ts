@@ -386,6 +386,9 @@ export interface OutboxRecord {
   attempts: number;
   nextRetryAt?: string | null;
   lastError?: string | null;
+  /** A repair changed the list since the last call, so `lastError` is about
+   *  another list. */
+  listRepaired?: boolean | null;
   createdAt: string;
   updatedAt: string;
   /** Canonical durable-record identity, supplied by Rust for guarded writes. */

@@ -291,6 +291,22 @@ fn a_second_queued_insert_updates_the_item_the_first_one_created() {
 }
 
 #[test]
+fn a_new_refusal_of_the_list_allows_a_repair_again() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let mut record = fx.insert("tasks/active/task.md");
+    record.list_repaired = Some(true);
+    record.last_error = Some("Invalid task list".into());
+    write_record(fx.work(), &record).unwrap();
+    assert!(!has_unusable_task_list_linkage(&record));
+    let refused = gws_failure_script(400, "Invalid task list ID");
+    fx.drain(&fx.gws("gws", &refused), NOW);
+    let record = read_record(fx.work(), &record.id).unwrap();
+    assert_eq!(record.list_repaired, None);
+    assert!(has_unusable_task_list_linkage(&record));
+}
+
+#[test]
 fn an_unknown_insert_is_not_offered_the_task_list_repair() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);

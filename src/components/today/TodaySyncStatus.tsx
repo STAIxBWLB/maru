@@ -137,7 +137,13 @@ function hasUnusableTaskList(record: OutboxRecord) {
   ) {
     return false;
   }
-  if (!record.googleTaskListId?.trim() && record.status === "authBlocked") return true;
+  if (
+    !record.googleTaskListId?.trim() &&
+    record.status === "authBlocked" &&
+    record.signInRequired !== true
+  ) {
+    return true;
+  }
   const error = record.lastError?.toLowerCase() ?? "";
   return (
     error.includes("invalid task list") ||
@@ -488,7 +494,8 @@ function WorkspaceSyncStatus() {
               // The request keeps the list of its last call, so the default can
               // be the one that Google refused.
               const sameList = badList && record.googleTaskListId?.trim() === defaultList;
-              const repairable = badList && !sameList;
+              // After a repair the refusal is about the list before it.
+              const repairable = badList && !sameList && record.listRepaired !== true;
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;

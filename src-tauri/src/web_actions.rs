@@ -534,7 +534,10 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
             })
             .map_err(repair_conflict)?
     };
-    record.google_task_list_id = Some(default_task_list_id.to_string());
+    if current_list_id != Some(default_task_list_id) {
+        record.google_task_list_id = Some(default_task_list_id.to_string());
+        record.list_repaired = Some(true);
+    }
     // Write the note first: a record must never advertise a linkage that the
     // task note did not receive. `replace` leaves all unrelated bytes exactly
     // as the shared frontmatter implementation produced them, and refuses a
@@ -2432,6 +2435,7 @@ mod tests {
         let repaired = read_record(tmp.path(), &original.id).unwrap();
         let mut expected = original.clone();
         expected.google_task_list_id = Some("current-list".to_string());
+        expected.list_repaired = Some(true);
         expected.record_revision = None;
         expected.record_revision = Some(record_revision(&expected));
         assert_eq!(repaired, expected, "all other outbox fields stay intact");
@@ -2490,6 +2494,51 @@ mod tests {
         let error = repair(&tmp, &record, "invalid-list").unwrap_err();
         assert!(error.message.contains("settings"), "{}", error.message);
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
+        let note = tmp.path().join("tasks/active/task.md");
+        assert_eq!(fs::read_to_string(note).unwrap(), raw);
+    }
+
+    /// The stored refusal is about the list before the repair.
+    #[test]
+    fn one_refusal_allows_one_repair_until_google_answers_again() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\n---\n# Body\n";
+        for status in [OutboxStatus::AuthBlocked, OutboxStatus::RetryNeeded] {
+            let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+            let mut record = blocked_web_upsert(&tmp);
+            record.status = status;
+            write_record(tmp.path(), &record).unwrap();
+            let record = read_record(tmp.path(), &record.id).unwrap();
+            assert!(repair(&tmp, &record, "list-b").unwrap().changed);
+            let repaired = read_record(tmp.path(), &record.id).unwrap();
+            let note = tmp.path().join("tasks/active/task.md");
+            let repaired_note = fs::read_to_string(&note).unwrap();
+            for list in ["invalid-list", "list-c"] {
+                let error = repair(&tmp, &repaired, list).unwrap_err();
+                assert!(error.message.contains("eligible"), "{}", error.message);
+                assert_eq!(read_record(tmp.path(), &record.id).unwrap(), repaired);
+                assert_eq!(fs::read_to_string(&note).unwrap(), repaired_note);
+            }
+        }
+    }
+
+    #[test]
+    fn repair_leaves_a_request_that_only_needs_a_sign_in() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\n---\n# Body\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let mut record = blocked_web_upsert(&tmp);
+        record.google_task_list_id = None;
+        record.last_error =
+            Some(r#"{"error":{"code":401,"message":"Invalid Credentials"}}"#.into());
+        write_record(tmp.path(), &record).unwrap();
+        let current = read_record(tmp.path(), &record.id).unwrap();
+        assert_eq!(current.sign_in_required, Some(true));
+        let error = repair(&tmp, &current, "current-list").unwrap_err();
+        assert!(error.message.contains("eligible"), "{}", error.message);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), current);
         let note = tmp.path().join("tasks/active/task.md");
         assert_eq!(fs::read_to_string(note).unwrap(), raw);
     }

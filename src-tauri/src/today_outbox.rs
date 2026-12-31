@@ -184,6 +184,10 @@ pub struct OutboxRecord {
     /// and holds a second one while the result is unknown. It never leads to a note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
+    /// A repair changed the list since the last call, so `last_error` is about
+    /// another list. Absent again from the next call on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_repaired: Option<bool>,
     pub created_at: String,
     pub updated_at: String,
     /// Canonical identity returned to the UI only. It is never persisted in
@@ -444,10 +448,11 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
 /// identifies it as unusable; this avoids turning the action into a generic
 /// list selector for ordinary `authBlocked` records.
 pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
-    if send_gate::insert_unconfirmed(record) {
-        // The repair sends the insert again.
+    // The repair sends the insert again, and one refusal allows one repair.
+    if send_gate::insert_unconfirmed(record) || record.list_repaired == Some(true) {
         return false;
     }
+    let error = record.last_error.as_deref().unwrap_or_default();
     if record
         .google_task_list_id
         .as_deref()
@@ -456,14 +461,11 @@ pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
         .is_none()
         // A request that waits for its next try can have failed for any reason.
         && record.status != OutboxStatus::RetryNeeded
+        && !needs_sign_in(send_gate::answer_in(error))
     {
         return true;
     }
-    let detail = record
-        .last_error
-        .as_deref()
-        .unwrap_or_default()
-        .to_lowercase();
+    let detail = error.to_lowercase();
     (detail.contains("invalid task list")
         || detail.contains("invalid tasklist")
         || detail.contains("task list not found")
@@ -643,6 +645,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         next_retry_at: None,
         last_error: None,
         link_pending: Some(false),
+        list_repaired: None,
         sent_from: None,
         created_at: now_iso.to_string(),
         updated_at: now_iso.to_string(),
@@ -1458,6 +1461,7 @@ fn drain_record(
             // Only now: a held request must not keep what its note said once.
             current.google_task_id = call.google_task_id.clone();
             current.google_task_list_id = call.google_task_list_id.clone();
+            current.list_repaired = None;
             current.calendar_id = call.calendar_id.clone();
             let inserts = call.op.creates_remote() && call.google_task_id.is_empty();
             let sent_note =
