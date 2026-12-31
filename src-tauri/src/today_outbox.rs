@@ -708,6 +708,51 @@ pub(crate) fn has_synced_complete(work: &Path, google_task_id: &str) -> Result<b
     }))
 }
 
+/// The completions of this task that never reached Google, which a reopen takes
+/// back. One that is being sent, may have arrived or is still the evidence of a
+/// web receipt stays.
+pub(crate) fn unsent_completes(
+    work: &Path,
+    google_task_id: &str,
+) -> Result<Vec<OutboxRecord>, String> {
+    let may_have_arrived = |record: &OutboxRecord| {
+        matches!(record.status, OutboxStatus::Syncing | OutboxStatus::Synced)
+            || record.last_error.as_deref().is_some_and(|error| {
+                error.starts_with(PROVIDER_OUTCOME_UNKNOWN)
+                    || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED)
+            })
+    };
+    Ok(list_records(work)?
+        .into_iter()
+        .filter(|record| {
+            record.op == OutboxOp::Complete
+                && record.google_task_id == google_task_id
+                && !may_have_arrived(record)
+                && crate::web_actions::receipt_intent::pending(work, record) == Ok(false)
+        })
+        .collect())
+}
+
+/// Only after the note is active again. A row left behind by an interruption
+/// then ends without a call, but a done note without its row is never sent.
+pub(crate) fn withdraw_in_transaction(
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &OutboxRecord,
+) -> Result<(), String> {
+    let path = record_path(work, &record.id);
+    lease.ensure_covered([path.clone()])?;
+    lease.ensure_workspace_registry()?;
+    lease.before_effect()?;
+    assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+    fs::remove_file(path).map_err(|err| {
+        format!(
+            "The task is active again, but its unsent completion {} stays in the outbox: {err}. Check the permissions of .maru/today/outbox, then reopen the task again",
+            record.id
+        )
+    })
+}
+
 pub(crate) fn belongs_to_web_action(record: &OutboxRecord, id: &str) -> bool {
     record.web_action_id.as_deref().is_some_and(|saved| {
         saved == id || uuid::Uuid::parse_str(saved).is_ok_and(|parsed| parsed.to_string() == id)

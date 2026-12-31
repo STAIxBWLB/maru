@@ -325,6 +325,11 @@ fn run_reopen(
         }
         _ => None,
     };
+    // A completion that never left must not be sent for a task that is active.
+    let withdrawn = match &ctx.google_task_id {
+        Some(google_task_id) => today_outbox::unsent_completes(&ctx.work, google_task_id)?,
+        None => Vec::new(),
+    };
     let mut updated = patch(
         &ctx.raw,
         "status",
@@ -333,6 +338,9 @@ fn run_reopen(
     updated = patch(&updated, "done", None)?;
     updated = patch(&updated, "completedAt", None)?;
     ctx.workspace.replace(&ctx.path, &ctx.raw, &updated)?;
+    for record in &withdrawn {
+        today_outbox::withdraw_in_transaction(lease, &ctx.work, record)?;
+    }
     let sync_status = match prepared {
         Some(mut record) => {
             today_outbox::set_record_status_in_transaction(
@@ -1332,6 +1340,177 @@ mod tests {
         .unwrap();
         assert_eq!(outcome.sync_status, TaskSyncStatus::Local);
         assert!(list_records(tmp.path()).unwrap().is_empty());
+    }
+
+    // --- An undone completion (#785) ------------------------------------------
+
+    const LINKED: &str = "---\nstatus: active\ngoogleTaskId: g-1\n---\n# Body\n";
+    const ACTIVE: &str = "tasks/active/task.md";
+    const ARCHIVED: &str = "tasks/archive/task.md";
+
+    fn step(tmp: &tempfile::TempDir, kind: TaskTransitionKind, rel: &str) -> TaskTransitionOutcome {
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
+        task_transition(work(tmp), request(kind, &hash, rel)).unwrap()
+    }
+
+    fn row_file(tmp: &tempfile::TempDir, id: &str) -> PathBuf {
+        tmp.path().join(format!(".maru/today/outbox/{id}.json"))
+    }
+
+    /// The one row there is, changed on disk the way a sync leaves it.
+    fn stored(tmp: &tempfile::TempDir, change: serde_json::Value) -> OutboxRecord {
+        let record = list_records(tmp.path()).unwrap().remove(0);
+        let path = row_file(tmp, &record.id);
+        let mut row: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for (key, value) in change.as_object().unwrap() {
+            row[key] = value.clone();
+        }
+        fs::write(path, row.to_string()).unwrap();
+        list_records(tmp.path()).unwrap().remove(0)
+    }
+
+    /// Sends what is due through a stub and returns its calls, one per line.
+    #[cfg(unix)]
+    fn drained(tmp: &tempfile::TempDir) -> Vec<String> {
+        let log = tmp.path().join("calls.log");
+        let gws = tmp.path().join("gws");
+        let script = format!(
+            "#!/bin/sh\necho \"$@\" >> '{}'\necho '{{}}'\n",
+            log.display()
+        );
+        crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
+        let _ = fs::remove_file(&log);
+        let gws = Some(gws.to_string_lossy().into_owned());
+        // Long after every back-off.
+        let now = "2026-07-23T09:00:00+09:00".to_string();
+        today_outbox::task_integrations_drain(work(tmp), now, gws).unwrap();
+        let calls = fs::read_to_string(log).unwrap_or_default();
+        calls.lines().map(str::to_string).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reopen_withdraws_the_completion_that_was_not_sent() {
+        for change in [
+            json!({}),
+            json!({ "status": "prepared" }),
+            json!({ "status": "retryNeeded", "attempts": 2, "lastError": "Backend Error",
+                    "nextRetryAt": "2026-07-21T09:05:00+09:00" }),
+            json!({ "status": "authBlocked", "lastError": "invalid_grant" }),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            stored(&tmp, change.clone());
+            let outcome = step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            assert_eq!(outcome.sync_status, TaskSyncStatus::Local, "{change}");
+            // Before any sync, or the check of the note would hide a row that stayed.
+            assert!(list_records(tmp.path()).unwrap().is_empty(), "{change}");
+            assert!(drained(&tmp).is_empty(), "{change}");
+            let raw = fs::read_to_string(tmp.path().join(ACTIVE)).unwrap();
+            assert!(raw.contains("status: active"), "{change}: {raw}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_that_was_undone_and_repeated_is_sent_once() {
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let calls = drained(&tmp);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("completed"), "{calls:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn undoing_a_sent_completion_still_sends_one_reopen() {
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert_eq!(drained(&tmp).len(), 1);
+        let outcome = step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        assert_eq!(outcome.sync_status, TaskSyncStatus::Syncing);
+        let calls = drained(&tmp);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("needsAction"), "{calls:?}");
+    }
+
+    #[test]
+    fn reopen_keeps_a_completion_that_google_may_have() {
+        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
+        for change in [
+            json!({ "status": "syncing" }),
+            json!({ "status": "authBlocked",
+                    "lastError": format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result") }),
+            json!({ "status": "authBlocked",
+                    "lastError": "provider_succeeded_local_commit_failed: Task changed" }),
+            // Its receipt has no acknowledgement yet, and this row is the evidence.
+            json!({ "webActionId": uuid::Uuid::new_v4().to_string() }),
+            // Another task.
+            json!({ "googleTaskId": "g-2" }),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            let row = stored(&tmp, change.clone());
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            assert_eq!(list_records(tmp.path()).unwrap(), [row], "{change}");
+        }
+    }
+
+    #[test]
+    fn reopen_withdraws_the_completion_of_an_acknowledged_receipt() {
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let id = uuid::Uuid::new_v4().to_string();
+        stored(&tmp, json!({ "webActionId": id }));
+        let ledger = tmp.path().join(".maru/today/web-actions/applied.jsonl");
+        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let line =
+            json!({ "id": id, "operation": "complete", "taskPath": ACTIVE, "appliedAt": NOW });
+        fs::write(ledger, format!("{line}\n")).unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        assert!(list_records(tmp.path()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reopen_that_stops_leaves_the_note_and_the_completion_in_step() {
+        // Before the note is written: it stays done, so the completion is still owed.
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let row = list_records(tmp.path()).unwrap();
+        let note = tmp.path().canonicalize().unwrap().join(ARCHIVED);
+        let hash = revision_for(&fs::read_to_string(&note).unwrap());
+        let edited = note.clone();
+        let hook = crate::atomic_file::PathTransactionTestHook::new(
+            note.clone(),
+            "task-before-replace",
+            move || {
+                let raw = fs::read_to_string(&edited).unwrap();
+                fs::write(&edited, format!("{raw}External edit\n")).unwrap();
+            },
+        );
+        let reopen = request(TaskTransitionKind::Reopen, &hash, ARCHIVED);
+        let error = task_transition(work(&tmp), reopen).unwrap_err();
+        drop(hook);
+        assert_eq!(error.code, TASK_CONFLICT);
+        assert_eq!(list_records(tmp.path()).unwrap(), row);
+        today_outbox::recover_outbox(tmp.path()).unwrap();
+        let calls = drained(&tmp);
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains("completed"), "{calls:?}");
+
+        // After it: the row is still there and the note is active, so no call is made.
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let file = row_file(&tmp, &list_records(tmp.path()).unwrap()[0].id);
+        let row = fs::read(&file).unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        fs::write(file, row).unwrap();
+        today_outbox::recover_outbox(tmp.path()).unwrap();
+        assert!(drained(&tmp).is_empty());
     }
 
     #[test]
