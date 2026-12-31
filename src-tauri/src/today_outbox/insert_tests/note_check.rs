@@ -636,6 +636,46 @@ fn a_damaged_note_in_the_trash_holds_the_request_by_its_name() {
     }
 }
 
+/// The last of the two lines counts for a parse, so an empty one hides the link.
+#[test]
+fn a_google_property_that_is_there_twice_holds_the_request() {
+    let cases = [
+        (OutboxOp::Upsert, "", "googleTaskId: g-1\ngoogleTaskId:\n"),
+        (
+            OutboxOp::Upsert,
+            "g-1",
+            "googleTaskId:\ngoogleTaskId: g-1\n",
+        ),
+        (
+            OutboxOp::Complete,
+            "g-1",
+            "googleTaskId: g-1\ngoogleTaskListId: a\ngoogleTaskListId: b\n",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            "",
+            "calendar_event_id: g-1\ncalendar_event_id:\n",
+        ),
+        (
+            OutboxOp::CalendarDelete,
+            "g-1",
+            "calendarEventId: g-1\ncalendarEventId:\n",
+        ),
+    ];
+    for (op, id, extra) in cases {
+        let fx = Fixture::new();
+        fx.config();
+        let raw = if op.is_calendar() {
+            event("Meet v2", extra)
+        } else {
+            task("done", "Ship it", extra)
+        };
+        fx.note(PATH, &raw);
+        held(fx.once(op, id), &[PATH, "twice", "nothing was sent"]);
+        assert_eq!(fs::read_to_string(fx.work().join(PATH)).unwrap(), raw);
+    }
+}
+
 #[test]
 fn a_header_that_cannot_take_the_line_holds_the_insert_and_keeps_its_text() {
     let raw = "---\n{status: active}\n---\n# Ship it\n";
