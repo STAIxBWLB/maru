@@ -3,7 +3,7 @@
 // SettingsTabBody.tsx until the per-tab rewrite lands.
 
 import { ChevronRight, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   closeSettings,
   setSettingsTab,
@@ -60,6 +60,26 @@ export default function SettingsSurface({
     };
   }, []);
 
+  // Cmd/Ctrl+F stays in Settings wherever the focus is: the app-wide shortcut would
+  // open the find bar of the document behind, and that bar takes the focus.
+  useEffect(() => {
+    const onFindKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
+      event.preventDefault();
+      event.stopPropagation();
+      // Only a dialog drawn above Settings keeps its focus; the command palette, for one, is below.
+      const dialog = (event.target as Element).closest?.('[role="dialog"], [role="alertdialog"]');
+      if (dialog && dialog !== overlayRef.current) {
+        const box = dialog.getBoundingClientRect();
+        const top = document.elementFromPoint?.(box.x + box.width / 2, box.y + box.height / 2);
+        if (top && dialog.contains(top)) return;
+      }
+      searchInputRef.current?.focus();
+    };
+    document.addEventListener("keydown", onFindKey, true);
+    return () => document.removeEventListener("keydown", onFindKey, true);
+  }, []);
+
   return (
     <div
       ref={overlayRef}
@@ -71,9 +91,6 @@ export default function SettingsSurface({
         if (event.key === "Escape") {
           event.preventDefault();
           closeSettings();
-        } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
-          event.preventDefault();
-          searchInputRef.current?.focus();
         }
       }}
     >
