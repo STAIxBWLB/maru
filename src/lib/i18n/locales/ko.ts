@@ -2250,6 +2250,7 @@ export const ko: Record<string, string> = {
   "today.sync.refused": "Google이 {note}의 새 항목을 거절했습니다: {reason}",
   "today.sync.repairTaskList": "작업 목록 연결 복구",
   "today.sync.repairTaskListHint": "이 웹 작업의 작업 목록 연결을 사용할 수 없습니다. 로컬 연결을 복구한 뒤 다시 시도를 선택하면 Google에 보냅니다. 다음 시도를 기다리는 요청은 다음 예약 동기화에서도 전송될 수 있습니다.",
+  "today.sync.sameTaskListHint": "Google이 앞서 이 요청의 작업 목록을 거절했습니다. 지금 이 요청에는 설정의 기본 task list가 적혀 있습니다. 이 목록도 거절되면 태스크 설정에서 다른 기본 task list를 고른 뒤 여기에서 연결을 복구하세요.",
   "today.sync.repairTaskListSuccess": "작업 목록 연결을 로컬에서 복구했습니다. 지금 보내려면 다시 시도를 선택하세요. 다음 시도를 기다리는 요청은 다음 예약 동기화에서도 전송될 수 있습니다.",
   "today.sync.repairTaskListError": "차단된 기록이 바뀌어 작업 목록 연결을 복구하지 못했습니다. 오늘 화면을 새로고침한 뒤 다시 시도하세요.",
   "today.sync.authHint": "Google 계정 인증이 필요합니다. gws CLI 인증을 다시 실행한 뒤 재시도해 주세요.",

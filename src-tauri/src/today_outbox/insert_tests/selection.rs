@@ -315,7 +315,6 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
     fx.set(&row.task_path, "googleTaskId", Some("g-1"));
-    // Without the keyring banner, which still holds every request (#790).
     let gws = fx.gws(
         "gws",
         "echo '{\"error\":{\"code\":503,\"message\":\"Backend Error\"}}'; exit 1\n",

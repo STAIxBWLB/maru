@@ -425,7 +425,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         ));
     }
     if record.op != OutboxOp::Upsert
-        // An answer of 400 waits for its next try, every other one is held.
+        // An answer of 400 waits for its next try.
         || !matches!(
             record.status,
             OutboxStatus::AuthBlocked | OutboxStatus::RetryNeeded
@@ -500,6 +500,12 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     if !has_unusable_task_list_linkage(&record) {
         return Err(repair_conflict(
             "The stored task-list linkage is no longer eligible for repair.",
+        ));
+    }
+    // The request keeps the list of its last call, so this one was refused.
+    if note_list_id.is_none() && current_list_id == Some(default_task_list_id) {
+        return Err(repair_conflict(
+            "The request already has the default task list. Choose another one in the Tasks settings.",
         ));
     }
     if let Some(note_list_id) = note_list_id.as_deref().filter(|value| !value.is_empty()) {
@@ -2469,6 +2475,21 @@ mod tests {
         let error = repair(&tmp, &current, "current-list").unwrap_err();
         assert!(error.message.contains("eligible"), "{}", error.message);
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), current);
+        let note = tmp.path().join("tasks/active/task.md");
+        assert_eq!(fs::read_to_string(note).unwrap(), raw);
+    }
+
+    /// The refused list is the default, so its repair would write it again.
+    #[test]
+    fn repair_does_not_write_the_refused_list_into_the_note() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\n---\n# Body\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let record = blocked_web_upsert(&tmp);
+        let error = repair(&tmp, &record, "invalid-list").unwrap_err();
+        assert!(error.message.contains("settings"), "{}", error.message);
+        assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
         let note = tmp.path().join("tasks/active/task.md");
         assert_eq!(fs::read_to_string(note).unwrap(), raw);
     }

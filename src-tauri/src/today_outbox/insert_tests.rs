@@ -672,7 +672,6 @@ fn a_line_that_cannot_be_removed_keeps_the_request_and_names_the_note() {
 
 #[test]
 fn a_new_item_google_refuses_for_good_counts_as_failed() {
-    // Without the keyring banner, which still holds every request (#790).
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     fx.insert("tasks/active/task.md");

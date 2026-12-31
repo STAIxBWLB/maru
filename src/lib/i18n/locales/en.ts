@@ -2251,6 +2251,7 @@ export const en: Record<string, string> = {
   "today.sync.refused": "Google refused the new item for {note}: {reason}",
   "today.sync.repairTaskList": "Repair task-list link",
   "today.sync.repairTaskListHint": "This web task has an unusable task-list link. Repair the local link, then choose Retry to contact Google. If the request waits for its next try, the next scheduled sync can also send it.",
+  "today.sync.sameTaskListHint": "An earlier answer from Google refused the task list of this request. The request now names the default task list of the settings. If Google refuses that one too, choose another default task list in the Tasks settings, then repair the link here.",
   "today.sync.repairTaskListSuccess": "Task-list link repaired locally. Choose Retry to send the request now. If it waits for its next try, the next scheduled sync can also send it.",
   "today.sync.repairTaskListError": "The task-list link was not repaired because this blocked record changed. Refresh Today and try again.",
   "today.sync.authHint": "Google sign-in is required. Re-run the gws CLI auth flow, then retry.",
