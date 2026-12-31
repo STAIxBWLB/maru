@@ -2356,7 +2356,7 @@
     },
     {
       "path": "src-tauri/src/kg_refs.rs",
-      "sha256": "74ab811b95bb8f16d05e394435d9ace53c5ff1cc94ce0f3e130323543962c187"
+      "sha256": "b7c0fdd8741bf59e4e38427c59c245b3038348b2b3a0bf322ea33187bb9a6807"
     },
     {
       "path": "src-tauri/src/korean_date.rs",
@@ -2512,7 +2512,7 @@
     },
     {
       "path": "src-tauri/src/vault.rs",
-      "sha256": "bc0085a5feac1d3ac43f917b6c4092fb3783d9329e058f9f3c40ce3302c58abc"
+      "sha256": "24954866145340591ef9d790dd9e50274a63e163e37d1b86713918172d6e798f"
     },
     {
       "path": "src-tauri/src/vault_graph.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "e6de2f4b0ecb9ef44b4bac5086955dc960cb93f6"
+  "sourceCommit": "874d05d43ce4de3ecc5cfccd5d73abf2e816b2fc"
 }
