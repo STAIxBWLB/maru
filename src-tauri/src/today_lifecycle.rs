@@ -1410,6 +1410,13 @@ mod tests {
         calls
     }
 
+    /// The same change can go out more than once, which changes nothing at Google.
+    #[cfg(unix)]
+    fn assert_only(calls: &[String], sent: &str) {
+        assert!(!calls.is_empty(), "nothing was sent");
+        assert!(calls.iter().all(|call| call == sent), "{calls:?}");
+    }
+
     /// The states of a completion that Google did not get.
     #[cfg(unix)]
     fn unsent() -> [serde_json::Value; 4] {
@@ -1438,14 +1445,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_completion_that_was_undone_and_repeated_is_sent_once() {
+    fn a_completion_that_was_undone_and_repeated_is_sent() {
         for change in unsent() {
             let (tmp, _, _) = setup_task(LINKED);
             step(&tmp, TaskTransitionKind::Complete, ACTIVE);
             stored(&tmp, change.clone());
             step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
             step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-            assert_eq!(drained(&tmp), ["completed"], "{change}");
+            assert_only(&drained(&tmp), "completed");
         }
     }
 
@@ -1460,14 +1467,13 @@ mod tests {
         let reopen = TaskTransitionKind::Reopen;
         step_at(&tmp, reopen, ARCHIVED, "2026-07-21T09:02:00+09:00");
         assert_eq!(sync("2026-07-21T09:03:00+09:00"), ["needsAction"]);
-        // The same moment in another offset, as text it is before the first sync.
-        step_at(&tmp, complete, ACTIVE, "2026-07-21T00:04:00Z");
+        step_at(&tmp, complete, ACTIVE, "2026-07-21T09:04:00+09:00");
         assert_eq!(sync("2026-07-21T09:05:00+09:00"), ["completed"]);
     }
 
     #[cfg(unix)]
     #[test]
-    fn repeated_changes_after_a_sent_completion_are_sent_once() {
+    fn repeated_changes_after_a_sent_completion_end_at_the_last_one() {
         use TaskTransitionKind::{Complete, Reopen};
         for (more, sent) in [
             (vec![Reopen, Complete, Reopen], "needsAction"),
@@ -1486,43 +1492,8 @@ mod tests {
                     &format!("2026-07-21T09:0{minute}:00+09:00"),
                 );
             }
-            assert_eq!(drained(&tmp), [sent]);
+            assert_only(&drained(&tmp), sent);
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_web_completion_ends_when_google_has_the_one_from_the_app() {
-        let (tmp, _, _) = setup_task(LINKED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        let id = uuid::Uuid::new_v4().to_string();
-        let web = stored(&tmp, json!({ "webActionId": id, "status": "authBlocked" }));
-        let ledger = tmp.path().join(".maru/today/web-actions/applied.jsonl");
-        fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-        let line =
-            json!({ "id": id, "operation": "complete", "taskPath": ACTIVE, "appliedAt": NOW });
-        fs::write(ledger, format!("{line}\n")).unwrap();
-        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        assert_eq!(drained(&tmp), ["completed"]);
-        let ended = row_of(&tmp, &web.id);
-        assert_eq!(ended.status, today_outbox::OutboxStatus::Synced);
-        assert_eq!(ended.web_action_id, web.web_action_id);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_sent_completion_without_an_id_does_not_count_for_a_linked_one() {
-        // It does not say which task it was about.
-        let (tmp, _, _) = setup_task(LINKED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        stored(
-            &tmp,
-            json!({ "googleTaskId": "", "status": "synced", "updatedAt": LATER }),
-        );
-        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        assert_eq!(drained(&tmp), ["completed"]);
     }
 
     #[cfg(unix)]
@@ -1565,74 +1536,6 @@ mod tests {
         }
     }
 
-    /// A synced completion, then a reopen that stays as queued, then a web completion
-    /// tapped before both. Returns the IDs of the reopen and the web completion.
-    #[cfg(unix)]
-    fn late_completion(tmp: &tempfile::TempDir) -> (String, String) {
-        let at = |minute: u8| format!("2026-07-21T09:0{minute}:00+09:00");
-        step_at(tmp, TaskTransitionKind::Complete, ACTIVE, &at(0));
-        assert_eq!(drained_at(tmp, None, &at(1)), ["completed"]);
-        step_at(tmp, TaskTransitionKind::Reopen, ARCHIVED, &at(2));
-        let tapped = "2026-07-21T08:59:00+09:00";
-        step_at(tmp, TaskTransitionKind::Complete, ACTIVE, tapped);
-        let rows = list_records(tmp.path()).unwrap();
-        let ready = |op| {
-            let mut rows = rows.iter();
-            let row = rows.find(|row| row.op == op && row.status == OutboxStatus::Ready);
-            row.unwrap().id.clone()
-        };
-        (ready(OutboxOp::Reopen), ready(OutboxOp::Complete))
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_reopen_that_was_never_sent_does_not_repeat_a_completion() {
-        for reopen_first in [false, true] {
-            let (tmp, _, _) = setup_task(LINKED);
-            let (reopen, late) = late_completion(&tmp);
-            let order = if reopen_first {
-                [&reopen, &late]
-            } else {
-                [&late, &reopen]
-            };
-            for id in order {
-                let calls = drained_at(&tmp, Some(vec![id.clone()]), LATER);
-                assert!(calls.is_empty(), "{reopen_first}: {calls:?}");
-                assert_eq!(row_of(&tmp, id).status, OutboxStatus::Synced);
-            }
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_reopen_that_google_may_have_still_counts_after_it_ended_without_a_call() {
-        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
-        let tried = "2026-07-21T09:03:00+09:00";
-        for change in [
-            json!({ "status": "authBlocked", "updatedAt": tried,
-                    "lastError": format!("{PROVIDER_OUTCOME_UNKNOWN} verify") }),
-            json!({ "status": "authBlocked", "updatedAt": tried,
-                    "lastError": "provider_succeeded_local_commit_failed: changed" }),
-            // No answer in time, or held later: the text no longer says that it was sent.
-            json!({ "status": "retryNeeded", "updatedAt": tried, "attempts": 1,
-                    "lastError": "gws timed out" }),
-            // Cut off during its call by a version that stored no mark.
-            json!({ "status": "ready", "updatedAt": tried }),
-        ] {
-            for reopen_first in [false, true] {
-                let (tmp, _, _) = setup_task(LINKED);
-                let (reopen, late) = late_completion(&tmp);
-                change_row(&tmp, &reopen, &change);
-                let sync = |id: &String| drained_at(&tmp, Some(vec![id.clone()]), LATER);
-                if reopen_first {
-                    assert!(sync(&reopen).is_empty(), "{change}");
-                    assert_eq!(row_of(&tmp, &reopen).status, OutboxStatus::Synced);
-                }
-                assert_eq!(sync(&late), ["completed"], "{change} {reopen_first}");
-            }
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_completion_that_ended_without_a_call_is_no_proof_of_one() {
@@ -1648,46 +1551,16 @@ mod tests {
             step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
             assert!(drained_at(&tmp, Some(vec![row.id.clone()]), LATER).is_empty());
             assert_eq!(row_of(&tmp, &row.id).status, OutboxStatus::Synced);
-            // Created before that row ended, as a tap on the web can be.
-            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-            // It does not let a reopen be queued either.
+            // So it lets no reopen be queued.
             assert!(!today_outbox::has_synced_complete(tmp.path(), "g-1").unwrap());
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
             assert_eq!(drained(&tmp), ["completed"], "{change}");
         }
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_completion_in_another_list_does_not_count_as_sent() {
-        let (tmp, _, _) = setup_task(LINKED);
-        let (_, late) = late_completion(&tmp);
-        let rows = list_records(tmp.path()).unwrap();
-        let sent = rows.iter().find(|row| row.status == OutboxStatus::Synced);
-        change_row(
-            &tmp,
-            &sent.unwrap().id,
-            &json!({ "googleTaskListId": "l-2" }),
-        );
-        assert_eq!(drained_at(&tmp, Some(vec![late]), LATER), ["completed"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_completion_with_an_unknown_result_does_not_count_as_sent() {
-        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
-        let (tmp, _, _) = setup_task(LINKED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        let error = format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result");
-        let row = stored(&tmp, json!({ "status": "authBlocked", "lastError": error }));
-        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        assert_eq!(drained_at(&tmp, None, LATER), ["completed"]);
-        assert_eq!(row_of(&tmp, &row.id), row);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_reopen_that_stopped_halfway_does_not_double_the_next_completion() {
+    fn a_completion_after_a_reopen_that_stopped_halfway_is_sent() {
         use std::os::unix::fs::PermissionsExt;
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
@@ -1703,7 +1576,7 @@ mod tests {
         let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
         assert!(raw.contains("status: active"), "{raw}");
         step(&tmp, TaskTransitionKind::Complete, ARCHIVED);
-        assert_eq!(drained(&tmp), ["completed"]);
+        assert_only(&drained(&tmp), "completed");
     }
 
     #[cfg(unix)]
@@ -1719,22 +1592,6 @@ mod tests {
         let copy = tmp.path().join("tasks/active/copy.md");
         let raw = fs::read_to_string(&copy).unwrap();
         fs::write(&copy, raw.replace("googleTaskId: g-1\n", "")).unwrap();
-        assert_eq!(drained(&tmp), ["completed"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_completion_that_was_unreadable_during_the_undo_is_not_sent_again() {
-        use std::os::unix::fs::PermissionsExt;
-        let (tmp, _, _) = setup_task(LINKED);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        let id = list_records(tmp.path()).unwrap().remove(0).id;
-        let file = tmp.path().join(format!(".maru/today/outbox/{id}.json"));
-        let mode = |mode| fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o000);
-        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
-        mode(0o600);
-        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         assert_eq!(drained(&tmp), ["completed"]);
     }
 

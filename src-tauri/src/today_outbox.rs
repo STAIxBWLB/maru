@@ -703,7 +703,7 @@ pub(crate) fn set_record_status_in_transaction(
 pub(crate) fn has_synced_complete(work: &Path, google_task_id: &str) -> Result<bool, String> {
     Ok(list_records(work)?.iter().any(|record| {
         record.op == OutboxOp::Complete
-            && send_gate::ended_with_a_call(record)
+            && record.status == OutboxStatus::Synced
             && record.google_task_id == google_task_id
     }))
 }
@@ -753,13 +753,8 @@ pub(crate) fn web_action_record(work: &Path, id: &str) -> Result<Option<OutboxRe
 /// Only a freshly queued row with no evidence of a provider attempt may
 /// be replaced. The caller also proves the original task and provider IDs.
 pub(crate) fn unsent_web_record(record: &OutboxRecord) -> bool {
-    record.web_action_id.is_some() && never_tried(record)
-}
-
-/// No call was started for this row since it was queued. A row that was tried, held
-/// or recovered never says so again.
-fn never_tried(record: &OutboxRecord) -> bool {
-    matches!(record.status, OutboxStatus::Prepared | OutboxStatus::Ready)
+    record.web_action_id.is_some()
+        && matches!(record.status, OutboxStatus::Prepared | OutboxStatus::Ready)
         && record.attempts == 0
         && record.last_error.is_none()
         && record.next_retry_at.is_none()
@@ -1425,19 +1420,14 @@ fn drain_record(
                     None
                 }
                 Decision::Settle | Decision::WriteBack => {
-                    if !matches!(current.op, OutboxOp::Complete | OutboxOp::Reopen) {
-                        current.last_error = None;
-                    } else if never_tried(&current) {
-                        // Google did not get this one. With its ID, the row would
-                        // let a reopen be queued, or count as sent.
+                    if current.op == OutboxOp::Complete {
+                        // Google did not complete this item. With its ID, the row
+                        // would let a reopen be queued.
                         current.google_task_id.clear();
-                    } else if current.last_error.is_none() {
-                        // Google may have it. The error says so from now on, and
-                        // that this row is no proof of a call that worked.
-                        current.last_error = Some(PROVIDER_OUTCOME_UNKNOWN.into());
                     }
                     current.attempts = 0;
                     current.next_retry_at = None;
+                    current.last_error = None;
                     Some(OutboxStatus::Synced)
                 }
                 // A chosen row keeps its own state, reason and repair; only the
