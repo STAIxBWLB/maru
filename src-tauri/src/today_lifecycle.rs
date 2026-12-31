@@ -1531,22 +1531,37 @@ mod tests {
         use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
         let error = format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result");
         for reopened in [
-            json!({ "status": "synced" }),
-            json!({ "status": "authBlocked", "lastError": error }),
+            Some(json!({ "status": "synced" })),
+            Some(json!({ "status": "authBlocked", "lastError": error })),
+            // Its file cannot be read.
+            None,
         ] {
             let at = |minute: u8| format!("2026-07-21T09:0{minute}:00+09:00");
-            let (tmp, _, _) = setup_task(LINKED);
+            // With a list in the note, no other check needs every outbox file.
+            let id = "googleTaskId: g-1\n";
+            let listed = LINKED.replace(id, &format!("{id}googleTaskListId: l-1\n"));
+            assert_ne!(listed, LINKED);
+            let (tmp, _, _) = setup_task(&listed);
             step_at(&tmp, TaskTransitionKind::Complete, ACTIVE, &at(0));
             drained_at(&tmp, None, &at(1));
             step_at(&tmp, TaskTransitionKind::Reopen, ARCHIVED, &at(2));
             assert_eq!(drained_at(&tmp, None, &at(3)), ["needsAction"]);
             let mut rows = list_records(tmp.path()).unwrap().into_iter();
             let reopen = rows.find(|row| row.op == OutboxOp::Reopen).unwrap();
-            change_row(&tmp, &reopen.id, &reopened);
+            if let Some(change) = &reopened {
+                change_row(&tmp, &reopen.id, change);
+            } else {
+                let file = format!(".maru/today/outbox/{}.json", reopen.id);
+                fs::write(tmp.path().join(file), "{").unwrap();
+            }
             // A web completion has the time of the tap, and can arrive after both.
             let tapped = "2026-07-21T08:59:00+09:00";
             step_at(&tmp, TaskTransitionKind::Complete, ACTIVE, tapped);
-            assert_eq!(drained_at(&tmp, None, &at(5)), ["completed"], "{reopened}");
+            assert_eq!(
+                drained_at(&tmp, None, &at(5)),
+                ["completed"],
+                "{reopened:?}"
+            );
         }
     }
 

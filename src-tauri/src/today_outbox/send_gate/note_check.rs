@@ -91,7 +91,8 @@ impl InsertGuard<'_> {
             OutboxOp::Reopen => OutboxOp::Complete,
             _ => return false,
         };
-        if call.google_task_id.is_empty() {
+        // A file of the outbox that cannot be read may be the opposite one.
+        if call.google_task_id.is_empty() || self.outbox(NOT_SENT).is_err() {
             return false;
         }
         let time = |at: &str| DateTime::parse_from_rfc3339(at).ok();
