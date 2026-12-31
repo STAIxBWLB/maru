@@ -291,8 +291,7 @@ function WorkspaceSyncStatus() {
   };
 
   /** Local-only repair. A successful repair deliberately stops before Retry:
-   * Retry sends the request at once. One that waits for its next try can also go
-   * out with the next scheduled sync. */
+   * only the person sends the request. */
   const repairTaskListLinkage = async (record: OutboxRecord) => {
     const taskListId = defaultTaskList?.trim();
     if (!workPath || !taskListId || !startSyncRun(workPath)) return;

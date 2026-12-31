@@ -316,8 +316,7 @@ pub struct WebActionLinkageRepairOutcome {
 /// starts a drain, changes an outbox status, stages Git work, or moves a
 /// receipt. The only possible writes are the record's `googleTaskListId` and
 /// the matching note's `googleTaskListId` through the byte-preserving
-/// frontmatter editor. The existing Retry control sends the request, or the next
-/// scheduled sync when it waits for its next try.
+/// frontmatter editor. The existing Retry control sends the request.
 pub fn web_action_repair_task_list_linkage(
     work_path: String,
     record_id: String,
