@@ -2452,11 +2452,11 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "17ebd8fbe151007420cf2c13b1d773e3c51d1e4434f1491642425fb7d580f1bb"
+      "sha256": "1396c7f69f306e8dce1e6af6f1cdb95b0aa11e152d4bc706050fd545ea7c915b"
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "8ce400ca806c0e226e7fb244d8de49bc8ed3444fc04f4924170d4883fdbbf4aa"
+      "sha256": "21e8993953ac417c12f44bf2a2e06f066930377ef79773f87db2ab8a893c7ba7"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "3184ddc904eb6bf78c634cd1a31bb2c0e2b1b04d"
+  "sourceCommit": "e6de2f4b0ecb9ef44b4bac5086955dc960cb93f6"
 }
