@@ -1379,7 +1379,8 @@ fn drain_record(
                 return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
             }
             let mut decision = send_gate::decide(work, &current, gws_bin.err());
-            let mut marked = false;
+            // The note before and after Maru wrote the line of this request.
+            let mut marked = None;
             if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
@@ -1390,7 +1391,7 @@ fn drain_record(
                     lease.ensure_covered([work.join(&call.task_path)])?;
                     // The line is in the note before the record can become Syncing.
                     match send_gate::mark_note(&workspace, work, call, raw) {
-                        Ok(written) => marked = written,
+                        Ok(written) => marked = written.map(|now| (raw.clone(), now)),
                         Err(reason) => decision = Decision::Hold(reason),
                     }
                 }
@@ -1748,9 +1749,18 @@ fn drain_record(
                     // they were. The run then goes on as one without gws.
                     let error = gws_not_started(gws_bin, &err.text);
                     run.error = Some(error.clone());
-                    if marked {
-                        if let Err(line) = send_gate::unmark_refused(&workspace, lease, work, &call)
-                        {
+                    if let Some((before, now)) = &marked {
+                        // A note that changed since then loses only the line.
+                        let restored = send_gate::replace_note(
+                            &workspace,
+                            work,
+                            call.op,
+                            &call.task_path,
+                            now,
+                            before,
+                        )
+                        .or_else(|_| send_gate::unmark_refused(&workspace, lease, work, &call));
+                        if let Err(line) = restored {
                             back_off(&mut record, format!("{error}\n{line}"))?;
                             return Ok(OutboxStatus::RetryNeeded);
                         }

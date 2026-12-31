@@ -173,4 +173,29 @@ describe("TodayCalendarSyncPanel", () => {
     ]);
     expect(container.textContent).not.toContain(translate("ko", "today.calendar.blocked"));
   });
+
+  it("names what stopped a sync and drops the result of the sync before it", async () => {
+    vi.mocked(calendarSyncRun).mockResolvedValueOnce({
+      sent: { inserts: 1, patches: 0, deletes: 0 },
+      adopted: 0,
+      unchanged: 0,
+      failed: 0,
+      blocked: 0,
+      pending: 0,
+      changes: [],
+    } as unknown as CalendarSyncOutcome);
+    const container = await renderPanel(SNAPSHOT);
+    const sync = () => button(container, translate("ko", "today.calendar.syncNotes"))!;
+    const outcome = () => container.querySelector('[data-testid="today-calendar-sync-outcome"]');
+    await act(async () => sync().click());
+    expect(outcome()).not.toBeNull();
+
+    const error = "cli_missing: /opt/gws does not start, set the gws path";
+    vi.mocked(calendarSyncRun).mockRejectedValueOnce(error);
+    await act(async () => sync().click());
+    expect(outcome()).toBeNull();
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+      translate("ko", "today.calendar.syncStopped", { error }),
+    );
+  });
 });

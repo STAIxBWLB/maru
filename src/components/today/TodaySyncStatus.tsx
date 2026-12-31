@@ -130,7 +130,7 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   if (
     !list ||
     record.op !== "upsert" ||
-    record.status !== "authBlocked" ||
+    !PROBLEM_STATUSES.has(record.status) ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
     !record.recordRevision?.trim() ||
@@ -139,7 +139,7 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   ) {
     return false;
   }
-  if (!record.googleTaskListId?.trim()) return true;
+  if (!record.googleTaskListId?.trim() && record.status === "authBlocked") return true;
   const error = record.lastError?.toLowerCase() ?? "";
   return (
     error.includes("invalid task list") ||

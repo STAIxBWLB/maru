@@ -565,6 +565,26 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Invalid task list ID", true],
+    ["Rate limit exceeded", false],
+  ])("offers the repair to a web request that waits after %s: %s", async (lastError, offered) => {
+    const container = await renderSection([
+      record({
+        op: "upsert",
+        status: "retryNeeded",
+        googleTaskId: "",
+        googleTaskListId: "gone-list",
+        webActionId: "wa-1",
+        lastError,
+      }),
+    ]);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent!.includes(translate("ko", "today.sync.repairTaskList"))).toBe(
+      offered,
+    );
+  });
+
   it("shows a problem count badge on the collapsed header", async () => {
     const container = await renderSection([
       record({ id: "ob-1", status: "synced" }),

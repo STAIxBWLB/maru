@@ -2288,6 +2288,7 @@ export const ko: Record<string, string> = {
   "today.calendar.retry": "다시 게시",
   "today.calendar.blocked": "Google 계정 인증이 필요합니다. 인증 후 다시 게시해 주세요.",
   "today.calendar.publishStopped": "게시를 멈췄습니다: {error}. 게시하지 못한 항목은 선택된 채로 남아 있습니다. 원인을 고친 뒤 다시 게시해 주세요.",
+  "today.calendar.syncStopped": "노트 일정 동기화를 멈췄습니다: {error}. 원인을 고친 뒤 다시 동기화해 주세요.",
   "today.calendar.syncHeld": "보류된 Google 요청이 있습니다. 재시도하기 전에 오늘 실행 화면의 동기화 상태에서 확인해 주세요.",
   "today.calendar.selectionRefused": "선택을 바꾸지 못했습니다: {error}.",
   "today.calendar.syncNotes": "노트 일정 동기화",

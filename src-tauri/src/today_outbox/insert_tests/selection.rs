@@ -506,7 +506,20 @@ fn a_gws_that_does_not_start_leaves_every_request_and_note_as_before() {
     let again = fx.row("tasks/active/again.md", OutboxStatus::Ready, None);
     fx.drain(&fx.gws("gws-429", &gws_failure_script(429, "Quota")), NOW);
     assert_eq!(fx.record(&again.id).status, OutboxStatus::RetryNeeded);
+    // The person put the value in quotes, which means the same.
+    let again_path = fx.work().join("tasks/active/again.md");
+    let line = |value: &str| format!("googleTaskInsert: {value}\n");
+    let quoted = fs::read_to_string(&again_path)
+        .unwrap()
+        .replace(&line(&again.id), &line(&format!("'{}'", again.id)));
+    assert!(
+        quoted.contains(&line(&format!("'{}'", again.id))),
+        "{quoted}"
+    );
+    fs::write(&again_path, quoted).unwrap();
     let first = fx.row("tasks/active/first.md", OutboxStatus::Ready, None);
+    // A note without a header must not keep an empty one.
+    fx.note("tasks/active/first.md", "# Ship it\n");
     fx.set("tasks/active/done.md", "googleTaskId", Some("g-1"));
     task_integrations_retry(fx.work_path(), Some(vec![done.id.clone()]), LATER.into()).unwrap();
     let waiting = [&first, &again];
@@ -515,27 +528,28 @@ fn a_gws_that_does_not_start_leaves_every_request_and_note_as_before() {
     let before = (waiting.map(|row| fx.bytes(&row.id)), paths.map(read));
 
     let gws = fx.work().join("gws-broken");
-    fs::write(&gws, "#!/no/such/interpreter\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&gws, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_support::write_executable_fixture(&gws, "#!/no/such/interpreter\n", 0o755).unwrap();
     let gws = gws.to_string_lossy().into_owned();
-    for chosen in [[&first, &again, &done], [&again, &first, &done]] {
-        let outcome = fx.report(&gws, &chosen);
+    // Alone, each row is the one that finds out that gws does not start.
+    for chosen in [&[&first][..], &[&again], &[&first, &again, &done]] {
+        let outcome = fx.report(&gws, chosen);
         let stopped = outcome.error.clone().unwrap();
         assert!(stopped.starts_with("cli_missing: "), "{stopped}");
         for part in [gws.as_str(), "gws path", "--gws", "PATH"] {
             assert!(stopped.contains(part), "{part}: {stopped}");
         }
         for row in waiting {
-            assert_eq!(outcome.reason_of(&row.id), Some(&stopped));
+            let selected = chosen.iter().any(|one| one.id == row.id);
+            let reason = selected.then_some(&stopped);
+            assert_eq!(outcome.reason_of(&row.id), reason);
         }
         assert_eq!((outcome.failed, outcome.blocked), (0, 0));
         assert_eq!(
             (waiting.map(|row| fx.bytes(&row.id)), paths.map(read)),
             before
         );
-        assert_eq!(fx.record(&done.id).status, OutboxStatus::Synced);
     }
+    assert_eq!(fx.record(&done.id).status, OutboxStatus::Synced);
 }
 
 #[test]

@@ -2289,6 +2289,7 @@ export const en: Record<string, string> = {
   "today.calendar.retry": "Retry publish",
   "today.calendar.blocked": "Google sign-in is required. Sign in, then publish again.",
   "today.calendar.publishStopped": "Publishing stopped: {error}. Unpublished items stay selected. Fix the cause, then publish again.",
+  "today.calendar.syncStopped": "The sync of note schedules stopped: {error}. Fix the cause, then sync again.",
   "today.calendar.syncHeld": "Some Google requests are on hold. Check them under Sync status on the Execute screen before you retry.",
   "today.calendar.selectionRefused": "The selection was not changed: {error}.",
   "today.calendar.syncNotes": "Sync note schedules",

@@ -501,7 +501,8 @@ fn gmail_scan_query(config: &InboxGmailConfig) -> Option<String> {
 }
 
 /// `error.code` of the JSON error gws prints on failure, wherever it starts
-/// in the captured output.
+/// in the captured output. `gmail +triage` prints 0 as its own code and puts the
+/// answer of Google into the message.
 pub(crate) fn gws_error_code(detail: &str) -> Option<u64> {
     let mut offset = 0;
     for line in detail.split_inclusive('\n') {
@@ -510,8 +511,15 @@ pub(crate) fn gws_error_code(detail: &str) -> Option<u64> {
                 .into_iter::<serde_json::Value>()
                 .next();
             if let Some(Ok(value)) = value {
-                if let Some(code) = value["error"]["code"].as_u64() {
-                    return Some(code);
+                let error = &value["error"];
+                if let Some(code) = error["code"].as_u64() {
+                    let message = error["message"].as_str().unwrap_or_default();
+                    let inner = (code == 0 && error["reason"] == "list_failed")
+                        .then(|| message.find('{'))
+                        .flatten();
+                    return inner
+                        .and_then(|at| gws_error_code(&message[at..]))
+                        .or(Some(code));
                 }
             }
         }
@@ -544,18 +552,28 @@ pub fn classify_gws_auth_state(detail: &str) -> &'static str {
 
 /// A request that got no response proves nothing about the credentials: gws
 /// reports a token refresh that never reached Google as 401.
-/// Otherwise the code decides. Only 403, which covers both missing scopes and rate
-/// limits, and an answer without a code fall back to the message text.
+/// Otherwise the code decides. A 403 also stands for rate limits, a disabled API
+/// and a missing quota project, so it must name the missing scope. Only an answer
+/// without a code falls back to the text rule.
 fn gws_failure_needs_auth(code: Option<u64>, detail: &str) -> bool {
     if detail.contains("error sending request for url") {
         return false;
     }
     match code {
-        Some(401) => return true,
-        None | Some(403) => {}
-        Some(_) => return false,
+        Some(401) => true,
+        Some(403) => {
+            let lower = detail.to_lowercase();
+            [
+                "scope",
+                "insufficient permission",
+                "insufficientpermissions",
+            ]
+            .iter()
+            .any(|part| lower.contains(part))
+        }
+        Some(_) => false,
+        None => legacy_gws_auth_text(&without_gws_banner(detail)),
     }
-    legacy_gws_auth_text(&without_gws_banner(detail))
 }
 
 /// Maru's own next step for a gws call that failed without a reason. It names
@@ -1035,7 +1053,16 @@ mod tests {
                 json(403, "Insufficient authentication scopes"),
                 "auth_required",
             ),
+            (json(403, "Insufficient Permission"), "auth_required"),
             (json(403, "Rate limit exceeded"), "error"),
+            // A missing quota project: a sign-in changes nothing.
+            (
+                json(
+                    403,
+                    "Your application is authenticating by using local Application Default Credentials. The tasks.googleapis.com API requires a quota project, which is not set by default",
+                ),
+                "error",
+            ),
             (json(429, "Too many token requests"), "error"),
             (json(500, "auth backend error"), "error"),
             ("Using keyring backend: file\nnetwork down".into(), "error"),
@@ -1083,6 +1110,54 @@ mod tests {
             let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
             assert!(error.starts_with(expected), "{error}");
             assert!(error.contains(message), "{error}");
+        }
+    }
+
+    /// `+triage` puts the answer of Google into the message of its own error.
+    #[cfg(unix)]
+    #[test]
+    fn unread_fetch_reads_the_answer_inside_the_error_of_triage() {
+        let google = |code: u16, message: &str| {
+            serde_json::to_string_pretty(&json!({"error": {"code": code, "message": message}}))
+                .unwrap()
+        };
+        for (answer, expected) in [
+            (google(401, "Request is invalid"), "auth_required: "),
+            (
+                google(403, "Request had insufficient authentication scopes."),
+                "auth_required: ",
+            ),
+            (
+                google(403, "Quota project not set for this auth"),
+                "gws_failed: ",
+            ),
+            (google(429, "Too many token requests"), "gws_failed: "),
+            ("<html>auth backend</html>".to_string(), "gws_failed: "),
+        ] {
+            let message = format!("Failed to list messages: {answer}");
+            let printed = serde_json::to_string_pretty(
+                &json!({"error": {"code": 0, "message": message, "reason": "list_failed"}}),
+            )
+            .unwrap();
+            let tmp = tempfile::tempdir().unwrap();
+            let bin = tmp.path().join("fake-gws");
+            crate::test_support::write_executable_fixture(
+                &bin,
+                format!("#!/bin/sh\ncat >&2 <<'STDERR'\nerror[api]: {message}\nSTDERR\ncat <<'STDOUT'\n{printed}\nSTDOUT\nexit 1\n"),
+                0o755,
+            )
+            .unwrap();
+            fs::write(
+                tmp.path().join("workspace.config.yaml"),
+                format!(
+                    "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+                    bin.display()
+                ),
+            )
+            .unwrap();
+            let vault = tmp.path().to_string_lossy().to_string();
+            let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
+            assert!(error.starts_with(expected), "{error}");
         }
     }
 

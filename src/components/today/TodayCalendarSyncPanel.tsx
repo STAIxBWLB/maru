@@ -237,9 +237,11 @@ export function TodayCalendarSyncPanel() {
               ? t("today.execute.conflict")
               : notice === "publishStopped"
                 ? t("today.calendar.publishStopped", { error: blockedError ?? "gws" })
-                : notice === "syncHeld"
-                  ? t("today.calendar.syncHeld")
-                  : t("today.execute.error")}
+                : notice === "syncStopped"
+                  ? t("today.calendar.syncStopped", { error: blockedError ?? "gws" })
+                  : notice === "syncHeld"
+                    ? t("today.calendar.syncHeld")
+                    : t("today.execute.error")}
         </p>
       ) : null}
 
