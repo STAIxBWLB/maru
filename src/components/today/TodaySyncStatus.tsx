@@ -9,8 +9,9 @@
 // user's normal Git Sync. What a run did is kept per workspace in
 // todaySyncStore; a request that the last run names shows the answer of that
 // run, not a guess from its stored status. Renders nothing when the outbox and the pending
-// receipts are empty and no result is shown; problem rows, pending receipts
-// and a failed read of the outbox surface as badges on the collapsed header.
+// receipts are empty and no result is shown; problem rows, pending receipts,
+// a failed read of the outbox and a file in it that cannot be read surface as
+// badges on the collapsed header.
 
 import {
   Check,
@@ -25,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import { ipcErrorMessage } from "../../lib/ipcError";
 import type {
+  OutboxListing,
   OutboxRecord,
   OutboxStatus,
   UnfinishedRequest,
@@ -173,6 +175,8 @@ function WorkspaceSyncStatus() {
    *  only signal that there is web work to apply. */
   const [topPending, setTopPending] = useState(false);
   const [topTruncated, setTopTruncated] = useState(0);
+  /** Files of the outbox that cannot be read. Their requests are in no list. */
+  const [unreadable, setUnreadable] = useState<OutboxListing["unreadable"]>([]);
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -192,10 +196,11 @@ function WorkspaceSyncStatus() {
     try {
       const current = await readTaskIntegrations(workPath);
       if (seq === readSeq.current) {
-        setRecords(current);
+        setRecords(current.records);
+        setUnreadable(current.unreadable);
         setListError(null);
       }
-      return current;
+      return current.records;
     } catch (reason) {
       if (seq === readSeq.current) setListError(ipcErrorMessage(reason));
       return null;
@@ -359,6 +364,7 @@ function WorkspaceSyncStatus() {
   // that the working tree changed and still needs Git Sync.
   if (
     records.length === 0 &&
+    unreadable.length === 0 &&
     !webPending &&
     webOutcome === null &&
     run === null &&
@@ -403,7 +409,7 @@ function WorkspaceSyncStatus() {
             {t("today.sync.problemCount", { count: problemCount })}
           </span>
         ) : null}
-        {listError !== null ? (
+        {listError !== null || unreadable.length > 0 ? (
           <span className="today-sync-status-count">
             <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
             {t("today.sync.unreadable")}
@@ -465,6 +471,11 @@ function WorkspaceSyncStatus() {
               {t("today.sync.listUnreadable", { reason: listError })}
             </p>
           ) : null}
+          {unreadable.map((entry) => (
+            <p key={entry.file} className="today-sync-web-result" role="alert">
+              {t("today.sync.fileUnreadable", entry)}
+            </p>
+          ))}
           <div className="today-sync-status-toolbar">
             <button
               type="button"

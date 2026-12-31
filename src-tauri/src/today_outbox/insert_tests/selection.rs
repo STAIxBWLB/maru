@@ -331,18 +331,53 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
 #[test]
 fn an_outbox_that_cannot_be_read_is_not_an_empty_one() {
     let fx = Fixture::new();
-    assert!(read_task_integrations(fx.work_path()).unwrap().is_empty());
+    assert!(stored_requests(fx.work_path()).unwrap().is_empty());
     let dir = outbox_dir_for(fx.work());
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.parent().unwrap()).unwrap();
     fs::write(&dir, "not a folder").unwrap();
-    let error = read_task_integrations(fx.work_path()).unwrap_err();
+    let error = stored_requests(fx.work_path()).unwrap_err();
     assert!(error.contains("outbox"), "{error}");
     // A run does not take it for an empty one either.
     let gws = fx.gws("gws", CREATED);
     let error = fx.drain_ids(&gws, LATER, &["ob-1"]).unwrap_err();
     assert!(error.contains("Cannot read the outbox"), "{error}");
     assert_eq!(fx.calls(""), 0);
+}
+
+#[test]
+fn every_outbox_file_that_cannot_be_read_is_named_beside_the_others() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/one.md", OutboxStatus::Ready, None);
+    let dir = outbox_dir_for(fx.work());
+    fs::write(dir.join("ob-broken.json"), "{ not json").unwrap();
+    fs::write(dir.join("ob-binary.json"), [0xff, 0xfe]).unwrap();
+    std::os::unix::fs::symlink("no-such-file", dir.join("ob-link.json")).unwrap();
+    // Not a request.
+    fs::write(dir.join(".ob-1.json.maru-tmp-x"), "{").unwrap();
+
+    let shown =
+        tauri::async_runtime::block_on(ipc::read_task_integrations(fx.work_path())).unwrap();
+    let ids: Vec<_> = shown.records.iter().map(|record| &record.id).collect();
+    assert_eq!(ids, [&row.id]);
+    let named: Vec<_> = shown
+        .unreadable
+        .iter()
+        .map(|entry| {
+            (
+                Path::new(&entry.file).file_name().unwrap(),
+                !entry.reason.is_empty(),
+            )
+        })
+        .collect();
+    let expected = ["ob-binary.json", "ob-broken.json", "ob-link.json"];
+    assert_eq!(
+        named,
+        expected.map(|name| (std::ffi::OsStr::new(name), true))
+    );
+    // One that a sync removed after the folder was listed is no failure.
+    let gone = records_in(vec![dir.join("ob-gone.json")]);
+    assert_eq!(gone, OutboxListing::default());
 }
 
 #[test]

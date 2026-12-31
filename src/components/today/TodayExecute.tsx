@@ -114,7 +114,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       })
       .catch(() => {});
     readTaskIntegrations(workPath)
-      .then((records) => {
+      .then(({ records }) => {
         if (!cancelled) setOutbox(records);
       })
       .catch(() => {});

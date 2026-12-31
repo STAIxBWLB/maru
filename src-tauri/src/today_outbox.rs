@@ -306,7 +306,7 @@ impl DrainOutcome {
 
     /// An error replaces the outcome, so it also names the rows that ended
     /// before it. The row that raised it and those after it only repeat it.
-    fn named_in(&self, error: String) -> String {
+    pub(crate) fn named_in(&self, error: String) -> String {
         let refused = self
             .refused
             .iter()
@@ -503,6 +503,21 @@ fn fill_wire_fields(record: &mut OutboxRecord) {
     });
 }
 
+/// The stored requests, and the files of the outbox that cannot be read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboxListing {
+    pub records: Vec<OutboxRecord>,
+    pub unreadable: Vec<UnreadableRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct UnreadableRequest {
+    pub file: String,
+    pub reason: String,
+}
+
 pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
     let paths = fs::read_dir(outbox_dir_for(work)).map_or_else(
         |_| Vec::new(),
@@ -512,18 +527,20 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
                 .collect()
         },
     );
-    Ok(records_in(paths))
+    Ok(records_in(paths).records)
 }
 
 /// `list_records` for a caller that must not take a folder it cannot list for a
-/// shorter list.
-fn list_all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
+/// shorter list. It also names the files that hold a request but cannot be read.
+fn list_all_records(work: &Path) -> Result<OutboxListing, String> {
     let dir = outbox_dir_for(work);
     match fs::read_dir(&dir).and_then(all_listed) {
         Ok(entries) => Ok(records_in(
             entries.iter().map(fs::DirEntry::path).collect(),
         )),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            Ok(OutboxListing::default())
+        }
         Err(err) => Err(format!(
             "Cannot read the outbox {}: {err}. Restore the folder or its permissions, then open Today again",
             dir.display()
@@ -539,22 +556,35 @@ fn all_listed<T>(entries: impl Iterator<Item = std::io::Result<T>>) -> std::io::
         .collect()
 }
 
-fn records_in(paths: Vec<PathBuf>) -> Vec<OutboxRecord> {
-    let mut records = Vec::new();
+fn records_in(paths: Vec<PathBuf>) -> OutboxListing {
+    let mut listing = OutboxListing::default();
     for path in paths {
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
-        let Ok(raw) = fs::read_to_string(&path) else {
-            continue;
+        let raw = match fs::read_to_string(&path) {
+            Ok(raw) => Ok(raw),
+            // A sync ended this request after the folder was listed. A link to a
+            // file that is gone is still in the folder.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => {
+                continue;
+            }
+            Err(err) => Err(err.to_string()),
         };
-        if let Ok(mut record) = serde_json::from_str::<OutboxRecord>(&raw) {
-            fill_wire_fields(&mut record);
-            records.push(record);
+        match raw.and_then(|raw| serde_json::from_str(&raw).map_err(|err| err.to_string())) {
+            Ok(mut record) => {
+                fill_wire_fields(&mut record);
+                listing.records.push(record);
+            }
+            Err(reason) => listing.unreadable.push(UnreadableRequest {
+                file: path.to_string_lossy().into_owned(),
+                reason,
+            }),
         }
     }
-    records.sort_by(|a, b| a.id.cmp(&b.id));
-    records
+    listing.records.sort_by(|a, b| a.id.cmp(&b.id));
+    listing.unreadable.sort_by(|a, b| a.file.cmp(&b.file));
+    listing
 }
 
 /// The record content `enqueue_record` writes, everything except the
@@ -1892,7 +1922,7 @@ const OTHER_SYNC: &str = "Another sync is sending this request or has just chang
 /// The same run, but an error that stops it is part of the outcome and every
 /// row it leaves behind has its entry. `Err` means that nothing was sent; the
 /// panel then shows every request it asked for as not sent.
-fn drain_reporting(
+pub(crate) fn drain_reporting(
     work_path: String,
     now_iso: String,
     gws_path: Option<String>,
@@ -1919,7 +1949,7 @@ fn drain_reporting(
         },
     )?;
     let mut due = Vec::new();
-    let records = list_all_records(&work)?;
+    let records = list_all_records(&work)?.records;
     if let Err(error) = recovery {
         for record in records
             .iter()
@@ -2174,8 +2204,13 @@ pub(crate) fn task_integrations_retry_in_transaction(
 }
 
 /// All outbox records, for the frontend sync-status surface.
-pub fn read_task_integrations(work_path: String) -> Result<Vec<OutboxRecord>, String> {
+pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
     list_all_records(&normalize_existing_dir(&work_path)?)
+}
+
+#[cfg(test)]
+pub(crate) fn stored_requests(work_path: String) -> Result<Vec<OutboxRecord>, String> {
+    Ok(read_task_integrations(work_path)?.records)
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run
@@ -2218,7 +2253,7 @@ pub mod ipc {
         .map_err(|err| format!("task_integrations_retry_task_failed: {err}"))?
     }
     #[tauri::command]
-    pub async fn read_task_integrations(work_path: String) -> Result<Vec<OutboxRecord>, String> {
+    pub async fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
         tauri::async_runtime::spawn_blocking(move || {
             #[cfg(test)]
             PathTransactionLease::test_stage(
@@ -2429,7 +2464,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(outcome.drained, 1);
         assert_eq!(outcome.failed, 0);
-        let records = read_task_integrations(work_path.clone()).unwrap();
+        let records = stored_requests(work_path.clone()).unwrap();
         assert_eq!(records[0].status, OutboxStatus::Synced);
         let logged = fs::read_to_string(&log).unwrap();
         assert!(logged.contains("tasks tasks patch"));
@@ -2468,7 +2503,7 @@ pub(crate) mod tests {
         assert_eq!(outcome.blocked, 1);
         assert_eq!(outcome.drained, 0);
         assert_eq!(
-            read_task_integrations(work_path.clone()).unwrap()[0].status,
+            stored_requests(work_path.clone()).unwrap()[0].status,
             OutboxStatus::AuthBlocked
         );
 
@@ -2485,7 +2520,7 @@ pub(crate) mod tests {
         // Retry requeues so the next drain attempts again.
         let retry = task_integrations_retry(work_path.clone(), None, NOW.to_string()).unwrap();
         assert_eq!(retry.requeued, 1);
-        let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+        let record = &stored_requests(work_path.clone()).unwrap()[0];
         assert_eq!(record.status, OutboxStatus::Ready);
         assert!(record.next_retry_at.is_none());
 
@@ -2559,7 +2594,7 @@ pub(crate) mod tests {
                     "{case}"
                 );
                 assert_eq!(first.sign_in_required, left == held, "{case}");
-                let shown = read_task_integrations(work_path.clone()).unwrap();
+                let shown = stored_requests(work_path.clone()).unwrap();
                 let Some((status, sign_in)) = left else {
                     assert!(shown.is_empty(), "{case}");
                     continue;
@@ -2608,7 +2643,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(outcome.failed, 1);
-        let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+        let record = &stored_requests(work_path.clone()).unwrap()[0];
         assert_eq!(record.status, OutboxStatus::RetryNeeded);
         assert_eq!(record.attempts, 1);
         // First backoff step: 1 minute after now.
@@ -2634,7 +2669,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(later.failed, 1);
-        let record = &read_task_integrations(work_path).unwrap()[0];
+        let record = &stored_requests(work_path).unwrap()[0];
         assert_eq!(record.attempts, 2);
         assert_eq!(
             record.next_retry_at.as_deref(),
@@ -3027,7 +3062,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!((outcome.drained, outcome.failed), (0, 1));
-            let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+            let record = &stored_requests(work_path.clone()).unwrap()[0];
             assert_eq!(record.status, OutboxStatus::RetryNeeded);
             assert_eq!(record.google_task_id, "g-stale");
             let reason = record.last_error.as_deref().unwrap();
@@ -3084,7 +3119,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(outcome.drained, 1);
 
-        let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+        let record = &stored_requests(work_path.clone()).unwrap()[0];
         assert_eq!(record.status, OutboxStatus::Synced);
         assert_eq!(record.google_task_id, "g-new");
         // The note now carries both provider ids, unknown keys intact.
@@ -3188,7 +3223,7 @@ pub(crate) mod tests {
             .unwrap()
             .contains("tasks tasks patch"));
         assert_eq!(
-            read_task_integrations(work_path.clone()).unwrap()[0].google_task_id,
+            stored_requests(work_path.clone()).unwrap()[0].google_task_id,
             "g-old"
         );
         let note = tmp.path().join("tasks/active/task.md");
@@ -3242,7 +3277,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(outcome.failed, 1);
         assert_eq!(outcome.drained, 0);
-        let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+        let record = &stored_requests(work_path.clone()).unwrap()[0];
         assert_eq!(record.status, OutboxStatus::RetryNeeded);
         // The provider id is held on the record, so nothing is lost...
         assert_eq!(record.google_task_id, "g-new");
@@ -3269,7 +3304,7 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(outcome.drained, 1);
         assert_eq!(
-            read_task_integrations(work_path).unwrap()[0].status,
+            stored_requests(work_path).unwrap()[0].status,
             OutboxStatus::Synced
         );
         assert!(fs::read_to_string(&note)
@@ -3315,7 +3350,7 @@ pub(crate) mod tests {
         assert_eq!((outcome.drained, outcome.failed), (1, 0));
         assert!(!tmp.path().join("called").exists());
         assert_eq!(fs::read_to_string(&note).unwrap(), before);
-        let record = &read_task_integrations(work_path).unwrap()[0];
+        let record = &stored_requests(work_path).unwrap()[0];
         assert_eq!(record.status, OutboxStatus::Synced);
     }
 
@@ -3356,7 +3391,7 @@ pub(crate) mod tests {
             )
             .unwrap();
             assert_eq!(outcome.failed, 1, "at {at}");
-            let record = &read_task_integrations(work_path.clone()).unwrap()[0];
+            let record = &stored_requests(work_path.clone()).unwrap()[0];
             assert_eq!(record.attempts, expected_attempts, "at {at}");
             assert_eq!(
                 record.next_retry_at.as_deref(),
@@ -3415,7 +3450,7 @@ pub(crate) mod tests {
         );
         let record = sample_record(root, OutboxOp::Complete, OutboxStatus::AuthBlocked);
         assert_eq!(
-            run(ipc::read_task_integrations(w.clone())).unwrap()[0].id,
+            run(ipc::read_task_integrations(w.clone())).unwrap().records[0].id,
             record.id
         );
         assert_eq!(

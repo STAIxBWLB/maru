@@ -173,7 +173,7 @@ async function renderExecute(
 ): Promise<RenderResult> {
   vi.mocked(scanTaskNotes).mockResolvedValue(rows);
   vi.mocked(readTaskEvents).mockResolvedValue(events);
-  vi.mocked(readTaskIntegrations).mockResolvedValue(outbox);
+  vi.mocked(readTaskIntegrations).mockResolvedValue({ records: outbox, unreadable: [] });
   vi.mocked(sha256Hex).mockResolvedValue("hash-abc");
   vi.mocked(readDocument).mockResolvedValue(doc("tasks/active/alpha.md", "note content"));
   vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(ACTIVE_ROWS[0]));
