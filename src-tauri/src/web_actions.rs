@@ -754,6 +754,12 @@ pub(crate) fn task_payload(raw: &str, rel_path: &str) -> UpsertPayload {
     }
 }
 
+fn default_list(id: Option<&str>) -> Option<String> {
+    id.map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(ToString::to_string)
+}
+
 /// Derive the same payload and provider binding for a new request and for
 /// verification of a pre-intent outbox record.
 fn upsert_draft(
@@ -762,18 +768,15 @@ fn upsert_draft(
     default_task_list_id: Option<&str>,
 ) -> OutboxRecordDraft {
     let frontmatter = note_header(raw);
-    let list_id = string_field(&frontmatter, "googleTaskListId").or_else(|| {
-        default_task_list_id
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToString::to_string)
-    });
+    let field = |keys: [&str; 2]| keys.iter().find_map(|key| string_field(&frontmatter, key));
+    let list_id = field(["googleTaskListId", "google_task_list_id"])
+        .or_else(|| default_list(default_task_list_id));
     OutboxRecordDraft {
         op: OutboxOp::Upsert,
         task_path: receipt.task_path.clone(),
         // Empty on first sight of the task: the drain inserts, then
         // writes the returned id back into the note.
-        google_task_id: string_field(&frontmatter, "googleTaskId").unwrap_or_default(),
+        google_task_id: field(["googleTaskId", "google_task_id"]).unwrap_or_default(),
         google_task_list_id: list_id,
         payload: Some(task_payload(raw, &receipt.task_path)),
         // Ready, not Prepared: the web already committed the note, so
@@ -3091,6 +3094,21 @@ mod tests {
         assert_eq!(payload.notes, "File: tasks/active/task.md");
         assert_eq!(payload.due.as_deref(), Some("2026-08-31T00:00:00.000Z"));
         assert!(!receipt.exists());
+    }
+
+    #[test]
+    fn upsert_reads_the_link_in_either_spelling() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let (tmp, _) = setup(
+            "upsert",
+            "tasks/active/task.md",
+            "---\nstatus: active\ngoogle_task_id: g-existing\ngoogle_task_list_id: list-note\n---\n# Task\n",
+        );
+        apply_with_list(&tmp, "list-default");
+        let records = list_records(tmp.path()).unwrap();
+        assert_eq!(records[0].google_task_id, "g-existing");
+        assert_eq!(records[0].google_task_list_id.as_deref(), Some("list-note"));
     }
 
     #[test]

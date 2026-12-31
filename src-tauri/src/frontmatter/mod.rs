@@ -57,6 +57,34 @@ const GOOGLE_ID_KEYS: [&str; 8] = [
     "calendar_id",
 ];
 
+/// One of these properties is in the header twice. A parse keeps the last one, so an
+/// empty line would hide the ID above it.
+pub(crate) fn repeats_google_id(yaml: &str) -> bool {
+    struct Keys;
+    impl<'de> Visitor<'de> for Keys {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a mapping")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut seen = Vec::new();
+            let mut twice = false;
+            while let Some((key, _)) = map.next_entry::<String, IgnoredAny>()? {
+                if GOOGLE_ID_KEYS.contains(&key.as_str()) {
+                    twice |= seen.contains(&key);
+                    seen.push(key);
+                }
+            }
+            Ok(twice)
+        }
+    }
+    serde_yaml::Deserializer::from_str(yaml)
+        .deserialize_map(Keys)
+        .unwrap_or(false)
+}
+
 /// Reads one property as it is written. YAML takes an ID such as `0o123456` or
 /// `1e5` without quotes for a number, and that number is another ID.
 struct Spelling(&'static str);
@@ -198,6 +226,21 @@ mod tests {
         let twice = parse_yaml_mapping("due: 1\ngoogleTaskId: [1]\ngoogleTaskId: 5\n").unwrap();
         assert_eq!(twice["due"].as_i64(), Some(1));
         assert_eq!(twice["googleTaskId"].as_i64(), Some(5));
+    }
+
+    #[test]
+    fn a_google_id_that_is_there_twice_is_found() {
+        for key in GOOGLE_ID_KEYS {
+            assert!(repeats_google_id(&format!("{key}: a\ndue: 1\n'{key}':\n")));
+        }
+        for yaml in [
+            "googleTaskId: a\ngoogle_task_id: a\n",
+            "googleTaskId: a\nnested: {googleTaskId: a}\n",
+            "due: 1\ndue: 2\n",
+            "",
+        ] {
+            assert!(!repeats_google_id(yaml), "{yaml}");
+        }
     }
 
     #[test]

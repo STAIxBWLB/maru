@@ -332,11 +332,13 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
     if text.starts_with("---\r\n") {
         return Err("it has CRLF line endings; save it with LF line endings");
     }
-    crate::frontmatter::split_yaml(raw)
-        .ok()
-        .and_then(|(yaml, _)| crate::frontmatter::parse_yaml_mapping(yaml).ok())
-        .map(|meta| crate::tasks::yaml_to_json(&meta))
-        .ok_or("its header is not valid YAML")
+    let invalid = "its header is not valid YAML";
+    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;
+    let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
+    if crate::frontmatter::repeats_google_id(yaml) {
+        return Err("its header has the same Google ID, list or calendar property twice; keep one of the two lines");
+    }
+    Ok(crate::tasks::yaml_to_json(&meta))
 }
 
 fn request_in(op: OutboxOp, header: &JsonValue) -> Option<String> {
