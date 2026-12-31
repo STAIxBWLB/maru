@@ -362,10 +362,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. So does
     a completion or reopen when Google got the same one after this one was made,
-    as when a task is completed, undone and completed again before a sync. A
-    request whose note is unreadable or ambiguous waits, names the note and says
-    what to do; so does a task request whose note is missing. A delete whose note
-    is gone is sent. A delete waits while its note has the request line of an
+    as when a task is completed, undone and completed again before a sync. It is
+    still sent when the opposite one may have reached Google since then, or when
+    Maru cannot tell, because a second one changes nothing there. A request whose
+    note is unreadable or ambiguous waits, names the note and says what to do; so
+    does a task request whose note is missing. A delete whose note is gone is
+    sent. A delete waits while its note has the request line of an
     event insert with an unknown result. While a file in `.maru/today/outbox/`
     cannot be read, a new item, an event delete and a request whose note has an ID
     but no list or calendar wait and name that file.

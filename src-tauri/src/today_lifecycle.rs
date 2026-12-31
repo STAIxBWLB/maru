@@ -1512,8 +1512,8 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_completion_without_an_id_does_not_match_one_that_ended_without_a_call() {
-        // Such a row has no ID, whichever task it was about.
+    fn a_sent_completion_without_an_id_does_not_count_for_a_linked_one() {
+        // It does not say which task it was about.
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         stored(
@@ -1563,6 +1563,112 @@ mod tests {
                 "{reopened:?}"
             );
         }
+    }
+
+    /// A synced completion, then a reopen that stays as queued, then a web completion
+    /// tapped before both. Returns the IDs of the reopen and the web completion.
+    #[cfg(unix)]
+    fn late_completion(tmp: &tempfile::TempDir) -> (String, String) {
+        let at = |minute: u8| format!("2026-07-21T09:0{minute}:00+09:00");
+        step_at(tmp, TaskTransitionKind::Complete, ACTIVE, &at(0));
+        assert_eq!(drained_at(tmp, None, &at(1)), ["completed"]);
+        step_at(tmp, TaskTransitionKind::Reopen, ARCHIVED, &at(2));
+        let tapped = "2026-07-21T08:59:00+09:00";
+        step_at(tmp, TaskTransitionKind::Complete, ACTIVE, tapped);
+        let rows = list_records(tmp.path()).unwrap();
+        let ready = |op| {
+            let mut rows = rows.iter();
+            let row = rows.find(|row| row.op == op && row.status == OutboxStatus::Ready);
+            row.unwrap().id.clone()
+        };
+        (ready(OutboxOp::Reopen), ready(OutboxOp::Complete))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reopen_that_was_never_sent_does_not_repeat_a_completion() {
+        for reopen_first in [false, true] {
+            let (tmp, _, _) = setup_task(LINKED);
+            let (reopen, late) = late_completion(&tmp);
+            let order = if reopen_first {
+                [&reopen, &late]
+            } else {
+                [&late, &reopen]
+            };
+            for id in order {
+                let calls = drained_at(&tmp, Some(vec![id.clone()]), LATER);
+                assert!(calls.is_empty(), "{reopen_first}: {calls:?}");
+                assert_eq!(row_of(&tmp, id).status, OutboxStatus::Synced);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_reopen_that_google_may_have_still_counts_after_it_ended_without_a_call() {
+        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
+        let tried = "2026-07-21T09:03:00+09:00";
+        for change in [
+            json!({ "status": "authBlocked", "updatedAt": tried,
+                    "lastError": format!("{PROVIDER_OUTCOME_UNKNOWN} verify") }),
+            json!({ "status": "authBlocked", "updatedAt": tried,
+                    "lastError": "provider_succeeded_local_commit_failed: changed" }),
+            // No answer in time, or held later: the text no longer says that it was sent.
+            json!({ "status": "retryNeeded", "updatedAt": tried, "attempts": 1,
+                    "lastError": "gws timed out" }),
+            // Cut off during its call by a version that stored no mark.
+            json!({ "status": "ready", "updatedAt": tried }),
+        ] {
+            for reopen_first in [false, true] {
+                let (tmp, _, _) = setup_task(LINKED);
+                let (reopen, late) = late_completion(&tmp);
+                change_row(&tmp, &reopen, &change);
+                let sync = |id: &String| drained_at(&tmp, Some(vec![id.clone()]), LATER);
+                if reopen_first {
+                    assert!(sync(&reopen).is_empty(), "{change}");
+                    assert_eq!(row_of(&tmp, &reopen).status, OutboxStatus::Synced);
+                }
+                assert_eq!(sync(&late), ["completed"], "{change} {reopen_first}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_that_ended_without_a_call_is_no_proof_of_one() {
+        use today_outbox::PROVIDER_OUTCOME_UNKNOWN;
+        let error = format!("{PROVIDER_OUTCOME_UNKNOWN} verify the external result");
+        for change in [
+            json!({ "status": "authBlocked", "lastError": error }),
+            json!({ "updatedAt": "2026-07-21T09:03:00+09:00" }),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            let row = stored(&tmp, change.clone());
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            assert!(drained_at(&tmp, Some(vec![row.id.clone()]), LATER).is_empty());
+            assert_eq!(row_of(&tmp, &row.id).status, OutboxStatus::Synced);
+            // Created before that row ended, as a tap on the web can be.
+            step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+            // It does not let a reopen be queued either.
+            assert!(!today_outbox::has_synced_complete(tmp.path(), "g-1").unwrap());
+            assert_eq!(drained(&tmp), ["completed"], "{change}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_completion_in_another_list_does_not_count_as_sent() {
+        let (tmp, _, _) = setup_task(LINKED);
+        let (_, late) = late_completion(&tmp);
+        let rows = list_records(tmp.path()).unwrap();
+        let sent = rows.iter().find(|row| row.status == OutboxStatus::Synced);
+        change_row(
+            &tmp,
+            &sent.unwrap().id,
+            &json!({ "googleTaskListId": "l-2" }),
+        );
+        assert_eq!(drained_at(&tmp, Some(vec![late]), LATER), ["completed"]);
     }
 
     #[cfg(unix)]

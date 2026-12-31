@@ -84,7 +84,8 @@ impl InsertGuard<'_> {
     /// Whether Google got the same completion or reopen from another row after this one
     /// was created, and nothing opposite may have reached it since: the task was
     /// completed, undone and completed again before a sync. In doubt it says no, because
-    /// a second one changes nothing there.
+    /// a second one changes nothing there. An opposite one that was never tried cannot
+    /// have reached Google; every other one may have, also when it ended without a call.
     fn already_sent(&self, call: &OutboxRecord) -> bool {
         let opposite = match call.op {
             OutboxOp::Complete => OutboxOp::Reopen,
@@ -102,13 +103,17 @@ impl InsertGuard<'_> {
                 .filter(|other| other.id != call.id && other.google_task_id == call.google_task_id)
         };
         let sent = others()
-            .filter(|other| other.op == call.op && other.status == OutboxStatus::Synced)
+            .filter(|other| other.op == call.op && ended_with_a_call(other))
+            .filter(|other| {
+                let lists = [*other, call].map(|row| row.google_task_list_id.as_deref());
+                sent_to(call.op, lists[0]) == sent_to(call.op, lists[1])
+            })
             .filter_map(|other| time(&other.updated_at))
             .max();
         let before = |at: &str| time(at).is_some_and(|at| sent.is_some_and(|sent| at < sent));
         before(&call.created_at)
             && others()
-                .filter(|other| other.op == opposite)
+                .filter(|other| other.op == opposite && !never_tried(other))
                 .all(|other| before(&other.updated_at))
     }
 

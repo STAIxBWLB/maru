@@ -154,6 +154,12 @@ pub(super) fn unknown_insert_text(record: &OutboxRecord, detail: &str) -> String
     }
 }
 
+/// Google confirmed this request. A completion or reopen that ended without a call
+/// has no ID, or keeps the error of an earlier try.
+pub(super) fn ended_with_a_call(record: &OutboxRecord) -> bool {
+    record.status == OutboxStatus::Synced && record.last_error.is_none()
+}
+
 pub(super) fn outcome_unknown(record: &OutboxRecord) -> bool {
     record
         .last_error
