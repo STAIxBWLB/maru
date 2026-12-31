@@ -72,15 +72,15 @@ export function t(
   vars: Record<string, string | number> = {},
 ): string {
   const dict = dictionaries[locale] ?? dictionaries.en;
-  let template = dict?.[key];
+  const template = dict?.[key];
   if (template === undefined) {
     console.warn(`[i18n] missing key "${key}" for locale "${locale}"`);
     return key;
   }
-  for (const [name, value] of Object.entries(vars)) {
-    template = template.split(`{${name}}`).join(String(value));
-  }
-  return template;
+  // In one pass, so that a value which contains `{name}` stays as it is.
+  return template.replace(/\{([^{}]+)\}/g, (slot, name: string) =>
+    Object.hasOwn(vars, name) ? String(vars[name]) : slot,
+  );
 }
 
 /** Detect missing keys — fail loudly if ko/en drift. Parity is enforced in

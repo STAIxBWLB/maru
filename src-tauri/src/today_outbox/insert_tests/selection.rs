@@ -385,6 +385,23 @@ fn every_outbox_file_that_cannot_be_read_is_named_beside_the_others() {
 }
 
 #[test]
+fn a_chosen_request_that_cannot_be_read_is_not_reported_as_finished() {
+    let fx = Fixture::new();
+    let dir = outbox_dir_for(fx.work());
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("ob-broken.json"), "{ not json").unwrap();
+    fs::write(dir.join("ob-other.json"), "{ not json").unwrap();
+    let ids = ["ob-broken".to_string()];
+    let run = drain_counting(fx.work_path(), NOW.into(), None, Some(&ids[..]), |_| true).unwrap();
+    let [row] = &run.unfinished[..] else {
+        panic!("only the chosen request: {run:?}");
+    };
+    assert_eq!((&row.id, row.state), (&ids[0], UnfinishedState::NotSent));
+    assert_eq!(Path::new(&row.rel_path), dir.join("ob-broken.json"));
+    assert!(row.reason.contains("cannot be read"), "{}", row.reason);
+}
+
+#[test]
 fn chosen_requests_keep_their_records_while_gws_is_missing() {
     let fx = Fixture::new();
     let blocked = fx.row(

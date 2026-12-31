@@ -30,7 +30,7 @@
 // calendar are never touched.
 
 use crate::atask_lock::AtaskWorkspaceLock;
-use crate::atomic_file::write_atomic;
+use crate::atomic_file::{write_atomic, PathTransactionParent};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::inbox_settings::workspace_config_path;
 use crate::today::parse_timezone;
@@ -40,7 +40,7 @@ use crate::today_calendar::{
 use crate::today_outbox::{
     drain_reporting, enqueue_record_locked, link_conflict, list_all_records, list_records,
     outbox_dir_for, CalendarPayload, DrainOutcome, InsertGuard, OutboxListing, OutboxOp,
-    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts,
+    OutboxRecord, OutboxRecordDraft, OutboxStatus, SentCounts, UnfinishedState,
 };
 use crate::today_store::today_dir;
 use crate::vault::{
@@ -821,6 +821,7 @@ fn sync_reporting(
         enqueue_record_locked(&workspace, &work, draft, &now_iso)?;
     }
     drop(workspace);
+    let folder = PathTransactionParent::capture(&outbox_dir_for(&work));
     let run = drain_reporting(work_path, now_iso, gws_path, None, |op| op.is_calendar());
     let (mut drain, mut error) = match run {
         Ok(mut drain) => {
@@ -841,8 +842,9 @@ fn sync_reporting(
     // be read now still waits, unless this run ended it.
     let (mut listing, complete) = match list_all_records(&work) {
         Ok(listing) => {
-            // A folder that is gone lists as an empty one.
-            let complete = listing.unreadable.is_empty() && outbox_dir_for(&work).is_dir();
+            // A folder that is gone or was replaced lists as an empty one.
+            let complete = listing.unreadable.is_empty()
+                && folder.is_ok_and(|folder| folder.revalidate().is_ok());
             (listing, complete)
         }
         Err(unread) => {
@@ -856,7 +858,17 @@ fn sync_reporting(
             records
                 .iter()
                 .filter(|r| !read.contains(&r.id) && !drain.ended.contains(&r.id))
-                .cloned(),
+                .cloned()
+                .map(|mut record| {
+                    // What this run learned replaces the reason from before it.
+                    let tried = drain.unfinished.iter().find(|request| {
+                        request.id == record.id && request.state != UnfinishedState::NotSent
+                    });
+                    if let Some(request) = tried {
+                        record.last_error = Some(request.reason.clone());
+                    }
+                    record
+                }),
         );
     }
     let guard = InsertGuard::new(&work, &listing.records);
@@ -1248,8 +1260,7 @@ mod tests {
         crate::test_support::write_executable_fixture(
             &bin,
             format!(
-                "#!/bin/sh\necho \"$@\" >> {}\necho '{{\"id\":\"{event_id}\"}}'\nexit 0\n",
-                log.display()
+                "#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/{name}.log\"\necho '{{\"id\":\"{event_id}\"}}'\nexit 0\n"
             ),
             0o755,
         )
@@ -2061,9 +2072,11 @@ mod tests {
         for (left, retried) in [
             ("mv outbox moved; echo x > outbox", false),
             ("mv outbox moved", false),
+            ("mv outbox moved; mkdir outbox", false),
             ("for f in outbox/*; do echo x > \"$f\"; done", false),
             ("mv outbox moved; echo x > outbox", true),
             ("mv outbox moved", true),
+            ("mv outbox moved; mkdir outbox", true),
             ("for f in outbox/*; do echo x > \"$f\"; done", true),
         ] {
             let tmp = fixture();
@@ -2097,6 +2110,78 @@ mod tests {
                 "{printed}"
             );
         }
+    }
+
+    /// Run once with a gws that moves the outbox away during `call` and then
+    /// answers as given.
+    fn run_that_loses_the_outbox(
+        tmp: &tempfile::TempDir,
+        call: &str,
+        answer: &str,
+    ) -> CalendarSyncOutcome {
+        let bin = tmp.path().join("gws-moves-the-outbox");
+        let script = format!(
+            "#!/bin/sh\nset -e\ncase \"$*\" in\n*'{call}'*)\ncd \"$(dirname \"$0\")/.maru/today\"\nmv outbox moved\n{answer} ;;\nesac\n"
+        );
+        crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+        let (outcome, error) = sync_reporting(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            Some(bin.to_string_lossy().to_string()),
+            "2026-07-21T13:00:00+09:00".to_string(),
+            false,
+        )
+        .unwrap();
+        assert!(error.is_some(), "{outcome:?}");
+        outcome
+    }
+
+    #[test]
+    fn an_insert_nobody_knows_about_is_unconfirmed_also_when_it_cannot_be_stored() {
+        for (answer, counts) in [
+            ("echo '{}'", (1, 1, 0)),
+            ("echo 'connection reset' >&2; exit 1", (1, 1, 0)),
+            // Google refused this one, so there is nothing to look for.
+            (
+                "echo '{\"error\":{\"code\":400,\"message\":\"bad\"}}'; exit 1",
+                (0, 0, 1),
+            ),
+        ] {
+            let tmp = fixture();
+            write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+            let outcome = run_that_loses_the_outbox(&tmp, "events insert", answer);
+            assert_eq!(
+                (outcome.blocked, outcome.unconfirmed, outcome.failed),
+                counts,
+                "{answer}: {outcome:?}"
+            );
+            assert_eq!(outcome.sent, SentCounts::default(), "{answer}");
+            let told = (outcome.changes.iter())
+                .filter_map(|change| change.reason.as_deref())
+                .any(|reason| reason.contains("Google may have created this item"));
+            assert_eq!(told, counts.1 == 1, "{answer}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_google_confirmed_does_not_keep_the_reason_of_an_earlier_try() {
+        let tmp = fixture();
+        update_without_an_event(&tmp, false);
+        let outcome = run_that_loses_the_outbox(&tmp, "events patch", "echo '{\"id\":\"evt-1\"}'");
+        assert_eq!(
+            (outcome.sent.patches, outcome.blocked, outcome.pending),
+            (1, 1, 1),
+            "{outcome:?}"
+        );
+        let [change] = &outcome.changes[..] else {
+            panic!("one row for the note: {outcome:?}");
+        };
+        let reason = change.reason.as_deref().unwrap();
+        assert!(
+            reason.starts_with("provider_succeeded_local_commit_failed:"),
+            "{reason}"
+        );
+        assert!(!reason.contains("item_not_found"), "{reason}");
     }
 
     #[test]

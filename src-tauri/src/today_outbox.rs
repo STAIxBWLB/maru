@@ -1603,6 +1603,9 @@ fn drain_record(
     if provider_succeeded && provider_id.is_some() {
         run.sent.add(op, inserted);
     }
+    let unknown_insert = op.creates_remote()
+        && inserted
+        && matches!(insert_outcome(&output), InsertOutcome::Unknown(_));
     let commit = || {
         let workspace = AtaskWorkspaceLock::acquire(work)?;
         let mut request = transaction_request_with(work, Some(&call.task_path))?;
@@ -1826,7 +1829,7 @@ fn drain_record(
             Ok(next)
         })
     };
-    match commit() {
+    let ended = match commit() {
         Ok(status) => {
             // `Ready` is a row that was put back as it was: nothing of it is saved.
             let saved = (status != OutboxStatus::Ready).then_some(record);
@@ -1886,7 +1889,15 @@ fn drain_record(
             }
         }
         Err(error) => Err(error),
-    }
+    };
+    // Google may have the item, also when Maru cannot store that.
+    ended.map_err(|error| {
+        if unknown_insert {
+            send_gate::unknown_insert_text(&call, &error)
+        } else {
+            error
+        }
+    })
 }
 
 /// Drain due outbox records (`ready`, or `retryNeeded` past `nextRetryAt`)
@@ -1955,7 +1966,28 @@ pub(crate) fn drain_reporting(
         },
     )?;
     let mut due = Vec::new();
-    let records = list_all_records(&work)?.records;
+    let OutboxListing {
+        records,
+        unreadable,
+    } = list_all_records(&work)?;
+    for id in ids.unwrap_or_default() {
+        let path = record_path(&work, id);
+        if let Some(entry) = unreadable
+            .iter()
+            .find(|entry| Path::new(&entry.file) == path)
+        {
+            outcome.unfinished.push(UnfinishedRequest {
+                id: id.clone(),
+                rel_path: entry.file.clone(),
+                state: UnfinishedState::NotSent,
+                reason: format!(
+                    "This request file cannot be read, so it was not sent: {}. Repair the file or its permissions, then open Today again",
+                    entry.reason
+                ),
+                sign_in_required: false,
+            });
+        }
+    }
     if let Err(error) = recovery {
         for record in records
             .iter()
@@ -2064,9 +2096,12 @@ pub(crate) fn drain_reporting(
         let (status, saved) = match drained {
             Ok(drained) => drained,
             Err(error) => {
-                // Google has the change, so the person must look before a retry.
-                if error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED) {
+                // Google has the change or may have it, so the person must look
+                // before a retry.
+                let unknown = error.starts_with(PROVIDER_OUTCOME_UNKNOWN);
+                if unknown || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED) {
                     *outcome.blocked_for(counts) += 1;
+                    outcome.unconfirmed += usize::from(unknown && counts);
                     outcome.leave(&record, UnfinishedState::Held, error.clone());
                 } else {
                     *outcome.failed_for(counts) += 1;

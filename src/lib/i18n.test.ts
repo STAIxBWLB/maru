@@ -28,6 +28,10 @@ describe("i18n", () => {
     expect(t("en", "snapshot.success", { path: "$& — $1" })).toBe(
       "Snapshot saved: $& — $1",
     );
+    const note = "tasks/{reason}/a.md";
+    const shown = t("en", "today.sync.refused", { note, reason: "no list" });
+    expect(shown).toContain(note);
+    expect(shown.split("no list")).toHaveLength(2);
   });
 
   it("localizes the Office AI settings and schedule controls in both locales", () => {
