@@ -65,12 +65,16 @@ type EditorPaneScope = {
 
 const observedShellTargets = ["MainApp", "DocumentList", "TerminalPanel", "ActivityRail"] as const;
 
+// The document list arrives through a lazy import, so the wait is bounded by time, not by rounds.
+const SHELL_SETTLE_TIMEOUT_MS = 10_000;
+
 async function settleInitialShellRenders(renders: ReadonlyMap<string, number>): Promise<void> {
   const snapshot = () => observedShellTargets.map((target) => renders.get(target) ?? 0).join(":");
   let previous = snapshot();
   let stableRounds = 0;
 
-  for (let attempt = 0; attempt < 20; attempt += 1) {
+  const deadline = performance.now() + SHELL_SETTLE_TIMEOUT_MS;
+  while (performance.now() < deadline) {
     await act(async () => {
       await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     });
@@ -85,10 +89,13 @@ async function settleInitialShellRenders(renders: ReadonlyMap<string, number>): 
     }
   }
 
-  throw new Error(`MainApp shell did not settle: ${snapshot()}`);
+  const missing = observedShellTargets.filter((target) => !renders.get(target));
+  throw new Error(
+    `MainApp shell did not settle: ${snapshot()} (not rendered: ${missing.join(", ") || "none"})`,
+  );
 }
 
-describe("Editor surface render isolation", () => {
+describe("Editor surface render isolation", { timeout: SHELL_SETTLE_TIMEOUT_MS + 5_000 }, () => {
   let container: HTMLDivElement;
   let root: Root | null = null;
   let restoreRenderObserver: (() => void) | null = null;
