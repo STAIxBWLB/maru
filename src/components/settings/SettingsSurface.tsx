@@ -67,9 +67,14 @@ export default function SettingsSurface({
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "f") return;
       event.preventDefault();
       event.stopPropagation();
-      // A dialog opened over Settings keeps its focus.
+      // Only a dialog drawn above Settings keeps its focus; the command palette, for one, is below.
       const dialog = (event.target as Element).closest?.('[role="dialog"], [role="alertdialog"]');
-      if (!dialog || dialog === overlayRef.current) searchInputRef.current?.focus();
+      if (dialog && dialog !== overlayRef.current) {
+        const box = dialog.getBoundingClientRect();
+        const top = document.elementFromPoint?.(box.x + box.width / 2, box.y + box.height / 2);
+        if (top && dialog.contains(top)) return;
+      }
+      searchInputRef.current?.focus();
     };
     document.addEventListener("keydown", onFindKey, true);
     return () => document.removeEventListener("keydown", onFindKey, true);
