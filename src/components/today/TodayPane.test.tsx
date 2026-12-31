@@ -14,6 +14,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
     ...original,
     todayOpen: vi.fn(),
     todayMutate: vi.fn(),
+    todayCalendarPublish: vi.fn(),
   };
 });
 
@@ -28,7 +29,7 @@ vi.mock("./TodaySyncStatus", async () => {
   };
 });
 
-import { todayMutate, todayOpen } from "../../lib/today";
+import { todayCalendarPublish, todayMutate, todayOpen } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -372,6 +373,88 @@ describe("TodayPane", () => {
     });
     expect(vi.mocked(todayOpen).mock.calls.map(([path]) => path)).toEqual(["/tmp/other"]);
   });
+
+  it.each([
+    ["calendar", "today.calendar.publishSelected"],
+    ["execute", "today.calendar.publishNow"],
+  ] as const)(
+    "keeps the result of a publish out of another workspace (%s)",
+    async (route, label) => {
+      const itemRef = { kind: "task", taskId: "t1" };
+      vi.mocked(todayOpen).mockResolvedValue({
+        ...SNAPSHOT,
+        dayState: "executing",
+        route: "execute",
+        plan: {
+          top: [
+            {
+              itemRef,
+              titleSnapshot: "회의",
+              lane: "top",
+              order: 0,
+              proposedBlock: {
+                startIso: "2026-07-21T10:00:00+09:00",
+                endIso: "2026-07-21T11:00:00+09:00",
+              },
+              calendarSync: { status: "selected", destination: null },
+            },
+          ],
+          flexible: [],
+          overflow: [],
+        },
+      } as unknown as TodaySnapshot);
+      const refusal = translate("ko", "today.calendar.publishStopped", {
+        error: "Maru cannot read .maru/today/2026-07-21.inserts.json",
+      });
+      const publish = (container: HTMLElement) => {
+        const text = translate("ko", label, { count: 1 });
+        [...container.querySelectorAll("button")]
+          .find((entry) => entry.textContent?.includes(text))!
+          .click();
+      };
+      const show = (workPath: string) =>
+        act(async () =>
+          root.render(
+            <LocaleContext.Provider
+              value={{
+                locale: "ko",
+                setLocale: () => {},
+                t: (key, vars) => translate("ko", key, vars),
+              }}
+            >
+              <TodayPane
+                route={route}
+                onRouteChange={() => {}}
+                workPath={workPath}
+                effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+                onOpenTasksMode={() => {}}
+              />
+            </LocaleContext.Provider>,
+          ),
+        );
+      const { container, root } = await renderPane({ route, workPath: "/tmp/work" });
+
+      const error = "today_inserts_unreadable: Maru cannot read .maru/today/2026-07-21.inserts.json";
+      vi.mocked(todayCalendarPublish).mockRejectedValueOnce(error);
+      await act(async () => publish(container));
+      expect(container.textContent).toContain(refusal);
+      await show("/tmp/other");
+      expect(container.textContent).not.toContain(refusal);
+
+      // A run that ends after the change of workspace.
+      let fail!: (reason: unknown) => void;
+      vi.mocked(todayCalendarPublish).mockReturnValueOnce(
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+      );
+      await act(async () => publish(container));
+      await show("/tmp/work");
+      await act(async () => fail(error));
+      expect(todayCalendarPublish).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain(refusal);
+    },
+  );
 
   it("does not re-route on a fresh mount after an earlier rollover", async () => {
     // A mode switch remounts the pane; a rollover that happened before the

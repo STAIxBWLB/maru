@@ -315,7 +315,6 @@ fn the_run_carries_the_reason_of_a_chosen_request_that_failed() {
     row.google_task_id = "g-1".into();
     write_record(fx.work(), &row).unwrap();
     fx.set(&row.task_path, "googleTaskId", Some("g-1"));
-    // Without the keyring banner, which still holds every request (#790).
     let gws = fx.gws(
         "gws",
         "echo '{\"error\":{\"code\":503,\"message\":\"Backend Error\"}}'; exit 1\n",
@@ -492,6 +491,64 @@ fn a_run_without_gws_says_so_for_each_request_that_needs_it() {
         [&held, &ready, &failed].map(|row| fx.bytes(&row.id)),
         before
     );
+}
+
+/// The file is there and executable, but the system cannot run it.
+#[cfg(unix)]
+#[test]
+fn a_gws_that_does_not_start_leaves_every_request_and_note_as_before() {
+    let fx = Fixture::new();
+    // Its note gets the answer below, so it ends without a call.
+    let done = fx.row("tasks/active/done.md", OutboxStatus::Ready, None);
+    fx.drain(&fx.gws("gws-lost", BANNER), NOW);
+    // Google refused this one before, so its note has the line already.
+    let again = fx.row("tasks/active/again.md", OutboxStatus::Ready, None);
+    fx.drain(&fx.gws("gws-429", &gws_failure_script(429, "Quota")), NOW);
+    assert_eq!(fx.record(&again.id).status, OutboxStatus::RetryNeeded);
+    // The person put the value in quotes, which means the same.
+    let again_path = fx.work().join("tasks/active/again.md");
+    let line = |value: &str| format!("googleTaskInsert: {value}\n");
+    let quoted = fs::read_to_string(&again_path)
+        .unwrap()
+        .replace(&line(&again.id), &line(&format!("'{}'", again.id)));
+    assert!(
+        quoted.contains(&line(&format!("'{}'", again.id))),
+        "{quoted}"
+    );
+    fs::write(&again_path, quoted).unwrap();
+    let first = fx.row("tasks/active/first.md", OutboxStatus::Ready, None);
+    // A note without a header must not keep an empty one.
+    fx.note("tasks/active/first.md", "# Ship it\n");
+    fx.set("tasks/active/done.md", "googleTaskId", Some("g-1"));
+    task_integrations_retry(fx.work_path(), Some(vec![done.id.clone()]), LATER.into()).unwrap();
+    let waiting = [&first, &again];
+    let paths = ["tasks/active/first.md", "tasks/active/again.md"];
+    let read = |rel: &str| fs::read_to_string(fx.work().join(rel)).unwrap();
+    let before = (waiting.map(|row| fx.bytes(&row.id)), paths.map(read));
+
+    let gws = fx.work().join("gws-broken");
+    crate::test_support::write_executable_fixture(&gws, "#!/no/such/interpreter\n", 0o755).unwrap();
+    let gws = gws.to_string_lossy().into_owned();
+    // Alone, each row is the one that finds out that gws does not start.
+    for chosen in [&[&first][..], &[&again], &[&first, &again, &done]] {
+        let outcome = fx.report(&gws, chosen);
+        let stopped = outcome.error.clone().unwrap();
+        assert!(stopped.starts_with("cli_missing: "), "{stopped}");
+        for part in [gws.as_str(), "gws path", "--gws", "PATH"] {
+            assert!(stopped.contains(part), "{part}: {stopped}");
+        }
+        for row in waiting {
+            let selected = chosen.iter().any(|one| one.id == row.id);
+            let reason = selected.then_some(&stopped);
+            assert_eq!(outcome.reason_of(&row.id), reason);
+        }
+        assert_eq!((outcome.failed, outcome.blocked), (0, 0));
+        assert_eq!(
+            (waiting.map(|row| fx.bytes(&row.id)), paths.map(read)),
+            before
+        );
+    }
+    assert_eq!(fx.record(&done.id).status, OutboxStatus::Synced);
 }
 
 #[test]

@@ -291,6 +291,22 @@ fn a_second_queued_insert_updates_the_item_the_first_one_created() {
 }
 
 #[test]
+fn a_new_refusal_of_the_list_allows_a_repair_again() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let mut record = fx.insert("tasks/active/task.md");
+    record.list_repaired = Some(true);
+    record.last_error = Some("Invalid task list".into());
+    write_record(fx.work(), &record).unwrap();
+    assert!(!has_unusable_task_list_linkage(&record));
+    let refused = gws_failure_script(400, "Invalid task list ID");
+    fx.drain(&fx.gws("gws", &refused), NOW);
+    let record = read_record(fx.work(), &record.id).unwrap();
+    assert_eq!(record.list_repaired, None);
+    assert!(has_unusable_task_list_linkage(&record));
+}
+
+#[test]
 fn an_unknown_insert_is_not_offered_the_task_list_repair() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
@@ -314,8 +330,7 @@ fn the_note_carries_the_request_until_its_result_is_known() {
         ("created", CREATED.to_string(), false),
         ("refused", gws_failure_script(429, "Quota"), true),
         ("dropped", without_banner(404, "List not found"), false),
-        // Stored as a sign-in problem, so the request stays.
-        ("banner", gws_failure_script(404, "List not found"), true),
+        ("banner", gws_failure_script(404, "List not found"), false),
         ("unknown", BANNER.to_string(), true),
     ] {
         let fx = Fixture::new();
@@ -395,25 +410,26 @@ fn an_id_in_the_moved_note_ends_the_request_next_to_a_note_of_the_same_name() {
 }
 
 #[test]
-fn a_held_update_of_a_missing_item_says_what_to_do_and_makes_no_new_one() {
+fn an_update_of_a_missing_item_says_what_to_do_and_makes_no_new_one() {
     let fx = Fixture::new();
     let raw = "---\nstatus: active\ngoogleTaskId: g-old\n---\n# Ship it\n";
     fx.note("tasks/active/task.md", raw);
     let mut update = fx.insert("tasks/active/task.md");
     update.google_task_id = "g-old".into();
     write_record(fx.work(), &update).unwrap();
-    // With the keyring line every failure is held until the person retries it.
     let gone = gws_failure_script(404, "Not Found");
     fx.drain(&fx.gws("gws-404", &gone), NOW);
     let row = fx.record(&update.id);
-    assert_eq!(row.status, OutboxStatus::AuthBlocked);
+    assert_eq!(row.status, OutboxStatus::RetryNeeded);
     let reason = row.last_error.unwrap();
     assert!(reason.starts_with("item_not_found: "), "{reason}");
     assert!(!needs_sign_in(&reason), "{reason}");
-    fx.drain(&fx.gws("gws-ok", CREATED), LATER);
-    assert_eq!(fx.calls("insert"), 0);
     let note = fs::read_to_string(fx.work().join("tasks/active/task.md")).unwrap();
     assert_eq!(note, raw);
+    // The item is there again: the update goes to it by itself.
+    fx.drain(&fx.gws("gws-ok", CREATED), LATER);
+    assert_eq!((fx.calls("insert"), fx.calls("patch")), (0, 2));
+    assert_eq!(fx.record(&update.id).status, OutboxStatus::Synced);
 }
 
 #[test]
@@ -672,7 +688,6 @@ fn a_line_that_cannot_be_removed_keeps_the_request_and_names_the_note() {
 
 #[test]
 fn a_new_item_google_refuses_for_good_counts_as_failed() {
-    // Without the keyring banner, which still holds every request (#790).
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     fx.insert("tasks/active/task.md");
@@ -757,7 +772,7 @@ fn a_refusal_is_reported_although_the_note_changed_during_the_call() {
         gws_failure_script(400, "Invalid Value").trim_start_matches("#!/bin/sh\n")
     );
     let outcome = fx.drain(&fx.gws("gws", &body), NOW);
-    assert_eq!((outcome.blocked, outcome.unconfirmed), (1, 0));
+    assert_eq!((outcome.failed, outcome.unconfirmed), (1, 0));
     let held = fx.record(&id);
     assert!(!send_gate::insert_unconfirmed(&held));
     let reason = held.last_error.unwrap();
@@ -988,11 +1003,9 @@ fn a_401_asks_for_a_sign_in_although_the_held_record_cannot_be_read_again() {
 
 #[test]
 fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
-    let retry = OutboxStatus::RetryNeeded;
-    for (name, body, text, status) in [
-        ("exit", "exit 1\n", "without any output", retry),
-        ("signal", "kill -9 $$\n", "without any output", retry),
-        // The banner still holds the request for the person.
+    for (name, body, text) in [
+        ("exit", "exit 1\n", "without any output"),
+        ("signal", "kill -9 $$\n", "without any output"),
         (
             "banner",
             BANNER,
@@ -1001,7 +1014,6 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
             } else {
                 "exit status: 1"
             },
-            OutboxStatus::AuthBlocked,
         ),
     ] {
         let fx = Fixture::new();
@@ -1013,12 +1025,12 @@ fn a_failed_request_has_a_reason_although_gws_printed_nothing() {
 
         let outcome = fx.drain(&fx.gws("gws", body), NOW);
         assert_eq!(fx.calls("patch"), 1, "{name}");
-        assert_eq!(outcome.failed + outcome.blocked, 1, "{name}");
+        assert_eq!((outcome.failed, outcome.blocked), (1, 0), "{name}");
         let reason = &outcome.unfinished[0].reason;
         assert!(reason.contains(text), "{name}: {reason}");
         assert!(reason.contains("`gws auth status`"), "{name}: {reason}");
         let stored = fx.record(&record.id);
-        assert_eq!(stored.status, status, "{name}");
+        assert_eq!(stored.status, OutboxStatus::RetryNeeded, "{name}");
         assert_eq!(stored.last_error.as_ref(), Some(reason), "{name}");
     }
 }

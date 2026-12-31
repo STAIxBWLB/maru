@@ -375,16 +375,18 @@ export const TodayPane = memo(function TodayPane({
     ],
   );
 
+  // The execute and calendar screens keep results of runs: a new instance per
+  // workspace, so that a result or a late answer never shows beside another one.
   const content = (() => {
     switch (availableRoute) {
       case "prepare":
         return <TodayPrepare onNavigate={handleRouteChange} />;
       case "execute":
-        return <TodayExecute onNavigate={handleRouteChange} />;
+        return <TodayExecute key={workPath ?? ""} onNavigate={handleRouteChange} />;
       case "review":
         return <TodayReview onNavigate={handleRouteChange} />;
       case "calendar":
-        return <TodayCalendarSyncPanel />;
+        return <TodayCalendarSyncPanel key={workPath ?? ""} />;
       default:
         // Unreachable: availableTodayRoute only yields planner routes.
         return null;

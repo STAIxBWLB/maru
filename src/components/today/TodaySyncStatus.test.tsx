@@ -565,6 +565,86 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["Invalid task list ID", true],
+    ["Rate limit exceeded", false],
+  ])("offers the repair to a web request that waits after %s: %s", async (lastError, offered) => {
+    const container = await renderSection([
+      record({
+        op: "upsert",
+        status: "retryNeeded",
+        googleTaskId: "",
+        googleTaskListId: "gone-list",
+        webActionId: "wa-1",
+        lastError,
+      }),
+    ]);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent!.includes(translate("ko", "today.sync.repairTaskList"))).toBe(
+      offered,
+    );
+  });
+
+  it.each(["retryNeeded", "authBlocked"] as const)(
+    "names the setting when a %s request already has the default list",
+    async (status) => {
+      const refused = record({
+        op: "upsert",
+        status,
+        googleTaskId: "",
+        googleTaskListId: "list-default",
+        webActionId: "wa-1",
+        lastError: "Invalid task list ID",
+      });
+      const container = await renderSection([refused]);
+      await act(async () => headerButton(container).click());
+      expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
+      expect(container.textContent).toContain(translate("ko", "today.sync.sameTaskListHint"));
+    },
+  );
+
+  it.each([
+    ["a repaired request", { googleTaskListId: "list-b", listRepaired: true }],
+    ["a sign-in failure", { googleTaskListId: null, signInRequired: true, lastError: "401" }],
+  ])("offers no repair for %s", async (_name, fields) => {
+    const container = await renderSection([
+      record({
+        op: "upsert",
+        status: "authBlocked",
+        googleTaskId: "",
+        webActionId: "wa-1",
+        lastError: "Invalid task list ID",
+        ...fields,
+      }),
+    ]);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.sameTaskListHint"));
+  });
+
+  it("offers no second repair once the request has the default list", async () => {
+    const refused = record({
+      op: "upsert",
+      status: "retryNeeded",
+      googleTaskId: "",
+      googleTaskListId: "gone-list",
+      webActionId: "wa-1",
+      lastError: "Invalid task list ID",
+    });
+    const container = await renderSection([refused]);
+    await act(async () => headerButton(container).click());
+    vi.mocked(webActionRepairTaskListLinkage).mockResolvedValue({ changed: true });
+    vi.mocked(readTaskIntegrations).mockResolvedValue([
+      { ...refused, googleTaskListId: "list-default" },
+    ]);
+    const repair = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => button.textContent?.includes(translate("ko", "today.sync.repairTaskList")),
+    );
+    await act(async () => repair!.click());
+    expect(container.textContent).toContain(translate("ko", "today.sync.repairTaskListSuccess"));
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
+  });
+
   it("shows a problem count badge on the collapsed header", async () => {
     const container = await renderSection([
       record({ id: "ob-1", status: "synced" }),

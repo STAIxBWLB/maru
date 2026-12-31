@@ -139,17 +139,14 @@ fn the_path_of_the_note_does_not_decide_how_a_missing_item_waits() {
         let plain = GONE.replace("404", &code.to_string());
         let banner = super::super::tests::gws_failure_script(code, "gone");
         let banner = banner.trim_start_matches("#!/bin/sh\n").to_string();
-        for (answer, status) in [
-            (plain, OutboxStatus::RetryNeeded),
-            (banner, OutboxStatus::AuthBlocked),
-        ] {
+        for answer in [plain, banner] {
             let fx = Fixture::new();
             fx.note(rel, &task("active", "Ship it", "googleTaskId: g-1\n"));
             let record = fx.queue(OutboxOp::Upsert, rel, "g-1");
             for now in [NOW, LATER] {
                 fx.drain(&fx.gws("gws", &answer), now);
                 let row = fx.record(&record.id);
-                assert_eq!(row.status, status, "{code}");
+                assert_eq!(row.status, OutboxStatus::RetryNeeded, "{code}");
                 let reason = row.last_error.unwrap();
                 assert!(reason.starts_with("item_not_found: "), "{reason}");
                 assert!(reason.contains(rel) && !needs_sign_in(&reason), "{reason}");

@@ -123,6 +123,24 @@ describe("TodayCalendarSyncPanel", () => {
     );
   });
 
+  it("lets go of an event that Google refused, so that it can go to another calendar", async () => {
+    const snapshot = structuredClone(SNAPSHOT);
+    snapshot.plan!.top[0].calendarSync = {
+      status: "error",
+      destination: "deleted-calendar",
+      message: "404 notFound",
+    };
+    const container = await renderPanel(snapshot);
+    expect(button(container, translate("ko", "today.calendar.retry"))).toBeDefined();
+    await act(async () => button(container, translate("ko", "today.calendar.remove"))!.click());
+    expect(mutate).toHaveBeenCalledExactlyOnceWith({
+      type: "setCalendarSync",
+      itemRef,
+      selected: false,
+      destination: null,
+    });
+  });
+
   it("shows unknown inserts and the notes that wait for them after a sync", async () => {
     vi.mocked(calendarSyncRun).mockResolvedValue({
       inserts: 3,
@@ -172,5 +190,30 @@ describe("TodayCalendarSyncPanel", () => {
       "tasks/active/gone.md: Not Found",
     ]);
     expect(container.textContent).not.toContain(translate("ko", "today.calendar.blocked"));
+  });
+
+  it("names what stopped a sync and drops the result of the sync before it", async () => {
+    vi.mocked(calendarSyncRun).mockResolvedValueOnce({
+      sent: { inserts: 1, patches: 0, deletes: 0 },
+      adopted: 0,
+      unchanged: 0,
+      failed: 0,
+      blocked: 0,
+      pending: 0,
+      changes: [],
+    } as unknown as CalendarSyncOutcome);
+    const container = await renderPanel(SNAPSHOT);
+    const sync = () => button(container, translate("ko", "today.calendar.syncNotes"))!;
+    const outcome = () => container.querySelector('[data-testid="today-calendar-sync-outcome"]');
+    await act(async () => sync().click());
+    expect(outcome()).not.toBeNull();
+
+    const error = "cli_missing: /opt/gws does not start, set the gws path";
+    vi.mocked(calendarSyncRun).mockRejectedValueOnce(error);
+    await act(async () => sync().click());
+    expect(outcome()).toBeNull();
+    expect(container.querySelector('[role="alert"]')!.textContent).toBe(
+      translate("ko", "today.calendar.syncStopped", { error }),
+    );
   });
 });

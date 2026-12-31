@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import type { CalendarSyncOutcome, DailyPlanItem, PlanItemRef } from "../../lib/today";
 import { calendarSyncRun, insertsUnreadable, isTodayConflict, todayCalendarPublish } from "../../lib/today";
+import { ipcErrorMessage } from "../../lib/ipcError";
 import { useToday } from "./todayContext";
 
 export type TodayCalendarNotice =
@@ -10,6 +11,8 @@ export type TodayCalendarNotice =
   | "calendarBlocked"
   /** Another failure stopped the publish; `blockedError` names it. */
   | "publishStopped"
+  /** An error stopped the note sync; `blockedError` names it. */
+  | "syncStopped"
   /** The note sync left requests held for another reason. */
   | "syncHeld"
   | null;
@@ -104,6 +107,7 @@ export function useTodayCalendarSync() {
     if (!workPath || syncing) return;
     setSyncing(true);
     setNotice(null);
+    setLastSync(null);
     try {
       const outcome = await calendarSyncRun(workPath, resolvedDestination(), gwsBinary ?? null);
       setLastSync(outcome);
@@ -111,8 +115,11 @@ export function useTodayCalendarSync() {
         outcome.signInRequired ? "calendarBlocked" : outcome.blocked === 0 ? null : "syncHeld",
       );
       await reload();
-    } catch {
-      setNotice("error");
+    } catch (err) {
+      setBlockedError(ipcErrorMessage(err));
+      setNotice("syncStopped");
+      // Requests may have been sent before the failure.
+      await reload();
     } finally {
       setSyncing(false);
     }

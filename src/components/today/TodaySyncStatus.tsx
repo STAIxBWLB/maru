@@ -125,12 +125,10 @@ function StatusBadge({ status, labelOverride }: { status: OutboxStatus; labelOve
 
 /** Keep the local affordance as narrow as the Rust guard. This is only a
  * discoverability check; the command always re-validates every condition. */
-function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string | null | undefined) {
-  const list = defaultTaskList?.trim();
+function hasUnusableTaskList(record: OutboxRecord) {
   if (
-    !list ||
     record.op !== "upsert" ||
-    record.status !== "authBlocked" ||
+    !PROBLEM_STATUSES.has(record.status) ||
     Boolean(record.googleTaskId.trim()) ||
     !record.webActionId?.trim() ||
     !record.recordRevision?.trim() ||
@@ -139,7 +137,13 @@ function canRepairTaskListLinkage(record: OutboxRecord, defaultTaskList: string 
   ) {
     return false;
   }
-  if (!record.googleTaskListId?.trim()) return true;
+  if (
+    !record.googleTaskListId?.trim() &&
+    record.status === "authBlocked" &&
+    record.signInRequired !== true
+  ) {
+    return true;
+  }
   const error = record.lastError?.toLowerCase() ?? "";
   return (
     error.includes("invalid task list") ||
@@ -275,7 +279,8 @@ function WorkspaceSyncStatus() {
   };
 
   /** Local-only repair. A successful repair deliberately stops before Retry:
-   * Retry is the single control that can requeue and drain the provider op. */
+   * Retry sends the request at once. One that waits for its next try can also go
+   * out with the next scheduled sync. */
   const repairTaskListLinkage = async (record: OutboxRecord) => {
     const taskListId = defaultTaskList?.trim();
     if (!workPath || !taskListId || !startSyncRun(workPath)) return;
@@ -484,7 +489,13 @@ function WorkspaceSyncStatus() {
               // Either text means that Google may have the item, so neither
               // control may send it again.
               const unconfirmed = [shown, record].find(ordinaryRetryBlocked);
-              const repairable = !unconfirmed && canRepairTaskListLinkage(record, defaultTaskList);
+              const defaultList = defaultTaskList?.trim();
+              const badList = !unconfirmed && Boolean(defaultList) && hasUnusableTaskList(record);
+              // The request keeps the list of its last call, so the default can
+              // be the one that Google refused.
+              const sameList = badList && record.googleTaskListId?.trim() === defaultList;
+              // After a repair the refusal is about the list before it.
+              const repairable = badList && !sameList && record.listRepaired !== true;
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;
@@ -552,6 +563,9 @@ function WorkspaceSyncStatus() {
                   ) : null}
                   {repairable ? (
                     <p className="today-sync-status-hint">{t("today.sync.repairTaskListHint")}</p>
+                  ) : null}
+                  {sameList ? (
+                    <p className="today-sync-status-hint">{t("today.sync.sameTaskListHint")}</p>
                   ) : null}
                 </li>
               );

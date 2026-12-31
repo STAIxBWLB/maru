@@ -587,6 +587,21 @@ describe("TodayExecute", () => {
     expect(todayCalendarPublish).toHaveBeenCalledWith("/tmp/work", DAY, "rev-2", null, null);
   });
 
+  it("lets go of an event that Google refused, so that it can go to another calendar", async () => {
+    const { container, mutate } = await renderExecute(
+      blockSnapshot({ status: "error", destination: "deleted-calendar", message: "404 notFound" }),
+    );
+    const remove = linkButton(fixedPanel(container), translate("ko", "today.calendar.remove"));
+    await act(async () => remove.click());
+    expect(mutate).toHaveBeenCalledWith({
+      type: "setCalendarSync",
+      itemRef: { kind: "task", taskId: "t1" },
+      selected: false,
+      destination: null,
+    });
+    expect(todayCalendarPublish).not.toHaveBeenCalled();
+  });
+
   it("asks for a check instead of a retry when the event may already exist", async () => {
     const { container, mutate } = await renderExecute(
       blockSnapshot({

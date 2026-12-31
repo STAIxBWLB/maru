@@ -362,6 +362,16 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
             >
               {t(unconfirmed ? "today.calendar.clearUnconfirmed" : "today.calendar.retry")}
             </button>
+            {unconfirmed ? null : (
+              <button
+                type="button"
+                className="today-panel-link"
+                disabled={publishing}
+                onClick={() => void setCalendarSelected(item, false)}
+              >
+                {t("today.calendar.remove")}
+              </button>
+            )}
           </>
         );
       }

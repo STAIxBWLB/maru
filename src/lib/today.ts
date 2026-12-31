@@ -386,6 +386,9 @@ export interface OutboxRecord {
   attempts: number;
   nextRetryAt?: string | null;
   lastError?: string | null;
+  /** A repair changed the list since the last call, so `lastError` is about
+   *  another list. */
+  listRepaired?: boolean | null;
   createdAt: string;
   updatedAt: string;
   /** Canonical durable-record identity, supplied by Rust for guarded writes. */
@@ -706,7 +709,8 @@ export async function webActionsApply(
 /**
  * Changes only the task-list linkage for one guarded, web-originated blocked
  * upsert. It never calls Google, drains the outbox, commits, or moves a
- * receipt; callers must use the existing Retry action for provider work.
+ * receipt; the existing Retry action sends the request, or the next
+ * scheduled sync when it waits for its next try.
  */
 export async function webActionRepairTaskListLinkage(
   workPath: string,

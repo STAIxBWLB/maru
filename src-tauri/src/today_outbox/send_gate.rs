@@ -100,7 +100,6 @@ pub(crate) fn output_detail(output: &Output) -> String {
     } else {
         "gws ended without a reason"
     };
-    // The banner stays: it holds the request until the person has looked.
     format!("{detail}\n{ended} ({}). {GWS_SILENT_HINT}", output.status)
         .trim_start()
         .to_string()
@@ -1000,20 +999,21 @@ pub(crate) fn replace_note(
     })
 }
 
-/// Write the line of an insert into its note, before the call. The error is the
-/// reason to hold the record.
+/// Write the line of an insert into its note, before the call. Returns the new text
+/// when the line was not there yet. The error is the reason to hold the record.
 pub(super) fn mark_note(
     workspace: &AtaskWorkspaceLock,
     work: &Path,
     record: &OutboxRecord,
     raw: &str,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     with_request(raw, record)
         .and_then(|marked| {
             if marked == raw {
-                return Ok(());
+                return Ok(None);
             }
-            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)
+            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)?;
+            Ok(Some(marked))
         })
         .map_err(|err| {
             format!(
@@ -1037,10 +1037,15 @@ pub(super) fn note_changed(work: &Path, call: &OutboxRecord, raw: &str) -> Optio
 /// line binds the request to its note.
 fn with_request(raw: &str, record: &OutboxRecord) -> Result<String, String> {
     let key = request_key(record.op);
-    if let Some(other) = request_in(record.op, &header_of(raw)).filter(|id| *id != record.id) {
-        return Err(format!(
-            "it has the line \"{key}: {other}\" of another request"
-        ));
+    match request_in(record.op, &header_of(raw)) {
+        Some(other) if other != record.id => {
+            return Err(format!(
+                "it has the line \"{key}: {other}\" of another request"
+            ));
+        }
+        // The line may be written in another way, for example with quotes.
+        Some(_) if strict_header(raw).is_ok() => return Ok(raw.to_string()),
+        _ => {}
     }
     let line = FrontmatterValue::String(record.id.clone());
     let marked = update_frontmatter_content(raw, key, Some(line))?;
