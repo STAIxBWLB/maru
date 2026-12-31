@@ -361,12 +361,12 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   - Before each call Maru reads the notes in `tasks/` and `calendar/` again. An
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. A
-    completion or reopen that was repeated before a sync can be sent more than once,
-    which changes nothing at Google. A request whose note is unreadable or ambiguous
-    waits, names the note and says what to do; so does a task request whose note is
-    missing. A delete whose note is gone is sent. A delete waits while its note has
-    the request line of an event insert with an unknown result. While a file in
-    `.maru/today/outbox/`
+    completion or reopen that the note still asks for is sent even when Google may
+    already have it; a second one changes nothing there. A request whose note is
+    unreadable or ambiguous waits, names the note and says what to do; so does a
+    task request whose note is missing. A delete whose note is gone is sent. A
+    delete waits while its note has the request line of an event insert with an
+    unknown result. While a file in `.maru/today/outbox/`
     cannot be read, a new item, an event delete and a request whose note has an ID
     but no list or calendar wait and name that file.
     An event insert or update whose note is gone ends
