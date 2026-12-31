@@ -2036,12 +2036,11 @@ mod tests {
 
     #[test]
     fn a_list_that_cannot_be_read_after_the_sending_hides_no_result() {
+        const SOON: &str = "2026-07-21T12:00:01+09:00";
         let tmp = fixture();
-        let lost = tmp.path().join("gws-lost");
-        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
-        write(&tmp.path().join("tasks/active/waits.md"), FOCUS);
-        assert_eq!(run(&tmp, &lost, NOW).unconfirmed, 1);
-        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        // The changed time of this event waits for its next try.
+        update_without_an_event(&tmp, false);
+        write(&tmp.path().join("tasks/active/new.md"), FOCUS);
         let work = tmp.path().to_string_lossy().to_string();
         let outbox = tmp.path().join(".maru/today/outbox");
         let bin = tmp.path().join("gws-breaks-the-outbox");
@@ -2056,12 +2055,12 @@ mod tests {
         .unwrap();
         let gws = bin.to_string_lossy().to_string();
         let (outcome, error) =
-            sync_reporting(work, None, Some(gws), NOW.to_string(), false).unwrap();
+            sync_reporting(work, None, Some(gws), SOON.to_string(), false).unwrap();
         assert!(error.is_some());
         assert_eq!((outcome.inserts, outcome.pending), (1, 1), "{outcome:?}");
         let printed = run_output(&outcome, true, true, tmp.path()).unwrap();
+        assert!(printed.contains("tasks/active/new.md"), "{printed}");
         assert!(printed.contains("tasks/active/focus.md"), "{printed}");
-        assert!(printed.contains("tasks/active/waits.md"), "{printed}");
     }
 
     #[test]
