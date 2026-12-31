@@ -2303,7 +2303,6 @@ export const en: Record<string, string> = {
   "today.calendar.syncNotes.outcome": "Sync result: {inserts} created, {patches} updated, {deletes} deleted, {unchanged} unchanged, {failed} failed",
   "today.calendar.syncNotes.unconfirmed": "{count} may already be in Google Calendar, see Sync status on the Execute screen.",
   "today.calendar.syncNotes.pending": "{count} waiting for an earlier request, see Sync status on the Execute screen.",
-  "today.calendar.syncNotes.tasks": "Tasks sent along: {failed} failed, {blocked} held, see Sync status on the Execute screen.",
   "today.calendar.rangesMore": " +{count} more",
   "today.calendar.panel.title": "Calendar sync",
   "today.calendar.panel.subtitle": "Only time blocks you select from today's plan are published.",

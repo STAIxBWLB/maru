@@ -537,8 +537,8 @@ export interface CalendarSyncChange {
 
 /** One `calendar_sync_run` (issue #316): timed notes reconciled one-way to
  *  the configured calendar. Planned ops are enqueued into the Google outbox
- *  and drained in the same run; `drained/failed/blocked` count calendar requests only;
- *  the task requests sent along are in `taskFailed` and `taskBlocked`. */
+ *  and drained in the same run, which sends calendar requests only: a task
+ *  request leaves when the person chooses it in Sync status (#782). */
 export interface CalendarSyncOutcome {
   destination: string;
   dryRun: boolean;
@@ -556,8 +556,6 @@ export interface CalendarSyncOutcome {
   signInRequired?: boolean;
   /** Events whose result nobody knows, included in `blocked`. */
   unconfirmed?: number;
-  taskFailed?: number;
-  taskBlocked?: number;
   /** What Google confirmed; `inserts`, `patches` and `deletes` are the plan. */
   sent: { inserts: number; patches: number; deletes: number };
   changes: CalendarSyncChange[];

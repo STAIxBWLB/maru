@@ -153,8 +153,6 @@ describe("TodayCalendarSyncPanel", () => {
       blocked: 1,
       unconfirmed: 1,
       pending: 2,
-      taskFailed: 1,
-      taskBlocked: 2,
       signInRequired: false,
       changes: [
         { relPath: "tasks/active/new.md", action: "insert" },
@@ -180,9 +178,6 @@ describe("TodayCalendarSyncPanel", () => {
     );
     expect(outcome.textContent).toContain(
       translate("ko", "today.calendar.syncNotes.pending", { count: 2 }),
-    );
-    expect(outcome.textContent).toContain(
-      translate("ko", "today.calendar.syncNotes.tasks", { failed: 1, blocked: 2 }),
     );
     const reasons = container.querySelectorAll('[data-testid="today-calendar-sync-reason"]');
     expect(Array.from(reasons, (reason) => reason.textContent)).toEqual([

@@ -383,8 +383,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     a task needs to be saved again. Then retry the request if it is held. A failed insert from an older
     version that may have reached Google is held as well.
   - A calendar sync shows each note that waits for an earlier request and each
-    request that failed or was held in this run, with the reason. It also sends
-    the task requests that are due and counts them on their own.
+    request that failed or was held in this run, with the reason. It sends
+    calendar requests only. A task request, its first try as well as a later one,
+    waits in **Today > Sync status** until you send it there.
     `maru calendar-sync` exits with 1 when a request failed or was held in this
     run, and when an error such as a missing gws stopped the sending, with and
     without `--json`. Once the sending starts, the JSON result is printed in every

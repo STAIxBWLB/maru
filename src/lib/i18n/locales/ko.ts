@@ -2302,7 +2302,6 @@ export const ko: Record<string, string> = {
   "today.calendar.syncNotes.outcome": "동기화 결과: 생성 {inserts}, 수정 {patches}, 삭제 {deletes}, 변경 없음 {unchanged}, 실패 {failed}",
   "today.calendar.syncNotes.unconfirmed": "Google Calendar에 이미 있을 수 있는 일정 {count}개는 오늘 실행 화면의 동기화 상태에서 확인해 주세요.",
   "today.calendar.syncNotes.pending": "앞선 요청을 기다리는 항목 {count}개는 오늘 실행 화면의 동기화 상태에서 확인해 주세요.",
-  "today.calendar.syncNotes.tasks": "함께 보낸 할 일 요청: 실패 {failed}, 보류 {blocked}. 오늘 실행 화면의 동기화 상태에서 확인해 주세요.",
   "today.calendar.rangesMore": " 외 {count}개",
   "today.calendar.panel.title": "캘린더 연동",
   "today.calendar.panel.subtitle": "오늘 계획에서 선택한 시간 블록만 명시적으로 게시합니다.",

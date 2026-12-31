@@ -215,12 +215,6 @@ export function TodayCalendarSyncPanel() {
           {lastSync.pending > 0
             ? ` ${t("today.calendar.syncNotes.pending", { count: lastSync.pending })}`
             : null}
-          {lastSync.taskFailed || lastSync.taskBlocked
-            ? ` ${t("today.calendar.syncNotes.tasks", {
-                failed: lastSync.taskFailed ?? 0,
-                blocked: lastSync.taskBlocked ?? 0,
-              })}`
-            : null}
         </p>
       ) : null}
       {lastSync?.changes
