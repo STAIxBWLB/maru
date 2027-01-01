@@ -2185,7 +2185,7 @@ export const ko: Record<string, string> = {
   "today.notes.reason.duplicateTaskId": "taskId가 같은 노트가 둘 이상입니다. 한 노트의 taskId를 바꿔 주세요.",
   "today.notes.reason.logUnreadable": "작업 기록을 읽지 못해 어느 노트인지 확인할 수 없습니다.",
   "today.notes.reason.moveNotLogged": "이동 기록이 없어 어느 노트인지 확인할 수 없습니다. 작업 목록에서 노트를 열어 처리해 주세요.",
-  "today.yesterday.unread": "작업 노트의 상태를 읽은 뒤에 목록을 보여 줍니다.",
+  "today.notes.unread": "작업 노트의 상태를 읽은 뒤에 목록을 보여 줍니다.",
   "today.yesterday.closed": "이미 완료했거나 취소한 작업이라 바꾸지 않았습니다. 목록을 새로 읽었습니다.",
   "today.yesterday.heading": "어제 리뷰 · {date}",
   "today.yesterday.done.title": "완료",

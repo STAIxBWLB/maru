@@ -224,20 +224,26 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
               <h3 className="today-panel-title">{t("today.review.summary.title")}</h3>
             </header>
             <div className="today-panel-body">
-              <p className="today-review-summary">
-                {t("today.review.summary.counts", {
-                  total: plannedTotal,
-                  completed: completedCount,
-                })}
-              </p>
-              {renderGroup(t("today.review.groups.completedPlanned"), groups.completedPlanned)}
-              {renderGroup(
-                t("today.review.groups.completedUnplanned"),
-                groups.completedUnplanned,
-              )}
-              {renderGroup(
-                t("today.review.groups.plannedNotCompleted"),
-                groups.plannedNotCompleted,
+              {notes ? (
+                <>
+                  <p className="today-review-summary">
+                    {t("today.review.summary.counts", {
+                      total: plannedTotal,
+                      completed: completedCount,
+                    })}
+                  </p>
+                  {renderGroup(t("today.review.groups.completedPlanned"), groups.completedPlanned)}
+                  {renderGroup(
+                    t("today.review.groups.completedUnplanned"),
+                    groups.completedUnplanned,
+                  )}
+                  {renderGroup(
+                    t("today.review.groups.plannedNotCompleted"),
+                    groups.plannedNotCompleted,
+                  )}
+                </>
+              ) : (
+                <p className="today-panel-empty">{t("today.notes.unread")}</p>
               )}
             </div>
           </section>
@@ -270,8 +276,10 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
             </header>
             <p className="today-panel-hint">{t("today.review.unresolved.note")}</p>
             <div className="today-panel-body">
-              {groups.unresolved.length === 0 ? (
-                <p className="today-panel-empty">{t("today.review.groups.empty")}</p>
+              {!notes || groups.unresolved.length === 0 ? (
+                <p className="today-panel-empty">
+                  {t(notes ? "today.review.groups.empty" : "today.notes.unread")}
+                </p>
               ) : (
                 <ul className="today-review-list">
                   {groups.unresolved.map((row) => (

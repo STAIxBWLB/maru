@@ -177,11 +177,11 @@ interface RenderResult {
 
 async function renderReview(options?: {
   journalMissing?: boolean;
-  notes?: TodayNotes;
+  notes?: TodayNotes | Promise<TodayNotes>;
   snapshot?: TodaySnapshot;
 }): Promise<RenderResult> {
   vi.mocked(scanTaskNotes).mockResolvedValue(ROWS);
-  vi.mocked(readTodayNotes).mockResolvedValue(options?.notes ?? todayNotes(ROWS));
+  vi.mocked(readTodayNotes).mockReturnValue(Promise.resolve(options?.notes ?? todayNotes(ROWS)));
   vi.mocked(readTaskEvents).mockResolvedValue(EVENTS);
   if (options?.journalMissing) {
     vi.mocked(readDocument).mockRejectedValue(new Error("not found"));
@@ -269,6 +269,17 @@ describe("TodayReview", () => {
     const [planned, unplanned] = groupTexts(container);
     expect(planned).toContain("보고서");
     expect(unplanned).not.toContain("보고서");
+  });
+
+  it.each([
+    ["before the first answer", () => new Promise<TodayNotes>(() => {})],
+    ["when the first read fails", () => Promise.reject(new Error("folder is locked"))],
+  ])("says nothing about what is completed or unresolved %s", async (_when, notes) => {
+    const { container } = await renderReview({ notes: notes() });
+    for (const panel of [".today-panel-summary", ".today-panel-unresolved"]) {
+      const body = container.querySelector(`${panel} .today-panel-body`)!;
+      expect(body.textContent).toBe(translate("ko", "today.notes.unread"));
+    }
   });
 
   it("keeps a completion whose note is in the trash", async () => {

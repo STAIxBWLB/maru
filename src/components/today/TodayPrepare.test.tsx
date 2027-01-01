@@ -705,7 +705,7 @@ describe("TodayPrepare", () => {
     const { container } = await renderPrepare();
     const finish = container.querySelector<HTMLButtonElement>(".today-finish-setup")!;
     expect(container.querySelector(".today-yesterday-row")).toBeNull();
-    expect(container.textContent).toContain(translate("ko", "today.yesterday.unread"));
+    expect(container.textContent).toContain(translate("ko", "today.notes.unread"));
     expect(finish.disabled).toBe(true);
     await act(async () => answer(todayNotes(YESTERDAY_ROWS)));
     expect(rowOf(container, "완료된 일").querySelector('input[type="checkbox"]')).toBeNull();
@@ -717,7 +717,35 @@ describe("TodayPrepare", () => {
     const { container } = await renderPrepare();
     expect(container.querySelector(".today-yesterday-row")).toBeNull();
     expect(container.querySelector(".today-notice")!.textContent).toContain("folder is locked");
-    expect(container.querySelector<HTMLButtonElement>(".today-finish-setup")!.disabled).toBe(false);
+    const finish = container.querySelector<HTMLButtonElement>(".today-finish-setup")!;
+    expect(finish.disabled).toBe(false);
+    // What is done is not known, so every item without a decision counts.
+    const count = SNAPSHOT.yesterday!.filter((item) => item.resolution == null).length;
+    await act(async () => finish.click());
+    expect(document.body.textContent).toContain(
+      translate("ko", "today.preflight.description", { count }),
+    );
+  });
+
+  it("offers no more items to load before the first answer", async () => {
+    vi.mocked(readTodayNotes).mockReturnValue(new Promise(() => {}));
+    const ids = Array.from({ length: 60 }, (_, index) => `many${index}`);
+    const { container } = await renderPrepare(yesterdayOf(...ids));
+    expect(container.querySelector(".today-yesterday-load-more")).toBeNull();
+  });
+
+  it("reads the notes again after a task was cancelled", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
+    const { container } = await renderPrepare(yesterdayOf("y9"));
+    vi.mocked(taskTransition).mockImplementationOnce(async (workPath) => {
+      requestsChanged(workPath); // as the real command does at every end
+      return {} as Awaited<ReturnType<typeof taskTransition>>;
+    });
+    vi.mocked(readTodayNotes).mockClear();
+    const choice = await openMenu(rowOf(container, "검토"));
+    await act(async () => choice("cancel").click());
+    expect(taskTransition).toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
   });
 
   it("says that a task is closed already and reads the notes again", async () => {

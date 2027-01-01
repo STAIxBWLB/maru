@@ -557,7 +557,7 @@ export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
         ) : null}
         {total === 0 ? (
           <p className="today-panel-empty">
-            {t(notes ? "today.yesterday.empty" : "today.yesterday.unread")}
+            {t(notes ? "today.yesterday.empty" : "today.notes.unread")}
           </p>
         ) : (
           <div className="today-yesterday-groups">
@@ -574,7 +574,7 @@ export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
             )}
           </div>
         )}
-        {filteredItems.length > page * PAGE_SIZE ? (
+        {notes && filteredItems.length > page * PAGE_SIZE ? (
           <button
             type="button"
             className="today-panel-link today-yesterday-load-more"

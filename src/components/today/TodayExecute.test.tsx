@@ -624,6 +624,22 @@ describe("TodayExecute", () => {
     for (const reason of ["missing", "duplicateTaskId", "logUnreadable", "moveNotLogged"]) {
       expect(container.textContent).not.toContain(translate("ko", `today.notes.reason.${reason}`));
     }
+    const done = container.querySelector(".today-panel-done")!;
+    expect(done.textContent).toContain(translate("ko", "today.notes.unread"));
+    expect(done.textContent).not.toContain(translate("ko", "today.execute.done.empty"));
+  });
+
+  it("completes nothing when the first read fails, and says why", async () => {
+    const { container } = await renderExecute(
+      SNAPSHOT,
+      Promise.reject(new Error("folder is locked")),
+    );
+    expect(container.querySelector(".today-notice")!.textContent).toContain("folder is locked");
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".today-exec-complete"),
+    );
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons.every((button) => button.disabled)).toBe(true);
   });
 
   it("keeps the last answer and says so when a read fails, and can read again", async () => {

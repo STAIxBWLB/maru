@@ -2186,7 +2186,7 @@ export const en: Record<string, string> = {
   "today.notes.reason.duplicateTaskId": "Two or more notes have the same taskId. Change the taskId of one of them.",
   "today.notes.reason.logUnreadable": "The task log could not be read, so the note is not certain.",
   "today.notes.reason.moveNotLogged": "A move of the note is not in the log, so the note is not certain. Open the note in the task list instead.",
-  "today.yesterday.unread": "The list is shown when the state of the task notes has been read.",
+  "today.notes.unread": "The list is shown when the state of the task notes has been read.",
   "today.yesterday.closed": "This task is already done or cancelled, so nothing was changed. The list was read again.",
   "today.yesterday.heading": "Yesterday review · {date}",
   "today.yesterday.done.title": "Done",

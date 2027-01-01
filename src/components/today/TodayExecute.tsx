@@ -501,7 +501,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
             </header>
             <div className="today-panel-body">
               {completed.length === 0 ? (
-                <p className="today-panel-empty">{t("today.execute.done.empty")}</p>
+                <p className="today-panel-empty">
+                  {t(answer.notes ? "today.execute.done.empty" : "today.notes.unread")}
+                </p>
               ) : (
                 <ol className="today-exec-list">
                   {completed.map(({ title, completedAt, note }, index) => (
