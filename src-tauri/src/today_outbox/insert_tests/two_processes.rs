@@ -245,3 +245,69 @@ fn a_link_to_the_workspace_leads_to_the_same_lock() {
     assert_eq!(send_lock::path(&link).unwrap(), fx.lock_file());
     assert_ne!(send_lock::path(links.path()).unwrap(), fx.lock_file());
 }
+
+/// The app and `maru calendar-sync` both show the error of the run as it is.
+#[cfg(unix)]
+#[test]
+fn a_failure_after_the_lock_check_does_not_hide_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fs::write(
+        fx.work().join("workspace.config.yaml"),
+        "task_management:\n  timezone: Asia/Seoul\n  google:\n    calendar:\n      default_calendar: main\n      calendars:\n        main: { id: c_main@group.calendar.google.com, label: Main }\n",
+    )
+    .unwrap();
+    let row = fx.interrupted("tasks/active/task.md");
+    // A later row that the recovery drops, in a folder that refuses it.
+    let mut dropped = row.clone();
+    dropped.id = format!("{}-z", row.id);
+    dropped.op = OutboxOp::Complete;
+    dropped.status = OutboxStatus::Prepared;
+    write_record(fx.work(), &dropped).unwrap();
+    fs::create_dir_all(fx.lock_file()).unwrap();
+    let gws = Some(fx.gws("gws", CREATED));
+    let outbox = outbox_dir_for(fx.work());
+    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o500)).unwrap();
+
+    let opened = recover_outbox(fx.work()).unwrap_err();
+    let drained = drain_reporting(fx.work_path(), LATER.into(), gws.clone(), None, |_| true)
+        .map(|outcome| outcome.error.unwrap());
+    let synced =
+        crate::calendar_sync::calendar_sync_run(fx.work_path(), None, gws, LATER.into(), false);
+    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
+    for error in [opened, drained.unwrap(), synced.unwrap_err()] {
+        assert!(
+            error.contains("Cannot drop prepared outbox record"),
+            "{error}"
+        );
+        assert!(error.contains("Cannot use the send lock"), "{error}");
+    }
+    assert_eq!(fx.record(&row.id).status, OutboxStatus::Syncing);
+    fs::remove_dir(fx.lock_file()).unwrap();
+}
+
+/// Opening Today stores no reason in a row that it leaves.
+#[test]
+fn the_list_tells_why_an_interrupted_request_could_not_be_checked() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/due.md", NOTE);
+    fx.insert("tasks/active/due.md");
+    fs::create_dir_all(fx.lock_file()).unwrap();
+    let unchecked = || read_task_integrations(fx.work_path()).unwrap().unchecked;
+    assert_eq!(unchecked(), None);
+
+    let row = fx.interrupted("tasks/active/task.md");
+    let before = fs::read(record_path(fx.work(), &row.id)).unwrap();
+    let error = recover_outbox(fx.work()).unwrap_err();
+    assert_eq!(unchecked(), Some(error));
+    assert_eq!(fs::read(record_path(fx.work(), &row.id)).unwrap(), before);
+
+    // A process that is sending is no problem, and the list does not disturb it.
+    fs::remove_dir(fx.lock_file()).unwrap();
+    let other = fx.other_process();
+    other.try_lock_shared().unwrap();
+    assert_eq!(unchecked(), None);
+    drop(other);
+    assert_eq!(unchecked(), None);
+    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
+}

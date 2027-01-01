@@ -1327,6 +1327,87 @@ describe("TodaySyncStatus", () => {
     expect(rows.map((row) => row.getAttribute("title"))).toEqual([missing, missing]);
   });
 
+  it("says once each cause that a joined error and the rows it stopped share", async () => {
+    const container = await renderSection([
+      record({ id: "ob-a", status: "ready" }),
+      record({ id: "ob-b", status: "ready" }),
+    ]);
+    const missing = "cli_missing: gws was not found. Set its path in Settings.";
+    const unchecked = "Cannot use the send lock. Open Today again.";
+    const run = (reasons: string[]) => ({
+      drained: 0,
+      failed: 0,
+      blocked: 0,
+      error: `${missing}\n${unchecked}`,
+      unfinished: reasons.map((reason, index) =>
+        unfinished({ id: index ? "ob-b" : "ob-a", state: "notSent", reason }),
+      ),
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce(run([missing, unchecked]));
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: `${missing}\n${unchecked}` }),
+    ]);
+
+    // A row that says more about one cause leaves only the other to the run.
+    const stopped = `The run stopped: ${missing}`;
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce(run([stopped, unchecked]));
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    const lines = results(container);
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe(translate("ko", "today.sync.failed", { reason: unchecked }));
+    expect(lines[1]).toContain(stopped);
+  });
+
+  it("shows why an interrupted request could not be checked, without a run", async () => {
+    const unchecked = "Cannot use the send lock. Open Today again.";
+    const container = await renderSection([]);
+    const list = { ...listing([record({ status: "syncing" })]), unchecked };
+    vi.mocked(readTaskIntegrations).mockResolvedValue(list);
+    await renderWorkspace(roots[0], "/tmp/other");
+    expect(headerButton(container).textContent).toContain(
+      translate("ko", "today.sync.unreadable"),
+    );
+    await act(async () => {
+      headerButton(container).click();
+    });
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.unchecked", { reason: unchecked }),
+    ]);
+
+    // A run that says the same is not repeated.
+    vi.mocked(readTaskIntegrations).mockResolvedValue({
+      ...list,
+      records: [...list.records, record({ id: "ob-b", status: "ready" })],
+    });
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 0,
+      error: unchecked,
+    });
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toEqual([
+      translate("ko", "today.sync.failed", { reason: unchecked }),
+    ]);
+
+    // Once the lock works, a new reading takes the line away.
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([record({ status: "syncing" })]));
+    await press("today.sync.refresh");
+    expect(results(container)).not.toContain(
+      translate("ko", "today.sync.unchecked", { reason: unchecked }),
+    );
+    expect(headerButton(container).textContent).not.toContain(
+      translate("ko", "today.sync.unreadable"),
+    );
+  });
+
   it("shows the requests of a rejected run as not sent and not with their older error", async () => {
     const container = await renderSection([
       record({ id: "ob-1", status: "authBlocked", signInRequired: true, lastError: "401" }),

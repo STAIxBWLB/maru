@@ -2248,6 +2248,7 @@ export const ko: Record<string, string> = {
   "today.sync.unreadable": "읽지 못함",
   "today.sync.listUnreadable": "요청 목록을 읽지 못해 이 목록이 최신이 아니거나 빠진 요청이 있을 수 있습니다. 원인을 해결한 뒤 모두 새로고침으로 다시 읽어 주세요. 이유: {reason}",
   "today.sync.fileUnreadable": "{file} 파일을 읽지 못해 그 요청은 이 목록에 없고 보내지 않습니다. 새 항목도 기다립니다. Google Tasks나 Calendar에서 해당 항목을 찾아본 뒤 그 파일을 고치거나 지우고 모두 새로고침을 눌러 주세요. 이유: {reason}",
+  "today.sync.unchecked": "전송 중이거나 중단된 요청을 확인하지 못해 그대로 두었습니다. 원인을 해결한 뒤 Today를 다시 열어 주세요. 이유: {reason}",
   "today.sync.refused": "Google이 {note}의 새 항목을 거절했습니다: {reason}",
   "today.sync.repairTaskList": "작업 목록 연결 복구",
   "today.sync.repairTaskListHint": "이 웹 작업의 작업 목록 연결을 사용할 수 없습니다. 로컬 연결을 복구한 뒤 다시 시도를 선택하면 Google에 보냅니다. 다음 시도를 기다리는 요청은 다음 예약 동기화에서도 전송될 수 있습니다.",

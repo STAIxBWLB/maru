@@ -516,6 +516,9 @@ fn fill_wire_fields(record: &mut OutboxRecord) {
 pub struct OutboxListing {
     pub records: Vec<OutboxRecord>,
     pub unreadable: Vec<UnreadableRequest>,
+    /// Why Maru cannot tell if the `syncing` rows are still being sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -848,9 +851,19 @@ pub(crate) fn recover_outbox_in_transaction(
     now: &str,
 ) -> Result<OutboxRecovery, String> {
     admit_recovery(workspace, lease, work)?;
-    match recover_admitted(lease, work, ids, now)? {
-        (_, Some(unchecked)) => Err(unchecked),
-        (outcome, None) => Ok(outcome),
+    let (recovery, unchecked) = recover_admitted(lease, work, ids, now);
+    match (recovery, unchecked) {
+        (Ok(outcome), None) => Ok(outcome),
+        (Ok(_), Some(unchecked)) => Err(unchecked),
+        (Err(error), unchecked) => Err(with_unchecked(error, unchecked)),
+    }
+}
+
+/// An error of the run hides nothing about the rows that could not be checked.
+fn with_unchecked(error: String, unchecked: Option<String>) -> String {
+    match unchecked {
+        Some(unchecked) => format!("{error}\n{unchecked}"),
+        None => error,
     }
 }
 
@@ -868,20 +881,32 @@ fn admit_recovery(
 }
 
 /// Only after `admit_recovery`. A failure can leave rows that it saved before.
-/// The text beside the outcome tells why `syncing` rows could not be checked; they
-/// stay as they are, and every other row is handled.
+/// The text beside the result, also beside a failure, tells why `syncing` rows
+/// could not be checked; they stay as they are, and every other row is handled.
 fn recover_admitted(
     lease: &PathTransactionLease,
     work: &Path,
     ids: Option<&[String]>,
     now: &str,
-) -> Result<(OutboxRecovery, Option<String>), String> {
+) -> (Result<OutboxRecovery, String>, Option<String>) {
+    // Taken for the first `syncing` row and freed on return, before this run sends.
+    let mut nobody_sends = None;
+    let recovery = recover_rows(lease, work, ids, now, &mut nobody_sends);
+    let unchecked = nobody_sends.and_then(Result::err);
+    (recovery, unchecked.map(send_lock::unchecked))
+}
+
+fn recover_rows(
+    lease: &PathTransactionLease,
+    work: &Path,
+    ids: Option<&[String]>,
+    now: &str,
+    nobody_sends: &mut Option<Result<Option<send_lock::SendLock>, String>>,
+) -> Result<OutboxRecovery, String> {
     let mut outcome = OutboxRecovery {
         recovered: 0,
         dropped: 0,
     };
-    // Taken for the first `syncing` row and freed on return, before this run sends.
-    let mut nobody_sends = None;
     for mut record in list_records(work)?
         .into_iter()
         .filter(|r| is_chosen(ids, r))
@@ -950,10 +975,7 @@ fn recover_admitted(
             _ => {}
         }
     }
-    let unchecked = nobody_sends.and_then(Result::err).map(|error| {
-        format!("Cannot tell whether another Maru process is still sending a request, so an interrupted one was left as it is. {error}, then sync again")
-    });
-    Ok((outcome, unchecked))
+    Ok(outcome)
 }
 
 /// Op-aware "did the local mutation land" predicate for prepared records.
@@ -1451,7 +1473,7 @@ fn drain_record(
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
                         decision = Decision::Hold(format!(
-                            "Nothing was sent. {error}; the next sync tries this request again"
+                            "Nothing was sent. {error}. Then choose Retry in Today, or leave this request to a later sync"
                         ));
                     }
                 }
@@ -1971,13 +1993,35 @@ const OTHER_SYNC: &str = "Another sync is sending this request or has just chang
 
 /// The same run, but an error that stops it is part of the outcome and every
 /// row it leaves behind has its entry. `Err` means that nothing was sent; the
-/// panel then shows every request it asked for as not sent.
+/// panel then shows every request it asked for as not sent. Both also tell when
+/// an interrupted row could not be checked, after the error of the run itself.
 pub(crate) fn drain_reporting(
     work_path: String,
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
     counted: impl Fn(OutboxOp) -> bool,
+) -> Result<DrainOutcome, String> {
+    let mut unchecked = None;
+    match drain_rows(work_path, now_iso, gws_path, ids, counted, &mut unchecked) {
+        Ok(mut outcome) => {
+            outcome.error = match outcome.error {
+                Some(error) => Some(with_unchecked(error, unchecked)),
+                None => unchecked,
+            };
+            Ok(outcome)
+        }
+        Err(error) => Err(with_unchecked(error, unchecked)),
+    }
+}
+
+fn drain_rows(
+    work_path: String,
+    now_iso: String,
+    gws_path: Option<String>,
+    ids: Option<&[String]>,
+    counted: impl Fn(OutboxOp) -> bool,
+    unchecked: &mut Option<String>,
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     let now = parse_now(&now_iso)?;
@@ -1995,13 +2039,16 @@ pub(crate) fn drain_reporting(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
         |lease| {
             admit_recovery(&workspace, lease, &work)?;
-            Ok(recover_admitted(lease, &work, ids, &now_iso))
+            let (recovery, left) = recover_admitted(lease, &work, ids, &now_iso);
+            *unchecked = left;
+            Ok(recovery)
         },
     )?;
     let mut due = Vec::new();
     let OutboxListing {
         records,
         unreadable,
+        ..
     } = list_all_records(&work)?;
     for id in ids.unwrap_or_default() {
         let path = record_path(&work, id);
@@ -2021,7 +2068,6 @@ pub(crate) fn drain_reporting(
             });
         }
     }
-    let unchecked = recovery.as_ref().ok().and_then(|(_, error)| error.clone());
     if let Err(error) = recovery {
         for record in records
             .iter()
@@ -2217,11 +2263,6 @@ pub(crate) fn drain_reporting(
             _ => *outcome.failed_for(counts) += 1,
         }
     }
-    // It stopped no other row, so an error of the run itself comes before it.
-    outcome.error = match (outcome.error, unchecked) {
-        (Some(error), Some(unchecked)) => Some(format!("{error}\n{unchecked}")),
-        (error, unchecked) => error.or(unchecked),
-    };
     Ok(outcome)
 }
 
@@ -2290,14 +2331,24 @@ pub(crate) fn task_integrations_retry_in_transaction(
     Ok(RetryOutcome { requeued })
 }
 
-/// All outbox records, for the frontend sync-status surface.
+/// All outbox records, for the frontend sync-status surface. Opening Today leaves
+/// a `syncing` row that it cannot check, so the list tells why.
 pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
-    list_all_records(&normalize_existing_dir(&work_path)?)
+    let work = normalize_existing_dir(&work_path)?;
+    let mut listing = list_all_records(&work)?;
+    let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
+    if listing.records.iter().any(in_flight) {
+        // Without the workspace lock Today does not open either, and says so.
+        if let Ok(_workspace) = AtaskWorkspaceLock::acquire(&work) {
+            listing.unchecked = send_lock::usable(&work).err().map(send_lock::unchecked);
+        }
+    }
+    Ok(listing)
 }
 
 #[cfg(test)]
 pub(crate) fn stored_requests(work_path: String) -> Result<Vec<OutboxRecord>, String> {
-    Ok(read_task_integrations(work_path)?.records)
+    Ok(list_all_records(&normalize_existing_dir(&work_path)?)?.records)
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run

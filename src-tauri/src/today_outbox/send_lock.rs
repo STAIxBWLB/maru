@@ -82,3 +82,18 @@ pub(super) fn nobody_sends(work: &Path) -> Result<Option<SendLock>, String> {
         Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
     }
 }
+
+/// Whether a recovery could check the `syncing` rows. It changes none, and a
+/// process that is sending is no error.
+pub(super) fn usable(work: &Path) -> Result<(), String> {
+    let (path, file) = open(work)?;
+    match file.try_lock_shared() {
+        Ok(()) | Err(TryLockError::WouldBlock) => Ok(()),
+        Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
+    }
+}
+
+/// What a person reads when the `syncing` rows could not be checked.
+pub(super) fn unchecked(error: String) -> String {
+    format!("Cannot tell whether another Maru process is still sending a request, so an interrupted one was left as it is. {error}, then open Today again or sync the calendar again")
+}

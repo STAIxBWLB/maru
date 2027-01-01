@@ -2249,6 +2249,7 @@ export const en: Record<string, string> = {
   "today.sync.unreadable": "Could not be read",
   "today.sync.listUnreadable": "The list of requests could not be read, so this list may be out of date or incomplete. Remove the cause, then choose Refresh all to read it again. Reason: {reason}",
   "today.sync.fileUnreadable": "Maru cannot read {file}, so its request is not in this list and is not sent. New items wait as well. Look for its item in Google Tasks or Calendar, then repair or remove that file and choose Refresh all. Reason: {reason}",
+  "today.sync.unchecked": "Maru could not check a request that is being sent or was interrupted, so it left that request as it is. Remove the cause, then open Today again. Reason: {reason}",
   "today.sync.refused": "Google refused the new item for {note}: {reason}",
   "today.sync.repairTaskList": "Repair task-list link",
   "today.sync.repairTaskListHint": "This web task has an unusable task-list link. Repair the local link, then choose Retry to contact Google. If the request waits for its next try, the next scheduled sync can also send it.",
