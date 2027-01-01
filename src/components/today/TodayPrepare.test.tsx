@@ -1244,6 +1244,64 @@ describe("TodayPrepare", () => {
       mutation.type === "applyYesterdayDecision" ? [mutation.taskId] : [])).toEqual(["y8"]);
   });
 
+  it.each(["has landed", "is still running"])(
+    "keeps the yesterday list of this workspace when a cancellation of another one ends and the read %s",
+    async (moment) => {
+      const notesOf = (id: string) =>
+        todayNotes([noteRow(id, { frontmatter: { taskId: id, title: id } })]);
+      let answerB: () => void = () => {};
+      vi.mocked(readTodayNotes).mockImplementation(async (workPath) => {
+        if (workPath === "/tmp/work") return notesOf("y8");
+        if (moment === "is still running") await new Promise<void>((resolve) => (answerB = resolve));
+        return notesOf("y9");
+      });
+      let finish: () => void = () => {};
+      vi.mocked(taskTransition).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve({} as never))),
+      );
+      const { container, show } = await renderPrepare(yesterdayOf("y8"));
+      const choice = await openMenu(rowOf(container, "y8"));
+      await act(async () => choice("cancel").click());
+      await show(yesterdayOf("y9"), "/tmp/other");
+      await act(async () => finish());
+      await act(async () => answerB());
+      expect(rowOf(container, "y9")).toBeDefined();
+    },
+  );
+
+  describe("a manual plan that is still running", () => {
+    const task = noteRow("n1", { frontmatter: { taskId: "n1", title: "n1", status: "in-progress" } });
+    const start: TodaySnapshot = { ...SNAPSHOT, plan: null, yesterday: [] };
+    /** Starts a run whose scan of the tasks ends with `finish`. */
+    const startRun = async () => {
+      const mutate: RenderResult["mutate"] = vi.fn(async (mutation) => ({
+        ...start, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
+      }));
+      const view = await renderPrepare(start, mutate);
+      let finish: () => void = () => {};
+      vi.mocked(scanTaskNotes).mockResolvedValue([task]);
+      vi.mocked(scanTaskNotes).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve([task]))),
+      );
+      await autoPlan(view.container);
+      return { ...view, finish: () => act(async () => finish()) };
+    };
+
+    it("makes no plan for the next day", async () => {
+      const { mutate, show, finish } = await startRun();
+      await show({ ...start, logicalDay: "2026-07-22", revision: "rev-20" });
+      await finish();
+      expect(plansOf(mutate)).toEqual([]);
+    });
+
+    it("runs again when the same day changed meanwhile", async () => {
+      const { mutate, show, finish } = await startRun();
+      await show({ ...start, revision: "rev-3" });
+      await finish();
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    });
+  });
+
   it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
       noteRow("y8", { frontmatter: { taskId: "y8", title: "되돌린 일", status: "active" } }),

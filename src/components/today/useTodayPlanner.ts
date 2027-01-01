@@ -240,11 +240,13 @@ export function useTodayPlanner({
     manualRunRef.current = "running";
     plannerRef.current?.cancel();
     setPlanning(true);
+    const startedOn = snapshotRef.current?.logicalDay;
     try {
       do {
         manualRunRef.current = "running";
         const snap = snapshotRef.current;
-        if (!snap) break;
+        // The person asked for a plan of the day on which the run was started.
+        if (!snap || snap.logicalDay !== startedOn) break;
         const plan = await invokePlanRef.current({
           workPath: workPath ?? "",
           logicalDay: snap.logicalDay,

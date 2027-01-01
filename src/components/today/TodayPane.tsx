@@ -274,7 +274,9 @@ export const TodayPane = memo(function TodayPane({
                 todaySettings.dayStart,
                 todaySettings.sleepStart,
               );
-              if (identity === paneIdentityRef.current) applySnapshot(fresh);
+              // The person went to another workspace meanwhile.
+              if (identity !== paneIdentityRef.current) return null;
+              applySnapshot(fresh);
               return execute(fresh, false);
             }
           };
