@@ -186,7 +186,9 @@ pub(super) fn held_reason(record: &OutboxRecord) -> String {
     }
     let error = &error[..error.len() - note_detail(error).len()];
     if asks_for_check(error) {
-        error.to_string()
+        // The step that versions up to 1.1.40 stored. Not every sync sends a task.
+        let step = ") and choose Today > Sync status > Refresh all; Maru";
+        error.replacen(") and sync again; Maru", step, 1)
     } else {
         unknown_insert_text(record, error)
     }

@@ -65,11 +65,17 @@ interface DoneRow {
   syncStatus: RowSyncStatus | null;
 }
 
-/** The note of a completed row. Without a taskId its key is its path, which the
- *  move to the archive changed. */
-const entryOf = (tasks: TaskEntry[], row: DoneRow) =>
-  tasks.find((task) => taskKeyOf(task) === row.taskId) ??
-  tasks.find((task) => task.relPath === row.relPath);
+/** A plan names a note by its taskId or by its path, whatever the event used. */
+const isRowOf = (row: DoneRow, key: string) => row.taskId === key || row.eventKey === key;
+
+/** The note of a completion: at the path its move ended at, else by its key.
+ *  Never an open note, because a new one can have the path from before the move. */
+const doneNoteOf = (tasks: TaskEntry[], key: string, relPath?: string | null) => {
+  const done = tasks.filter((task) => task.done);
+  return (
+    done.find((task) => task.relPath === relPath) ?? done.find((task) => taskKeyOf(task) === key)
+  );
+};
 
 /** Row badge vocabulary: a request waits until it is sent, and a held one also
  *  says why it is held. */
@@ -128,7 +134,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     return () => {
       cancelled = true;
     };
-  }, [workPath, logicalDay]);
+    // "Apply web changes" completes tasks too: read with the notes again.
+  }, [workPath, logicalDay, refreshEpoch, changes]);
 
   // Together with Sync status below, which also says why a read failed. Opening
   // the day settles the requests that an earlier run left open, so not before it.
@@ -176,7 +183,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
    *  sent, so the Google ID counts too. */
   const syncStatusFor = useCallback(
     (row: DoneRow): RowSyncStatus | null => {
-      const googleTaskId = entryOf(tasks, row)?.googleTaskId;
+      const googleTaskId = doneNoteOf(tasks, row.taskId, row.relPath)?.googleTaskId;
       let latest: OutboxRecord | undefined;
       for (const record of outbox) {
         if (record.op === "calendarUpsert" || record.op === "calendarDelete") continue;
@@ -207,13 +214,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           taskPath?: string;
           displayTitle?: string;
         };
-        const entry = tasks.find(
-          (task) =>
-            taskKeyOf(task) === event.taskId ||
-            (payload.taskPath != null && task.relPath === payload.taskPath),
-        );
-        rows.set(event.taskId, {
-          taskId: event.taskId,
+        const entry = doneNoteOf(tasks, event.taskId, payload.taskPath);
+        const taskId = entry?.taskId ?? event.taskId;
+        rows.set(taskId, {
+          taskId,
+          eventKey: event.taskId,
           title:
             entry?.title ||
             payload.displayTitle ||
@@ -226,7 +231,10 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           syncStatus: null,
         });
       } else if (event.kind === "task_reopened") {
-        rows.delete(event.taskId);
+        // An undo of a row that had no event yet names the note by its path.
+        for (const [key, row] of rows) {
+          if (isRowOf(row, event.taskId) || row.relPath === event.taskId) rows.delete(key);
+        }
       }
     }
     // Scan-based completions (done === today) the event log may predate.
@@ -239,6 +247,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       }
       rows.set(taskId, {
         taskId,
+        eventKey: taskId,
         title: entry.title,
         completedAt: entry.completedAt ?? null,
         relPath: entry.relPath,
@@ -247,9 +256,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     }
     // Optimistic overrides (null = optimistically reopened).
     for (const [taskId, row] of Object.entries(optimistic)) {
-      if (row === null) rows.delete(taskId);
-      // The event names the note where it is now.
-      else if (!rows.has(taskId)) rows.set(taskId, row);
+      const shown = [...rows].find(([, other]) => isRowOf(other, taskId));
+      if (row === null) {
+        if (shown) rows.delete(shown[0]);
+        // The event names the note where it is now.
+      } else if (!shown) rows.set(taskId, row);
     }
     return [...rows.values()].map((row) => ({
       ...row,
@@ -257,14 +268,18 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     }));
   }, [events, tasks, logicalDay, optimistic, syncStatusFor, t]);
 
-  const doneIds = useMemo(() => new Set(doneRows.map((row) => row.taskId)), [doneRows]);
+  const doneIds = useMemo(
+    () => new Set(doneRows.flatMap((row) => [row.taskId, row.eventKey])),
+    [doneRows],
+  );
 
   const runTransition = async (entry: TaskEntry, kind: TaskTransitionKind, refTaskId: string) => {
     if (!workPath || !snapshot) return;
     const nowIso = new Date().toISOString();
     try {
       await taskTransition(workPath, {
-        taskId: entry.taskId ?? refTaskId,
+        // An undo takes back the completion that was written under its key.
+        taskId: kind === "reopen" ? refTaskId : (entry.taskId ?? refTaskId),
         taskPath: entry.relPath,
         kind,
         expectedTaskHash: entry.revision,
@@ -280,6 +295,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           ...prev,
           [refTaskId]: {
             taskId: refTaskId,
+            eventKey: refTaskId,
             title: entry.title,
             completedAt: nowIso,
             relPath: entry.relPath,
@@ -313,8 +329,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   };
 
   const reopenRow = (row: DoneRow) => {
-    const entry = entryOf(tasks, row);
-    if (entry) void runTransition(entry, "reopen", row.taskId);
+    const entry = doneNoteOf(tasks, row.taskId, row.relPath);
+    if (entry) void runTransition(entry, "reopen", row.eventKey);
   };
 
   const togglePin = (item: DailyPlanItem) => {
@@ -441,7 +457,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     const isTask = ref.kind === "task";
     const refId = isTask ? ref.taskId : null;
     const done = refId !== null && doneIds.has(refId);
-    const doneRow = refId !== null ? doneRows.find((row) => row.taskId === refId) : undefined;
+    const doneRow = refId !== null ? doneRows.find((row) => isRowOf(row, refId)) : undefined;
     return (
       <li
         key={planItemRefKey(item.itemRef)}

@@ -516,8 +516,8 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
 pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
-    /// | `refused`, or `held` | `failed` | `not sent` for a request of this run
-    /// that Google did not carry out, task requests included
+    /// | `refused`, or `held` | `failed` | `not sent` for a calendar request of
+    /// this run that Google did not carry out
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,

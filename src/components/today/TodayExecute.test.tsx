@@ -465,6 +465,80 @@ describe("TodayExecute", () => {
     );
   });
 
+  const completedAt = (taskId: string, path: string): TaskEvent => ({
+    ts: "2026-07-21T10:00:00+09:00",
+    kind: "task_completed",
+    taskId,
+    payload: { taskPath: path, bucket: "archive" },
+  });
+  const planOf = (taskId: string): TodaySnapshot => ({
+    ...SNAPSHOT,
+    plan: { ...PLAN, top: [planItem({ kind: "task", taskId }, 0, 60)] },
+  });
+  const undoButtons = (container: HTMLElement) =>
+    container.querySelectorAll<HTMLButtonElement>(
+      `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
+    );
+  const ALPHA = "tasks/active/alpha.md";
+  const ARCHIVED = "tasks/archive/alpha.md";
+  const doneNote = (frontmatter: Record<string, unknown> = {}) =>
+    taskRow(ARCHIVED, { title: "알파 작업", status: "done", done: DAY, ...frontmatter });
+
+  it("undoes the completed note, not a new one at its old path", async () => {
+    const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
+    const { container } = await renderExecute(
+      planOf(ALPHA), [reused, doneNote()], [completedAt(ALPHA, ARCHIVED)],
+    );
+    expect(undoButtons(container)).toHaveLength(1);
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledTimes(1);
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+    );
+  });
+
+  it("does not undo when only a new note has the old path", async () => {
+    const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
+    const { container } = await renderExecute(
+      planOf(ALPHA), [reused], [completedAt(ALPHA, ARCHIVED)],
+    );
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).not.toHaveBeenCalled();
+  });
+
+  // The web names a completed note by its path, also when it has a taskId.
+  it.each([
+    ["without a taskId", ALPHA, {}],
+    ["with a taskId", "t1", { taskId: "t1" }],
+    ["with a taskId that the plan names by its path", ALPHA, { taskId: "t1" }],
+  ])("shows and undoes a web completion of a note %s", async (_, ref, frontmatter) => {
+    const before = taskRow(ALPHA, { title: "알파 작업", status: "active", ...frontmatter });
+    const { container } = await renderExecute(planOf(ref), [before]);
+    const planRow = () => container.querySelector(".today-panel-top3 .today-exec-row")!;
+    expect(planRow().classList.contains("done")).toBe(false);
+
+    const events = [completedAt(ALPHA, ARCHIVED)];
+    vi.mocked(scanTaskNotes).mockResolvedValue([doneNote(frontmatter)]);
+    vi.mocked(readTaskEvents).mockResolvedValue(events);
+    await act(async () => requestsChanged("/tmp/work")); // as "Apply web changes" does
+    expect(planRow().classList.contains("done")).toBe(true);
+    expect(undoButtons(container)).toHaveLength(1);
+
+    vi.mocked(taskTransition).mockImplementation(async (_work, request) => {
+      vi.mocked(scanTaskNotes).mockResolvedValue([before]);
+      vi.mocked(readTaskEvents).mockResolvedValue([
+        ...events, { ...events[0], kind: "task_reopened", taskId: request.taskId },
+      ]);
+      return { taskId: request.taskId, newTaskHash: "h", bucket: "active", syncStatus: "local" };
+    });
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+    );
+    expect(undoButtons(container)).toHaveLength(0);
+    expect(planRow().classList.contains("done")).toBe(false);
+  });
+
   it("reads the queue again after the day is opened, which settles open requests", async () => {
     const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
     const { container, rescan } = await renderExecute(SNAPSHOT, [done], [], [

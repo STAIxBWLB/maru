@@ -452,7 +452,15 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
     };
     let tried: Change = |record| record.attempts = 1;
     let touched: Change = |record| record.updated_at = LATER.to_string();
-    for (case, change) in [failed, signed_out, tried, touched].into_iter().enumerate() {
+    let held: Change = |record| {
+        record.status = OutboxStatus::AuthBlocked;
+        let text = send_gate::unknown_insert_text(record, "timed out");
+        let older = text.replace("choose Today > Sync status > Refresh all", "sync again");
+        assert_ne!(older, text);
+        record.last_error = Some(older);
+    };
+    let changes = [failed, signed_out, tried, touched, held];
+    for (case, change) in changes.into_iter().enumerate() {
         let fx = Fixture::new();
         fx.note(PATH, &task("active", "Ship it", ""));
         let record = fx.stored(fx.queue(OutboxOp::Upsert, PATH, ""), |record| {
