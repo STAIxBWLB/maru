@@ -12,7 +12,23 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub(super) struct SendLock {
-    _file: File,
+    file: File,
+}
+
+/// Closing the file is not enough: a child process that starts at this moment
+/// has a copy of it until it runs its own program, and the copy keeps the lock.
+impl Drop for SendLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
+#[cfg(test)]
+impl SendLock {
+    /// What a child process has between its start and its own program.
+    pub(super) fn copy(&self) -> File {
+        self.file.try_clone().unwrap()
+    }
 }
 
 #[cfg(not(test))]
@@ -65,7 +81,7 @@ fn unusable(path: &Path, err: std::io::Error) -> String {
 pub(super) fn sending(work: &Path) -> Result<SendLock, String> {
     let (path, file) = open(work)?;
     match file.try_lock_shared() {
-        Ok(()) => Ok(SendLock { _file: file }),
+        Ok(()) => Ok(SendLock { file }),
         Err(TryLockError::WouldBlock) => Err(
             "Another Maru process is checking the interrupted requests of this workspace".into(),
         ),
@@ -77,7 +93,7 @@ pub(super) fn sending(work: &Path) -> Result<SendLock, String> {
 pub(super) fn nobody_sends(work: &Path) -> Result<Option<SendLock>, String> {
     let (path, file) = open(work)?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(SendLock { _file: file })),
+        Ok(()) => Ok(Some(SendLock { file })),
         Err(TryLockError::WouldBlock) => Ok(None),
         Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
     }
@@ -88,7 +104,11 @@ pub(super) fn nobody_sends(work: &Path) -> Result<Option<SendLock>, String> {
 pub(super) fn usable(work: &Path) -> Result<(), String> {
     let (path, file) = open(work)?;
     match file.try_lock_shared() {
-        Ok(()) | Err(TryLockError::WouldBlock) => Ok(()),
+        Ok(()) => {
+            drop(SendLock { file });
+            Ok(())
+        }
+        Err(TryLockError::WouldBlock) => Ok(()),
         Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
     }
 }

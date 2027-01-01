@@ -96,6 +96,16 @@ fn the_lock_is_held_during_the_call_and_free_after_it() {
 }
 
 #[test]
+fn a_child_process_that_starts_does_not_keep_the_lock() {
+    let fx = Fixture::new();
+    let lock = send_lock::sending(fx.work()).unwrap();
+    let copy = lock.copy();
+    drop(lock);
+    assert!(send_lock::nobody_sends(fx.work()).unwrap().is_some());
+    drop(copy);
+}
+
+#[test]
 fn nothing_is_sent_or_stored_without_the_lock() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
