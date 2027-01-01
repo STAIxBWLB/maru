@@ -2128,6 +2128,7 @@ export const ko: Record<string, string> = {
   "today.prepare.braindump.saving": "저장 중...",
   "today.prepare.braindump.saved": "저장됨",
   "today.prepare.braindump.workspaceChanged": "저장하기 전에 작업공간이 바뀌었습니다",
+  "today.prepare.braindump.dayChanged": "저장하기 전에 날짜가 바뀌었습니다",
   "today.prepare.braindump.saveFailed": "변경 내용을 저장하지 못했습니다. 로그를 확인한 뒤 다시 시도하세요.",
   "today.prepare.braindump.planning": "계획을 만들고 있습니다...",
   "today.prepare.braindump.planned": "계획이 반영되었습니다",

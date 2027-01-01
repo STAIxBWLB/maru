@@ -267,6 +267,9 @@ export const TodayPane = memo(function TodayPane({
               return await todayMutate(workPath, base.logicalDay, base.revision, mutation);
             } catch (err) {
               if (!retryOnConflict || !isTodayConflict(err)) throw err;
+              // The person can go to another workspace before and during the reload.
+              const left = () => identity !== paneIdentityRef.current;
+              if (left()) return null;
               const fresh = await todayOpen(
                 workPath,
                 new Date().toISOString(),
@@ -274,8 +277,7 @@ export const TodayPane = memo(function TodayPane({
                 todaySettings.dayStart,
                 todaySettings.sleepStart,
               );
-              // The person went to another workspace meanwhile.
-              if (identity !== paneIdentityRef.current) return null;
+              if (left()) return null;
               applySnapshot(fresh);
               return execute(fresh, false);
             }

@@ -57,6 +57,7 @@ import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { IpcError } from "../../lib/ipcError";
 import { readTaskMetadata, scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
+import { flushPendingSavesForQuit, type QuitFlushOutcome } from "../../lib/teardownSave";
 import { buildCaptureCandidates } from "../../lib/todayCapture";
 import { requestsChanged } from "../../lib/todaySyncStore";
 
@@ -164,7 +165,7 @@ interface RenderResult {
   finalizeSetup: ReturnType<typeof vi.fn>;
   onNavigate: ReturnType<typeof vi.fn>;
   /** Renders a later snapshot. */
-  show: (next: TodaySnapshot, workPath?: string) => Promise<void>;
+  show: (next: TodaySnapshot | null, workPath?: string) => Promise<void>;
 }
 
 const roots: Root[] = [];
@@ -200,7 +201,7 @@ async function renderPrepare(
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  const show = (next: TodaySnapshot, workPath = contextValue.workPath) => act(async () => {
+  const show = (next: TodaySnapshot | null, workPath = contextValue.workPath) => act(async () => {
     queue.shown(next);
     root.render(
       <LocaleContext.Provider
@@ -432,6 +433,67 @@ describe("TodayPrepare", () => {
       vi.mocked(writeRecoveryCopy).mockReset();
       vi.mocked(writeRecoveryCopy).mockResolvedValue("/recovery/copy.txt");
     }
+  });
+
+  describe("a brain dump of another workspace or day", () => {
+    const nextDay: TodaySnapshot = { ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" };
+    const editor = (container: HTMLElement) =>
+      container.querySelector<HTMLTextAreaElement>(".today-braindump-textarea")!;
+    const type = (container: HTMLElement, value: string) =>
+      act(async () => typeText(editor(container), value));
+    /** Ends every save that waits, as quitting the app does. */
+    const quit = async () => {
+      let outcome: QuitFlushOutcome | undefined;
+      await act(async () => void (outcome = await flushPendingSavesForQuit()));
+      return outcome?.kind;
+    };
+    const copies = () =>
+      vi.mocked(writeRecoveryCopy).mock.calls.map(([path, file, text]) => [path, file, text]);
+    beforeEach(() => {
+      vi.mocked(writeRecoveryCopy).mockReset().mockResolvedValue("/recovery/copy.txt");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => vi.mocked(console.error).mockRestore());
+
+    it("stays pending on quit until its recovery copy is written", async () => {
+      let refuse: () => void = () => {};
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<null>((resolve) => (refuse = () => resolve(null)))),
+      );
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await act(async () => refuse());
+
+      expect(await quit()).toBe("failed");
+      expect(await quit()).toBe("failed");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it.each([
+      ["workspace", SNAPSHOT, "/tmp/other"],
+      ["day", nextDay, "/tmp/work"],
+    ])("leaves the editor with its %s and is kept as a copy", async (_what, next, workPath) => {
+      const { container, mutate, show } = await renderPrepare();
+      await type(container, "메모 A");
+      await show(next, workPath);
+      expect(editor(container).value).toBe("");
+      expect(await quit()).toBe("clean");
+      expect(mutate).not.toHaveBeenCalled();
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it("is kept as a copy when its workspace has no day any more", async () => {
+      const { container, show } = await renderPrepare();
+      await type(container, "메모 A");
+      await show(null);
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
   });
 
   it("keeps a failed save's text as a recovery copy in its own workspace when a switch and new typing follow (#381)", async () => {

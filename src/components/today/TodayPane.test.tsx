@@ -421,41 +421,50 @@ describe("TodayPane", () => {
     expect(seen).toEqual(["rev-20"]);
   });
 
-  it("does not try a plan edit again in the workspace that was left during the conflict", async () => {
-    const day = openExecute();
-    const { root } = await day.pane;
-    const stored = vi.mocked(todayOpen).getMockImplementation()!;
-    let answer: () => void = () => {};
-    vi.mocked(todayMutate).mockRejectedValueOnce(
-      new IpcError({ code: "today_conflict", message: "changed" }),
-    );
-    vi.mocked(todayOpen).mockImplementationOnce(async (...args) => {
-      await new Promise<void>((resolve) => (answer = resolve));
-      return stored(...args);
-    });
-    let edit: Promise<TodaySnapshot | null> = Promise.resolve(null);
-    await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
-    await act(async () => {
-      root.render(
-        <LocaleContext.Provider
-          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
-        >
-          <TodayPane
-            route="execute"
-            onRouteChange={() => {}}
-            workPath="/tmp/other"
-            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
-            onOpenTasksMode={() => {}}
-          />
-        </LocaleContext.Provider>,
-      );
-    });
-    await act(async () => {
-      answer();
-      expect(await edit).toBeNull();
-    });
-    expect(sentWarnings()).toEqual([["/tmp/work", "rev-1", ["a"]]]);
-  });
+  it.each(["before", "during"])(
+    "does not try a plan edit again in the workspace that was left %s the reload of the conflict",
+    async (moment) => {
+      const day = openExecute();
+      const { root } = await day.pane;
+      const stored = vi.mocked(todayOpen).getMockImplementation()!;
+      let answer: () => void = () => {};
+      const held = () => new Promise<void>((resolve) => (answer = resolve));
+      vi.mocked(todayMutate).mockImplementationOnce(async () => {
+        if (moment === "before") await held();
+        throw new IpcError({ code: "today_conflict", message: "changed" });
+      });
+      if (moment === "during") {
+        vi.mocked(todayOpen).mockImplementationOnce(async (...args) => {
+          await held();
+          return stored(...args);
+        });
+      }
+      let edit: Promise<TodaySnapshot | null> = Promise.resolve(null);
+      await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+      await act(async () => {
+        root.render(
+          <LocaleContext.Provider
+            value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+          >
+            <TodayPane
+              route="execute"
+              onRouteChange={() => {}}
+              workPath="/tmp/other"
+              effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+              onOpenTasksMode={() => {}}
+            />
+          </LocaleContext.Provider>,
+        );
+      });
+      vi.mocked(todayOpen).mockClear();
+      await act(async () => {
+        answer();
+        expect(await edit).toBeNull();
+      });
+      expect(sentWarnings()).toEqual([["/tmp/work", "rev-1", ["a"]]]);
+      expect(todayOpen).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not open the workspace of an old reload after a change of workspace", async () => {
     vi.mocked(todayOpen).mockResolvedValue({ ...SNAPSHOT, dayState: "executing", route: "execute" });

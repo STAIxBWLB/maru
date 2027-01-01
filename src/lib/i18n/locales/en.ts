@@ -2129,6 +2129,7 @@ export const en: Record<string, string> = {
   "today.prepare.braindump.saving": "Saving...",
   "today.prepare.braindump.saved": "Saved",
   "today.prepare.braindump.workspaceChanged": "the workspace changed before it was saved",
+  "today.prepare.braindump.dayChanged": "the day changed before it was saved",
   "today.prepare.braindump.saveFailed": "Today did not accept the change (details are in the log)",
   "today.prepare.braindump.planning": "Building your plan...",
   "today.prepare.braindump.planned": "Plan updated",
