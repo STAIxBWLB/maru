@@ -53,24 +53,17 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 ## Things the agent gets wrong
 
 - **Google IDs in notes**: read with `tasks::string_field`; YAML makes unquoted digits a number.
-- **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; do not let a suffix change detach policy. Restrict completion approval grants to native main webview/window labels too. Preserve UI-only policy and reject backend-evidence aliases; retain boundary, scope, restart and one-effect regressions.
-- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and byte-accounting regressions.
-
+- **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; a suffix change must not detach policy. Restrict completion approval grants to native main webview/window labels. Keep UI-only policy and reject backend-evidence aliases; keep boundary, scope, restart and one-effect regressions.
+- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads. Keep malformed-input, deadline and byte-accounting regressions.
 - **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it first and a list-read error outlasts the question.
-- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Screens take an item's note from `useTodayNotes`, not a scan. Test completed rows by taskId and path, a reused old path and an unlogged move.
-
-- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the umask in parallel tests.
-
-- **Semantic apply (2026-11-10)**: preserve the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Inspection diagnostics are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
-
-- **Iframe source checks (2026-11-05)**: when changing `scripts/check-main-iframes.mjs`, preserve lexical binding, non-call factory-reference and file-discovery regressions in its test file.
-
+- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Screens take an item's note from `useTodayNotes`, not a scan, and build each plan write on the newest snapshot. Test done rows by taskId and path, a reused old path and an unlogged move.
+- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary documents. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the umask in parallel tests.
+- **Semantic apply (2026-11-10)**: keep the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Inspection diagnostics are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
+- **Iframe source checks (2026-11-05)**: when changing `scripts/check-main-iframes.mjs`, keep lexical binding, non-call factory-reference and file-discovery regressions in its test file.
 - **Sites session state (2026-11-05)**: when changing Sites lifecycle, keep webview open results and page-load progress in `src/lib/siteView.ts` across `SitesPane` unmounts, and test unmount/remount ordering.
-
-- **Error propagation (2026-11-04)**: before adding or changing `?` / `map_err` paths,
+- **Error propagation (2026-11-04)**: before changing `?` / `map_err` paths,
   read `REVIEW.md` §Passes, Error messages. Recheck propagated filesystem failures
   when adding failure-injection tests.
-
 - **Radix dialog and executable Rust fixtures (2026-10-05)**: before adding or changing a dialog
   test or a generated executable fixture, read `README.md` §Verification and CI for the canonical
   unmount and readiness helpers.

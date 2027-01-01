@@ -941,15 +941,85 @@ describe("TodayPrepare", () => {
   });
 
   it("makes no plan before the notes can be read", async () => {
-    vi.mocked(scanTaskNotes).mockResolvedValue([legacy]);
+    const other = noteRow("n1", { frontmatter: { taskId: "n1", title: "n1", status: "in-progress" } });
+    // A new note at the path that an item of yesterday means as another note.
+    const reused = noteRow("reused", { frontmatter: { title: "새 메모", status: "in-progress" } });
+    vi.mocked(scanTaskNotes).mockResolvedValue([legacy, other, reused]);
     vi.mocked(readTodayNotes).mockRejectedValue(new Error("folder is locked"));
-    const { container, mutate } = await renderPrepare({ ...yesterdayOf(PATH), plan: null });
+    const { container, mutate } = await renderPrepare({
+      ...yesterdayOf(PATH, reused.relPath),
+      plan: null,
+    });
     await autoPlan(container);
     expect(plansOf(mutate)).toEqual([]);
-    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const add = container.querySelector<HTMLButtonElement>(".today-top3-add")!;
+    expect(add.disabled).toBe(true);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([legacy, other], { items: { [reused.relPath]: { state: "missing" } } }),
+    );
     await autoPlan(container);
-    // The item still asks for a decision, so the planner does not place its note.
-    expect(plansOf(mutate).flatMap(idsOf)).toEqual([]);
+    // The first item still asks for a decision, and the path of the second names another note.
+    expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(add.disabled).toBe(false);
+    await act(async () => add.click());
+    const offered = Array.from(container.querySelectorAll("option"), (option) => option.textContent);
+    expect(offered).toContain("n1");
+    expect(offered).not.toContain("새 메모");
+  });
+
+  it.each(["cancel", "defer"] as const)(
+    "says that a choice is not saved after the note was moved (%s)",
+    async (resolution) => {
+      const after = resolution === "cancel"
+        ? noteRow("legacy", { bucket: "archive", frontmatter: { ...legacy.frontmatter, status: "cancelled" } })
+        : legacy;
+      const start = {
+        ...yesterdayOf(PATH),
+        plan: { ...PLAN, top: [planItem({ kind: "task", taskId: PATH }, 0, 30)] },
+      };
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+      const real = backend(start);
+      let failing = true;
+      const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+        (failing ? null : real.mutate(mutation)));
+      vi.mocked(taskTransition).mockImplementation(async () => {
+        vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([after]));
+        return {} as never;
+      });
+      const { container } = await renderPrepare(start, mutate);
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice(resolution).click());
+      expect(container.textContent).toContain(translate("ko", "today.yesterday.saveFailed"));
+      if (resolution === "cancel") {
+        // The note is cancelled, so nothing is left to decide.
+        expect(container.querySelectorAll(".today-yesterday-row")).toHaveLength(0);
+        return;
+      }
+      failing = false;
+      const again = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => again(resolution).click());
+      expect(real.stored().plan!.top).toEqual([]);
+      expect(real.stored().yesterday[0].resolution).toBe("defer");
+    },
+  );
+
+  it("does the rest of a choice whose plan was stored but not the decision", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const real = backend(start);
+    let failing = true;
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+      (failing && mutation.type === "applyYesterdayDecision" ? null : real.mutate(mutation)));
+    const { container, show } = await renderPrepare(start, mutate);
+    for (const expected of [null, "flexible"]) {
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice("flexible").click());
+      expect(idsOf(real.stored().plan!)).toEqual([PATH]);
+      expect(real.stored().yesterday[0].resolution).toBe(expected);
+      await show(real.stored());
+      failing = false;
+    }
   });
 
   it("keeps the lane of a choice in a new automatic plan after Prepare was opened again", async () => {

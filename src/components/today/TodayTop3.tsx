@@ -366,7 +366,7 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
             </button>
           </div>
         ) : (
-          <button type="button" className="today-top3-add" onClick={openAdd} disabled={!snapshot}>
+          <button type="button" className="today-top3-add" onClick={openAdd} disabled={!snapshot || !notes}>
             <Plus size={14} strokeWidth={1.9} aria-hidden="true" />
             {t("today.top3.addOutcome")}
           </button>
