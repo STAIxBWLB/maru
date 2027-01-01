@@ -104,6 +104,8 @@ fn load_context<'a>(
     let tasks_root = resolve_tasks_root(&work, "tasks")?;
     let parts = parse_frontmatter(&raw);
     let frontmatter = normalize_task_frontmatter_aliases(yaml_to_json(&parts.meta));
+    // Both spellings, as a web edit and the send read them.
+    let link = |keys: [&str; 2]| keys.iter().find_map(|key| string_field(&frontmatter, key));
     let now_iso = now_iso
         .map(ToString::to_string)
         .unwrap_or_else(|| Utc::now().to_rfc3339());
@@ -118,8 +120,8 @@ fn load_context<'a>(
         path,
         rel_path: task_path.to_string(),
         raw,
-        google_task_id: string_field(&frontmatter, "googleTaskId"),
-        google_task_list_id: string_field(&frontmatter, "googleTaskListId"),
+        google_task_id: link(["googleTaskId", "google_task_id"]),
+        google_task_list_id: link(["googleTaskListId", "google_task_list_id"]),
         now_iso,
         date,
     })
@@ -1263,6 +1265,24 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].op, OutboxOp::Complete);
         assert_eq!(records[0].status, OutboxStatus::Ready);
+        assert_eq!(records[0].google_task_id, "g-1");
+        assert_eq!(records[0].google_task_list_id.as_deref(), Some("list-1"));
+    }
+
+    #[test]
+    fn a_transition_reads_the_other_spelling_of_the_google_ids() {
+        let (tmp, hash, rel) = setup_task(
+            "---\nstatus: active\ngoogle_task_id: g-1\ngoogle_task_list_id: list-1\n---\n# Body\n",
+        );
+        let outcome = task_transition(
+            work(&tmp),
+            request(TaskTransitionKind::Complete, &hash, &rel),
+        )
+        .unwrap();
+        assert_eq!(outcome.sync_status, TaskSyncStatus::Syncing);
+        let records = list_records(tmp.path()).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].op, OutboxOp::Complete);
         assert_eq!(records[0].google_task_id, "g-1");
         assert_eq!(records[0].google_task_list_id.as_deref(), Some("list-1"));
     }

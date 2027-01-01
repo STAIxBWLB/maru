@@ -389,11 +389,18 @@ impl<'a> Reading<'a> {
             status_of(row) == TaskStatus::Done && done_day(row).as_deref() == Some(day)
         };
         // Each row with the place of its completion in the log, which gives the
-        // order; a note without one where it is now comes last.
-        let logged = |path: &str| {
-            self.moves.iter().rposition(|event| {
-                event.kind == "task_completed" && event.to.as_deref() == Some(path)
-            })
+        // order. The `taskId` finds it also after a move that is not logged; a
+        // note without a completion comes last.
+        let logged = |row: &TaskNoteRow| {
+            let id = string_field(&row.frontmatter, "taskId")
+                .filter(|id| self.with_task_id(id).len() == 1);
+            let last = |fits: &dyn Fn(&Move) -> bool| {
+                self.moves
+                    .iter()
+                    .rposition(|event| event.kind == "task_completed" && fits(event))
+            };
+            id.and_then(|id| last(&|event| event.day == day && event.key.as_ref() == Some(&id)))
+                .or_else(|| last(&|event| event.to.as_deref() == Some(row.rel_path.as_str())))
         };
         let mut rows: Vec<(usize, CompletedToday)> = self
             .notes
@@ -405,7 +412,7 @@ impl<'a> Reading<'a> {
                     completed_at: string_field(&row.frontmatter, "completedAt"),
                     note: Some(self.note(row)),
                 };
-                (logged(&row.rel_path).unwrap_or(usize::MAX), listed)
+                (logged(row).unwrap_or(usize::MAX), listed)
             })
             .collect();
         for (index, event) in self.moves.iter().enumerate() {
@@ -1403,6 +1410,28 @@ mod tests {
         fs::write(work.log("2026-07"), log).unwrap();
         assert!(work.completed(MON).is_empty());
         assert_eq!(work.completed(TUE), [("First".into(), Some(done))]);
+    }
+
+    #[test]
+    fn a_completed_note_keeps_its_place_in_the_list_after_a_move_without_an_event() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        let other = "tasks/active/other.md";
+        work.write(TASK, "taskId: first\nstatus: active", "First");
+        work.write(other, "taskId: second\nstatus: active", "Second");
+        work.plan(TUE, &["first", "second"]);
+        let first = work.step(TUE, Complete, "first", TASK);
+        let second = work.step(TUE, Complete, "second", other);
+        let moved = "tasks/backlog/task.md";
+        fs::create_dir_all(work.0.path().join("tasks/backlog")).unwrap();
+        fs::rename(work.0.path().join(first), work.0.path().join(moved)).unwrap();
+        assert_eq!(
+            work.completed(TUE),
+            [
+                ("First".into(), Some(moved.to_string())),
+                ("Second".into(), Some(second))
+            ]
+        );
     }
 
     #[test]
