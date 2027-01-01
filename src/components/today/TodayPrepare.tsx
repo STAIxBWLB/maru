@@ -45,6 +45,8 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
   const [pendingFinalize, setPendingFinalize] = useState<"confirm" | "skip" | null>(
     null,
   );
+  // The question was about the carryovers of one day in one workspace.
+  useEffect(() => setPendingFinalize(null), [workPath, snapshot?.logicalDay]);
   const brainDumpFlushRef = useRef<() => Promise<void>>(async () => {});
 
   // Planner first (its getCaptureCandidates reads a ref), captures second
@@ -113,6 +115,8 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
       const refreshed = await reload();
       const base =
         refreshed && typeof refreshed === "object" ? refreshed : snapshot;
+      // The person finished the day that was on the screen, not the next one.
+      if (base.logicalDay !== snapshot.logicalDay) return;
       const plan = action === "confirm" ? (base.plan ?? null) : null;
       const captureIds = new Set(
         plan

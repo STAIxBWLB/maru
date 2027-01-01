@@ -57,6 +57,7 @@ import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { IpcError } from "../../lib/ipcError";
 import { readTaskMetadata, scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
+import { flushPendingSavesForQuit, type QuitFlushOutcome } from "../../lib/teardownSave";
 import { buildCaptureCandidates } from "../../lib/todayCapture";
 import { requestsChanged } from "../../lib/todaySyncStore";
 
@@ -164,7 +165,9 @@ interface RenderResult {
   finalizeSetup: ReturnType<typeof vi.fn>;
   onNavigate: ReturnType<typeof vi.fn>;
   /** Renders a later snapshot. */
-  show: (next: TodaySnapshot, workPath?: string) => Promise<void>;
+  show: (next: TodaySnapshot | null, workPath?: string) => Promise<void>;
+  /** A later snapshot that is stored, but not rendered yet. */
+  stored: (next: TodaySnapshot) => void;
 }
 
 const roots: Root[] = [];
@@ -172,6 +175,7 @@ const roots: Root[] = [];
 async function renderPrepare(
   snapshot: TodaySnapshot = SNAPSHOT,
   mutate: RenderResult["mutate"] = vi.fn(async () => ({ ...snapshot, revision: "rev-2" })),
+  reload: TodayContextValue["reload"] = async () => snapshot,
 ): Promise<RenderResult> {
   const finalizeSetup = vi.fn(async () => ({
     snapshot: {
@@ -193,15 +197,17 @@ async function renderPrepare(
     snapshot,
     loading: false,
     mutate: queue.mutate,
-    reload: async () => snapshot,
+    reload,
     finalizeSetup,
   };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  const show = (next: TodaySnapshot, workPath = contextValue.workPath) => act(async () => {
-    queue.shown(next);
+  let shownPath = contextValue.workPath;
+  const show = (next: TodaySnapshot | null, workPath = contextValue.workPath) => act(async () => {
+    queue.shown(next, workPath !== shownPath);
+    shownPath = workPath;
     root.render(
       <LocaleContext.Provider
         value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
@@ -213,7 +219,7 @@ async function renderPrepare(
     );
   });
   await show(snapshot);
-  return { container, root, mutate, finalizeSetup, onNavigate, show };
+  return { container, root, mutate, finalizeSetup, onNavigate, show, stored: queue.shown };
 }
 
 function typeText(el: HTMLTextAreaElement, value: string) {
@@ -431,7 +437,148 @@ describe("TodayPrepare", () => {
       errorSpy.mockRestore();
       vi.mocked(writeRecoveryCopy).mockReset();
       vi.mocked(writeRecoveryCopy).mockResolvedValue("/recovery/copy.txt");
+      // The text still waits for the quit, which writes the copy now.
+      await flushPendingSavesForQuit();
+      expect(writeRecoveryCopy).toHaveBeenCalledTimes(1);
     }
+  });
+
+  describe("a brain dump of another workspace or day", () => {
+    const nextDay: TodaySnapshot = { ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" };
+    const editor = (container: HTMLElement) =>
+      container.querySelector<HTMLTextAreaElement>(".today-braindump-textarea")!;
+    const type = (container: HTMLElement, value: string) =>
+      act(async () => typeText(editor(container), value));
+    /** Ends every save that waits, as quitting the app does. */
+    const quit = async () => {
+      let outcome: QuitFlushOutcome | undefined;
+      await act(async () => void (outcome = await flushPendingSavesForQuit()));
+      return outcome?.kind;
+    };
+    const copies = () =>
+      vi.mocked(writeRecoveryCopy).mock.calls.map(([path, file, text]) => [path, file, text]);
+    beforeEach(() => {
+      vi.mocked(writeRecoveryCopy).mockReset().mockResolvedValue("/recovery/copy.txt");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => vi.mocked(console.error).mockRestore());
+
+    it("stays pending on quit until its recovery copy is written", async () => {
+      let refuse: () => void = () => {};
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<null>((resolve) => (refuse = () => resolve(null)))),
+      );
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await act(async () => refuse());
+
+      expect(await quit()).toBe("failed");
+      expect(await quit()).toBe("failed");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it.each([
+      ["workspace", SNAPSHOT, "/tmp/other"],
+      ["day", nextDay, "/tmp/work"],
+    ])("leaves the editor with its %s and is kept as a copy", async (_what, next, workPath) => {
+      const { container, mutate, show } = await renderPrepare();
+      await type(container, "메모 A");
+      await show(next, workPath);
+      expect(editor(container).value).toBe("");
+      expect(await quit()).toBe("clean");
+      expect(mutate).not.toHaveBeenCalled();
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it.each([
+      ["workspace", SNAPSHOT, "/tmp/other"],
+      ["day", nextDay, "/tmp/work"],
+    ])("is not replaced by typing in the next %s", async (_what, next, workPath) => {
+      const { container, mutate, show } = await renderPrepare();
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await show(next, workPath);
+      await type(container, "메모 B");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+      expect(vi.mocked(mutate).mock.calls).toEqual([[{ type: "setBrainDump", brainDump: "메모 B" }]]);
+    });
+
+    it("waits for the quit when Prepare is left without a copy", async () => {
+      const { container, root } = await renderPrepare(SNAPSHOT, vi.fn(async () => null));
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await act(async () => root.unmount());
+      expect(await quit()).toBe("failed");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it("does not say saved in the next workspace when it is saved late", async () => {
+      let accept: () => void = () => {};
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot>((resolve) => (accept = () => resolve(SNAPSHOT)))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await act(async () => accept());
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saved"));
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saving"));
+      expect(copies()).toEqual([]);
+    });
+
+    it("leaves the saved status of the next workspace when it fails late", async () => {
+      const answers: ((next: TodaySnapshot | null) => void)[] = [];
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot | null>((resolve) => answers.push(resolve))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await type(container, "메모 B");
+      await act(async () => sleep(900));
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[1](SNAPSHOT));
+      const saved = translate("ko", "today.prepare.braindump.saved");
+      expect(container.textContent).toContain(saved);
+      await act(async () => answers[0](null));
+      expect(container.textContent).toContain(saved);
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it("does not say saving on the next day when its save starts late", async () => {
+      const answers: ((next: TodaySnapshot | null) => void)[] = [];
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot | null>((resolve) => answers.push(resolve))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await type(container, "메모 A2");
+      await act(async () => sleep(900));
+      await show(nextDay);
+      await act(async () => answers[0](SNAPSHOT));
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saving"));
+      await act(async () => answers[1](SNAPSHOT));
+    });
+
+    it("is kept as a copy when its workspace has no day any more", async () => {
+      const { container, show } = await renderPrepare();
+      await type(container, "메모 A");
+      await show(null);
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
   });
 
   it("keeps a failed save's text as a recovery copy in its own workspace when a switch and new typing follow (#381)", async () => {
@@ -1244,6 +1391,103 @@ describe("TodayPrepare", () => {
       mutation.type === "applyYesterdayDecision" ? [mutation.taskId] : [])).toEqual(["y8"]);
   });
 
+  it.each(["has landed", "is still running"])(
+    "keeps the yesterday list of this workspace when a cancellation of another one ends and the read %s",
+    async (moment) => {
+      const notesOf = (id: string) =>
+        todayNotes([noteRow(id, { frontmatter: { taskId: id, title: id } })]);
+      let answerB: () => void = () => {};
+      vi.mocked(readTodayNotes).mockImplementation(async (workPath) => {
+        if (workPath === "/tmp/work") return notesOf("y8");
+        if (moment === "is still running") await new Promise<void>((resolve) => (answerB = resolve));
+        return notesOf("y9");
+      });
+      let finish: () => void = () => {};
+      vi.mocked(taskTransition).mockImplementationOnce(
+        () => new Promise((resolve) => (finish = () => resolve({} as never))),
+      );
+      const { container, show } = await renderPrepare(yesterdayOf("y8"));
+      const choice = await openMenu(rowOf(container, "y8"));
+      await act(async () => choice("cancel").click());
+      await show(yesterdayOf("y9"), "/tmp/other");
+      await act(async () => finish());
+      await act(async () => answerB());
+      expect(rowOf(container, "y9")).toBeDefined();
+    },
+  );
+
+  describe("a manual plan that is still running", () => {
+    const task = noteRow("n1", { frontmatter: { taskId: "n1", title: "n1", status: "in-progress" } });
+    const start: TodaySnapshot = { ...SNAPSHOT, plan: null, yesterday: [] };
+    /** Starts a run whose scan of the tasks ends with `finish`. */
+    const startRun = async () => {
+      const mutate: RenderResult["mutate"] = vi.fn(async (mutation) => ({
+        ...start, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
+      }));
+      const view = await renderPrepare(start, mutate);
+      let answer: (rows: (typeof task)[]) => void = () => {};
+      vi.mocked(scanTaskNotes).mockResolvedValue([task]);
+      vi.mocked(scanTaskNotes).mockImplementationOnce(
+        () => new Promise((resolve) => (answer = resolve)),
+      );
+      await autoPlan(view.container);
+      const finishWith = (rows: (typeof task)[]) => act(async () => answer(rows));
+      return { ...view, finishWith, finish: () => finishWith([task]) };
+    };
+
+    it("makes no plan for the next day", async () => {
+      const { mutate, show, finish } = await startRun();
+      await show({ ...start, logicalDay: "2026-07-22", revision: "rev-20" });
+      await finish();
+      expect(plansOf(mutate)).toEqual([]);
+    });
+
+    it("runs again when the same day changed during a run that found nothing", async () => {
+      const { mutate, show, finishWith } = await startRun();
+      await show({ ...start, revision: "rev-3" });
+      await finishWith([]);
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    });
+
+    it("runs again when a change that is not rendered yet was stored during a run that found nothing", async () => {
+      const { mutate, stored, finishWith } = await startRun();
+      stored({ ...start, revision: "rev-3" });
+      await finishWith([]);
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    });
+
+    it.each([
+      ["day", { logicalDay: "2026-07-22" }, "/tmp/work"],
+      ["workspace", {}, "/tmp/other"],
+    ])("offers no undo in the next %s when its plan is stored late", async (_what, next, workPath) => {
+      let store: () => void = () => {};
+      const { container, mutate, show } = await renderPrepare(
+        start,
+        vi.fn((mutation) => new Promise<TodaySnapshot>((resolve) => {
+          store = () => resolve({
+            ...start, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
+          });
+        })),
+      );
+      vi.mocked(scanTaskNotes).mockResolvedValue([task]);
+      await autoPlan(container);
+      await show({ ...start, ...next, revision: "rev-20" }, workPath);
+      await act(async () => store());
+      expect(plansOf(mutate)).toHaveLength(1);
+      const undo = Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === translate("ko", "today.prepare.braindump.undo"),
+      )!;
+      expect(undo.disabled).toBe(true);
+    });
+
+    it("runs again when the same day changed meanwhile", async () => {
+      const { mutate, show, finish } = await startRun();
+      await show({ ...start, revision: "rev-3" });
+      await finish();
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    });
+  });
+
   it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
       noteRow("y8", { frontmatter: { taskId: "y8", title: "되돌린 일", status: "active" } }),
@@ -1390,6 +1634,25 @@ describe("TodayPrepare", () => {
     );
     expect(mutate).not.toHaveBeenCalledWith({ type: "confirmSetup" });
     expect(onNavigate).toHaveBeenCalledWith("execute");
+  });
+
+  it("does not finish the setup of the next day when the day changes during the preflight", async () => {
+    const { container, finalizeSetup, onNavigate } = await renderPrepare(
+      { ...SNAPSHOT, yesterday: [] },
+      undefined,
+      async () => ({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20", yesterday: [] }),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(finalizeSetup).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("does not ask about the carryovers of the day before after the rollover", async () => {
+    const { container, show } = await renderPrepare();
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(document.body.querySelector(".today-preflight-dialog")).toBeTruthy();
+    await show({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" });
+    expect(document.body.querySelector(".today-preflight-dialog")).toBeNull();
   });
 
   it("shows the over-capacity warning when the plan exceeds the focus cap", async () => {

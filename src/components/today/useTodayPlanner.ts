@@ -25,7 +25,7 @@ import {
   type AutoPlanRunContext,
   type AutoPlanner,
 } from "../../lib/todayPlan";
-import { useToday } from "./todayContext";
+import { dayKey, useToday } from "./todayContext";
 import { couldBeItem, noteKey, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
@@ -73,7 +73,11 @@ export function useTodayPlanner({
   const { workPath, settings, snapshot, mutate } = useToday();
   const { tasks, refresh: refreshTasks } = useTodayTasks();
   const [planning, setPlanning] = useState(false);
-  const [lastDiffCount, setLastDiffCount] = useState<number | null>(null);
+  // With the day that it changed: a plan that is stored late is not news, and
+  // no step to undo, for another day or workspace.
+  const [lastDiff, setLastDiff] = useState<{ count: number; day: string } | null>(null);
+  const lastDiffCount =
+    lastDiff?.day === dayKey(workPath, snapshot?.logicalDay) ? lastDiff.count : null;
 
   const snapshotRef = useRef<TodaySnapshot | null>(snapshot);
   snapshotRef.current = snapshot;
@@ -84,14 +88,14 @@ export function useTodayPlanner({
   const manualOrderRef = useRef<Set<string>>(new Set());
   const diffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const announceDiff = useCallback((prev: DailyPlanV1 | null, next: DailyPlanV1 | null) => {
-    const diff = diffPlans(prev, next);
+  const announceDiff = useCallback((prev: DailyPlanV1 | null, next: TodaySnapshot) => {
+    const diff = diffPlans(prev, next.plan ?? null);
     const count = diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
     if (count === 0) return;
-    setLastDiffCount(count);
+    setLastDiff({ count, day: dayKey(workPath, next.logicalDay) });
     if (diffTimerRef.current !== null) clearTimeout(diffTimerRef.current);
-    diffTimerRef.current = setTimeout(() => setLastDiffCount(null), DIFF_SUMMARY_MS);
-  }, []);
+    diffTimerRef.current = setTimeout(() => setLastDiff(null), DIFF_SUMMARY_MS);
+  }, [workPath]);
 
   useEffect(
     () => () => {
@@ -100,13 +104,13 @@ export function useTodayPlanner({
     [],
   );
 
-  /** Stores a plan only on the snapshot from which it was made. */
+  /** Stores a plan, if there is one, only on the snapshot from which it was made. */
   const storePlan = useCallback(
-    async (plan: DailyPlanV1, revision: string) => {
+    async (plan: DailyPlanV1 | null, revision: string) => {
       let outdated = false;
       const next = await mutate((current) => {
         outdated = current.revision !== revision;
-        if (!outdated) return { type: "setPlan", plan };
+        if (!outdated) return plan && { type: "setPlan", plan };
         // The next run can start before this snapshot is rendered.
         snapshotRef.current = current;
         return null;
@@ -212,7 +216,7 @@ export function useTodayPlanner({
         const prevPlan = snapshotRef.current?.plan ?? null;
         const { next } = await storePlan(mutation.plan, expectedRevision);
         if (!next) throw new Error("today planner: mutate failed");
-        announceDiff(prevPlan, next.plan ?? null);
+        announceDiff(prevPlan, next);
         return next;
       },
       invokePlan: (ctx) => invokePlanRef.current(ctx),
@@ -240,22 +244,23 @@ export function useTodayPlanner({
     manualRunRef.current = "running";
     plannerRef.current?.cancel();
     setPlanning(true);
+    const startedOn = snapshotRef.current?.logicalDay;
     try {
       do {
         manualRunRef.current = "running";
         const snap = snapshotRef.current;
-        if (!snap) break;
+        // The person asked for a plan of the day on which the run was started.
+        if (!snap || snap.logicalDay !== startedOn) break;
         const plan = await invokePlanRef.current({
           workPath: workPath ?? "",
           logicalDay: snap.logicalDay,
           inputRevision: snap.revision,
           reason: "brainDump",
         });
-        if (plan) {
-          const { next, outdated } = await storePlan(plan, snap.revision);
-          if (next) announceDiff(snap.plan ?? null, next.plan ?? null);
-          if (outdated) manualRunRef.current = "rerun";
-        }
+        // Also a run that found nothing to plan asks whether the day changed.
+        const { next, outdated } = await storePlan(plan, snap.revision);
+        if (next) announceDiff(snap.plan ?? null, next);
+        if (outdated) manualRunRef.current = "rerun";
       } while ((manualRunRef.current as string) === "rerun");
     } finally {
       manualRunRef.current = "idle";

@@ -2128,6 +2128,7 @@ export const ko: Record<string, string> = {
   "today.prepare.braindump.saving": "저장 중...",
   "today.prepare.braindump.saved": "저장됨",
   "today.prepare.braindump.workspaceChanged": "저장하기 전에 작업공간이 바뀌었습니다",
+  "today.prepare.braindump.dayChanged": "저장하기 전에 날짜가 바뀌었습니다",
   "today.prepare.braindump.saveFailed": "변경 내용을 저장하지 못했습니다. 로그를 확인한 뒤 다시 시도하세요.",
   "today.prepare.braindump.planning": "계획을 만들고 있습니다...",
   "today.prepare.braindump.planned": "계획이 반영되었습니다",
@@ -2788,7 +2789,7 @@ export const ko: Record<string, string> = {
   "toast.restore": "되돌리기",
 
   "save.teardown.failed": "{file} 저장 실패: {reason}. 복구 사본을 보관했습니다.",
-  "save.teardown.failedNoCopy": "{file} 저장 실패: {reason}.",
+  "save.teardown.failedNoCopy": "{file} 저장 실패: {reason}. 복구 사본도 쓰지 못했습니다. Maru를 종료하기 전에 디스크 여유 공간과 워크스페이스의 .maru/recovery 폴더 쓰기 권한을 확인하세요.",
   "save.teardown.openCopy": "복구 사본 열기",
 
   "updates.checking": "업데이트 확인 중...",

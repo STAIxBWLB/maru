@@ -22,7 +22,8 @@ export interface TodayNotesState {
   /** Why the last read failed. `notes` is then the answer before it. */
   error: string | null;
   /** Reads again. Resolves when the newest read has landed, also when that is
-   *  a later one than this: to its answer, or to null when it failed. */
+   *  a later one than this: to its answer, or to null when it failed or when
+   *  the screen shows another workspace or day now. */
   refresh: () => Promise<TodayNotes | null>;
 }
 
@@ -39,9 +40,15 @@ export function useTodayNotes(): TodayNotesState {
   const logicalDay = snapshot?.logicalDay ?? "";
   const [last, setLast] = useState<LastRead | null>(null);
   const newest = useRef({ seq: 0, read: Promise.resolve<TodayNotes | null>(null) });
+  const shown = useRef({ workPath, logicalDay });
+  shown.current = { workPath, logicalDay };
 
   const refresh = useCallback((): Promise<TodayNotes | null> => {
-    if (!workPath || !logicalDay) return Promise.resolve(null);
+    // A command that outlived a change of workspace or day still holds the old
+    // refresh. Its answer must not replace the one of the screen.
+    const isShown = () =>
+      shown.current.workPath === workPath && shown.current.logicalDay === logicalDay;
+    if (!workPath || !logicalDay || !isShown()) return Promise.resolve(null);
     const seq = newest.current.seq + 1;
     const read = (async () => {
       let notes: TodayNotes | null = null;
@@ -51,6 +58,7 @@ export function useTodayNotes(): TodayNotesState {
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
       }
+      if (!isShown()) return null;
       if (newest.current.seq !== seq) return newest.current.read;
       setLast((before) => ({
         workPath,

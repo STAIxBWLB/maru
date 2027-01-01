@@ -10,12 +10,13 @@ export type BackendMutate = (mutation: TodayMutation) => Promise<TodaySnapshot |
 export function queuedMutate(
   start: TodaySnapshot | null,
   backend: BackendMutate,
-): { mutate: TodayContextValue["mutate"]; shown: (next: TodaySnapshot | null) => void } {
+): { mutate: TodayContextValue["mutate"]; shown: (next: TodaySnapshot | null, otherWorkspace?: boolean) => void } {
   let current = start;
   let tail: Promise<unknown> = Promise.resolve();
   return {
-    shown: (next) => {
+    shown: (next, otherWorkspace) => {
       current = next;
+      if (otherWorkspace) tail = Promise.resolve();
     },
     mutate: (source) => {
       const run = tail.then(async () => {

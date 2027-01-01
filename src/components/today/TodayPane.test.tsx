@@ -17,6 +17,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
     ...original,
     todayOpen: vi.fn(),
     todayMutate: vi.fn(),
+    todayFinalizeSetup: vi.fn(),
     todayCalendarPublish: vi.fn(),
   };
 });
@@ -24,6 +25,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
 const syncPanel = vi.hoisted(() => ({
   reload: null as null | (() => Promise<unknown>),
   mutate: null as null | TodayContextValue["mutate"],
+  finalizeSetup: null as null | TodayContextValue["finalizeSetup"],
 }));
 vi.mock("./TodaySyncStatus", async () => {
   const { useToday } = await import("./todayContext");
@@ -32,14 +34,17 @@ vi.mock("./TodaySyncStatus", async () => {
       const today = useToday();
       syncPanel.reload = today.reload;
       syncPanel.mutate = today.mutate;
+      syncPanel.finalizeSetup = today.finalizeSetup;
       return null;
     },
   };
 });
 
-import { todayCalendarPublish, todayMutate, todayOpen } from "../../lib/today";
+import { todayCalendarPublish, todayFinalizeSetup, todayMutate, todayOpen } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+type SetupRequest = Parameters<typeof todayFinalizeSetup>[1];
 
 const SNAPSHOT: TodaySnapshot = {
   logicalDay: "2026-07-21",
@@ -420,6 +425,204 @@ describe("TodayPane", () => {
     });
     expect(seen).toEqual(["rev-20"]);
   });
+
+  it.each(["save", "finished setup"])("does not bring the day before back when its %s ends after the rollover", async (what) => {
+    const day = openExecute();
+    const { root } = await day.pane;
+    let answer: () => void = () => {};
+    const late: TodaySnapshot = { ...SNAPSHOT, revision: "late" };
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    if (what === "save") vi.mocked(todayMutate).mockImplementationOnce(() => held.then(() => late));
+    vi.mocked(todayFinalizeSetup).mockImplementation(() =>
+      held.then(() => ({ snapshot: late, materialized: [], replayed: false })),
+    );
+    let edit: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      edit =
+        what === "save"
+          ? syncPanel.mutate!(addWarning("a"))
+          : syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
+    });
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => {
+      root.render(
+        <LocaleContext.Provider
+          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+        >
+          <TodayPane
+            route="execute"
+            onRouteChange={() => {}}
+            workPath="/tmp/work"
+            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+            onOpenTasksMode={() => {}}
+            rolloverEpoch={1}
+          />
+        </LocaleContext.Provider>,
+      );
+    });
+    const seen: string[] = [];
+    await act(async () => {
+      answer();
+      // A setup that ended for the day before must not lead to Execute.
+      const ended = await edit;
+      if (what === "finished setup") expect(ended).toBeNull();
+      await syncPanel.mutate!((current) => {
+        seen.push(current.logicalDay);
+        return null;
+      });
+    });
+    expect(seen).toEqual(["2026-07-22"]);
+  });
+
+  it("keeps the next day when the reload of a conflict ends after the rollover", async () => {
+    const day = openExecute();
+    await day.pane;
+    const before = await vi.mocked(todayOpen).getMockImplementation()!("", "", "", "", "");
+    let answer: () => void = () => {};
+    vi.mocked(todayMutate).mockRejectedValueOnce(new IpcError({ code: "today_conflict", message: "changed" }));
+    vi.mocked(todayOpen).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(before))),
+    );
+    let edit: Promise<unknown> = Promise.resolve();
+    await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => void (await syncPanel.reload!()));
+    vi.mocked(todayMutate).mockResolvedValueOnce({ ...before, revision: "late" });
+    const seen: string[] = [];
+    await act(async () => {
+      answer();
+      await edit;
+      await syncPanel.mutate!((current) => {
+        seen.push(current.logicalDay);
+        return null;
+      });
+    });
+    // The edit is stored on its own day.
+    expect(vi.mocked(todayMutate).mock.calls.map(([, logicalDay]) => logicalDay)).toEqual([
+      SNAPSHOT.logicalDay, SNAPSHOT.logicalDay,
+    ]);
+    expect(seen).toEqual(["2026-07-22"]);
+  });
+
+  it.each(["ends", "meets a conflict"])(
+    "does not lead to Execute when a setup %s after Today was left",
+    async (how) => {
+      const { root } = await openExecute().pane;
+      const before = await vi.mocked(todayOpen).getMockImplementation()!("", "", "", "", "");
+      let answer: () => void = () => {};
+      vi.mocked(todayFinalizeSetup).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            answer = () =>
+              how === "ends"
+                ? resolve({ snapshot: before, materialized: [], replayed: false })
+                : reject(new IpcError({ code: "today_conflict", message: "changed" }));
+          }),
+      );
+      let setup: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        setup = syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
+      });
+      await act(async () => root.unmount());
+      vi.mocked(todayOpen).mockClear();
+      await act(async () => {
+        answer();
+        expect(await setup).toBeNull();
+      });
+      expect(todayOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not show on the next day that the setup of the day before failed", async () => {
+    const day = openExecute();
+    const { container } = await day.pane;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let answer: () => void = () => {};
+    vi.mocked(todayFinalizeSetup).mockImplementationOnce(
+      () => new Promise((_, reject) => (answer = () => reject(new Error("late failure")))),
+    );
+    let setup: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      setup = syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
+    });
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => void (await syncPanel.reload!()));
+    await act(async () => {
+      answer();
+      await setup;
+    });
+    expect(container.textContent).not.toContain("late failure");
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("does not finish a setup of the workspace that was left", async () => {
+    const { root } = await openExecute().pane;
+    const finalizeOfFirst = syncPanel.finalizeSetup!;
+    await act(async () => {
+      root.render(
+        <LocaleContext.Provider
+          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+        >
+          <TodayPane
+            route="execute"
+            onRouteChange={() => {}}
+            workPath="/tmp/other"
+            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+            onOpenTasksMode={() => {}}
+          />
+        </LocaleContext.Provider>,
+      );
+    });
+    await act(async () => {
+      expect(await finalizeOfFirst({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest)).toBeNull();
+    });
+    expect(todayFinalizeSetup).not.toHaveBeenCalled();
+  });
+
+  it.each(["before", "during"])(
+    "does not try a plan edit again in the workspace that was left %s the reload of the conflict",
+    async (moment) => {
+      const day = openExecute();
+      const { root } = await day.pane;
+      const stored = vi.mocked(todayOpen).getMockImplementation()!;
+      let answer: () => void = () => {};
+      const held = () => new Promise<void>((resolve) => (answer = resolve));
+      vi.mocked(todayMutate).mockImplementationOnce(async () => {
+        if (moment === "before") await held();
+        throw new IpcError({ code: "today_conflict", message: "changed" });
+      });
+      if (moment === "during") {
+        vi.mocked(todayOpen).mockImplementationOnce(async (...args) => {
+          await held();
+          return stored(...args);
+        });
+      }
+      let edit: Promise<TodaySnapshot | null> = Promise.resolve(null);
+      await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+      await act(async () => {
+        root.render(
+          <LocaleContext.Provider
+            value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+          >
+            <TodayPane
+              route="execute"
+              onRouteChange={() => {}}
+              workPath="/tmp/other"
+              effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+              onOpenTasksMode={() => {}}
+            />
+          </LocaleContext.Provider>,
+        );
+      });
+      vi.mocked(todayOpen).mockClear();
+      await act(async () => {
+        answer();
+        expect(await edit).toBeNull();
+      });
+      expect(sentWarnings()).toEqual([["/tmp/work", "rev-1", ["a"]]]);
+      expect(todayOpen).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not open the workspace of an old reload after a change of workspace", async () => {
     vi.mocked(todayOpen).mockResolvedValue({ ...SNAPSHOT, dayState: "executing", route: "execute" });

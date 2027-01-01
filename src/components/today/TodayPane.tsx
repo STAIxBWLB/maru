@@ -128,6 +128,7 @@ export const TodayPane = memo(function TodayPane({
   const snapshotRef = useRef<TodaySnapshot | null>(null);
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const paneIdentityRef = useRef(0);
+  const closedRef = useRef(false);
   const workPathRef = useRef(workPath);
   const refreshGenerationRef = useRef(0);
   // Seeded with the mount-time epoch: only rollovers that happen while this
@@ -153,6 +154,13 @@ export const TodayPane = memo(function TodayPane({
     setSelectionError(null);
     setRefreshEpoch(0);
   }, [applySnapshot, workPath]);
+
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+    };
+  }, []);
 
   const reload = useCallback(async () => {
     // A sync that outlived a change of workspace still holds the old reload,
@@ -267,6 +275,9 @@ export const TodayPane = memo(function TodayPane({
               return await todayMutate(workPath, base.logicalDay, base.revision, mutation);
             } catch (err) {
               if (!retryOnConflict || !isTodayConflict(err)) throw err;
+              // The person can go to another workspace before and during the reload.
+              const left = () => identity !== paneIdentityRef.current;
+              if (left()) return null;
               const fresh = await todayOpen(
                 workPath,
                 new Date().toISOString(),
@@ -274,7 +285,9 @@ export const TodayPane = memo(function TodayPane({
                 todaySettings.dayStart,
                 todaySettings.sleepStart,
               );
-              if (identity === paneIdentityRef.current) applySnapshot(fresh);
+              if (left()) return null;
+              // The reload can end after the rollover: the edit still goes to its own day.
+              if (fresh.logicalDay >= (snapshotRef.current?.logicalDay ?? "")) applySnapshot(fresh);
               return execute(fresh, false);
             }
           };
@@ -282,7 +295,8 @@ export const TodayPane = memo(function TodayPane({
           try {
             const next = await execute(current, true);
             if (identity === paneIdentityRef.current) {
-              if (next) applySnapshot(next);
+              // A write that ends after the rollover belongs to the day before.
+              if (next && next.logicalDay === snapshotRef.current?.logicalDay) applySnapshot(next);
               if (typeof source !== "function" && source.type === "setCalendarSync") {
                 setSelectionError(null);
               }
@@ -305,18 +319,27 @@ export const TodayPane = memo(function TodayPane({
   const finalizeSetup = useCallback(
     async (request: TodayFinalizeSetupRequest) => {
       const identity = paneIdentityRef.current;
-      if (!workPath || identity !== paneIdentityRef.current) return null;
+      if (!workPath || workPathRef.current !== workPath) return null;
       try {
         const outcome = await todayFinalizeSetup(workPath, request);
-        if (identity === paneIdentityRef.current) {
-          applySnapshot(outcome.snapshot);
-          setRefreshError(null);
+        // The setup of a day, workspace or Today that was left must not lead to Execute.
+        if (
+          closedRef.current ||
+          identity !== paneIdentityRef.current ||
+          outcome.snapshot.logicalDay !== snapshotRef.current?.logicalDay
+        ) {
+          return null;
         }
+        applySnapshot(outcome.snapshot);
+        setRefreshError(null);
         return outcome;
       } catch (err) {
-        if (isTodayConflict(err)) await reload();
-        else console.warn("today finalize setup failed", err);
-        if (identity === paneIdentityRef.current) {
+        if (!isTodayConflict(err)) console.warn("today finalize setup failed", err);
+        else if (!closedRef.current) await reload();
+        if (
+          identity === paneIdentityRef.current &&
+          request.logicalDay === snapshotRef.current?.logicalDay
+        ) {
           setRefreshError(err instanceof Error ? err.message : String(err));
         }
         return null;

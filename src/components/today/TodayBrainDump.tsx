@@ -3,11 +3,11 @@
 // hosts the Undo affordance with its availability state.
 
 import { Info, RotateCcw, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDebouncedSaver } from "../../lib/debouncedSave";
 import { reportTeardownSaveFailure, useTeardownFlush } from "../../lib/teardownSave";
 import { useTranslation } from "../../lib/i18n";
-import { useToday } from "./todayContext";
+import { dayKey, useToday } from "./todayContext";
 
 const MAX_BRAIN_DUMP_CHARS = 2000;
 const AUTOSAVE_DEBOUNCE_MS = 800;
@@ -66,13 +66,23 @@ export function TodayBrainDump({
 
   // External snapshot changes (undo, conflict reload, planner) resync the
   // editor — but not our own in-flight saves, which would clobber typing.
+  // Another workspace or day always brings its own text, also when both saved
+  // texts are the same: unsaved typing belongs to the one it was typed in.
   const snapshotBrainDump = snapshot?.brainDump ?? "";
+  const shownDay = dayKey(workPath, snapshot?.logicalDay);
+  const shownDayRef = useRef(shownDay);
   useEffect(() => {
-    if (snapshotBrainDump !== lastSavedRef.current) {
+    const otherDay = shownDay !== shownDayRef.current;
+    if (otherDay) {
+      shownDayRef.current = shownDay;
+      setStatus("idle");
+      setUndoAvailable(false);
+    }
+    if (otherDay || snapshotBrainDump !== lastSavedRef.current) {
       lastSavedRef.current = snapshotBrainDump;
       setText(snapshotBrainDump);
     }
-  }, [snapshotBrainDump]);
+  }, [snapshotBrainDump, shownDay]);
 
   // A freshly auto-applied plan is itself undoable.
   useEffect(() => {
@@ -90,60 +100,50 @@ export function TodayBrainDump({
 
   const save = useCallback(
     async (value: BrainDumpSaveValue) => {
-      // Review finding #5: TodayContext's mutate() resolves null for two
-      // different reasons — a genuine failure, or a deliberate skip when
-      // TodayPane's pane identity no longer matches (the workspace changed
-      // between scheduling this edit and draining it). Never call mutate
-      // against the new workspace for an edit that belongs to the old one.
-      // #369: but do not drop it either — mutate can only write to the
-      // current workspace, so keep it as a recovery copy in the workspace it
-      // belongs to, with the usual notice, and never in the new one. This
-      // runs before the snapshot check: TodayPane clears the snapshot on a
-      // switch, and B may never load one (Today off, failed load). Awaited so
-      // a quit flush does not report clean before the copy is written.
-      if (value.workPath !== workPath) {
-        setStatus("idle");
-        await reportTeardownSaveFailure(
-          brainDumpRecoveryTarget(value),
-          new Error(t("today.prepare.braindump.workspaceChanged")),
-          t,
-        );
-        return;
+      // An edit is written only into the workspace and the day it was typed
+      // in (review finding #5). `mutate` can write only to the workspace on
+      // the screen, and its retry after a conflict can meet the next day.
+      // Any other end keeps the text as a recovery copy in its own workspace,
+      // with the usual notice (#369, #381). Awaited so that a quit flush does
+      // not report clean before the copy is written.
+      const shown = () => dayKey(value.workPath, value.logicalDay) === shownDayRef.current;
+      let reason = "today.prepare.braindump.workspaceChanged";
+      if (value.workPath === workPath) {
+        reason = "today.prepare.braindump.saveFailed";
+        if (shown()) setStatus("saving");
+        const next = await mutate((day) => {
+          if (day.logicalDay === value.logicalDay) {
+            return { type: "setBrainDump", brainDump: value.text };
+          }
+          reason = "today.prepare.braindump.dayChanged";
+          return null;
+        });
+        if (next) {
+          // Saved, but the editor shows another workspace or day by now.
+          if (!shown()) return;
+          lastSavedRef.current = value.text;
+          setStatus("saved");
+          setUndoAvailable(true);
+          onSaved();
+          return;
+        }
       }
-      if (!snapshot) return;
-      setStatus("saving");
-      const next = await mutate({ type: "setBrainDump", brainDump: value.text });
-      if (next) {
-        lastSavedRef.current = value.text;
-        setStatus("saved");
-        setUndoAvailable(true);
-        onSaved();
-        return;
-      }
-      setStatus("idle");
+      if (shown()) setStatus("idle");
       // mutate() logs the underlying error and resolves null, so the notice
       // can only say that Today did not take the edit (#373).
-      // #381: report the first failure right away — recovery copy in this
-      // workspace plus the usual notice — instead of rethrowing and leaving
-      // the value silently pending for the teardown reporter. A pending
-      // failed value is replaced by the next schedule() without a word, and
-      // after a workspace switch (this pane is not re-keyed) that meant the
-      // old workspace's text was lost with no copy anywhere. Returning
-      // instead of throwing also keeps teardown from reporting it twice.
-      const failure = new Error(t("today.prepare.braindump.saveFailed"));
+      const failure = new Error(t(reason));
       const recovered = await reportTeardownSaveFailure(
         brainDumpRecoveryTarget(value),
         failure,
         t,
       );
-      // But only when the recovery file actually landed: if the copy itself
-      // failed (disk full, .maru/recovery unwritable), the saver's pending
-      // slot is the last copy of the text, so rethrow to keep the value
-      // pending — a later flush or the teardown settle retries, and the quit
-      // flush reports failed instead of clean over lost text.
+      // If the copy itself failed (disk full, .maru/recovery unwritable), the
+      // saver's pending slot is the last copy of the text, so rethrow to keep
+      // the value pending: a later flush or the teardown settle tries again,
+      // and the quit flush reports failed instead of clean over lost text.
       if (!recovered) throw failure;
     },
-    [snapshot, mutate, onSaved, workPath, t],
+    [mutate, onSaved, workPath, t],
   );
 
   // ref-indirection so the saver's stable save callback always calls the
@@ -152,14 +152,21 @@ export function TodayBrainDump({
   useEffect(() => {
     saveRef.current = save;
   }, [save]);
-  // One saver per mount — schedule/flush/cancel via the shared debounced-save
-  // helper; unmount performs the pending save instead of only cancelling it
-  // (D-01, REL-02). Each scheduled value carries its own workPath (review
-  // finding #5): a schedule-time snapshot, not the live render's workPath,
-  // so both the save-vs-skip check above and the teardown describe() below
-  // stay bound to the workspace this edit actually belongs to.
-  const [saver] = useState(() =>
-    createDebouncedSaver<BrainDumpSaveValue>((value) => saveRef.current(value), AUTOSAVE_DEBOUNCE_MS),
+  // One saver per mount, workspace and day, so that new typing cannot replace
+  // an edit of another day that still waits. Leaving either performs the
+  // pending save instead of only cancelling it (D-01, REL-02). Each scheduled
+  // value carries its own workPath (review finding #5): a schedule-time
+  // snapshot, not the live render's workPath, so both the save-vs-skip check
+  // above and the teardown describe() below stay bound to the workspace this
+  // edit actually belongs to.
+  const saver = useMemo(
+    () =>
+      createDebouncedSaver<BrainDumpSaveValue>(
+        (value) => saveRef.current(value),
+        AUTOSAVE_DEBOUNCE_MS,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day gets its own saver
+    [shownDay],
   );
   useTeardownFlush(saver, brainDumpRecoveryTarget, t);
 
@@ -172,8 +179,8 @@ export function TodayBrainDump({
         : value;
     setText(capped);
     setStatus("idle");
-    if (workPath) {
-      saver.schedule({ text: capped, workPath, logicalDay: snapshot?.logicalDay ?? "unknown" });
+    if (workPath && snapshot) {
+      saver.schedule({ text: capped, workPath, logicalDay: snapshot.logicalDay });
     }
   };
 
