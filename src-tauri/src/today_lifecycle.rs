@@ -125,9 +125,9 @@ fn load_context<'a>(
     })
 }
 
-/// A completion of a completed note, or an undo of a note that is not closed,
-/// comes from a screen that shows something else than the note. Both would
-/// write over the status and can send a request that nobody asked for.
+/// A completion or a cancel of a completed note, or an undo of a note that is
+/// not closed, comes from a screen that shows something else than the note. It
+/// would write over the status and can send a request that nobody asked for.
 fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(), IpcError> {
     let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
     let status = task_status_from_content(&ctx.raw, bucket);
@@ -142,6 +142,11 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
             "is already in the archive, so it was not completed again. \
              Refresh Tasks; to complete it again, undo the completion or set its status \
              to active first"
+        }
+        // Also outside the archive: the note has the dates of its completion.
+        (TaskTransitionKind::Cancel, TaskStatus::Done) => {
+            "is completed, so it was not cancelled. \
+             Refresh Tasks; to cancel it, undo the completion first"
         }
         (TaskTransitionKind::Reopen, TaskStatus::Done | TaskStatus::Cancelled) => return Ok(()),
         // In the archive without its dates, an undo stopped before the move.
@@ -659,7 +664,7 @@ pub(crate) fn task_transition_in_transaction(
     // The web has written the completion into the note of its receipt.
     let by_status = matches!(
         request.kind,
-        TaskTransitionKind::Complete | TaskTransitionKind::Reopen
+        TaskTransitionKind::Complete | TaskTransitionKind::Reopen | TaskTransitionKind::Cancel
     );
     if web.is_none() && by_status {
         refuse_unfit(&ctx, request.kind)?;
@@ -1708,6 +1713,17 @@ mod tests {
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         assert_refused(&tmp, TaskTransitionKind::Complete, ARCHIVED, "done");
+    }
+
+    #[test]
+    fn a_completed_note_is_not_cancelled() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert_refused(&tmp, TaskTransitionKind::Cancel, ARCHIVED, "done");
+        // Completed on the web and not applied yet.
+        let (tmp, _, _) = setup_task(&format!("---\nstatus: done\ndone: {DAY}\n---\n# Body\n"));
+        assert_refused(&tmp, TaskTransitionKind::Cancel, ACTIVE, "done");
     }
 
     #[test]

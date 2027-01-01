@@ -7,10 +7,9 @@ releases and scope. Update project rules there.
 
 ## Commands
 
-- Install: `make install` (pnpm 12.18.0, Node >= 22; generates icons)
+- Install: `make install` (pnpm 12.18.0, Node >= 22)
 - Dev: `pnpm dev` (Vite on 127.0.0.1:5307), `pnpm tauri:dev` (real app)
 - Build: `pnpm build` (typecheck + frontend), `pnpm tauri:build`
-- Bare `make` prints the full target list.
 
 ## Verifying your work
 
@@ -55,11 +54,12 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 
 - **Google IDs in notes**: read with `tasks::string_field`; YAML makes unquoted digits a number.
 - **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; do not let a suffix change detach policy. Restrict completion approval grants to native main webview/window labels too. Preserve UI-only policy and reject backend-evidence aliases; retain boundary, scope, restart and one-effect regressions.
-- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads, not only at the end. Preserve malformed-input, deadline and byte-accounting regressions.
+- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and byte-accounting regressions.
 
-- **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it as first row and a list-read error outlasts the question. Test completed rows by taskId, by path and with a reused old path.
+- **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it first and a list-read error outlasts the question.
+- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Test a reused old path and an unlogged move.
 
-- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, preserve the named path and lifecycle with Unix 0700 `DirBuilder` creation. Preserve the child-process umask-022 tests; do not change process-global umask in parallel tests.
+- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the process umask in parallel tests.
 
 - **Semantic apply (2026-11-10)**: preserve the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Inspection diagnostics are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
 

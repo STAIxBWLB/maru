@@ -12,7 +12,7 @@ use crate::today::{parse_timezone, CarryoverRef, PlanItemRef, TaskEvent, TodaySn
 use crate::today_outbox::may_be_same_note;
 use crate::today_store::{event_day, load_snapshot, read_events_from_month};
 use crate::vault::normalize_existing_dir;
-use chrono::{DateTime, NaiveDate};
+use chrono::DateTime;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -102,16 +102,21 @@ fn is_path(id: &str) -> bool {
 
 fn move_of(event: &TaskEvent, before: &[Move]) -> Option<Move> {
     let text = |key: &str| string_field(&event.payload, key);
-    // An older event has only its key. An undo can have the key of the plan,
-    // and then it starts where the closing with that key led, and a closing
-    // where the undo led.
+    // An older event has only its key. An undo in "Done today" has the key of
+    // the plan, and then it starts where the closing with that key led. After
+    // such an undo to another path, a closing can mean the note there or one
+    // that has the path of the key now.
     let by_key = || {
         let key = event.task_id.as_ref().filter(|id| is_path(id))?;
         let last = before.iter().rfind(|step| step.key.as_ref() == Some(key));
-        let reopened = event.kind == "task_reopened";
-        last.filter(|step| (step.kind == "task_reopened") != reopened)
-            .and_then(|step| step.to.clone())
-            .or_else(|| Some(key.clone()))
+        let undo = event.kind == "task_reopened";
+        match last {
+            Some(step) if undo && step.kind != "task_reopened" => step.to.clone(),
+            Some(step) if !undo && step.kind == "task_reopened" => {
+                step.to.clone().filter(|to| to == key)
+            }
+            _ => Some(key.clone()),
+        }
     };
     let (from, to) = match event.kind.as_str() {
         "task_completed" | "task_reopened" | "task_cancelled" => {
@@ -163,11 +168,10 @@ fn follow<'a>(moves: impl Iterator<Item = &'a Move>, path: &'a str, mut moved: b
 struct Reading<'a> {
     snapshot: &'a TodaySnapshot,
     notes: Vec<TaskNoteRow>,
-    /// In the order in which they were written, per month of their day.
+    /// In the order in which they were written.
     moves: Vec<Move>,
-    /// Per day that a rollover opened: the number of moves that were written
-    /// before the day before it was closed, and before the rollover.
-    rollovers: BTreeMap<String, (usize, usize)>,
+    /// Per day that a rollover opened: the number of moves before the rollover.
+    rollovers: BTreeMap<String, usize>,
     /// Per day: the number of moves before its first event.
     first_events: BTreeMap<String, usize>,
     log_error: Option<String>,
@@ -177,17 +181,12 @@ impl<'a> Reading<'a> {
     fn new(work: &Path, snapshot: &'a TodaySnapshot) -> Result<Self, String> {
         // The log first: a note that moves in between is then missing for one
         // read, and not taken for another note.
-        // The day before is in it, for what was written late into its month.
         let day = snapshot.logical_day.as_str();
-        let before = NaiveDate::parse_from_str(day, "%Y-%m-%d")
-            .ok()
-            .and_then(|day| day.pred_opt())
-            .map(|day| day.to_string());
         let since = snapshot
             .carryovers
             .iter()
             .map(|carried| carried.carried_from.as_str())
-            .chain([before.as_deref().unwrap_or(day)])
+            .chain([day])
             .min()
             .unwrap_or(day);
         let (events, log_error) = match read_events_from_month(work, since) {
@@ -200,24 +199,20 @@ impl<'a> Reading<'a> {
                 )),
             ),
         };
-        let notes = scan_task_notes(work.to_string_lossy().into_owned(), None)?;
+        let notes = scan_task_notes(work.to_string_lossy().into_owned(), None).map_err(|err| {
+            format!(
+                "Cannot read the task notes ({err}). Check that the folders for tasks can be read \
+                 and that none of them is a file, then refresh Today"
+            )
+        })?;
         let mut moves = Vec::new();
-        let mut closed = BTreeMap::new();
         let mut rollovers = BTreeMap::new();
         let mut first_events = BTreeMap::new();
         for event in &events {
             let day = event_day(event).to_string();
             first_events.entry(day.clone()).or_insert(moves.len());
-            match event.kind.as_str() {
-                "day_closed" => {
-                    closed.insert(day, moves.len());
-                }
-                "rollover" => {
-                    let from = string_field(&event.payload, "from");
-                    let closed = from.and_then(|from| closed.get(&from).copied());
-                    rollovers.insert(day, (closed.unwrap_or(moves.len()), moves.len()));
-                }
-                _ => {}
+            if event.kind == "rollover" {
+                rollovers.insert(day, moves.len());
             }
             let step = move_of(event, &moves);
             moves.extend(step);
@@ -272,18 +267,11 @@ impl<'a> Reading<'a> {
             Some(carried) if !carried.path_current => carried.carried_from.as_str(),
             _ => self.snapshot.logical_day.as_str(),
         };
-        let (closed, opened) = self.rollovers.get(since).copied().unwrap_or_else(|| {
+        let opened = self.rollovers.get(since).copied().unwrap_or_else(|| {
             let later = self.first_events.range(since.to_string()..);
-            let first = later.map(|(_, at)| *at).min().unwrap_or(self.moves.len());
-            (first, first)
+            later.map(|(_, at)| *at).min().unwrap_or(self.moves.len())
         });
-        // Between the two are late events in the file of the month before, and
-        // events of the new day from before its rollover.
-        let counts = move |(at, step): &(usize, &Move)| {
-            *at >= opened || (*at >= closed && step.day.as_str() < since)
-        };
-        let moves = self.moves.iter().enumerate().filter(counts);
-        (since, moves.map(|(_, step)| step))
+        (since, self.moves[opened..].iter())
     }
 
     fn resolve(&self, id: &str) -> TodayItemNote {
@@ -337,7 +325,7 @@ impl<'a> Reading<'a> {
     }
 
     /// A note in the archive could be the one that was at `path`: the name fits,
-    /// it was closed since that day, and no event says where it came from. This
+    /// it was closed since that day, and no event of it says from where. This
     /// only takes an answer away; it never leads to a note.
     fn may_have_been_archived(&self, path: &str, since: &str) -> bool {
         self.notes.iter().any(|note| {
@@ -345,16 +333,25 @@ impl<'a> Reading<'a> {
                 && may_be_same_note(path, &note.rel_path)
                 && matches!(status_of(note), TaskStatus::Done | TaskStatus::Cancelled)
                 && self.closed_on(note).is_none_or(|day| day.as_str() >= since)
-                && !self.came_here_by_event(&note.rel_path)
+                && !self.came_here_by_event(note)
         })
     }
 
-    fn came_here_by_event(&self, path: &str) -> bool {
+    /// The event must fit the note: the one that it is about can be gone, and
+    /// another one in its place, without an event.
+    fn came_here_by_event(&self, note: &TaskNoteRow) -> bool {
+        let path = Some(note.rel_path.as_str());
         self.moves
             .iter()
-            .rev()
-            .find(|step| step.to.as_deref() == Some(path) || step.from.as_deref() == Some(path))
-            .is_some_and(|step| step.to.as_deref() == Some(path) && step.from.is_some())
+            .rfind(|step| step.to.as_deref() == path || step.from.as_deref() == path)
+            .filter(|step| step.to.as_deref() == path && step.from.is_some())
+            .is_some_and(|step| match status_of(note) {
+                TaskStatus::Done => {
+                    step.kind == "task_completed"
+                        && done_day(note).as_deref() == Some(step.day.as_str())
+                }
+                _ => step.kind == "task_cancelled",
+            })
     }
 
     /// A cancelled note has no date of its own, so the file has to tell.
@@ -380,10 +377,9 @@ impl<'a> Reading<'a> {
             let later = &self.moves[index + 1..];
             let next = later
                 .iter()
-                .filter(|step| step.day == day)
                 .find(|step| step.from.as_deref() == Some(to) || step.to.as_deref() == Some(to));
-            // Undone, cancelled or completed again on the same day: the later
-            // event speaks for the note.
+            // Undone, cancelled or completed again, on this or a later day: the
+            // later event speaks for the note.
             if next.is_some_and(|step| step.to.is_some()) {
                 continue;
             }
@@ -493,18 +489,9 @@ pub fn read_today_notes(work_path: String, logical_day: String) -> Result<TodayN
     })
 }
 
-/// What a rollover writes for a task item that names a path.
-#[derive(Clone)]
-pub(crate) struct Carry {
-    /// The present path, or the same one when the note is not certain.
-    pub carryover: CarryoverRef,
-    /// The status of the note, when it is certain.
-    pub status: Option<TaskStatus>,
-    /// The note was done before the day that ends, so that day showed it.
-    pub done_before: bool,
-}
-
-pub(crate) fn carry_paths(work: &Path, prior: &TodaySnapshot) -> BTreeMap<String, Carry> {
+/// What a rollover writes for the task items that name a path: the present
+/// path, or the same one when the note is not certain.
+pub(crate) fn carry_paths(work: &Path, prior: &TodaySnapshot) -> BTreeMap<String, CarryoverRef> {
     let ids = task_ids(prior);
     if !ids.iter().any(|id| is_path(id)) {
         return BTreeMap::new();
@@ -516,12 +503,6 @@ pub(crate) fn carry_paths(work: &Path, prior: &TodaySnapshot) -> BTreeMap<String
         .filter(|id| is_path(id))
         .map(|id| {
             let note = reading.as_ref().and_then(|read| read.resolve(&id).note);
-            let status = note.as_ref().map(|note| note.status);
-            let done_before = status == Some(TaskStatus::Done)
-                && note
-                    .as_ref()
-                    .and_then(|note| done_day(&note.row))
-                    .is_some_and(|day| day < prior.logical_day);
             // Two items must not get one name; the second keeps its path.
             let now = note
                 .map(|note| note.row.rel_path)
@@ -539,12 +520,7 @@ pub(crate) fn carry_paths(work: &Path, prior: &TodaySnapshot) -> BTreeMap<String
                     task_id: now.unwrap_or_else(|| id.clone()),
                 },
             };
-            let carry = Carry {
-                carryover,
-                status,
-                done_before,
-            };
-            (id, carry)
+            (id, carryover)
         })
         .collect()
 }
@@ -578,9 +554,13 @@ pub mod ipc {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::today::{DailyPlanV1, TaskTransitionKind, TaskTransitionRequest, TodayMutation};
+    use crate::tasks::update_task_status;
+    use crate::today::{
+        DailyPlanV1, TaskTransitionKind, TaskTransitionRequest, TodayFinalizeAction,
+        TodayFinalizeSetupRequest, TodayMutation, UnresolvedPolicy,
+    };
     use crate::today_lifecycle::{task_transition, task_trash};
-    use crate::today_store::{today_mutate, today_open};
+    use crate::today_store::{today_finalize_setup, today_mutate, today_open};
     use serde_json::json;
     use std::fs;
     use TaskTransitionKind::{Cancel, Complete, Reopen};
@@ -676,6 +656,36 @@ mod tests {
             let mut now = self.rows().into_iter().map(|row| row.rel_path);
             now.find(|path| rows.iter().all(|row| row.rel_path != *path))
                 .unwrap()
+        }
+
+        /// "Keep for later" in the setup of a day.
+        fn skip(&self, day: &str) -> TodaySnapshot {
+            let snapshot = self.open(day);
+            let request = TodayFinalizeSetupRequest {
+                logical_day: day.into(),
+                expected_revision: snapshot.revision,
+                idempotency_key: format!("skip-{day}"),
+                action: TodayFinalizeAction::Skip,
+                plan: None,
+                captures: Vec::new(),
+                unresolved_policy: UnresolvedPolicy::KeepLater,
+            };
+            today_finalize_setup(self.path(), request).unwrap().snapshot
+        }
+
+        /// The checkbox and the details in Tasks, which write no event.
+        fn set_status(&self, rel: &str, status: TaskStatus) {
+            let rows = self.rows();
+            let row = rows.iter().find(|row| row.rel_path == rel).unwrap();
+            update_task_status(
+                row.revision.clone(),
+                self.path(),
+                rel.into(),
+                status,
+                None,
+                Some(row.bucket_targets.clone()),
+            )
+            .unwrap();
         }
 
         fn read(&self, day: &str) -> TodayNotes {
@@ -1184,24 +1194,103 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_note_asks_for_no_decision_after_rollover() {
+    fn a_rollover_does_not_store_that_a_note_is_done() {
         let _home = crate::atomic_file::phase08_06::Home::new();
         let work = Work::new();
         work.active("First");
-        let other = "tasks/active/other.md";
-        work.write(other, "status: active", "Other");
-        work.plan(MON, &[TASK, other]);
-        work.step(MON, Complete, TASK, TASK);
-        work.step(MON, Cancel, other, other);
-        let next = work.open(TUE);
-        assert_eq!(next.yesterday.len(), 1);
+        work.plan(MON, &[TASK]);
+        // Completed on Tuesday before Today is opened, then undone from the row
+        // of "Done today", which has the key of Monday's plan.
+        work.step(TUE, Complete, TASK, TASK);
+        let next = work.skip(TUE);
         assert_eq!(next.yesterday[0].task_id, DONE);
-        assert_eq!(next.yesterday[0].status, "done");
-        // It was done on Monday, so Wednesday does not show it again.
-        work.plan(TUE, &["new"]);
+        assert_eq!(next.yesterday[0].status, "planned");
+        assert_eq!(work.item(TUE, DONE).0, Closed);
+        work.step(TUE, Reopen, TASK, DONE);
         let next = work.open("2026-07-22");
-        let ids: Vec<_> = next.yesterday.iter().map(|item| &item.task_id).collect();
-        assert_eq!(ids, ["new"]);
+        assert_eq!(next.yesterday[0].task_id, TASK);
+        assert_eq!(next.yesterday[0].status, "planned");
+        assert_eq!(work.item("2026-07-22", TASK).0, Open);
+    }
+
+    #[test]
+    fn an_event_about_an_earlier_note_does_not_speak_for_the_one_in_its_place() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        let calendar = "tasks/calendar/task.md";
+        work.write(calendar, "status: active", "Meeting");
+        work.active("First");
+        work.plan(TUE, &[TASK]);
+        assert_eq!(work.step(TUE, Complete, calendar, calendar), DONE);
+        // To the backlog in the details, then the checkbox for the planned note.
+        // Neither writes an event.
+        work.set_status(DONE, TaskStatus::Backlog);
+        work.set_status(TASK, TaskStatus::Done);
+        assert!(work.0.path().join(DONE).exists());
+        work.active("Second");
+        let second = work.step(TUE, Complete, TASK, TASK);
+        assert_eq!(second, "tasks/archive/task-2.md");
+        let item = work.read(TUE).items[TASK].clone();
+        assert_eq!(item.reason, Some(UncertainReason::MoveNotLogged));
+        assert!(item.note.is_none());
+    }
+
+    #[test]
+    fn a_web_completion_of_last_month_counts_when_it_is_applied_late() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan("2026-07-31", &[TASK]);
+        work.skip("2026-08-01");
+        let next = work.open("2026-08-02");
+        assert_eq!(next.yesterday[0].task_id, TASK);
+        work.step("2026-07-31", Complete, TASK, TASK);
+        work.active("Second");
+        let first = at(Closed, "tasks/archive/task.md First");
+        assert_eq!(work.item("2026-08-02", TASK), first);
+        // The day on which it was made has it too.
+        let done = [("First".to_string(), Some(DONE.to_string()))];
+        assert_eq!(work.completed("2026-07-31"), done);
+        assert!(work.completed("2026-08-02").is_empty());
+    }
+
+    #[test]
+    fn an_older_completion_of_a_second_note_does_not_close_the_first_one() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[TASK]);
+        work.step(TUE, Complete, TASK, TASK);
+        work.active("Second");
+        let first = work.step(TUE, Reopen, TASK, DONE);
+        assert_eq!(first, "tasks/active/task-2.md");
+        // The way atask 0.3.0 writes it: the path as the key and no `fromPath`.
+        work.step(TUE, Complete, TASK, TASK);
+        let log = fs::read_to_string(work.log("2026-07")).unwrap();
+        let (before, last) = log.trim_end().rsplit_once('\n').unwrap();
+        let field = format!("\"fromPath\":\"{TASK}\",");
+        assert!(last.contains(&field));
+        let last = last.replace(&field, "");
+        fs::write(work.log("2026-07"), format!("{before}\n{last}\n")).unwrap();
+        // The screen of that time could mean the first note with this key too.
+        let item = work.read(TUE).items[TASK].clone();
+        assert_eq!(item.reason, Some(UncertainReason::MoveNotLogged));
+        assert!(item.note.is_none());
+    }
+
+    #[test]
+    fn a_completion_on_a_later_day_is_not_listed_on_the_day_before() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(MON, &[TASK]);
+        work.step(MON, Complete, TASK, TASK);
+        work.open(TUE);
+        work.step(TUE, Reopen, TASK, DONE);
+        work.step(TUE, Complete, TASK, TASK);
+        assert!(work.completed(MON).is_empty());
+        let done = [("First".to_string(), Some(DONE.to_string()))];
+        assert_eq!(work.completed(TUE), done);
     }
 
     #[test]
