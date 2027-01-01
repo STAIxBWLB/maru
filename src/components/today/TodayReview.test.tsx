@@ -352,6 +352,20 @@ describe("TodayReview", () => {
     expect(unresolved.textContent).not.toContain("하나");
   });
 
+  it("keeps a note unresolved when the deferred one had its path before", async () => {
+    const path = "tasks/active/shared.md";
+    const other = taskRow(path, { taskId: "other", title: "다른 일", status: "active" });
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "deferred", payload: { taskPath: path } },
+    ]);
+    const { container } = await renderReview({
+      snapshot: planOf("other"),
+      notes: todayNotes([other]),
+    });
+    const unresolved = container.querySelector(".today-panel-unresolved .today-panel-body")!;
+    expect(unresolved.textContent).toContain("다른 일");
+  });
+
   it.each<[string, Record<string, string>]>([
     ["an earlier path of the note", { taskPath: "tasks/active/old.md" }],
     ["no path", {}],

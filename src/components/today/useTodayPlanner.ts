@@ -143,7 +143,9 @@ export function useTodayPlanner({
       if (!answer || !scanned) return "planUnread";
       const existing = snap.plan ?? null;
       const existingRefs = refsOf(existing);
-      const plannedIds = new Set(existingRefs.map((ref) => ref.kind === "task" && ref.taskId));
+      const taskRefs = existingRefs.filter((ref) => ref.kind === "task");
+      const plannedIds = new Set(taskRefs.map((ref) => ref.taskId));
+      const plannedPaths = new Set(taskRefs.map((ref) => notePath(ref.taskId, answer)));
       const plannedCaptureIds = new Set(
         existingRefs
           .filter((ref) => ref.kind === "capture")
@@ -167,7 +169,9 @@ export function useTodayPlanner({
         inputRevision: ctx.inputRevision ?? snap.revision,
         tasks: scanned.filter(
           (task) =>
-            !couldBeItem(task, answer) || (task.taskId && plannedIds.has(task.taskId)),
+            !couldBeItem(task, answer) ||
+            plannedPaths.has(task.relPath) ||
+            (task.taskId && plannedIds.has(task.taskId)),
         ),
         acceptedCaptures,
         yesterday: snap.yesterday,

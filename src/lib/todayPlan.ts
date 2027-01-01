@@ -171,13 +171,16 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
   );
 
   const seeds: PlanSeed[] = [];
-  const named = new Set<string>();
+  const placed = new Set<string>();
   for (const task of args.tasks) {
-    if (!canNameTask(task, notePathOf)) continue;
-    const seed = taskSeed(task, args.logicalDay, yesterdayOf(task) ?? null, plannedOf(task));
+    const planned = plannedOf(task);
+    // The plan can name the note already by a path that it had before.
+    const named = planned?.itemRef.kind === "task" && notePathOf(planned.itemRef.taskId);
+    if (named !== task.relPath && !canNameTask(task, notePathOf)) continue;
+    const seed = taskSeed(task, args.logicalDay, yesterdayOf(task) ?? null, planned);
     // Two notes with one `taskId` are one item, which says that it is not certain.
-    if (!seed || named.has(planItemRefKey(seed.ref))) continue;
-    named.add(planItemRefKey(seed.ref));
+    if (!seed || placed.has(planItemRefKey(seed.ref))) continue;
+    placed.add(planItemRefKey(seed.ref));
     seeds.push(seed);
   }
   for (const capture of args.acceptedCaptures) {

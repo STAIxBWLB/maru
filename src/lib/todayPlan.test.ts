@@ -283,6 +283,25 @@ describe("items that name a note by another key", () => {
     expect(planOf({ tasks: reused, notePathOf: () => null })).toEqual([]);
   });
 
+  it("keeps the item of a note that came back to another path", () => {
+    // The item names the note by its first path. Another note has that path now,
+    // and the present path of the note belonged to a third one.
+    const back = task({ relPath: "tasks/active/a-2.md", title: "back", estimateMinutes: 45 });
+    const paths: Record<string, string> = {
+      [PATH]: back.relPath,
+      [back.relPath]: "tasks/archive/a-2.md",
+    };
+    const built = buildDeterministicPlan({
+      logicalDay: DAY, inputRevision: "rev-1", acceptedCaptures: [], yesterday: [],
+      tasks: [task({ relPath: PATH, title: "new", estimateMinutes: 5 }), back],
+      pinned: plan({ top: [item({ key: `task:${PATH}`, lane: "top" })] }),
+      notePathOf: (id) => paths[id],
+    });
+    expect([...built.top, ...built.flexible, ...built.overflow].map((entry) => [
+      planItemRefKey(entry.itemRef), entry.estimateMinutes,
+    ])).toEqual([[`task:${PATH}`, 45]]);
+  });
+
   describe("when two notes have one taskId", () => {
     const TWIN = "tasks/active/b.md";
     const twins = [

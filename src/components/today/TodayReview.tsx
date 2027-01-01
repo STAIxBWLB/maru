@@ -155,11 +155,12 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
           deferrals.some((event) => {
             if (event.taskId === ref.taskId) return true;
             if (!itemNote || !("note" in itemNote) || !entry) return false;
-            // Two notes can have one taskId, so the path in the event decides.
+            // Two notes can have one taskId, and a path can have another note now,
+            // so the ID and the path in the event both have to be of this note.
+            const { earlierPaths } = itemNote.note;
+            if (![taskKeyOf(entry), ...earlierPaths].includes(event.taskId!)) return false;
             const { taskPath } = (event.payload ?? {}) as { taskPath?: string };
-            return taskPath
-              ? [entry.relPath, ...itemNote.note.earlierPaths].includes(taskPath)
-              : event.taskId === taskKeyOf(entry);
+            return !taskPath || [entry.relPath, ...earlierPaths].includes(taskPath);
           }));
       if (!decided) unresolved.push({ key, title });
     }

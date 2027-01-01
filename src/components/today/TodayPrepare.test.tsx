@@ -1343,6 +1343,24 @@ describe("TodayPrepare", () => {
       .not.toContain("경로로 적힌 일");
   });
 
+  it("keeps the item of a note whose own path is not certain", async () => {
+    const back = noteRow("back-2", {
+      frontmatter: { title: "돌아온 일", status: "active", estimateMinutes: 45 },
+    });
+    vi.mocked(scanTaskNotes).mockResolvedValue([back]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([{ ...back, earlierPaths: [PATH] }], {
+        items: { [back.relPath]: { state: "uncertain", reason: "moveNotLogged" } },
+      }),
+    );
+    const item = { ...planItem({ kind: "task", taskId: PATH }, 0, 30), estimateProvisional: true };
+    const start = { ...yesterdayOf(), plan: { ...PLAN, top: [item], flexible: [] } };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    expect(stored().plan!.top).toMatchObject([{ itemRef: item.itemRef, estimateMinutes: 45 }]);
+  });
+
   it("makes no plan when the tasks cannot be scanned", async () => {
     const start = yesterdayOf();
     const { mutate } = backend(start);
