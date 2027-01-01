@@ -325,25 +325,101 @@ fn the_list_tells_why_an_interrupted_request_could_not_be_checked() {
     assert_eq!(unchecked(), Some(error));
     assert_eq!(fs::read(record_path(fx.work(), &row.id)).unwrap(), before);
 
+    // Mended: the next recovery finds out, also while another process sends.
     fs::remove_dir(fx.lock_file()).unwrap();
-
-    // The workspace lock comes first, and its failure is no silence either.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let maru = fx.work().join(".maru");
-        let mode = fs::metadata(&maru).unwrap().permissions();
-        fs::set_permissions(&maru, fs::Permissions::from_mode(0o300)).unwrap();
-        let reason = unchecked();
-        fs::set_permissions(&maru, mode).unwrap();
-        assert!(reason.unwrap().contains("Check"));
-    }
-
-    // A process that is sending is no problem, and the list does not disturb it.
     let other = fx.other_process();
     other.try_lock_shared().unwrap();
+    assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 0);
     assert_eq!(unchecked(), None);
     drop(other);
-    assert_eq!(unchecked(), None);
     assert_eq!(recover_outbox(fx.work()).unwrap().recovered, 1);
+}
+
+/// The command is declared read-only.
+#[test]
+fn reading_the_list_creates_no_lock_file() {
+    let fx = Fixture::new();
+    fx.interrupted("tasks/active/task.md");
+    let atask = fx.work().join(".maru/atask.lock");
+    let _ = fs::remove_file(&atask);
+    assert!(!fx.lock_file().exists());
+
+    let listing = read_task_integrations(fx.work_path()).unwrap();
+    assert_eq!((listing.records.len(), listing.unchecked), (1, None));
+    assert_eq!((fx.lock_file().exists(), atask.exists()), (false, false));
+}
+
+/// The own request is no interrupted one that this process could not check.
+#[test]
+fn a_lock_that_works_again_ends_the_reason_when_a_request_is_sent() {
+    let fx = Fixture::new();
+    let row = fx.interrupted("tasks/active/task.md");
+    fs::create_dir_all(fx.lock_file()).unwrap();
+    recover_outbox(fx.work()).unwrap_err();
+    fs::remove_dir(fx.lock_file()).unwrap();
+
+    let lock = send_lock::sending(fx.work()).unwrap();
+    let listing = read_task_integrations(fx.work_path()).unwrap();
+    assert_eq!(listing.records[0].status, row.status);
+    assert_eq!(listing.unchecked, None);
+    drop(lock);
+}
+
+/// A workspace whose lock Maru cannot even try: opening and syncing both say so.
+#[cfg(unix)]
+#[test]
+fn a_workspace_lock_that_fails_is_the_error_of_the_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.interrupted("tasks/active/task.md");
+    let maru = fx.work().join(".maru");
+    let mode = fs::metadata(&maru).unwrap().permissions();
+    fs::set_permissions(&maru, fs::Permissions::from_mode(0o300)).unwrap();
+    let recovery = recover_outbox(fx.work());
+    let open = crate::today_store::today_open(
+        fx.work_path(),
+        NOW.into(),
+        "Asia/Seoul".into(),
+        "04:00".into(),
+        "23:00".into(),
+    );
+    fs::set_permissions(&maru, mode).unwrap();
+    for error in [recovery.unwrap_err(), open.unwrap_err()] {
+        assert!(error.contains("Check"), "{error}");
+    }
+}
+
+#[test]
+fn a_run_announces_the_lock_file() {
+    let fx = Fixture::new();
+    let request = outbox_transaction_request(fx.work()).unwrap();
+    with_path_transactions(request, |lease| lease.ensure_covered([fx.lock_file()])).unwrap();
+}
+
+/// A path that no transaction can name stops only what needs the lock.
+#[cfg(unix)]
+#[test]
+fn a_lock_that_cannot_be_announced_stops_only_requests_that_need_it() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/ready.md", NOTE);
+    let ready = fx.insert("tasks/active/ready.md");
+    // The task is open again, so its note ends the completion without a call.
+    let linked = fx.row("tasks/active/linked.md", OutboxStatus::Ready, None);
+    fx.set(&linked.task_path, "googleTaskId", Some("g-9"));
+    let linked = fx.stored(linked, |record| {
+        record.op = OutboxOp::Complete;
+        record.google_task_id = "g-9".into();
+    });
+    let lock = fx.lock_file();
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&lock, &lock).unwrap();
+    assert!(PathTransactionRequest::new([lock.clone()]).is_err());
+
+    let outcome = fx.run(&fx.gws("gws", CREATED), NOW);
+    fs::remove_file(&lock).unwrap();
+    assert_eq!(outcome.error, None);
+    assert_eq!(fx.record(&linked.id).status, OutboxStatus::Synced);
+    let reason = fx.record(&ready.id).last_error.unwrap();
+    assert!(reason.contains("Cannot use the send lock"), "{reason}");
+    assert_eq!(fx.calls(""), 0);
 }

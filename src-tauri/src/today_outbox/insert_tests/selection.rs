@@ -53,7 +53,7 @@ impl Fixture {
     }
 
     /// A saved request in the given state, with its note.
-    fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
+    pub(super) fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
         self.note(rel, NOTE);
         let mut row = self.insert(rel);
         row.status = status;

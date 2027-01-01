@@ -741,6 +741,8 @@ export interface OutboxListing {
   records: OutboxRecord[];
   unreadable: { file: string; reason: string }[];
   unchecked?: string;
+  /** The part of `unchecked` that the reason of a held request can name as well. */
+  uncheckedCause?: string;
 }
 
 export async function readTaskIntegrations(workPath: string): Promise<OutboxListing> {

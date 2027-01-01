@@ -6,9 +6,12 @@
 //! A sender holds it while it waits for the workspace lock, so nothing here waits:
 //! a recovery that did would block both. Take it only under the workspace lock.
 
+use crate::atomic_file::PathTransactionRequest;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 #[derive(Debug)]
 pub(super) struct SendLock {
@@ -40,9 +43,46 @@ fn lock_dir() -> Result<PathBuf, String> {
 /// tests change while a request is being sent.
 #[cfg(test)]
 fn lock_dir() -> Result<PathBuf, String> {
-    static DIR: std::sync::LazyLock<tempfile::TempDir> =
-        std::sync::LazyLock::new(|| tempfile::tempdir().expect("send lock dir"));
-    Ok(DIR.path().join("send-locks"))
+    static DIR: LazyLock<PathBuf> = LazyLock::new(|| {
+        // ponytail: Windows keeps the folder; the C library there needs its own import.
+        #[cfg(unix)]
+        {
+            extern "C" fn remove() {
+                let _ = fs::remove_dir_all(&*DIR);
+            }
+            // SAFETY: `remove` is a plain function that cannot unwind.
+            unsafe { libc::atexit(remove) };
+        }
+        tempfile::tempdir().expect("send lock dir").keep()
+    });
+    Ok(DIR.join("send-locks"))
+}
+
+/// Why this process could not use the lock of a workspace the last time it tried.
+static PROBLEMS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+
+/// The problem of the last use of the lock in this process. Reading it takes no
+/// lock and creates no file.
+pub(super) fn last_problem(work: &Path) -> Option<String> {
+    let path = path(work).ok()?;
+    let problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
+    problems.get(&path).cloned()
+}
+
+fn remember(path: &Path, problem: Option<&String>) {
+    let mut problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
+    match problem {
+        Some(problem) => problems.insert(path.to_path_buf(), problem.clone()),
+        None => problems.remove(path),
+    };
+}
+
+/// The lock file for the path set of a transaction that can take the lock. `None`
+/// when no transaction can name it: a request that needs no lock goes on then.
+pub(crate) fn announced(work: &Path) -> Option<PathBuf> {
+    let path = path(work).ok()?;
+    PathTransactionRequest::new([path.clone()]).ok()?;
+    Some(path)
 }
 
 /// Named after the real path, so every link to a workspace leads to one file.
@@ -55,7 +95,11 @@ pub(super) fn path(work: &Path) -> Result<PathBuf, String> {
     Ok(lock_dir()?.join(format!("{name:x}.lock")))
 }
 
-fn open(work: &Path) -> Result<(PathBuf, File), String> {
+/// `None` when another process holds the lock in the other way.
+fn lock(
+    work: &Path,
+    try_lock: fn(&File) -> Result<(), TryLockError>,
+) -> Result<Option<SendLock>, String> {
     let path = path(work)?;
     let open = || {
         fs::create_dir_all(path.parent().unwrap_or(&path))?;
@@ -66,8 +110,14 @@ fn open(work: &Path) -> Result<(PathBuf, File), String> {
             .write(true)
             .open(&path)
     };
-    let file = open().map_err(|err| unusable(&path, err))?;
-    Ok((path, file))
+    let locked = open().and_then(|file| match try_lock(&file) {
+        Ok(()) => Ok(Some(SendLock { file })),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(err)) => Err(err),
+    });
+    let locked = locked.map_err(|err| unusable(&path, err));
+    remember(&path, locked.as_ref().err());
+    locked
 }
 
 fn unusable(path: &Path, err: std::io::Error) -> String {
@@ -79,41 +129,17 @@ fn unusable(path: &Path, err: std::io::Error) -> String {
 
 /// Held from before the note is marked until the row is no longer `syncing`.
 pub(super) fn sending(work: &Path) -> Result<SendLock, String> {
-    let (path, file) = open(work)?;
-    match file.try_lock_shared() {
-        Ok(()) => Ok(SendLock { file }),
-        Err(TryLockError::WouldBlock) => Err(
-            "Another Maru process is checking the interrupted requests of this workspace".into(),
-        ),
-        Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
-    }
+    lock(work, File::try_lock_shared)?.ok_or_else(|| {
+        "Another Maru process is checking the interrupted requests of this workspace".into()
+    })
 }
 
 /// `None` while any process, also this one, is sending.
 pub(super) fn nobody_sends(work: &Path) -> Result<Option<SendLock>, String> {
-    let (path, file) = open(work)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Some(SendLock { file })),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
-    }
-}
-
-/// Whether a recovery could check the `syncing` rows. It changes none, and a
-/// process that is sending is no error.
-pub(super) fn usable(work: &Path) -> Result<(), String> {
-    let (path, file) = open(work)?;
-    match file.try_lock_shared() {
-        Ok(()) => {
-            drop(SendLock { file });
-            Ok(())
-        }
-        Err(TryLockError::WouldBlock) => Ok(()),
-        Err(TryLockError::Error(err)) => Err(unusable(&path, err)),
-    }
+    lock(work, File::try_lock)
 }
 
 /// What a person reads when the `syncing` rows could not be checked.
-pub(super) fn unchecked(error: String) -> String {
+pub(super) fn unchecked(error: &str) -> String {
     format!("Cannot tell whether another Maru process is still sending a request, so an interrupted one was left as it is. {error}, then open Today again or sync the calendar again")
 }

@@ -632,6 +632,8 @@ pub fn today_open(
                 .unwrap_or_else(|_| path.clone());
             [path, alias]
         })
+        // Opening recovers the outbox.
+        .chain(crate::today_outbox::announced_send_lock(&work))
         .collect::<Vec<_>>();
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?

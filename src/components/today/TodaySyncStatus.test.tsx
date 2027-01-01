@@ -1665,6 +1665,51 @@ describe("TodaySyncStatus", () => {
     );
   });
 
+  it("names a lock problem once and keeps the next step of each request", async () => {
+    const uncheckedCause = "Cannot use the send lock /locks/a.lock: denied. Check the file";
+    const unchecked = `An interrupted request was left as it is. ${uncheckedCause}, then open Today again`;
+    const rows = [record({ status: "syncing" }), record({ id: "ob-b", status: "ready" })];
+    const container = await renderSection(rows);
+    await act(async () => {
+      headerButton(container).click();
+    });
+    const next = "Then choose Refresh all in Today";
+    const run = {
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      unfinished: [
+        unfinished({
+          id: "ob-b",
+          state: "held",
+          reason: `Nothing was sent. ${uncheckedCause}. ${next}`,
+        }),
+      ],
+    };
+    // Once with the cause in the error of the run, once with it in the list alone.
+    for (const error of [unchecked, undefined]) {
+      vi.mocked(readTaskIntegrations).mockResolvedValue({
+        ...listing(rows),
+        unchecked,
+        uncheckedCause,
+      });
+      vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({ ...run, error });
+      await press("today.sync.refresh");
+      await press("today.sync.refreshConfirm");
+      const lines = results(container);
+      expect(lines.filter((line) => line?.includes(uncheckedCause))).toHaveLength(1);
+      expect(lines.filter((line) => line?.includes(`Nothing was sent. ${next}`))).toHaveLength(1);
+    }
+
+    // Without an interrupted request only the held one can name the cause.
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([rows[1]]));
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce(run);
+    await press("today.sync.refresh");
+    await press("today.sync.refreshConfirm");
+    expect(results(container)).toHaveLength(1);
+    expect(results(container)[0]).toContain(uncheckedCause);
+  });
+
   it("shows the requests of a rejected run as not sent and not with their older error", async () => {
     const container = await renderSection([
       record({ id: "ob-1", status: "authBlocked", signInRequired: true, lastError: "401" }),
@@ -1831,6 +1876,39 @@ describe("TodaySyncStatus", () => {
     const row = container.querySelector(".today-sync-status-row")!;
     expect(row.getAttribute("title")).toBe("Backend Error");
     expect(row.textContent).toContain(translate("ko", "today.sync.status.retryNeeded"));
+    expect(results(container)).toEqual([]);
+  });
+
+  it("keeps the reason of a run while another process sends the request", async () => {
+    let container = await renderSection([record({ status: "retryNeeded" })]);
+    const reason = "The note is open elsewhere.";
+    vi.mocked(taskIntegrationsDrain).mockResolvedValueOnce({
+      drained: 0,
+      failed: 0,
+      blocked: 1,
+      unfinished: [unfinished({ state: "held", reason })],
+    });
+    await act(async () => {
+      headerButton(container).click();
+    });
+    await press("today.sync.retry");
+
+    const readAgain = async (status: OutboxRecord["status"]) => {
+      vi.mocked(readTaskIntegrations).mockResolvedValue(
+        listing([record({ status, updatedAt: "2099-01-01T00:00:00Z" })]),
+      );
+      await closePanel();
+      container = await reopenPanel();
+      return container.querySelector(".today-sync-status-row")!;
+    };
+    const row = await readAgain("syncing");
+    expect(row.textContent).toContain(translate("ko", "today.sync.status.syncing"));
+    expect(row.textContent).not.toContain(translate("ko", "today.sync.status.notSent"));
+    expect(row.querySelector("button")).toBeNull();
+    expect(results(container)).toHaveLength(1);
+    expect(results(container)[0]).toContain(reason);
+
+    await readAgain("ready");
     expect(results(container)).toEqual([]);
   });
 

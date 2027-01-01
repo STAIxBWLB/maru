@@ -78,6 +78,12 @@ function changedSince(record: OutboxRecord, run: SyncRun): boolean {
   return Date.parse(record.updatedAt) > Date.parse(run.at);
 }
 
+/** Another Maru process took the request after the run: its answer stays, and the
+ *  row shows what happens now. */
+function sentSince(record: OutboxRecord, run: SyncRun | null): boolean {
+  return record.status === "syncing" && run !== null && changedSince(record, run);
+}
+
 /** One error of a run can join several, one below the other (today_outbox.rs). */
 function saysAll(error: string | undefined, text: string): boolean {
   return `\n${error ?? ""}\n`.includes(`\n${text}\n`);
@@ -179,6 +185,7 @@ function WorkspaceSyncStatus() {
   /** Files of the outbox that cannot be read. Their requests are in no list. */
   const [unreadable, setUnreadable] = useState<OutboxListing["unreadable"]>([]);
   const [unchecked, setUnchecked] = useState<string>();
+  const [uncheckedCause, setUncheckedCause] = useState<string>();
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -203,6 +210,7 @@ function WorkspaceSyncStatus() {
         setRecords(current.records);
         setUnreadable(current.unreadable);
         setUnchecked(current.unchecked);
+        setUncheckedCause(current.uncheckedCause);
         setListError(null);
       }
       return current;
@@ -244,7 +252,8 @@ function WorkspaceSyncStatus() {
   const entries = useMemo(() => {
     const byId = new Map(run?.unfinished.map((entry) => [entry.id, entry]));
     for (const record of records) {
-      if (run && (record.status === "synced" || changedSince(record, run))) byId.delete(record.id);
+      if (!run || sentSince(record, run)) continue;
+      if (record.status === "synced" || changedSince(record, run)) byId.delete(record.id);
     }
     return byId;
   }, [records, run]);
@@ -409,7 +418,15 @@ function WorkspaceSyncStatus() {
   }
 
   const live = [...entries.values()];
-  const problems = reasonLines(live, run?.error);
+  // The line about the interrupted request names the cause that both share.
+  const withoutCause = (reason: string) =>
+    unchecked && uncheckedCause && !reason.includes(unchecked)
+      ? reason.replace(`${uncheckedCause}. `, "")
+      : reason;
+  const problems = reasonLines(
+    live.map((entry) => ({ ...entry, reason: withoutCause(entry.reason) })),
+    run?.error,
+  );
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
   // A request that names an error says it with its note.
   const errorLines = (run?.error?.split("\n") ?? []).filter(
@@ -539,7 +556,7 @@ function WorkspaceSyncStatus() {
           </div>
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
-              const entry = entries.get(record.id);
+              const entry = sentSince(record, run) ? undefined : entries.get(record.id);
               const problem = PROBLEM_STATUSES.has(record.status);
               // The last run says what the row is; its stored status and text may
               // be older.

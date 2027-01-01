@@ -34,6 +34,7 @@ pub(crate) use send_gate::{
     insert_outcome, link_conflict, link_of, may_be_same_note, note_to_send, replace_note, run_gws,
     without_request, InsertGuard, InsertOutcome,
 };
+pub(crate) use send_lock::announced as announced_send_lock;
 
 use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
@@ -419,6 +420,7 @@ fn transaction_request_with(
             rel,
         )?);
     }
+    paths.extend(send_lock::announced(work));
     PathTransactionRequest::new(paths)?
         .require_parent(work)?
         .with_workspace_registry()
@@ -504,6 +506,9 @@ pub struct OutboxListing {
     /// Why Maru cannot tell if the `syncing` rows are still being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<String>,
+    /// The part of `unchecked` that the reason of a held request can name as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked_cause: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -892,7 +897,10 @@ fn recover_admitted(
         }
     }
     let unchecked = nobody_sends.and_then(Result::err);
-    (recovery, unchecked.map(send_lock::unchecked))
+    (
+        recovery,
+        unchecked.map(|error| send_lock::unchecked(&error)),
+    )
 }
 
 fn recover_rows(
@@ -2539,7 +2547,8 @@ pub(crate) fn task_integrations_retry_in_transaction(
 }
 
 /// All outbox records, for the frontend sync-status surface. Opening Today leaves
-/// a `syncing` row that it cannot check, so the list tells why. An insert that an
+/// a `syncing` row that it cannot check, so the list tells why, as the recovery
+/// found it: this takes no lock and creates no file. An insert that an
 /// older version stored gets the next step of this one; its file stays as it is.
 pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
     let work = normalize_existing_dir(&work_path)?;
@@ -2553,10 +2562,8 @@ pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String
     }
     let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
     if listing.records.iter().any(in_flight) {
-        // Under the workspace lock, so that no recovery meets the lock of this check.
-        let checked =
-            AtaskWorkspaceLock::acquire(&work).and_then(|_workspace| send_lock::usable(&work));
-        listing.unchecked = checked.err().map(send_lock::unchecked);
+        listing.unchecked_cause = send_lock::last_problem(&work);
+        listing.unchecked = listing.unchecked_cause.as_deref().map(send_lock::unchecked);
     }
     Ok(listing)
 }
