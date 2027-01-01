@@ -813,6 +813,29 @@ fn a_chosen_request_that_no_sync_repeats_names_the_retry() {
 }
 
 #[test]
+fn a_chosen_insert_with_an_unknown_result_names_the_control_it_has() {
+    // The path is not advice, so its words stay.
+    let path = "tasks/active/next sync.md";
+    let fx = Fixture::new();
+    let mut request = fx.queue(OutboxOp::Upsert, path, "");
+    request.status = OutboxStatus::AuthBlocked;
+    request.last_error = Some(PROVIDER_OUTCOME_UNKNOWN.to_string());
+    write_record(fx.work(), &request).unwrap();
+    let line = format!("googleTaskInsert: {}\n", request.id);
+    fx.note(path, &task("active", "Ship it", &line));
+    fx.note(PATH, &task("active", "Ship it", &line));
+    let gws = Some(fx.gws("gws", OK));
+    let ids = [request.id.clone()];
+    let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+        true
+    });
+    let reason = run.unwrap().unfinished[0].reason.clone();
+    assert!(reason.contains("the next Refresh all "), "{reason}");
+    assert!(reason.contains(path), "{reason}");
+    assert!(!reason.contains("the next sync "), "{reason}");
+}
+
+#[test]
 fn only_a_request_that_a_sync_takes_is_left_to_a_later_sync() {
     for (op, status, later) in [
         (OutboxOp::Complete, OutboxStatus::Ready, false),

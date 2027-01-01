@@ -11,6 +11,7 @@ import {
   ArrowUpToLine,
   CalendarPlus,
   Check,
+  Clock,
   Loader2,
   Pin,
   PinOff,
@@ -36,6 +37,7 @@ import {
   taskTransition,
 } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
+import { requestsChanged, useSyncState } from "../../lib/todaySyncStore";
 import { TaskSheet } from "./TaskSheet";
 import { TodayStageScaffold } from "./TodayStageScaffold";
 import { TodaySyncStatus } from "./TodaySyncStatus";
@@ -63,8 +65,9 @@ interface DoneRow {
   syncStatus: RowSyncStatus | null;
 }
 
-/** Row badge vocabulary: a held request also says why it is held. */
-type RowSyncStatus = TaskSyncStatus | "requestFailed" | "verifyExternal";
+/** Row badge vocabulary: a request waits until it is sent, and a held one also
+ *  says why it is held. */
+type RowSyncStatus = TaskSyncStatus | "waiting" | "requestFailed" | "verifyExternal";
 
 /** Outbox status folded into the row-level sync badge vocabulary. */
 function outboxToSyncStatus(record: OutboxRecord): RowSyncStatus {
@@ -76,8 +79,10 @@ function outboxToSyncStatus(record: OutboxRecord): RowSyncStatus {
     case "authBlocked":
       if (isExternalReconciliation(record)) return "verifyExternal";
       return record.signInRequired === false ? "requestFailed" : "authBlocked";
-    default:
+    case "syncing":
       return "syncing";
+    default:
+      return "waiting";
   }
 }
 
@@ -104,6 +109,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
   const logicalDay = snapshot?.logicalDay ?? "";
+  const { changes } = useSyncState(workPath);
 
   useEffect(() => {
     if (!workPath || !logicalDay) return;
@@ -113,6 +119,15 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         if (!cancelled) setEvents(rows);
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workPath, logicalDay]);
+
+  // Together with Sync status below, which also says why a read failed.
+  useEffect(() => {
+    if (!workPath) return;
+    let cancelled = false;
     readTaskIntegrations(workPath)
       .then(({ records }) => {
         if (!cancelled) setOutbox(records);
@@ -121,7 +136,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     return () => {
       cancelled = true;
     };
-  }, [workPath, logicalDay]);
+  }, [workPath, changes]);
 
   const steps = useMemo(
     () => [
@@ -148,25 +163,24 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     [plan],
   );
 
-  /** Latest outbox status per task path (records are append-only updates). */
-  const outboxByPath = useMemo(() => {
-    const map = new Map<string, OutboxRecord>();
-    for (const record of outbox) {
-      const current = map.get(record.taskPath);
-      if (!current || current.updatedAt <= record.updatedAt) map.set(record.taskPath, record);
-    }
-    return map;
-  }, [outbox]);
-
+  /** The status of the latest request of a note. A completion moves the note, and
+   *  its request names the old path until it is sent, so the Google ID counts too. */
   const syncStatusFor = useCallback(
-    (relPath: string | null, fallback: RowSyncStatus | null): RowSyncStatus | null => {
-      if (relPath) {
-        const record = outboxByPath.get(relPath);
-        if (record) return outboxToSyncStatus(record);
+    (row: DoneRow): RowSyncStatus | null => {
+      const googleTaskId = tasks.find((task) => taskKeyOf(task) === row.taskId)?.googleTaskId;
+      let latest: OutboxRecord | undefined;
+      for (const record of outbox) {
+        if (
+          (record.taskPath === row.relPath ||
+            (googleTaskId && record.googleTaskId === googleTaskId)) &&
+          (!latest || latest.updatedAt <= record.updatedAt)
+        ) {
+          latest = record;
+        }
       }
-      return fallback;
+      return latest ? outboxToSyncStatus(latest) : row.syncStatus;
     },
-    [outboxByPath],
+    [outbox, tasks],
   );
 
   const doneRows = useMemo<DoneRow[]>(() => {
@@ -221,7 +235,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     }
     return [...rows.values()].map((row) => ({
       ...row,
-      syncStatus: syncStatusFor(row.relPath, row.syncStatus),
+      syncStatus: syncStatusFor(row),
     }));
   }, [events, tasks, logicalDay, optimistic, syncStatusFor, t]);
 
@@ -231,7 +245,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     if (!workPath || !snapshot) return;
     const nowIso = new Date().toISOString();
     try {
-      const outcome = await taskTransition(workPath, {
+      await taskTransition(workPath, {
         taskId: entry.taskId ?? refTaskId,
         taskPath: entry.relPath,
         kind,
@@ -251,13 +265,15 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
             title: entry.title,
             completedAt: nowIso,
             relPath: entry.relPath,
-            syncStatus: outcome.syncStatus,
+            // The queue, read again below, says what its request does.
+            syncStatus: null,
           },
         }));
       } else {
         setOptimistic((prev) => ({ ...prev, [refTaskId]: null }));
       }
       void refresh();
+      requestsChanged(workPath);
       readTaskEvents(workPath, null, snapshot.logicalDay)
         .then(setEvents)
         .catch(() => {});
@@ -629,7 +645,10 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         entry={sheetEntry}
         open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
-        onSaved={() => void refresh()}
+        onSaved={() => {
+          void refresh();
+          if (workPath) requestsChanged(workPath);
+        }}
       />
     </TodayStageScaffold>
   );
@@ -643,6 +662,14 @@ function SyncBadge({ status }: { status: RowSyncStatus | null }) {
       <span className="today-sync-badge" role="status">
         <Loader2 size={12} strokeWidth={1.9} className="today-spin" aria-hidden="true" />
         {t("today.execute.sync.syncing")}
+      </span>
+    );
+  }
+  if (status === "waiting") {
+    return (
+      <span className="today-sync-badge" role="status">
+        <Clock size={12} strokeWidth={1.9} aria-hidden="true" />
+        {t("today.sync.status.waiting")}
       </span>
     );
   }

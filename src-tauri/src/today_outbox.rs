@@ -1360,6 +1360,16 @@ fn sync_takes(record: &OutboxRecord) -> bool {
         && (record.status != OutboxStatus::AuthBlocked || send_gate::insert_unconfirmed(record))
 }
 
+/// The control in Today that sends this request again. The row of an insert with
+/// an unknown result has no Retry.
+fn resend_control(record: &OutboxRecord) -> &'static str {
+    if send_gate::insert_unconfirmed(record) {
+        "Refresh all"
+    } else {
+        "Retry"
+    }
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -1471,7 +1481,8 @@ fn drain_record(
                             ""
                         };
                         decision = Decision::Hold(format!(
-                            "Nothing was sent. {error}. Then choose Retry in Today{later}"
+                            "Nothing was sent. {error}. Then choose {control} in Today{later}",
+                            control = resend_control(&current)
                         ));
                     }
                 }
@@ -1515,7 +1526,12 @@ fn drain_record(
                 // caller learns why it was not sent.
                 Decision::Hold(mut reason) if run.chosen => {
                     if !sync_takes(&current) {
-                        reason = reason.replace("next sync", "next Retry");
+                        // Only the advice: a path in the text may say "next sync" too.
+                        let next = resend_control(&current);
+                        for lead in ["; the next ", ". The next "] {
+                            reason =
+                                reason.replace(&format!("{lead}sync "), &format!("{lead}{next} "));
+                        }
                     }
                     run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));

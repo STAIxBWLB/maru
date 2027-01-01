@@ -390,7 +390,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     run, and when an error such as a missing gws stopped the sending, with and
     without `--json`. Once the sending starts, the JSON result is printed in every
     such case; an error before that prints no result. The error is
-    on standard error. A request held since an earlier run does not
+    on standard error. The JSON no longer has `taskFailed` and `taskBlocked`,
+    because a calendar sync sends no task request. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
   - Each control in **Today > Sync status** sends only its own requests.
     **Retry** sends the request on that row. **Refresh all** first lists every

@@ -15,7 +15,7 @@ import type {
   UnfinishedRequest,
   WebActionSummary,
 } from "../../lib/today";
-import { resetSyncStateForTests } from "../../lib/todaySyncStore";
+import { requestsChanged, resetSyncStateForTests } from "../../lib/todaySyncStore";
 import type { TodayContextValue } from "./todayContext";
 import { TodayContext } from "./todayContext";
 import { TodaySyncStatus } from "./TodaySyncStatus";
@@ -351,9 +351,35 @@ describe("TodaySyncStatus", () => {
     await press("today.sync.web.apply");
     expect(dialogRows()).toHaveLength(0);
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
-    expect(results(container)).toContain(
-      translate("ko", "today.sync.listUnreadable", { reason: "unreadable" }),
+    const notListed = translate("ko", "today.sync.web.notListed", { reason: "unreadable" });
+    expect(results(container)).toContain(notListed);
+    // A later read that works does not hide that nobody was asked.
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-web", status: "ready" })]),
     );
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(container.querySelectorAll(".today-sync-status-row")).toHaveLength(1);
+    expect(results(container)).toContain(notListed);
+  });
+
+  it("asks nothing when the section was folded before the question", async () => {
+    const container = await renderSection([], [webAction()]);
+    let answer: () => void = () => {};
+    vi.mocked(webActionsApply).mockImplementationOnce(
+      () => new Promise((resolve) => { answer = () => resolve(APPLIED); }),
+    );
+    await act(async () => headerButton(container).click());
+    await press("today.sync.web.apply");
+    await act(async () => headerButton(container).click());
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing([record({ id: "ob-web", status: "ready" })]),
+    );
+    await act(async () => answer());
+    expect(dialogRows()).toHaveLength(0);
+    await act(async () => headerButton(container).click());
+    expect(dialogRows()).toHaveLength(0);
+    expect(container.querySelectorAll(".today-sync-status-row")).toHaveLength(1);
+    expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
   it("does not ask when no applied change has a request", async () => {

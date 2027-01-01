@@ -922,6 +922,20 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           taskId: request.taskId,
           payload: { taskPath: request.taskPath },
         });
+        // Like the backend: the Google request waits in the outbox.
+        state.outbox.push({
+          id: `obx-transition-${state.transitionCounter}`,
+          op: request.kind,
+          taskPath: request.taskPath,
+          googleTaskId: `gt-transition-${state.transitionCounter}`,
+          googleTaskListId: null,
+          status: "ready",
+          attempts: 0,
+          nextRetryAt: null,
+          lastError: null,
+          createdAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
+          updatedAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
+        });
         return {
           taskId: request.taskId,
           newTaskHash: `mock-hash-${state.transitionCounter}`,

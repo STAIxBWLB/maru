@@ -100,6 +100,11 @@ function taskStem(taskPath: string): string {
   return fileName.replace(/\.md$/i, "");
 }
 
+const STOPPED_TEXT = {
+  apply: "today.sync.applyFailed",
+  list: "today.sync.web.notListed",
+} as const;
+
 /** Badge vocabulary: only a request that is being sent reads as "syncing". */
 function badgeStatus(status: OutboxStatus): Exclude<OutboxStatus, "prepared" | "ready"> | "waiting" {
   return status === "prepared" || status === "ready" ? "waiting" : status;
@@ -188,16 +193,16 @@ function WorkspaceSyncStatus() {
   const [expanded, setExpanded] = useState(false);
   /** The open question, with the requests it lists. */
   const [question, setQuestion] = useState<SendQuestion | null>(null);
-  const { busy, ended, run, webOutcome, topProblem, repairResult } =
+  const { busy, changes, run, webOutcome, topProblem, repairResult } =
     useSyncState(workPath);
 
   // A read that was overtaken by a later one must not replace its answer.
   const readSeq = useRef(0);
   const loadSeq = useRef(0);
 
-  /** The requests, or null when they cannot be read: the last known list stays. */
-  const readRequests = useCallback(async (): Promise<OutboxRecord[] | null> => {
-    if (!workPath) return null;
+  /** The requests. When they cannot be read, the last known list stays. */
+  const readRequests = useCallback(async (): Promise<OutboxRecord[]> => {
+    if (!workPath) return [];
     const seq = ++readSeq.current;
     try {
       const current = await readTaskIntegrations(workPath);
@@ -210,7 +215,7 @@ function WorkspaceSyncStatus() {
       return current.records;
     } catch (reason) {
       if (seq === readSeq.current) setListError(ipcErrorMessage(reason));
-      return null;
+      throw reason;
     }
   }, [workPath]);
 
@@ -218,7 +223,7 @@ function WorkspaceSyncStatus() {
     if (!workPath) return;
     const seq = ++loadSeq.current;
     const overtaken = () => seq !== loadSeq.current;
-    await readRequests();
+    await readRequests().catch(() => {});
     try {
       const actions = await webActionsScan(workPath);
       if (!overtaken()) setWebActions(actions);
@@ -236,10 +241,10 @@ function WorkspaceSyncStatus() {
     setTopTruncated(preview.truncated);
   }, [workPath, logicalDay, topLaneSize, readRequests]);
 
-  // Also after each run, whichever panel started it.
+  // Also after each run, whichever panel started it, and each queued request.
   useEffect(() => {
     void load();
-  }, [load, ended]);
+  }, [load, changes]);
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
@@ -304,13 +309,13 @@ function WorkspaceSyncStatus() {
   };
 
   const readUnsent = async () =>
-    (await readRequests())?.filter((record) => record.status !== "synced");
+    (await readRequests()).filter((record) => record.status !== "synced");
 
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
     if (!workPath || !claimSync(workPath)) return;
-    const waiting = await readUnsent();
+    const waiting = await readUnsent().catch(() => null);
     releaseSync(workPath);
     if (waiting?.length) setQuestion({ control: "refresh", records: waiting });
     else if (waiting && startSyncRun(workPath)) {
@@ -339,22 +344,17 @@ function WorkspaceSyncStatus() {
     if (!workPath || !startSyncRun(workPath)) return;
     const at = new Date().toISOString();
     let failed: SyncRun | null = null;
+    const stop = (stoppedAt: SyncRun["stoppedAt"], reason: unknown) => {
+      const error = ipcErrorMessage(reason);
+      failed = { control: "apply", at, error, stoppedAt, refused: [], drained: 0, unfinished: [] };
+    };
     let queued: string[] = [];
     try {
       const outcome = await webActionsApply(workPath, at, defaultTaskList);
       updateSync(workPath, { webOutcome: outcome });
       queued = outcome.outboxIds;
     } catch (reason) {
-      const error = ipcErrorMessage(reason);
-      failed = {
-        control: "apply",
-        at,
-        error,
-        applyFailed: true,
-        refused: [],
-        drained: 0,
-        unfinished: [],
-      };
+      stop("apply", reason);
     }
     if (logicalDay) {
       try {
@@ -366,11 +366,16 @@ function WorkspaceSyncStatus() {
         updateSync(workPath, { topProblem: { reason: ipcErrorMessage(reason) } });
       }
     }
-    const listed = queued.length
-      ? (await readUnsent())?.filter((record) => queued.includes(record.id))
-      : [];
+    let listed: OutboxRecord[] = [];
+    try {
+      if (queued.length) {
+        listed = (await readUnsent()).filter((record) => queued.includes(record.id));
+      }
+    } catch (reason) {
+      stop("list", reason);
+    }
     finishSyncRun(workPath, { run: failed });
-    if (listed?.length) setQuestion({ control: "apply", records: listed });
+    if (listed.length) setQuestion({ control: "apply", records: listed });
   };
 
   const webPending = webActions.length > 0 || topPending;
@@ -408,7 +413,10 @@ function WorkspaceSyncStatus() {
         type="button"
         className="today-sync-status-header"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          setExpanded((prev) => !prev);
+          setQuestion(null);
+        }}
       >
         <span className="today-sync-status-title">{t("today.sync.title")}</span>
         {webPending ? (
@@ -618,7 +626,7 @@ function WorkspaceSyncStatus() {
           ) : null}
           {run && errorLines.length > 0 ? (
             <p className="today-sync-web-result" role="alert">
-              {t(run.applyFailed ? "today.sync.applyFailed" : "today.sync.failed", {
+              {t(run.stoppedAt ? STOPPED_TEXT[run.stoppedAt] : "today.sync.failed", {
                 reason: errorLines.join("\n"),
               })}
             </p>
@@ -654,7 +662,9 @@ function WorkspaceSyncStatus() {
           ) : null}
         </div>
       ) : null}
-      {question ? (
+      {/* An answer that comes after the person folded the section asks nothing:
+          the requests wait for "Refresh all". */}
+      {expanded && question ? (
         <TodaySyncRefreshDialog
           records={question.records}
           applied={question.control === "apply"}

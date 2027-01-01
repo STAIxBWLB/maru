@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import type { CalendarSyncOutcome, DailyPlanItem, PlanItemRef } from "../../lib/today";
 import { calendarSyncRun, insertsUnreadable, isTodayConflict, todayCalendarPublish } from "../../lib/today";
 import { ipcErrorMessage } from "../../lib/ipcError";
+import { requestsChanged } from "../../lib/todaySyncStore";
 import { useToday } from "./todayContext";
 
 export type TodayCalendarNotice =
@@ -96,6 +97,7 @@ export function useTodayCalendarSync() {
         await reload();
       } finally {
         setPublishing(false);
+        requestsChanged(workPath);
       }
     },
     [gwsBinary, publishing, reload, resolvedDestination, snapshot, workPath],
@@ -122,6 +124,7 @@ export function useTodayCalendarSync() {
       await reload();
     } finally {
       setSyncing(false);
+      requestsChanged(workPath);
     }
   }, [gwsBinary, reload, resolvedDestination, syncing, workPath]);
 

@@ -12,9 +12,9 @@ export interface SyncRun {
   at: string;
   /** The run stopped with this error. */
   error?: string;
-  /** The error came from the apply: nothing was sent, and some web changes may
-   *  be applied already. */
-  applyFailed?: boolean;
+  /** Where an apply stopped before it could ask; nothing was sent. "apply": some
+   *  web changes may be applied already. "list": its requests could not be read. */
+  stoppedAt?: "apply" | "list";
   /** New items Google refused for good: their rows are gone. */
   refused: RefusedInsert[];
   drained: number;
@@ -33,8 +33,9 @@ export interface SyncResult {
 export interface SyncState extends SyncResult {
   /** One run at a time, also after the panel was closed and opened again. */
   busy: boolean;
-  /** Counts the finished runs; the open panel reads its lists again. */
-  ended: number;
+  /** Counts what may have changed the requests, as a finished run or a queued
+   *  request does. Every open list of them reads again. */
+  changes: number;
 }
 
 const NO_RESULT: SyncResult = {
@@ -43,7 +44,7 @@ const NO_RESULT: SyncResult = {
   topProblem: null,
   repairResult: null,
 };
-const IDLE: SyncState = { ...NO_RESULT, busy: false, ended: 0 };
+const IDLE: SyncState = { ...NO_RESULT, busy: false, changes: 0 };
 
 const states = new Map<string, SyncState>();
 const listeners = new Set<() => void>();
@@ -74,7 +75,13 @@ export function releaseSync(workPath: string): void {
 }
 
 export function finishSyncRun(workPath: string, result: Partial<SyncResult> = {}): void {
-  updateSync(workPath, { ...result, busy: false, ended: stateOf(workPath).ended + 1 });
+  updateSync(workPath, { ...result, busy: false });
+  requestsChanged(workPath);
+}
+
+/** Call this after anything that can queue, send or end a request. */
+export function requestsChanged(workPath: string): void {
+  updateSync(workPath, { changes: stateOf(workPath).changes + 1 });
 }
 
 function subscribe(listener: () => void): () => void {

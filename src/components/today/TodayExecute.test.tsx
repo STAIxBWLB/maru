@@ -274,20 +274,44 @@ describe("TodayExecute", () => {
     });
   });
 
-  it("shows the completed row in Done Today immediately with a syncing badge", async () => {
+  it("shows the completed row in Done Today immediately with its queued request", async () => {
     const { container } = await renderExecute();
-    vi.mocked(taskTransition).mockResolvedValue({
-      taskId: "t1",
-      newTaskHash: "hash-new",
-      bucket: "archive",
-      syncStatus: "syncing",
+    const request: OutboxRecord = {
+      id: "ob-1",
+      op: "complete",
+      taskPath: "tasks/active/alpha.md",
+      googleTaskId: "gt-1",
+      googleTaskListId: null,
+      status: "ready",
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
+      createdAt: "2026-07-21T00:00:00Z",
+      updatedAt: "2026-07-21T00:00:00Z",
+    };
+    vi.mocked(taskTransition).mockImplementation(async () => {
+      // The completion moves the note; its request still names the old path.
+      vi.mocked(scanTaskNotes).mockResolvedValue([
+        {
+          ...ACTIVE_ROWS[0],
+          relPath: "tasks/archive/alpha.md",
+          frontmatter: { ...ACTIVE_ROWS[0].frontmatter, googleTaskId: "gt-1" },
+        },
+      ]);
+      vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [request], unreadable: [] });
+      return { taskId: "t1", newTaskHash: "hash-new", bucket: "archive", syncStatus: "syncing" };
     });
+    expect(container.querySelector(".today-sync-status")).toBeNull();
     await act(async () => {
       completeButtons(container)[0].click();
     });
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("알파 작업");
-    expect(donePanel.textContent).toContain(translate("ko", "today.execute.sync.syncing"));
+    expect(donePanel.querySelector(".today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.waiting"),
+    );
+    // With an empty queue before, this is the only control that sends it.
+    expect(container.querySelector(".today-sync-status")).not.toBeNull();
   });
 
   it.each([
