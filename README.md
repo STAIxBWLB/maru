@@ -405,6 +405,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     why and its button is off: put the note back, change a `taskId` that two notes
     share, or open the note in **Tasks**. In the list from yesterday you can still
     keep such an item for later, and take one whose note is missing off the list.
+    One decision runs there at a time, and a new automatic plan keeps what you
+    put into Top 3 or the flexible queue.
     When the notes cannot be read, the last answer stays with the reason and a
     button to read again.
   - Each control in **Today > Sync status** sends only its own requests.

@@ -411,6 +411,7 @@ export function preserveProtected(
   existing: DailyPlanV1 | null,
   proposed: DailyPlanV1,
   protectedItems: ProtectedPlanItems = {},
+  topLaneSize = Infinity,
 ): DailyPlanV1 {
   if (!existing) return proposed;
   const manualOrder = protectedItems.manualOrder ?? new Set<string>();
@@ -446,7 +447,15 @@ export function preserveProtected(
     lanes[lane].sort(
       (a, b) => a.order - b.order || planItemRefKey(a.itemRef).localeCompare(planItemRefKey(b.itemRef)),
     );
-    lanes[lane].forEach((item, index) => {
+  }
+  // A protected item keeps its place at the top, so a proposed one makes room.
+  for (let index = lanes.top.length - 1; index >= 0 && lanes.top.length > topLaneSize; index -= 1) {
+    if (isProtected(lanes.top[index])) continue;
+    const [moved] = lanes.top.splice(index, 1);
+    lanes.flexible.unshift({ ...moved, lane: "flexible" });
+  }
+  for (const items of Object.values(lanes)) {
+    items.forEach((item, index) => {
       item.order = index;
     });
   }

@@ -21,20 +21,25 @@ import type {
   DailyPlanItem,
   PlanItemRef,
   TodayMutation,
+  TodayNotes,
 } from "../../lib/today";
 import { useToday } from "./todayContext";
 import { usePointerReorder } from "../ui/usePointerReorder";
 import { emptyPlanShell, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
+import { entryOfItem, noteTitle } from "./useTodayNotes";
 
 interface TodayTop3Props {
+  /** What the picker offers. */
   tasks: TaskEntry[];
+  /** Which note each row means. */
+  notes: TodayNotes | null;
   captures: CaptureCandidate[];
   /** Mark refs as manually ordered (auto-plan keeps their position). */
   markManualOrder: (refs: PlanItemRef[]) => void;
   /** Auto-plan trigger after a structural change (e.g. outcome add). */
   onChanged: (kind: string) => void;
   /** Open the task sheet for a task-backed row (falls back to inline
-   *  outcome editing when absent or the row is capture-backed). */
+   *  outcome editing when absent or the row has no note). */
   onOpenTaskSheet?: (taskId: string) => void;
 }
 
@@ -44,7 +49,7 @@ function planItemKey(item: DailyPlanItem): string {
   }`;
 }
 
-export function TodayTop3({ tasks, captures, markManualOrder, onChanged, onOpenTaskSheet }: TodayTop3Props) {
+export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, onOpenTaskSheet }: TodayTop3Props) {
   const { t } = useTranslation();
   const { snapshot, mutate, settings } = useToday();
   const topLaneSize = settings.topLaneSize;
@@ -67,7 +72,10 @@ export function TodayTop3({ tasks, captures, markManualOrder, onChanged, onOpenT
   const top = optimisticTop ?? snapshotTop;
 
   const displayTitle = (item: DailyPlanItem) =>
-    item.outcome || resolveRefTitle(item.itemRef, tasks, captures);
+    item.outcome ||
+    (item.itemRef.kind === "task"
+      ? noteTitle(item.itemRef, notes, t("today.task.untitled"))
+      : resolveRefTitle(item.itemRef, captures));
 
   const pickerTasks = useMemo(() => {
     // Already-planned tasks (any lane) are excluded — adding one again would
@@ -142,7 +150,11 @@ export function TodayTop3({ tasks, captures, markManualOrder, onChanged, onOpenT
 
   const startEdit = (index: number) => {
     const item = top[index];
-    if (item && item.itemRef.kind === "task" && onOpenTaskSheet) {
+    if (
+      item?.itemRef.kind === "task" &&
+      onOpenTaskSheet &&
+      entryOfItem(notes?.items[item.itemRef.taskId])
+    ) {
       onOpenTaskSheet(item.itemRef.taskId);
       return;
     }

@@ -404,6 +404,19 @@ describe("preserveProtected", () => {
     expect(merged.flexible.map((entry) => planItemRefKey(entry.itemRef))).toEqual(["task:other"]);
   });
 
+  it("makes room in the top lane for a protected item", () => {
+    const existing = plan({ top: [item({ key: "task:chosen", lane: "top", order: 0 })] });
+    const proposed = plan({
+      top: ["a", "b"].map((id, order) => item({ key: `task:${id}`, lane: "top", order })),
+      flexible: [item({ key: "task:c", lane: "flexible", order: 0 })],
+    });
+    const merged = preserveProtected(existing, proposed, { manualOrder: new Set(["task:chosen"]) }, 2);
+    const rows = (items: typeof merged.top) =>
+      items.map(({ itemRef, lane, order }) => [planItemRefKey(itemRef), lane, order]);
+    expect(rows(merged.top)).toEqual([["task:a", "top", 0], ["task:chosen", "top", 1]]);
+    expect(rows(merged.flexible)).toEqual([["task:b", "flexible", 0], ["task:c", "flexible", 1]]);
+  });
+
   it("returns the proposal unchanged without an existing plan", () => {
     const proposed = plan();
     expect(preserveProtected(null, proposed)).toBe(proposed);

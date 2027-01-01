@@ -14,10 +14,10 @@ export function todayNotes(
   overrides: Partial<Pick<TodayNotes, "completed" | "items" | "logError">> = {},
 ): TodayNotes {
   const notes = rows.map((row): TodayNote => {
-    const { status, done } = row.frontmatter;
+    const { status } = row.frontmatter;
     return {
       ...row,
-      status: done || status === "done" ? "done" : status === "cancelled" ? "cancelled" : "active",
+      status: status === "done" || status === "cancelled" ? status : "active",
       earlierPaths: row.earlierPaths ?? [],
     };
   });
@@ -31,7 +31,7 @@ export function todayNotes(
   return {
     logicalDay: FIXTURE_DAY,
     completed: notes
-      .filter((note) => note.frontmatter.done === FIXTURE_DAY)
+      .filter((note) => note.status === "done" && note.frontmatter.done === FIXTURE_DAY)
       .map((note) => ({
         title: String(note.frontmatter.title ?? note.relPath),
         ...(note.frontmatter.completedAt ? { completedAt: String(note.frontmatter.completedAt) } : {}),

@@ -3,7 +3,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { LocaleContext, t as translate } from "../../lib/i18n";
+import { loadLocale, LocaleContext, t as translate } from "../../lib/i18n";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import type {
   DailyPlanItem,
@@ -178,11 +178,13 @@ interface RenderResult {
 async function renderReview(options?: {
   journalMissing?: boolean;
   notes?: TodayNotes | Promise<TodayNotes>;
+  eventsError?: string;
   snapshot?: TodaySnapshot;
 }): Promise<RenderResult> {
   vi.mocked(scanTaskNotes).mockResolvedValue(ROWS);
   vi.mocked(readTodayNotes).mockReturnValue(Promise.resolve(options?.notes ?? todayNotes(ROWS)));
-  vi.mocked(readTaskEvents).mockResolvedValue(EVENTS);
+  if (options?.eventsError) vi.mocked(readTaskEvents).mockRejectedValue(new Error(options.eventsError));
+  else vi.mocked(readTaskEvents).mockResolvedValue(EVENTS);
   if (options?.journalMissing) {
     vi.mocked(readDocument).mockRejectedValue(new Error("not found"));
   } else {
@@ -274,12 +276,35 @@ describe("TodayReview", () => {
   it.each([
     ["before the first answer", () => new Promise<TodayNotes>(() => {})],
     ["when the first read fails", () => Promise.reject(new Error("folder is locked"))],
-  ])("says nothing about what is completed or unresolved %s", async (_when, notes) => {
+  ])("says nothing about what is completed, deferred or unresolved %s", async (_when, notes) => {
     const { container } = await renderReview({ notes: notes() });
-    for (const panel of [".today-panel-summary", ".today-panel-unresolved"]) {
+    for (const panel of [".today-panel-summary", ".today-panel-deferred", ".today-panel-unresolved"]) {
       const body = container.querySelector(`${panel} .today-panel-body`)!;
       expect(body.textContent).toBe(translate("ko", "today.notes.unread"));
     }
+  });
+
+  it("reads the deferrals again with the notes", async () => {
+    const { container } = await renderReview({
+      notes: todayNotes(ROWS, { logError: "log is locked" }),
+      eventsError: "log is locked",
+    });
+    const panel = (name: string) => container.querySelector(`.today-panel-${name} .today-panel-body`)!;
+    // Without the log nobody knows what was deferred.
+    expect(panel("deferred").textContent).toBe(translate("ko", "today.notes.unread"));
+    expect(panel("unresolved").textContent).toBe(translate("ko", "today.notes.unread"));
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(ROWS));
+    vi.mocked(readTaskEvents).mockResolvedValue(EVENTS);
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-notice button")!.click());
+    expect(container.querySelector(".today-notice")).toBeNull();
+    expect(panel("deferred").textContent).toContain("감마 작업");
+    expect(panel("unresolved").textContent).not.toContain("감마 작업");
+  });
+
+  it("says why the deferrals are not shown when only their read fails", async () => {
+    await loadLocale("ko");
+    const { container } = await renderReview({ eventsError: "log is locked" });
+    expect(container.querySelector(".today-notice")!.textContent).toContain("log is locked");
   });
 
   it("keeps a completion whose note is in the trash", async () => {

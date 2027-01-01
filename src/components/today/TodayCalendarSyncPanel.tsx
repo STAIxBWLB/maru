@@ -16,21 +16,23 @@ import { useTranslation } from "../../lib/i18n";
 import type { CalendarSyncStatus, DailyPlanItem } from "../../lib/today";
 import { isCalendarUnconfirmed } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
+import { requestsChanged } from "../../lib/todaySyncStore";
 import { TaskSheet } from "./TaskSheet";
+import { TodayNotesNotice } from "./TodayNotesNotice";
 import { TodayUnconfirmedEvents } from "./TodayUnconfirmedEvents";
 import { useCalendarCommitments } from "./useCalendarCommitments";
 import { useToday } from "./todayContext";
-import { resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
 import { useTodayCalendarSync } from "./useTodayCalendarSync";
-import { useTodayTasks } from "./useTodayTasks";
+import { entryOfItem, noteTitle, useTodayNotes } from "./useTodayNotes";
 
 const STATUS_ORDER: CalendarSyncStatus[] = ["selected", "error", "syncing", "synced", "none"];
 
 export function TodayCalendarSyncPanel() {
   const { t, locale } = useTranslation();
-  const { snapshot } = useToday();
+  const { workPath, snapshot } = useToday();
   const { commitments, loading: commitmentsLoading } = useCalendarCommitments();
-  const { tasks, refresh } = useTodayTasks();
+  const answer = useTodayNotes();
+  const { notes } = answer;
   const {
     destination,
     notice,
@@ -68,9 +70,10 @@ export function TodayCalendarSyncPanel() {
   const selectedCount = items.filter(
     (item) => item.calendarSync.status === "selected",
   ).length;
-  const sheetEntry = sheetTaskId
-    ? (tasks.find((task) => taskKeyOf(task) === sheetTaskId) ?? null)
-    : null;
+  const sheetEntry = useMemo(
+    () => (sheetTaskId ? entryOfItem(notes?.items[sheetTaskId]) : null),
+    [sheetTaskId, notes],
+  );
   const dateLocale = locale === "ko" ? ko : enUS;
 
   const timeRange = (startIso: string, endIso: string) => {
@@ -281,6 +284,7 @@ export function TodayCalendarSyncPanel() {
             <span className="today-panel-meta">{items.length}</span>
           </header>
           <div className="today-panel-body">
+            <TodayNotesNotice {...answer} />
             {items.length === 0 ? (
               <p className="today-panel-empty">{t("today.calendar.noBlocks")}</p>
             ) : (
@@ -288,14 +292,16 @@ export function TodayCalendarSyncPanel() {
                 {items.map((item) => {
                   const title =
                     item.outcome?.trim()
-                    || resolveRefTitle(item.itemRef, tasks, []);
+                    || noteTitle(item.itemRef, notes, t("today.task.untitled"));
                   const block = item.proposedBlock!;
                   return (
                     <li key={planItemRefKey(item.itemRef)}>
                       <button
                         type="button"
                         className="today-calendar-item-main"
-                        disabled={item.itemRef.kind !== "task"}
+                        disabled={
+                          item.itemRef.kind !== "task" || !entryOfItem(notes?.items[item.itemRef.taskId])
+                        }
                         onClick={() => {
                           if (item.itemRef.kind === "task") {
                             setSheetTaskId(item.itemRef.taskId);
@@ -326,7 +332,9 @@ export function TodayCalendarSyncPanel() {
         entry={sheetEntry}
         open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
-        onSaved={() => void refresh()}
+        onSaved={() => {
+          if (workPath) requestsChanged(workPath);
+        }}
       />
     </section>
   );

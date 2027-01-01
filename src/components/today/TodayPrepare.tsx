@@ -6,6 +6,7 @@
 import { AlertTriangle } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import { requestsChanged } from "../../lib/todaySyncStore";
 import type {
   CaptureCandidate,
   CaptureMaterializationInput,
@@ -26,11 +27,10 @@ import { TodayNotesNotice } from "./TodayNotesNotice";
 import { TodayStageScaffold } from "./TodayStageScaffold";
 import { TodayTop3 } from "./TodayTop3";
 import { TodayYesterday } from "./TodayYesterday";
-import { taskKeyOf } from "./todayPrepareUtils";
 import { useActiveSection } from "./useActiveSection";
 import { useCalendarCommitments } from "./useCalendarCommitments";
 import { useTodayCaptures } from "./useTodayCaptures";
-import { needsDecision, useTodayNotes } from "./useTodayNotes";
+import { entryOfItem, needsDecision, useTodayNotes } from "./useTodayNotes";
 import { useTodayPlanner, type TodayPlanner } from "./useTodayPlanner";
 
 interface TodayPrepareProps {
@@ -76,9 +76,6 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
   }, [commitments]);
 
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
-  const sheetEntry = sheetTaskId
-    ? (planner.tasks.find((task) => taskKeyOf(task) === sheetTaskId) ?? null)
-    : null;
 
   const steps = useMemo(
     () => [
@@ -95,6 +92,10 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
 
   const answer = useTodayNotes();
   const { notes } = answer;
+  const sheetEntry = useMemo(
+    () => (sheetTaskId ? entryOfItem(notes?.items[sheetTaskId]) : null),
+    [sheetTaskId, notes],
+  );
   const unresolvedCount = useMemo(
     () => (snapshot?.yesterday ?? []).filter((item) => needsDecision(item, notes)).length,
     [snapshot, notes],
@@ -190,6 +191,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
           <TodayCapture captures={captures} />
           <TodayTop3
             tasks={planner.tasks}
+            notes={notes}
             captures={captures.visible}
             markManualOrder={planner.markManualOrder}
             onChanged={planner.notifyChange}
@@ -203,7 +205,9 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
           />
           <TodayYesterday
             onChanged={planner.notifyChange}
+            markManualOrder={planner.markManualOrder}
             notes={notes}
+            refreshNotes={answer.refresh}
           />
         </div>
       </div>
@@ -211,7 +215,12 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
         entry={sheetEntry}
         open={sheetTaskId !== null}
         onClose={() => setSheetTaskId(null)}
-        onSaved={() => { void reload(); planner.notifyChange("tasks"); }}
+        onSaved={() => {
+          void reload();
+          // The sheet and the rows need the revision that the save left.
+          if (workPath) requestsChanged(workPath);
+          planner.notifyChange("tasks");
+        }}
       />
       {pendingFinalize ? (
         <DialogSurface

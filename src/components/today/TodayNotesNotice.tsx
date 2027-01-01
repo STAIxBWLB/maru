@@ -4,9 +4,14 @@ import { TriangleAlert } from "lucide-react";
 import { useTranslation } from "../../lib/i18n";
 import type { TodayNotesState } from "./useTodayNotes";
 
-export function TodayNotesNotice({ notes, error, refresh }: TodayNotesState) {
+interface TodayNotesNoticeProps extends TodayNotesState {
+  /** Why the screen's own read of the event log failed. */
+  eventsError?: string | null;
+}
+
+export function TodayNotesNotice({ notes, error, refresh, eventsError }: TodayNotesNoticeProps) {
   const { t } = useTranslation();
-  const reason = error ?? notes?.logError;
+  const reason = error ?? notes?.logError ?? eventsError;
   if (!reason) return null;
   return (
     <p className="today-notice" role="alert">

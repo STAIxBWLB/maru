@@ -123,7 +123,7 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
       });
       const merged = preserveProtected(existing, proposed, {
         manualOrder: manualOrderRef.current,
-      });
+      }, settings.topLaneSize);
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) return null;
       const diff = diffPlans(existing, merged);
       const changed =

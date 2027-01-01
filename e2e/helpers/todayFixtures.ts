@@ -919,7 +919,8 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           displayTitle?: string;
           frontmatter: Record<string, unknown>;
         };
-        const closedBy = new Map<string, string>();
+        // The time of the completion; null after an undo.
+        const closedBy = new Map<string, string | null>();
         for (const event of state.events as {
           ts: string;
           kind: string;
@@ -928,18 +929,19 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
         }[]) {
           const path = event.payload?.taskPath ?? event.taskId;
           if (event.kind === "task_completed") closedBy.set(path, event.ts);
-          if (event.kind === "task_reopened") closedBy.delete(path);
+          if (event.kind === "task_reopened") closedBy.set(path, null);
         }
         const items: Record<string, unknown> = {};
         const completed: unknown[] = [];
         for (const row of clone(state.taskRows) as Row[]) {
-          const at = closedBy.get(row.relPath) ?? row.frontmatter.completedAt;
-          const done = closedBy.has(row.relPath) || row.frontmatter.status === "done";
+          const logged = closedBy.get(row.relPath);
+          const at = logged ?? row.frontmatter.completedAt;
+          const done = logged === undefined ? row.frontmatter.status === "done" : logged !== null;
           const note = { ...row, status: done ? "done" : "active", earlierPaths: [] };
           const item = { state: done ? "closed" : "open", note };
           items[row.relPath] = item;
           if (row.frontmatter.taskId) items[String(row.frontmatter.taskId)] = item;
-          if (row.frontmatter.done === day || closedBy.get(row.relPath)?.startsWith(day)) {
+          if (done && (row.frontmatter.done === day || logged?.startsWith(day))) {
             completed.push({
               title: String(row.displayTitle ?? row.frontmatter.title ?? row.relPath),
               completedAt: at,
@@ -982,7 +984,12 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
         state.events.push({
           // The day of the fixture: `nowIso` is the real time of the run.
           ts: `${request.date}T12:00:00+09:00`,
-          kind: request.kind === "complete" ? "task_completed" : `task_${request.kind}ed`,
+          kind: {
+            complete: "task_completed",
+            reopen: "task_reopened",
+            defer: "task_deferred",
+            cancel: "task_cancelled",
+          }[request.kind],
           taskId: request.taskId,
           payload: { taskPath: request.taskPath },
         });

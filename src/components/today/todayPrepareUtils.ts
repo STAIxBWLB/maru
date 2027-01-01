@@ -28,21 +28,14 @@ export function captureChannel(candidate: CaptureCandidate): string {
   return candidate.provider || "unknown";
 }
 
-/** Display title for a plan item ref: task title, capture title, else the
- *  raw id (honest fallback when the source row has not loaded yet). */
+/** Display title for a plan item ref without its note: the capture title, else
+ *  the readable part of the id. `noteTitle` gives the title of a task. */
 export function resolveRefTitle(
   ref: PlanItemRef,
-  tasks: TaskEntry[],
   captures: CaptureCandidate[],
   untitled = "Untitled task",
 ): string {
-  if (ref.kind === "task") {
-    return (
-      tasks.find(
-        (task) => taskKeyOf(task) === ref.taskId || task.relPath === ref.taskId,
-      )?.title ?? humanizeTaskIdentifier(ref.taskId, untitled)
-    );
-  }
+  if (ref.kind === "task") return humanizeTaskIdentifier(ref.taskId, untitled);
   return (
     captures.find((capture) => capture.captureId === ref.captureId)?.title ??
     humanizeTaskIdentifier(ref.captureId, untitled)

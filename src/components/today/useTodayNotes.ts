@@ -101,5 +101,5 @@ export function noteProblem(item: TodayItemNote | undefined) {
 /** The title of the note that a command on the item changes. */
 export function noteTitle(ref: PlanItemRef, notes: TodayNotes | null, untitled: string): string {
   const entry = ref.kind === "task" ? entryOfItem(notes?.items[ref.taskId]) : null;
-  return entry?.title ?? resolveRefTitle(ref, [], [], untitled);
+  return entry?.title ?? resolveRefTitle(ref, [], untitled);
 }

@@ -150,8 +150,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
 
   /** The status of the task request of a note: the latest one that is not sent,
    *  else the latest. A calendar request says nothing about the completion. A
-   *  request names the path that the note had then until it is sent, so the
-   *  earlier paths and the Google ID count too. */
+   *  request with a Google ID is for the note with that ID. Only one without is
+   *  found by the path that the note has or had: two notes can have had the same
+   *  path one after the other. */
   const syncStatusFor = (note: TodayNote): RowSyncStatus | null => {
     const { googleTaskId, syncStatus } = rowToTaskEntry(note);
     const paths = [note.relPath, ...note.earlierPaths];
@@ -159,8 +160,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     for (const record of outbox) {
       if (record.op === "calendarUpsert" || record.op === "calendarDelete") continue;
       if (
-        !paths.includes(record.taskPath) &&
-        !(googleTaskId && record.googleTaskId === googleTaskId)
+        record.googleTaskId
+          ? record.googleTaskId !== googleTaskId
+          : !paths.includes(record.taskPath)
       ) {
         continue;
       }

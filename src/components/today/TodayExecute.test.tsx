@@ -305,11 +305,7 @@ describe("TodayExecute", () => {
     vi.mocked(taskTransition).mockImplementation(async () => {
       // The completion moves the note; its request still names the old path.
       answerWith([
-        {
-          ...ACTIVE_ROWS[0],
-          relPath: "tasks/archive/alpha.md",
-          frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY, googleTaskId: "gt-1" },
-        },
+        doneNote({ taskId: "t1", googleTaskId: "gt-1" }),
       ]);
       vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [request], unreadable: [] });
       requestsChanged("/tmp/work"); // as the real command does
@@ -350,7 +346,7 @@ describe("TodayExecute", () => {
       },
     ]);
     vi.mocked(taskTransition).mockImplementation(async () => {
-      answerWith([{ ...doneNote({ taskId: "t1" }), earlierPaths: [ALPHA] }]);
+      answerWith([doneNote({ taskId: "t1", googleTaskId: "gt-1" })]);
       return { taskId: "t1", newTaskHash: "hash-new", bucket: "archive", syncStatus: "syncing" };
     });
     await act(async () => {
@@ -382,7 +378,7 @@ describe("TodayExecute", () => {
     ["a calendar request that waits for a retry", { op: "calendarDelete", status: "retryNeeded" }],
     ["another task request sent later", { op: "upsert", status: "synced" }],
   ] as const)("keeps the badge of the waiting completion beside %s", async (_, other) => {
-    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const done = doneNote({ taskId: "t1", googleTaskId: "gt-1" });
     const { container } = await renderExecute(SNAPSHOT, [done], [
       requestOf({}),
       requestOf({ id: "ob-2", updatedAt: LATER, ...other }),
@@ -552,6 +548,22 @@ describe("TodayExecute", () => {
     );
   });
 
+  it("shows a waiting completion only on the note that it is for", async () => {
+    // Two notes had the same path one after the other; both are archived now.
+    const { container } = await renderExecute(SNAPSHOT, [
+      doneNote({ googleTaskId: "gt-1" }),
+      {
+        ...taskRow("tasks/archive/alpha-2.md", { title: "둘째 작업", status: "done", done: DAY }),
+        earlierPaths: [ALPHA],
+      },
+    ], [requestOf({})]);
+    const waiting = Array.from(container.querySelectorAll(".today-panel-done li"))
+      .filter((row) => row.querySelector(".today-sync-badge"))
+      .map((row) => row.textContent);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toContain("알파 작업");
+  });
+
   it.each(["top", "flexible"] as const)(
     "shows the title of the note that a completion changes, %s",
     async (lane) => {
@@ -686,7 +698,7 @@ describe("TodayExecute", () => {
   });
 
   it("reads the queue again after the day is opened, which settles open requests", async () => {
-    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const done = doneNote({ taskId: "t1", googleTaskId: "gt-1" });
     const { container, rescan } = await renderExecute(SNAPSHOT, [done], [
       requestOf({ status: "syncing" }),
     ]);
