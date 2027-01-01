@@ -363,3 +363,159 @@ fn test_update_frontmatter_does_not_change_an_unreadable_header() {
         assert_eq!(same, content);
     }
 }
+
+#[test]
+fn test_update_frontmatter_does_not_put_a_second_header_above_one_it_cannot_read() {
+    let header = "---\ngoogleTaskId: g-1\ntitle: a\n---\n# Test\n";
+    for (content, cause) in [
+        (header.replace('\n', "\r\n"), "LF line endings"),
+        (format!("\u{feff}{header}"), "without one"),
+        (
+            format!("\u{feff}{}", header.replace('\n', "\r\n")),
+            "without one",
+        ),
+        (header.replacen("---\n", "--- \n", 1), "remove it"),
+    ] {
+        let value = || Some(FrontmatterValue::String("b".to_string()));
+        for (key, value) in [("title", value()), ("title", None), ("Owner", value())] {
+            let err = update_frontmatter_content(&content, key, value).unwrap_err();
+            for needle in ["header_unsafe", key, cause, "nothing was saved"] {
+                assert!(err.contains(needle), "{needle}: {err}");
+            }
+        }
+        // Nothing to remove, so nothing to refuse.
+        let same = update_frontmatter_content(&content, "Owner", None).unwrap();
+        assert_eq!(same, content);
+    }
+    // No header, only other line endings.
+    let value = Some(FrontmatterValue::String("b".to_string()));
+    let updated = update_frontmatter_content("# Test\r\n", "title", value).unwrap();
+    assert_eq!(updated, "---\ntitle: b\n---\n# Test\r\n");
+}
+
+#[test]
+fn test_update_frontmatter_edits_a_header_that_ends_in_a_block_text() {
+    let set = |text: &str| Some(FrontmatterValue::String(text.to_string()));
+    for (header, value, expected) in [
+        ("about: |\n  text\n", set("b"), "about: |\n  text\ntitle: b"),
+        (
+            "title: a\nabout: |\n  text\n",
+            set("b"),
+            "title: b\nabout: |\n  text",
+        ),
+        ("about: |\n  text\ntitle: a\n", None, "about: |\n  text"),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "title", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}
+
+#[test]
+fn test_update_frontmatter_replaces_a_list_with_a_comment_further_out() {
+    let set = || Some(FrontmatterValue::String("b".to_string()));
+    for (header, value, expected) in [
+        (
+            "tags:\n  - a\n# why\n\n  - c\nnext: 1\n",
+            set(),
+            "tags: b\n# why\nnext: 1",
+        ),
+        ("tags:\n  - a\n# why\n  - c\n", None, "# why"),
+        // This comment belongs to the next property.
+        (
+            "tags:\n  - a\n# next\nnext: 1\n",
+            set(),
+            "tags: b\n# next\nnext: 1",
+        ),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "tags", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}
+
+#[test]
+fn test_update_frontmatter_keeps_the_comment_behind_a_value() {
+    let text = |text: &str| Some(FrontmatterValue::String(text.to_string()));
+    let list = Some(FrontmatterValue::List(vec!["b".to_string()]));
+    for (header, value, expected) in [
+        ("title: a # why\n", text("b"), "title: b # why"),
+        ("title: a # why\nnext: 1\n", None, "# why\nnext: 1"),
+        (
+            "title: \"a # b\"  # why # so\n",
+            text("b"),
+            "title: b # why # so",
+        ),
+        ("title: a # why\n", list, "title: # why\n  - \"b\""),
+        // Without the first comment the second one would be text.
+        (
+            "title:\n  - |-\n    a\n# one\n    # two\n  - c\n",
+            text("b"),
+            "title: b\n# one\n# two",
+        ),
+        (
+            "title: # all\n  - a # one\n  - \"c # d\"\n",
+            text("b"),
+            "title: b # all\n# one",
+        ),
+        // Text, not a comment.
+        ("title: a#b\n", text("b"), "title: b"),
+        ("title: \"a # b\"\n", text("b"), "title: b"),
+        ("title: |\n  a # b\n", text("b"), "title: b"),
+    ] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let updated = update_frontmatter_content(&content, "title", value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}\n---\n# Test\n"));
+    }
+}
+
+/// Every property a reader gets, before and after an unrelated one is added and removed.
+#[test]
+fn test_update_frontmatter_keeps_what_a_reader_gets_from_a_block_text_at_the_end() {
+    let meta = |content: &str| crate::vault::parse_frontmatter(content).meta;
+    for header in ["about: |\n  text\n", "about: |+\n  text\n\n"] {
+        let content = format!("---\n{header}---\n# Test\n");
+        let value = Some(FrontmatterValue::String("b".to_string()));
+        let added = update_frontmatter_content(&content, "status", value).unwrap();
+        assert_eq!(added, format!("---\n{header}status: b\n---\n# Test\n"));
+        assert_eq!(meta(&added)["about"], meta(&content)["about"]);
+        let removed = update_frontmatter_content(&added, "status", None).unwrap();
+        assert_eq!(removed, content);
+    }
+}
+
+#[test]
+fn test_an_empty_header_ends_at_its_second_line() {
+    let content = "---\n---\ntext: a\n---\nmore\n";
+    let parts = crate::vault::parse_frontmatter(content);
+    assert!(parts.meta.is_empty(), "{:?}", parts.meta);
+    assert_eq!(parts.body, "text: a\n---\nmore\n");
+    // The text is not the header.
+    let crlf = content.replace('\n', "\r\n");
+    let same = update_frontmatter_content(&crlf, "text", None).unwrap();
+    assert_eq!(same, crlf);
+}
+
+#[test]
+fn test_removing_the_last_property_leaves_an_empty_line_that_the_next_one_takes() {
+    let content = "---\nstatus: a\n---\n# Test\n";
+    let empty = update_frontmatter_content(content, "status", None).unwrap();
+    assert_eq!(empty, "---\n\n---\n# Test\n");
+    let value = Some(FrontmatterValue::String("a".to_string()));
+    let again = update_frontmatter_content(&empty, "status", value).unwrap();
+    assert_eq!(again, content);
+}
+
+#[test]
+fn test_a_first_property_that_starts_with_the_fence_is_not_an_empty_header() {
+    let content = "---\n---custom: keep\ngoogleTaskId: g-1\n---\n# Test\n";
+    let parts = crate::vault::parse_frontmatter(content);
+    assert_eq!(parts.meta["googleTaskId"], "g-1");
+    assert_eq!(parts.body, "# Test\n");
+    let value = Some(FrontmatterValue::String("b".to_string()));
+    let updated = update_frontmatter_content(content, "title", value).unwrap();
+    assert_eq!(
+        updated,
+        "---\n---custom: keep\ngoogleTaskId: g-1\ntitle: b\n---\n# Test\n"
+    );
+}

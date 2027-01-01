@@ -321,18 +321,17 @@ fn header_of(raw: &str) -> JsonValue {
 /// `header_of` gives an empty header for that too. A write into such a note
 /// would put a second header before the first.
 fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
-    let text = raw.trim_start_matches('\u{feff}');
-    if !text.starts_with("---") {
+    if let Some((_, cause)) = crate::frontmatter::unread_header(raw) {
+        return Err(cause);
+    }
+    if !raw.trim_start_matches('\u{feff}').starts_with("---") {
         return Ok(json!({}));
     }
-    if text.len() != raw.len() {
-        return Err("it starts with a byte order mark; save it as UTF-8 without one");
-    }
-    if text.starts_with("---\r\n") {
-        return Err("it has CRLF line endings; save it with LF line endings");
-    }
     let invalid = "its header is not valid YAML";
-    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;
+    let (yaml, rest) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;
+    if !rest.lines().next().unwrap_or("").trim().is_empty() {
+        return Err("the \"---\" that ends its header has text behind it, so the header may go on below; if that line is a property, put its name in quotes, as in \"---name\": value, check that the Google ID and the other properties are above the line that ends the header, and save it");
+    }
     let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
     if crate::frontmatter::repeats_google_id(yaml) {
         return Err("its header has the same Google ID, list or calendar property twice; keep one of the two lines");

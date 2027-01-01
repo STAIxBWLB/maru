@@ -1166,6 +1166,21 @@ mod phase08_13 {
     }
 
     #[test]
+    fn a_note_whose_last_property_is_removed_keeps_its_references() {
+        let home = Home::new();
+        let temp = fixture(&home);
+        let root = temp.path().join("work");
+        let note = "---\nstatus: active\n---\n# Doc\n\nAlpha\n\n---\nTail\n";
+        let cleared = crate::frontmatter::update_frontmatter_content(note, "status", None).unwrap();
+        for content in [note, &cleared] {
+            fs::write(root.join("doc.md"), content).unwrap();
+            let map = kg_document_refs(text(&root), "doc.md".into()).unwrap();
+            let nodes: Vec<_> = map.refs.iter().map(|r| r.node_path.as_str()).collect();
+            assert_eq!(nodes, ["Alpha.md"], "{content:?}");
+        }
+    }
+
+    #[test]
     fn phase08_13_refs_wrappers_yield_same_task_and_report_join_failure() {
         let home = Home::new();
         let root = text(home.root.path());

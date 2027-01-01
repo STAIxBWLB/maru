@@ -104,14 +104,13 @@ fn validate_note_content(content: &str) -> VaultSchemaReport {
 
     match meta.get("description") {
         Some(Value::String(s)) if !s.trim().is_empty() => {
-            if s.chars().count() > DESCRIPTION_MAX {
+            // A block text (`|`) ends in a line break that nobody typed.
+            let length = s.trim_end_matches('\n').chars().count();
+            if length > DESCRIPTION_MAX {
                 issues.push(issue(
                     "description",
                     "too_long",
-                    format!(
-                        "description is {} chars (max {DESCRIPTION_MAX})",
-                        s.chars().count()
-                    ),
+                    format!("description is {length} chars (max {DESCRIPTION_MAX})"),
                 ));
             }
         }
@@ -294,6 +293,32 @@ mod tests {
             .issues
             .iter()
             .any(|i| i.field == "description" && i.code == "too_long"));
+    }
+
+    #[test]
+    fn a_description_of_two_lines_is_saved_up_to_the_limit_wherever_it_stands() {
+        use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let root = home.root.path().join("vault");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        crate::scratchpad::phase08_08::registry(&root, "managed");
+        let save = |content: &str, text: &str| {
+            let value = Some(FrontmatterValue::String(text.to_string()));
+            let updated = update_frontmatter_content(content, "description", value).unwrap();
+            validate_managed_write(&root.to_string_lossy(), "notes/a.md", &updated)?;
+            Ok::<_, String>(updated)
+        };
+        let last = update_frontmatter_content(VALID_NOTE, "description", None).unwrap();
+        let fits = format!("{}\n{}", "a".repeat(99), "b".repeat(100));
+        for content in [VALID_NOTE, &last] {
+            // The second time as a note that is on the disk already.
+            let saved = save(&save(content, &fits).unwrap(), &fits).unwrap();
+            let meta = parse_frontmatter(&saved).meta;
+            let read = meta["description"].as_str().unwrap();
+            assert_eq!(read.trim_end_matches('\n'), fits);
+            let err = save(content, &format!("{fits}c")).unwrap_err();
+            assert!(err.contains("description is 201 chars"), "{err}");
+        }
     }
 
     #[test]

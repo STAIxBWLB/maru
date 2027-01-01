@@ -20,7 +20,9 @@ use crate::scratchpad::{assert_scratchpad_workspace_access, resolve_scratchpad_r
 use crate::skill_host::fs as host_fs;
 use crate::vault_list::registered_nested_roots;
 
-const VAULT_CACHE_VERSION: u32 = 4;
+/// Raise it when a note is read in another way: an unchanged file keeps its entry.
+/// The name of the file stays, and an older version in it is not used.
+const VAULT_CACHE_VERSION: u32 = 5;
 const VAULT_CACHE_REL: &[&str] = &[".maru", "cache", "workspace-index-v4.json"];
 const LEGACY_VAULT_CACHE_RELS: &[&[&str]] = &[
     &[".maru", "cache", "workspace-index-v3.json"],
@@ -1573,8 +1575,28 @@ mod tests {
         let cache_path = root.join(".maru/cache/workspace-index-v4.json");
         let envelope: VaultCacheEnvelope =
             serde_json::from_str(&fs::read_to_string(cache_path).unwrap()).unwrap();
-        assert_eq!(envelope.version, 4);
+        assert_eq!(envelope.version, VAULT_CACHE_VERSION);
         assert_eq!(envelope.entries[0].title, "Fresh title");
+    }
+
+    #[test]
+    fn an_entry_read_by_an_older_version_is_read_again_for_an_unchanged_file() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let work = root.to_string_lossy().to_string();
+        write_file(root, "note.md", "---\n---\n# First section\n\n---\nTail\n");
+        scan_vault(work.clone(), None).unwrap();
+
+        // Version 4 took the first section for the header, so the title was the file name.
+        let mut old = read_vault_cache_envelope(root).unwrap().unwrap();
+        assert!(old.fingerprints.contains_key("note.md"));
+        old.version = 4;
+        old.entries[0].title = "note".to_string();
+        fs::write(vault_cache_path(root), serde_json::to_string(&old).unwrap()).unwrap();
+
+        assert!(read_vault_cache(work.clone()).unwrap().is_none());
+        assert_eq!(scan_vault(work, None).unwrap()[0].title, "First section");
     }
 
     #[test]

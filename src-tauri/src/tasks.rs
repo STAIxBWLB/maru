@@ -1374,11 +1374,9 @@ fn replace_markdown_body(content: &str, body: &str) -> Result<String, String> {
     if !content.starts_with("---\n") {
         return Ok(clean_body.to_string());
     }
-    let Some(end) = content[4..].find("\n---") else {
-        return Err("Malformed frontmatter: no closing ---".to_string());
-    };
-    let closing_end = 4 + end + "\n---".len();
-    let mut next = content[..closing_end].to_string();
+    let (_, rest) = crate::frontmatter::split_yaml(content)
+        .map_err(|_| "Malformed frontmatter: no closing ---".to_string())?;
+    let mut next = content[..content.len() - rest.len()].to_string();
     next.push('\n');
     next.push_str(clean_body);
     Ok(next)
@@ -2021,6 +2019,17 @@ mod tests {
         .unwrap_err();
 
         assert!(err.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn replace_markdown_body_takes_all_the_text_below_an_empty_header() {
+        for old in ["First\n---\nLast\n", "First\n"] {
+            let next = replace_markdown_body(&format!("---\n---\n{old}"), "New\n").unwrap();
+            assert_eq!(next, "---\n---\nNew\n");
+        }
+        let next = replace_markdown_body("---\ntitle: a\n---\nOld\n", "New\n").unwrap();
+        assert_eq!(next, "---\ntitle: a\n---\nNew\n");
+        assert!(replace_markdown_body("---\ntitle: a\n", "New\n").is_err());
     }
 
     #[test]
