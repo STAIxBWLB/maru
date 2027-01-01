@@ -258,31 +258,44 @@ fn a_failure_after_the_lock_check_does_not_hide_it() {
     )
     .unwrap();
     let row = fx.interrupted("tasks/active/task.md");
-    // A later row that the recovery drops, in a folder that refuses it.
-    let mut dropped = row.clone();
-    dropped.id = format!("{}-z", row.id);
-    dropped.op = OutboxOp::Complete;
-    dropped.status = OutboxStatus::Prepared;
-    write_record(fx.work(), &dropped).unwrap();
     fs::create_dir_all(fx.lock_file()).unwrap();
     let gws = Some(fx.gws("gws", CREATED));
-    let outbox = outbox_dir_for(fx.work());
-    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o500)).unwrap();
+    // A row that the recovery drops, in a folder that refuses it: after the
+    // interrupted row, and before it, where the recovery does not reach that one.
+    for id in [format!("{}-z", row.id), "0".to_string()] {
+        let mut dropped = row.clone();
+        dropped.id = id;
+        dropped.op = OutboxOp::Complete;
+        dropped.status = OutboxStatus::Prepared;
+        write_record(fx.work(), &dropped).unwrap();
+        let outbox = outbox_dir_for(fx.work());
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o500)).unwrap();
 
-    let opened = recover_outbox(fx.work()).unwrap_err();
-    let drained = drain_reporting(fx.work_path(), LATER.into(), gws.clone(), None, |_| true)
-        .map(|outcome| outcome.error.unwrap());
-    let synced =
-        crate::calendar_sync::calendar_sync_run(fx.work_path(), None, gws, LATER.into(), false);
-    fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
-    for error in [opened, drained.unwrap(), synced.unwrap_err()] {
-        assert!(
-            error.contains("Cannot drop prepared outbox record"),
-            "{error}"
+        let opened = recover_outbox(fx.work()).unwrap_err();
+        let drained = drain_reporting(fx.work_path(), LATER.into(), gws.clone(), None, |_| true)
+            .map(|outcome| outcome.error.unwrap());
+        let synced = crate::calendar_sync::calendar_sync_run(
+            fx.work_path(),
+            None,
+            gws.clone(),
+            LATER.into(),
+            false,
         );
-        assert!(error.contains("Cannot use the send lock"), "{error}");
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o700)).unwrap();
+        for error in [opened, drained.unwrap(), synced.unwrap_err()] {
+            assert!(
+                error.contains("Cannot drop prepared outbox record"),
+                "{error}"
+            );
+            assert!(
+                error.contains("Cannot use the send lock"),
+                "{}: {error}",
+                dropped.id
+            );
+        }
+        assert_eq!(fx.record(&row.id).status, OutboxStatus::Syncing);
+        fs::remove_file(record_path(fx.work(), &dropped.id)).unwrap();
     }
-    assert_eq!(fx.record(&row.id).status, OutboxStatus::Syncing);
     fs::remove_dir(fx.lock_file()).unwrap();
 }
 

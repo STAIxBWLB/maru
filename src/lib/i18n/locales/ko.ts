@@ -2245,6 +2245,7 @@ export const ko: Record<string, string> = {
   "today.sync.refreshEffect.verify": "보내지 않습니다. Google에서 처리 결과를 먼저 확인해 주세요.",
   "today.sync.refreshEffect.apply": "보내지 않습니다. 웹 변경을 먼저 적용해 주세요.",
   "today.sync.refreshEffect.check": "지금 보내지 않습니다. 전송 중이거나 중단된 요청이니 Today를 다시 열어 상태를 확인해 주세요.",
+  "today.sync.notChecked": "확인 못함",
   "today.sync.unreadable": "읽지 못함",
   "today.sync.listUnreadable": "요청 목록을 읽지 못해 이 목록이 최신이 아니거나 빠진 요청이 있을 수 있습니다. 원인을 해결한 뒤 모두 새로고침으로 다시 읽어 주세요. 이유: {reason}",
   "today.sync.fileUnreadable": "{file} 파일을 읽지 못해 그 요청은 이 목록에 없고 보내지 않습니다. 새 항목도 기다립니다. Google Tasks나 Calendar에서 해당 항목을 찾아본 뒤 그 파일을 고치거나 지우고 모두 새로고침을 눌러 주세요. 이유: {reason}",

@@ -1371,7 +1371,7 @@ describe("TodaySyncStatus", () => {
     vi.mocked(readTaskIntegrations).mockResolvedValue(list);
     await renderWorkspace(roots[0], "/tmp/other");
     expect(headerButton(container).textContent).toContain(
-      translate("ko", "today.sync.unreadable"),
+      translate("ko", "today.sync.notChecked"),
     );
     await act(async () => {
       headerButton(container).click();
@@ -1404,7 +1404,7 @@ describe("TodaySyncStatus", () => {
       translate("ko", "today.sync.unchecked", { reason: unchecked }),
     );
     expect(headerButton(container).textContent).not.toContain(
-      translate("ko", "today.sync.unreadable"),
+      translate("ko", "today.sync.notChecked"),
     );
   });
 

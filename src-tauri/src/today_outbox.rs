@@ -892,6 +892,13 @@ fn recover_admitted(
     // Taken for the first `syncing` row and freed on return, before this run sends.
     let mut nobody_sends = None;
     let recovery = recover_rows(lease, work, ids, now, &mut nobody_sends);
+    if recovery.is_err() && nobody_sends.is_none() {
+        // It ended before the first `syncing` row, which stays unchecked as well.
+        let in_flight = |r: &OutboxRecord| r.status == OutboxStatus::Syncing && is_chosen(ids, r);
+        if list_records(work).is_ok_and(|rows| rows.iter().any(in_flight)) {
+            nobody_sends = Some(send_lock::nobody_sends(work));
+        }
+    }
     let unchecked = nobody_sends.and_then(Result::err);
     (recovery, unchecked.map(send_lock::unchecked))
 }

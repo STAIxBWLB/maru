@@ -419,7 +419,11 @@ function WorkspaceSyncStatus() {
         {listError !== null || unreadable.length > 0 || unchecked ? (
           <span className="today-sync-status-count">
             <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
-            {t("today.sync.unreadable")}
+            {t(
+              listError !== null || unreadable.length > 0
+                ? "today.sync.unreadable"
+                : "today.sync.notChecked",
+            )}
           </span>
         ) : null}
         {expanded ? (
