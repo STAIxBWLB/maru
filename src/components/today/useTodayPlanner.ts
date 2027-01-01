@@ -9,6 +9,7 @@ import type { TaskEntry } from "../../lib/tasks";
 import type {
   CalendarCommitment,
   CaptureCandidate,
+  DailyPlanItem,
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
@@ -16,17 +17,19 @@ import type {
   TodaySnapshot,
 } from "../../lib/today";
 import {
+  allPlanItems,
   buildDeterministicPlan,
   computeCapacitySummary,
   createAutoPlanner,
   diffPlans,
   planItemRefKey,
   preserveProtected,
+  sharedTaskIds,
   type AutoPlanRunContext,
   type AutoPlanner,
 } from "../../lib/todayPlan";
 import { dayKey, useToday } from "./todayContext";
-import { couldBeItem, noteKey, sameNote } from "./useTodayNotes";
+import { couldBeItem, notePath, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
 /** How a manual plan run ended, as the brain dump panel says it. */
@@ -66,6 +69,35 @@ function refsOf(plan: DailyPlanV1 | null): PlanItemRef[] {
   return [...(plan?.top ?? []), ...(plan?.flexible ?? []), ...(plan?.overflow ?? [])].map(
     (item) => item.itemRef,
   );
+}
+
+/** The plan with one item for each note. Two items can mean one note after a
+ *  shared `taskId` was changed. The one that the person placed stays: a pinned
+ *  one, then one that was moved by hand, then the one in the higher lane. */
+function planOnce(
+  plan: DailyPlanV1,
+  answer: TodayNotes,
+  manualOrder: ReadonlySet<string>,
+): DailyPlanV1 {
+  const rank = (item: DailyPlanItem) =>
+    item.pinned ? 0 : manualOrder.has(planItemRefKey(item.itemRef)) ? 1 : 2;
+  const pathOf = ({ itemRef }: DailyPlanItem) =>
+    itemRef.kind === "task" ? notePath(itemRef.taskId, answer) : null;
+  const kept = new Map<string, DailyPlanItem>();
+  for (const item of allPlanItems(plan).sort((a, b) => rank(a) - rank(b))) {
+    const path = pathOf(item);
+    if (path && !kept.has(path)) kept.set(path, item);
+  }
+  const keep = (item: DailyPlanItem) => {
+    const path = pathOf(item);
+    return !path || kept.get(path) === item;
+  };
+  return {
+    ...plan,
+    top: plan.top.filter(keep),
+    flexible: plan.flexible.filter(keep),
+    overflow: plan.overflow.filter(keep),
+  };
 }
 
 export function useTodayPlanner({
@@ -141,9 +173,11 @@ export function useTodayPlanner({
       // without a scan the plan would lose every item.
       const answer = notesRef.current ?? firstAnswer;
       if (!answer || !scanned) return "planUnread";
-      const existing = snap.plan ?? null;
+      const existing = snap.plan ? planOnce(snap.plan, answer, manualOrderRef.current) : null;
       const existingRefs = refsOf(existing);
-      const plannedIds = new Set(existingRefs.map((ref) => ref.kind === "task" && ref.taskId));
+      const taskRefs = existingRefs.filter((ref) => ref.kind === "task");
+      const plannedIds = new Set(taskRefs.map((ref) => ref.taskId));
+      const plannedPaths = new Set(taskRefs.map((ref) => notePath(ref.taskId, answer)));
       const plannedCaptureIds = new Set(
         existingRefs
           .filter((ref) => ref.kind === "capture")
@@ -162,12 +196,15 @@ export function useTodayPlanner({
         plan: existing,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
       });
+      const shared = sharedTaskIds(scanned);
       const proposed = buildDeterministicPlan({
         logicalDay: snap.logicalDay,
         inputRevision: ctx.inputRevision ?? snap.revision,
         tasks: scanned.filter(
           (task) =>
-            !couldBeItem(task, answer) || (task.taskId && plannedIds.has(task.taskId)),
+            (!couldBeItem(task, answer) && !shared.has(task.taskId ?? "")) ||
+            plannedPaths.has(task.relPath) ||
+            (task.taskId && plannedIds.has(task.taskId)),
         ),
         acceptedCaptures,
         yesterday: snap.yesterday,
@@ -175,7 +212,7 @@ export function useTodayPlanner({
         capacityMinutes: capacity.focusCapMinutes,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
         topLaneSize: settings.topLaneSize,
-        noteKeyOf: (id) => noteKey(id, answer),
+        notePathOf: (id) => notePath(id, answer),
       });
       // The stored decisions say which carried-over items the person placed, so
       // their lane stays also after Prepare was left and opened again.
@@ -197,7 +234,7 @@ export function useTodayPlanner({
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) {
         return "planUnchanged";
       }
-      const diff = diffPlans(existing, merged);
+      const diff = diffPlans(snap.plan ?? null, merged);
       const changed =
         diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
       return changed > 0 ? merged : "planUnchanged";

@@ -115,38 +115,40 @@ export interface BuildDeterministicPlanArgs {
   /** Top-lane capacity; defaults to `DEFAULT_TOP_LANE_SIZE`. */
   topLaneSize?: number;
   /** Which note each item of the plan and of yesterday means. */
-  noteKeyOf?: NoteKeyOf;
+  notePathOf?: NotePathOf;
 }
 
-/** The `taskId` of the note that an item id means, or its path when it has none
- *  (`noteKey` of useTodayNotes). Null when the item has no note, undefined when
- *  nothing is known about the id. */
-export type NoteKeyOf = (itemId: string) => string | null | undefined;
+/** The path of the note that an item id means (`notePath` of useTodayNotes).
+ *  Null when the item has no note, undefined when nothing is known about the id. */
+export type NotePathOf = (itemId: string) => string | null | undefined;
 
 /** Finds the item of a task, also when the item names the note by another key:
- *  an id can be the `taskId` of the note, its path or a path it had before. */
+ *  an id can be the `taskId` of the note, its path or a path it had before. The
+ *  path of the note comes first, because two notes can have one `taskId`. */
 export function itemsByTask<T>(
   items: readonly T[],
   idOf: (item: T) => string,
-  noteKeyOf: NoteKeyOf,
+  notePathOf: NotePathOf,
 ): (task: TaskEntry) => T | undefined {
-  const byKey = new Map<string, T>();
+  const byPath = new Map<string, T>();
+  const byId = new Map<string, T>();
   for (const item of items) {
-    const key = noteKeyOf(idOf(item));
-    if (key) byKey.set(key, item);
+    const path = notePathOf(idOf(item));
+    if (path) byPath.set(path, item);
+    byId.set(idOf(item), item);
   }
-  for (const item of items) byKey.set(idOf(item), item);
   return (task) =>
-    byKey.get(taskKey(task)) ??
-    (noteKeyOf(task.relPath) === undefined ? byKey.get(task.relPath) : undefined);
+    byPath.get(task.relPath) ??
+    byId.get(taskKey(task)) ??
+    (notePathOf(task.relPath) === undefined ? byId.get(task.relPath) : undefined);
 }
 
 /** False for a task that has only a path when an item with that path as its id
  *  means another note, or none: a plan item for it would name that one. */
-export function canNameTask(task: TaskEntry, noteKeyOf: NoteKeyOf): boolean {
+export function canNameTask(task: TaskEntry, notePathOf: NotePathOf): boolean {
   if (task.taskId) return true;
-  const key = noteKeyOf(task.relPath);
-  return key === undefined || key === task.relPath;
+  const path = notePathOf(task.relPath);
+  return path === undefined || path === task.relPath;
 }
 
 /** Deterministic fallback plan used when no AI draft is available (and as the
@@ -160,19 +162,32 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
   for (const item of allPlanItems(args.pinned ?? null)) {
     existing.set(planItemRefKey(item.itemRef), item);
   }
-  const noteKeyOf = args.noteKeyOf ?? (() => undefined);
-  const yesterdayOf = itemsByTask(args.yesterday, (item) => item.taskId, noteKeyOf);
+  const notePathOf = args.notePathOf ?? (() => undefined);
+  const yesterdayOf = itemsByTask(args.yesterday, (item) => item.taskId, notePathOf);
   const plannedOf = itemsByTask(
     allPlanItems(args.pinned ?? null).filter((item) => item.itemRef.kind === "task"),
     (item) => (item.itemRef.kind === "task" ? item.itemRef.taskId : ""),
-    noteKeyOf,
+    notePathOf,
   );
 
   const seeds: PlanSeed[] = [];
+  const placed = new Set<string>();
+  const shared = sharedTaskIds(args.tasks);
   for (const task of args.tasks) {
-    if (!canNameTask(task, noteKeyOf)) continue;
-    const seed = taskSeed(task, args.logicalDay, yesterdayOf(task) ?? null, plannedOf(task));
-    if (seed) seeds.push(seed);
+    const planned = plannedOf(task);
+    // The plan can name the note already by a path that it had before.
+    const named = planned?.itemRef.kind === "task" && notePathOf(planned.itemRef.taskId);
+    if (named !== task.relPath && !canNameTask(task, notePathOf)) continue;
+    const seed = taskSeed(task, args.logicalDay, yesterdayOf(task) ?? null, planned);
+    // Two notes with one `taskId` are one item, which says that it is not certain.
+    if (!seed || placed.has(planItemRefKey(seed.ref))) continue;
+    placed.add(planItemRefKey(seed.ref));
+    if (seed.ref.kind === "task" && shared.has(seed.ref.taskId)) {
+      // The estimate of the note that comes first may be the one of the other.
+      seed.estimateMinutes =
+        planned?.estimateProvisional === false ? (planned.estimateMinutes ?? null) : null;
+    }
+    seeds.push(seed);
   }
   for (const capture of args.acceptedCaptures) {
     const ref: PlanItemRef = { kind: "capture", captureId: capture.captureId };
@@ -251,6 +266,18 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
   };
 }
 
+/** The `taskId`s that two or more notes have. An item with one names neither. */
+export function sharedTaskIds(tasks: TaskEntry[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const { taskId } of tasks) {
+    if (!taskId) continue;
+    if (seen.has(taskId)) shared.add(taskId);
+    seen.add(taskId);
+  }
+  return shared;
+}
+
 function taskKey(task: TaskEntry): string {
   return task.taskId ?? task.relPath;
 }
@@ -320,7 +347,7 @@ function parseTime(value: string | null | undefined): number {
   return Number.isFinite(time) ? time : Number.MAX_SAFE_INTEGER;
 }
 
-function allPlanItems(plan: DailyPlanV1 | null): DailyPlanItem[] {
+export function allPlanItems(plan: DailyPlanV1 | null): DailyPlanItem[] {
   if (!plan) return [];
   return [...plan.top, ...plan.flexible, ...plan.overflow];
 }

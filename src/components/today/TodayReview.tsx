@@ -12,7 +12,7 @@ import { readDocument, saveDocument } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import type { DocumentPayload } from "../../lib/types";
-import type { TaskEvent, TodayNotes, TodayRoute } from "../../lib/today";
+import type { TaskEvent, TodayItemNote, TodayNotes, TodayRoute } from "../../lib/today";
 import { readTaskEvents } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
 import { TodayStageScaffold } from "./TodayStageScaffold";
@@ -105,15 +105,14 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
     [t],
   );
 
-  const deferredCancelledIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const event of events ?? []) {
-      if ((event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId) {
-        ids.add(event.taskId);
-      }
-    }
-    return ids;
-  }, [events]);
+  const deferrals = useMemo(
+    () =>
+      (events ?? []).filter(
+        (event) =>
+          (event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId,
+      ),
+    [events],
+  );
 
   const planItems = useMemo(
     () => [
@@ -125,14 +124,28 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
   );
 
   const groups = useMemo(() => {
+    // Two notes can have one taskId, also one after the other, so an event is
+    // about the note with its ID only when the path agrees, or when no note is at
+    // that path now: a note can have moved without an event.
+    const agrees = (taskPath: string | undefined, paths: (string | undefined)[]) =>
+      !taskPath ||
+      paths.includes(taskPath) ||
+      (tasks.length > 0 && !tasks.some((task) => task.relPath === taskPath));
+    const earlierPathsOf = (itemNote: TodayItemNote | undefined) =>
+      itemNote && "note" in itemNote ? itemNote.note.earlierPaths : [];
     // An event names the task by the ID of its note, or by the item ID. Without
-    // an item only a taskId that one note has finds it: another note can be at
-    // the path now.
-    const titleFor = (taskId: string) => {
+    // an item only a taskId that one note has finds it. The path does not find
+    // it: another note can be there now, so it only gives a label.
+    const titleFor = (taskId: string, taskPath: string | undefined) => {
       const itemNote = notes?.items[taskId];
       const named = itemNote ? [] : tasks.filter((task) => task.taskId === taskId);
       const entry = itemNote ? entryOfItem(itemNote) : named.length === 1 ? named[0] : null;
-      return entry?.title ?? humanizeTaskIdentifier(taskId, t("today.task.untitled"));
+      const ofEvent =
+        !entry || agrees(taskPath, [taskId, entry.relPath, ...earlierPathsOf(itemNote)]);
+      return (
+        (ofEvent ? entry?.title : undefined) ??
+        humanizeTaskIdentifier(ofEvent ? taskId : taskPath, t("today.task.untitled"))
+      );
     };
     const completedPlanned: GroupRow[] = [];
     const plannedNotCompleted: GroupRow[] = [];
@@ -153,31 +166,32 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
       const decided =
         itemNote?.state === "closed" ||
         (ref.kind === "task" &&
-          (deferredCancelledIds.has(ref.taskId) ||
-            (entry !== null && deferredCancelledIds.has(taskKeyOf(entry)))));
+          deferrals.some((event) => {
+            const { taskPath } = (event.payload ?? {}) as { taskPath?: string };
+            const earlierPaths = earlierPathsOf(itemNote);
+            const paths = [ref.taskId, entry?.relPath, ...earlierPaths];
+            if (event.taskId === ref.taskId) return agrees(taskPath, paths);
+            if (!entry || (taskPath && !paths.includes(taskPath))) return false;
+            return [taskKeyOf(entry), ...earlierPaths].includes(event.taskId!);
+          }));
       if (!decided) unresolved.push({ key, title });
     }
     const completedUnplanned: GroupRow[] = (notes?.completed ?? [])
       .filter(({ note }) => !note || !plannedPaths.has(note.relPath))
       .map(({ title, note }, index) => ({ key: note?.relPath ?? `trashed:${index}`, title }));
-    const deferredCancelled: GroupRow[] = (events ?? [])
-      .filter(
-        (event) =>
-          (event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId,
-      )
-      .map((event) => {
-        const payload = (event.payload ?? {}) as { deferDate?: string };
-        return {
-          key: `${event.kind}:${event.taskId}:${event.ts}`,
-          title: titleFor(event.taskId!),
-          detail:
-            event.kind === "task_deferred"
-              ? t("today.review.deferred.deferred", { date: payload.deferDate ?? "" })
-              : t("today.review.deferred.cancelled"),
-        };
-      });
+    const deferredCancelled: GroupRow[] = deferrals.map((event) => {
+      const payload = (event.payload ?? {}) as { deferDate?: string; taskPath?: string };
+      return {
+        key: `${event.kind}:${event.taskId}:${event.ts}`,
+        title: titleFor(event.taskId!, payload.taskPath),
+        detail:
+          event.kind === "task_deferred"
+            ? t("today.review.deferred.deferred", { date: payload.deferDate ?? "" })
+            : t("today.review.deferred.cancelled"),
+      };
+    });
     return { completedPlanned, completedUnplanned, plannedNotCompleted, unresolved, deferredCancelled };
-  }, [planItems, notes, deferredCancelledIds, events, tasks, t]);
+  }, [planItems, notes, deferrals, tasks, t]);
 
   const saveReflection = async () => {
     if (!workPath || !journalPath || !journal) return;

@@ -1270,6 +1270,86 @@ describe("TodayPrepare", () => {
       .toEqual([{ kind: "task", taskId: twin.relPath }]);
   });
 
+  it("gives each of two notes with one taskId its own estimate", async () => {
+    const twins = [90, 10].map((estimateMinutes, index) =>
+      noteRow(`twin-${index}`, { frontmatter: { taskId: "task-1", status: "active", estimateMinutes } }));
+    vi.mocked(scanTaskNotes).mockResolvedValue(twins);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(twins));
+    const [first, second] = twins.map((row, order) => ({
+      ...planItem({ kind: "task", taskId: row.relPath }, order, 30), estimateProvisional: true,
+    }));
+    const start = { ...SNAPSHOT, yesterday: [], plan: { ...PLAN, top: [first, second] } };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    expect(Object.fromEntries([...stored().plan!.top, ...stored().plan!.flexible].map((item) => [
+      (item.itemRef as { taskId: string }).taskId, item.estimateMinutes,
+    ]))).toEqual({ [twins[0].relPath]: 90, [twins[1].relPath]: 10 });
+  });
+
+  it.each(["taskId", "path", "a pinned path"])("plans no taskId that two notes share, and a note once after the repair (planned by %s)", async (planned) => {
+    const noteOf = (name: string, taskId: string, estimateMinutes: number) =>
+      noteRow(name, { frontmatter: { taskId, title: name, status: "in-progress", estimateMinutes } });
+    const [a, b] = [noteOf("a", "same", 90), noteOf("b", "same", 10)];
+    const read = (rows: FixtureRow[], overrides?: Parameters<typeof todayNotes>[1]) => {
+      vi.mocked(scanTaskNotes).mockResolvedValue(rows);
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(rows, overrides));
+    };
+    read([a, b], { items: { same: { state: "uncertain", reason: "duplicateTaskId" } } });
+    const start = yesterdayOf(a.relPath);
+    start.yesterday[0].resolution = "today";
+    // An older plan can have the shared ID already.
+    const ids = planned === "path" ? [a.relPath] : [a.relPath, "same"];
+    start.plan = {
+      ...PLAN,
+      top: ids.map((taskId, order) => ({
+        ...planItem({ kind: "task", taskId }, order, 90),
+        pinned: planned === "a pinned path" && order === 0,
+      })),
+    };
+    const { mutate, stored } = backend(start);
+    const first = await renderPrepare(start, mutate);
+    await autoPlan(first.container);
+    expect(idsOf(stored().plan!)).toEqual(ids);
+    await unmountReactRoot(roots.pop()!);
+    read([a, noteOf("b", "other", 10)]);
+    const again = await renderPrepare(stored(), mutate);
+    await autoPlan(again.container);
+    const minutes = stored().plan!.top.map((item) => item.estimateMinutes);
+    expect([...minutes].sort()).toEqual([10, 90]);
+    expect(idsOf(stored().plan!)).toContain("other");
+    expect(stored().plan!.top.some((item) => item.pinned)).toBe(planned === "a pinned path");
+  });
+
+  it.each([
+    ["the lane that the person chose", "overflow", false],
+    ["the new estimate of a pinned item", "top", true],
+  ] as const)("keeps %s when a shared taskId was changed", async (_what, lane, pinned) => {
+    const noteOf = (name: string, taskId: string, estimateMinutes?: number) =>
+      noteRow(name, { frontmatter: { taskId, title: name, status: "in-progress", estimateMinutes } });
+    const rows = [noteOf("a", "same", 90), noteOf("b", "other", 10)];
+    vi.mocked(scanTaskNotes).mockResolvedValue(rows);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(rows));
+    const start = yesterdayOf(rows[0].relPath);
+    start.yesterday[0].resolution = "today";
+    const alias = { ...planItem({ kind: "task", taskId: "same" }, pinned ? 1 : 0, 30), lane };
+    start.plan = {
+      ...PLAN,
+      top: [{ ...planItem({ kind: "task", taskId: rows[0].relPath }, 0, 30), pinned, estimateProvisional: true }],
+      flexible: [],
+      overflow: [],
+    };
+    start.plan[lane].push(alias);
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    const top = stored().plan!.top.map((item) => [
+      (item.itemRef as { taskId: string }).taskId, item.estimateMinutes, item.pinned,
+    ]);
+    expect(top).toEqual([[rows[0].relPath, 90, pinned], ["other", 10, false]]);
+    expect(stored().plan!.overflow).toEqual([]);
+  });
+
   it("leaves an item of Top 3 in its place for the choice today, also above the limit", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
     const start = {
@@ -1324,6 +1404,24 @@ describe("TodayPrepare", () => {
     await act(async () => container.querySelector<HTMLButtonElement>(".today-top3-add")!.click());
     expect(Array.from(container.querySelectorAll("option"), (option) => option.textContent))
       .not.toContain("경로로 적힌 일");
+  });
+
+  it("keeps the item of a note whose own path is not certain", async () => {
+    const back = noteRow("back-2", {
+      frontmatter: { title: "돌아온 일", status: "active", estimateMinutes: 45 },
+    });
+    vi.mocked(scanTaskNotes).mockResolvedValue([back]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([{ ...back, earlierPaths: [PATH] }], {
+        items: { [back.relPath]: { state: "uncertain", reason: "moveNotLogged" } },
+      }),
+    );
+    const item = { ...planItem({ kind: "task", taskId: PATH }, 0, 30), estimateProvisional: true };
+    const start = { ...yesterdayOf(), plan: { ...PLAN, top: [item], flexible: [] } };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    expect(stored().plan!.top).toMatchObject([{ itemRef: item.itemRef, estimateMinutes: 45 }]);
   });
 
   it("makes no plan when the tasks cannot be scanned", async () => {

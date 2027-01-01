@@ -76,7 +76,8 @@ pub struct CompletedToday {
 pub struct TodayNotes {
     pub logical_day: String,
     pub completed: Vec<CompletedToday>,
-    /// By the id in the item: a `taskId` or a path.
+    /// By the id in the item: a `taskId` or a path. Also the path of a note that
+    /// no item names yet, when another note was there before.
     pub items: BTreeMap<String, TodayItemNote>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub log_error: Option<String>,
@@ -236,6 +237,15 @@ impl<'a> Reading<'a> {
             .iter()
             .filter(|note| string_field(&note.frontmatter, "taskId").as_deref() == Some(id))
             .collect()
+    }
+
+    /// Paths that name a note without a `taskId` and that another note had
+    /// before. An item for the present note could mean the other one.
+    fn reused_paths(&self) -> impl Iterator<Item = String> + '_ {
+        let left = self.moves.iter().filter_map(|step| step.from.as_deref());
+        left.filter_map(|path| self.at(path))
+            .filter(|note| string_field(&note.frontmatter, "taskId").is_none())
+            .map(|note| note.rel_path.clone())
     }
 
     fn note(&self, row: &TaskNoteRow) -> TodayNote {
@@ -479,6 +489,7 @@ pub fn read_today_notes(work_path: String, logical_day: String) -> Result<TodayN
         completed: reading.completed(),
         items: task_ids(&snapshot)
             .into_iter()
+            .chain(reading.reused_paths())
             .map(|id| {
                 let item = reading.resolve(&id);
                 (id, item)
@@ -747,6 +758,25 @@ mod tests {
         let note = work.read(TUE).items[TASK].note.clone().unwrap();
         // The path of the second note is not an earlier path of the first one.
         assert_eq!(note.earlier_paths, [back, DONE.to_string()]);
+    }
+
+    #[test]
+    fn a_new_note_at_the_old_path_of_an_archived_one_is_known_before_it_is_planned() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[]);
+        work.step(TUE, Complete, TASK, TASK);
+        assert!(!work.read(TUE).items.contains_key(TASK));
+        // A note with a taskId is not named by its path.
+        work.write(TASK, "taskId: second\nstatus: active", "Second");
+        assert!(!work.read(TUE).items.contains_key(TASK));
+        work.active("Second");
+        // What an item with this path would mean, as Execute shows it.
+        let first = at(Closed, "tasks/archive/task.md First");
+        assert_eq!(work.item(TUE, TASK), first);
+        work.plan(TUE, &[TASK]);
+        assert_eq!(work.item(TUE, TASK), first);
     }
 
     #[test]

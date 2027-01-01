@@ -336,6 +336,104 @@ describe("TodayReview", () => {
     expect(row.textContent).not.toMatch(/하나|둘/);
   });
 
+  it("keeps a note unresolved when only its twin with the same taskId was deferred", async () => {
+    const twins = ["하나", "둘"].map((title, index) =>
+      taskRow(`tasks/active/twin-${index}.md`, { taskId: "twin", title, status: "active" }));
+    const [deferred, other] = twins.map((row) => planItem({ kind: "task", taskId: row.relPath }, 0));
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "twin", payload: { taskPath: twins[0].relPath } },
+    ]);
+    const { container } = await renderReview({
+      snapshot: { ...SNAPSHOT, plan: { ...PLAN, top: [deferred, other], flexible: [] } },
+      notes: todayNotes(twins),
+    });
+    const unresolved = container.querySelector(".today-panel-unresolved .today-panel-body")!;
+    expect(unresolved.textContent).toContain("둘");
+    expect(unresolved.textContent).not.toContain("하나");
+  });
+
+  it.each(["other", "twin"])("keeps an item for a taskId that a deferred note had too (now %s)", async (taskId) => {
+    const first = taskRow("tasks/active/twin-0.md", { taskId, title: "하나", status: "active" });
+    const second = taskRow("tasks/active/twin-1.md", { taskId: "twin", title: "둘", status: "active" });
+    vi.mocked(scanTaskNotes).mockResolvedValueOnce([first, second]);
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "twin", payload: { taskPath: first.relPath } },
+    ]);
+    const { container } = await renderReview({
+      snapshot: planOf("twin"),
+      notes: todayNotes([first, second], taskId === "twin"
+        ? { items: { twin: { state: "uncertain", reason: "duplicateTaskId" } } }
+        : {}),
+    });
+    expect(container.querySelectorAll(".today-panel-unresolved .today-panel-body li")).toHaveLength(1);
+  });
+
+  it("names the deferred note by its path when another note has its taskId now", async () => {
+    const first = taskRow("tasks/active/first.md", { taskId: "other", title: "하나", status: "active" });
+    const second = taskRow("tasks/active/second.md", { taskId: "same", title: "둘", status: "active" });
+    vi.mocked(scanTaskNotes).mockResolvedValueOnce([first, second]);
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "same", payload: { taskPath: first.relPath } },
+    ]);
+    const { container } = await renderReview({ snapshot: planOf("same"), notes: todayNotes([first, second]) });
+    const row = container.querySelector(".today-panel-deferred li")!;
+    expect(row.textContent).toContain("first");
+    expect(row.textContent).not.toContain("둘");
+    expect(container.querySelector(".today-panel-unresolved .today-panel-body")!.textContent).toContain("둘");
+  });
+
+  it("does not take a deferral for the one of an item while the tasks are not read", async () => {
+    const second = taskRow("tasks/active/second.md", { taskId: "same", title: "둘", status: "active" });
+    vi.mocked(scanTaskNotes).mockRejectedValueOnce(new Error("no scan"));
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "same", payload: { taskPath: "tasks/active/first.md" } },
+    ]);
+    const { container } = await renderReview({ snapshot: planOf("same"), notes: todayNotes([second]) });
+    expect(container.querySelector(".today-panel-unresolved .today-panel-body")!.textContent).toContain("둘");
+  });
+
+  it("does not ask again about a deferred note that moved without an event", async () => {
+    const moved = taskRow("tasks/active/new.md", { taskId: "moved", title: "옮긴 일", status: "active" });
+    vi.mocked(scanTaskNotes).mockResolvedValueOnce([moved]);
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "moved", payload: { taskPath: "tasks/active/old.md" } },
+    ]);
+    const { container } = await renderReview({ snapshot: planOf("moved"), notes: todayNotes([moved]) });
+    const unresolved = container.querySelector(".today-panel-unresolved .today-panel-body")!;
+    expect(unresolved.textContent).not.toContain("옮긴 일");
+  });
+
+  it("keeps a note unresolved when the deferred one had its path before", async () => {
+    const path = "tasks/active/shared.md";
+    const other = taskRow(path, { taskId: "other", title: "다른 일", status: "active" });
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([
+      { ...EVENTS[2], taskId: "deferred", payload: { taskPath: path } },
+    ]);
+    const { container } = await renderReview({
+      snapshot: planOf("other"),
+      notes: todayNotes([other]),
+    });
+    const unresolved = container.querySelector(".today-panel-unresolved .today-panel-body")!;
+    expect(unresolved.textContent).toContain("다른 일");
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ["an earlier path of the note", { taskPath: "tasks/active/old.md" }],
+    ["no path", {}],
+  ])("does not ask again about a deferred item when the event has %s", async (_what, payload) => {
+    const moved: FixtureRow = {
+      ...taskRow("tasks/active/old-2.md", { taskId: "moved", title: "옮긴 일", status: "active" }),
+      earlierPaths: ["tasks/active/old.md"],
+    };
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([{ ...EVENTS[2], taskId: "moved", payload }]);
+    const { container } = await renderReview({
+      snapshot: planOf("tasks/active/old-2.md"),
+      notes: todayNotes([moved]),
+    });
+    const unresolved = container.querySelector(".today-panel-unresolved .today-panel-body")!;
+    expect(unresolved.textContent).not.toContain("옮긴 일");
+  });
+
   it("keeps a completion whose note is in the trash", async () => {
     const { container } = await renderReview({
       snapshot: planOf("t2"),

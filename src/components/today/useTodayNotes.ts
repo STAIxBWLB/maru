@@ -91,12 +91,10 @@ export function entryOfItem(item: TodayItemNote | undefined): TaskEntry | null {
   return item && "note" in item ? rowToTaskEntry(item.note) : null;
 }
 
-/** The key of the note that an item id means (`NoteKeyOf` of todayPlan.ts). */
-export function noteKey(id: string, notes: TodayNotes | null): string | null | undefined {
+/** The path of the note that an item id means (`NotePathOf` of todayPlan.ts). */
+export function notePath(id: string, notes: TodayNotes | null): string | null | undefined {
   const item = notes?.items[id];
-  if (!item) return undefined;
-  const entry = entryOfItem(item);
-  return entry ? (entry.taskId ?? entry.relPath) : null;
+  return item && (entryOfItem(item)?.relPath ?? null);
 }
 
 /** Whether two item ids mean the same note. Two notes can have one `taskId`. */
@@ -105,8 +103,10 @@ export function sameNote(a: string, b: string, notes: TodayNotes | null): boolea
   const noteOfB = entryOfItem(notes?.items[b]);
   if (noteOfA && noteOfB) return noteOfA.relPath === noteOfB.relPath;
   const keyOf = (id: string) => {
-    const key = noteKey(id, notes);
-    return key === undefined ? id : key;
+    const item = notes?.items[id];
+    if (!item) return id;
+    const entry = entryOfItem(item);
+    return entry ? (entry.taskId ?? entry.relPath) : null;
   };
   return a === b || (keyOf(a) !== null && keyOf(a) === keyOf(b));
 }
