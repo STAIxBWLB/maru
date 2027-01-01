@@ -1321,6 +1321,35 @@ describe("TodayPrepare", () => {
     expect(stored().plan!.top.some((item) => item.pinned)).toBe(planned === "a pinned path");
   });
 
+  it.each([
+    ["the lane that the person chose", "overflow", false],
+    ["the new estimate of a pinned item", "top", true],
+  ] as const)("keeps %s when a shared taskId was changed", async (_what, lane, pinned) => {
+    const noteOf = (name: string, taskId: string, estimateMinutes?: number) =>
+      noteRow(name, { frontmatter: { taskId, title: name, status: "in-progress", estimateMinutes } });
+    const rows = [noteOf("a", "same", 90), noteOf("b", "other", 10)];
+    vi.mocked(scanTaskNotes).mockResolvedValue(rows);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(rows));
+    const start = yesterdayOf(rows[0].relPath);
+    start.yesterday[0].resolution = "today";
+    const alias = { ...planItem({ kind: "task", taskId: "same" }, pinned ? 1 : 0, 30), lane };
+    start.plan = {
+      ...PLAN,
+      top: [{ ...planItem({ kind: "task", taskId: rows[0].relPath }, 0, 30), pinned, estimateProvisional: true }],
+      flexible: [],
+      overflow: [],
+    };
+    start.plan[lane].push(alias);
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    const top = stored().plan!.top.map((item) => [
+      (item.itemRef as { taskId: string }).taskId, item.estimateMinutes, item.pinned,
+    ]);
+    expect(top).toEqual([[rows[0].relPath, 90, pinned], ["other", 10, false]]);
+    expect(stored().plan!.overflow).toEqual([]);
+  });
+
   it("leaves an item of Top 3 in its place for the choice today, also above the limit", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
     const start = {

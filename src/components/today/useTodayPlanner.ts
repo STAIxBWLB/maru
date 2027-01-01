@@ -71,6 +71,35 @@ function refsOf(plan: DailyPlanV1 | null): PlanItemRef[] {
   );
 }
 
+/** The plan with one item for each note. Two items can mean one note after a
+ *  shared `taskId` was changed. The one that the person placed stays: a pinned
+ *  one, then one that was moved by hand, then the one in the higher lane. */
+function planOnce(
+  plan: DailyPlanV1,
+  answer: TodayNotes,
+  manualOrder: ReadonlySet<string>,
+): DailyPlanV1 {
+  const rank = (item: DailyPlanItem) =>
+    item.pinned ? 0 : manualOrder.has(planItemRefKey(item.itemRef)) ? 1 : 2;
+  const pathOf = ({ itemRef }: DailyPlanItem) =>
+    itemRef.kind === "task" ? notePath(itemRef.taskId, answer) : null;
+  const kept = new Map<string, DailyPlanItem>();
+  for (const item of allPlanItems(plan).sort((a, b) => rank(a) - rank(b))) {
+    const path = pathOf(item);
+    if (path && !kept.has(path)) kept.set(path, item);
+  }
+  const keep = (item: DailyPlanItem) => {
+    const path = pathOf(item);
+    return !path || kept.get(path) === item;
+  };
+  return {
+    ...plan,
+    top: plan.top.filter(keep),
+    flexible: plan.flexible.filter(keep),
+    overflow: plan.overflow.filter(keep),
+  };
+}
+
 export function useTodayPlanner({
   getCaptureCandidates,
   commitments,
@@ -144,7 +173,7 @@ export function useTodayPlanner({
       // without a scan the plan would lose every item.
       const answer = notesRef.current ?? firstAnswer;
       if (!answer || !scanned) return "planUnread";
-      const existing = snap.plan ?? null;
+      const existing = snap.plan ? planOnce(snap.plan, answer, manualOrderRef.current) : null;
       const existingRefs = refsOf(existing);
       const taskRefs = existingRefs.filter((ref) => ref.kind === "task");
       const plannedIds = new Set(taskRefs.map((ref) => ref.taskId));
@@ -191,30 +220,6 @@ export function useTodayPlanner({
         (item) => item.resolution === "today" || item.resolution === "flexible",
       );
       const manualOrder = new Set(manualOrderRef.current);
-      // Two items can mean one note after a shared `taskId` was changed. One
-      // stays, and a pinned one before others.
-      const pinnedRefs = allPlanItems(existing)
-        .filter((item) => item.pinned)
-        .map((item) => item.itemRef);
-      const idOfPath = new Map<string, string>();
-      const isRepeated = (itemRef: PlanItemRef) => {
-        const path = itemRef.kind === "task" && notePath(itemRef.taskId, answer);
-        if (!path) return false;
-        if (!idOfPath.has(path)) idOfPath.set(path, itemRef.taskId);
-        return idOfPath.get(path) !== itemRef.taskId;
-      };
-      const repeated = new Set(
-        [...pinnedRefs, ...refsOf(proposed), ...existingRefs].filter(isRepeated).map(planItemRefKey),
-      );
-      const once = (plan: DailyPlanV1): DailyPlanV1 => {
-        const keep = (item: DailyPlanItem) => !repeated.has(planItemRefKey(item.itemRef));
-        return {
-          ...plan,
-          top: plan.top.filter(keep),
-          flexible: plan.flexible.filter(keep),
-          overflow: plan.overflow.filter(keep),
-        };
-      };
       for (const itemRef of [...existingRefs, ...refsOf(proposed)]) {
         if (itemRef.kind !== "task") continue;
         if (
@@ -225,16 +230,11 @@ export function useTodayPlanner({
           manualOrder.add(planItemRefKey(itemRef));
         }
       }
-      const merged = preserveProtected(
-        existing && once(existing),
-        once(proposed),
-        { manualOrder },
-        settings.topLaneSize,
-      );
+      const merged = preserveProtected(existing, proposed, { manualOrder }, settings.topLaneSize);
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) {
         return "planUnchanged";
       }
-      const diff = diffPlans(existing, merged);
+      const diff = diffPlans(snap.plan ?? null, merged);
       const changed =
         diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
       return changed > 0 ? merged : "planUnchanged";
