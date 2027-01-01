@@ -158,6 +158,32 @@ describe("useTeardownFlush", () => {
     expect(mocks.writeRecoveryCopy.mock.calls.map((call) => call[2])).toEqual(["left"]);
   });
 
+  it.each(["waits", "runs"])(
+    "copies what a live editor held when the surface was left while its save %s",
+    async (state) => {
+      let fail: () => void = () => {};
+      const save = () => new Promise<void>((_, reject) => (fail = () => reject(new Error("disk full"))));
+      const saver = createDebouncedSaver<{ draft: string }>(save, 250);
+      const editor = { draft: "left" };
+      saver.schedule(editor);
+      if (state === "runs") void saver.flush();
+      mocks.writeRecoveryCopy.mockResolvedValue("recovery/draft.md");
+      container = document.createElement("div");
+      root = createRoot(container);
+      function LiveProbe() {
+        useTeardownFlush(saver, (live) => ({ workPath: "/work", filePath: "a.md", content: live.draft }), t);
+        return null;
+      }
+      await act(async () => root?.render(createElement(LiveProbe)));
+      await act(async () => root?.unmount());
+      root = null;
+      editor.draft = "opened again";
+      fail();
+      await flushPendingSavesForQuit();
+      expect(mocks.writeRecoveryCopy.mock.calls.map((call) => call[2])).toEqual(["left"]);
+    },
+  );
+
   it("settles the old saver and registers the new one when the saver prop changes", async () => {
     const firstSave = vi.fn();
     const secondSave = vi.fn();

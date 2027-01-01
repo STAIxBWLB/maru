@@ -106,10 +106,11 @@ export function TodayBrainDump({
       // Any other end keeps the text as a recovery copy in its own workspace,
       // with the usual notice (#369, #381). Awaited so that a quit flush does
       // not report clean before the copy is written.
+      const shown = () => dayKey(value.workPath, value.logicalDay) === shownDayRef.current;
       let reason = "today.prepare.braindump.workspaceChanged";
       if (value.workPath === workPath) {
         reason = "today.prepare.braindump.saveFailed";
-        setStatus("saving");
+        if (shown()) setStatus("saving");
         const next = await mutate((day) => {
           if (day.logicalDay === value.logicalDay) {
             return { type: "setBrainDump", brainDump: value.text };
@@ -119,7 +120,7 @@ export function TodayBrainDump({
         });
         if (next) {
           // Saved, but the editor shows another workspace or day by now.
-          if (dayKey(value.workPath, value.logicalDay) !== shownDayRef.current) return;
+          if (!shown()) return;
           lastSavedRef.current = value.text;
           setStatus("saved");
           setUndoAvailable(true);
@@ -127,7 +128,7 @@ export function TodayBrainDump({
           return;
         }
       }
-      if (dayKey(value.workPath, value.logicalDay) === shownDayRef.current) setStatus("idle");
+      if (shown()) setStatus("idle");
       // mutate() logs the underlying error and resolves null, so the notice
       // can only say that Today did not take the edit (#373).
       const failure = new Error(t(reason));

@@ -504,6 +504,57 @@ describe("TodayPane", () => {
     expect(seen).toEqual(["2026-07-22"]);
   });
 
+  it.each(["ends", "meets a conflict"])(
+    "does not lead to Execute when a setup %s after Today was left",
+    async (how) => {
+      const { root } = await openExecute().pane;
+      const before = await vi.mocked(todayOpen).getMockImplementation()!("", "", "", "", "");
+      let answer: () => void = () => {};
+      vi.mocked(todayFinalizeSetup).mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            answer = () =>
+              how === "ends"
+                ? resolve({ snapshot: before, materialized: [], replayed: false })
+                : reject(new IpcError({ code: "today_conflict", message: "changed" }));
+          }),
+      );
+      let setup: Promise<unknown> = Promise.resolve();
+      await act(async () => {
+        setup = syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
+      });
+      await act(async () => root.unmount());
+      vi.mocked(todayOpen).mockClear();
+      await act(async () => {
+        answer();
+        expect(await setup).toBeNull();
+      });
+      expect(todayOpen).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not show on the next day that the setup of the day before failed", async () => {
+    const day = openExecute();
+    const { container } = await day.pane;
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    let answer: () => void = () => {};
+    vi.mocked(todayFinalizeSetup).mockImplementationOnce(
+      () => new Promise((_, reject) => (answer = () => reject(new Error("late failure")))),
+    );
+    let setup: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      setup = syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
+    });
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => void (await syncPanel.reload!()));
+    await act(async () => {
+      answer();
+      await setup;
+    });
+    expect(container.textContent).not.toContain("late failure");
+    vi.mocked(console.warn).mockRestore();
+  });
+
   it("does not finish a setup of the workspace that was left", async () => {
     const { root } = await openExecute().pane;
     const finalizeOfFirst = syncPanel.finalizeSetup!;

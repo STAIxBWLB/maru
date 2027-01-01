@@ -93,15 +93,17 @@ export function settleTeardownSave<T>(
  * The last settle of a saver whose surface is gone. Nothing else holds its
  * text any more, so a quit still finds the entry until the text is saved or
  * copied. A later try writes only the copy: the file itself can have been
- * opened and changed again since.
+ * opened and changed again since. So can a value that is a live editor, which
+ * is why the copy is made from what it held when the surface went away.
  */
 function settleUnmounted<T>(
   saver: SettlingDebouncedSaver<T>,
   describe: (value: T) => TeardownSaveTarget | null,
   t: Translate,
 ): void {
+  const value = saver.unsaved();
+  const target = value === null ? null : describe(value);
   const failure = saver.flushSettled().then((settled) => {
-    const target = settled.status === "failed" ? describe(settled.value) : null;
     return settled.status === "failed" && target ? { target, error: settled.error } : null;
   });
   const attempt = async (): Promise<"failed" | "ok"> => {

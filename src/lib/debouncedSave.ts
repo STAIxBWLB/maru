@@ -15,6 +15,8 @@ export interface SettlingDebouncedSaver<T> extends DebouncedSaver<T> {
    * resolving silently. Used by teardown paths (unmount, quit) that need to
    * tell a clean exit apart from a failed one. */
   flushSettled(): Promise<SaveSettlement<T>>;
+  /** The newest value that is not saved yet, also while its save runs. */
+  unsaved(): T | null;
 }
 
 export interface SaveQueue {
@@ -73,6 +75,7 @@ export function createDebouncedSaver<T>(
   // call that finds nothing newly pending can still await an already
   // in-flight save instead of reporting a false "clean".
   let activeSettlement: Promise<SaveSettlement<T>> | null = null;
+  let saving: T | null = null;
   // A monotonically increasing stamp assigned to every drained value. A
   // failed save's catch handler must only resurrect its own value as
   // pending when this is still the most recently drained attempt. A value
@@ -95,6 +98,7 @@ export function createDebouncedSaver<T>(
     latestDrainSeq = seq;
     pending = null;
     hasPending = false;
+    saving = value;
     const settlement: Promise<SaveSettlement<T>> = queue
       .enqueue(() => save(value))
       .then((): SaveSettlement<T> => ({ status: "saved" }))
@@ -114,7 +118,9 @@ export function createDebouncedSaver<T>(
     activeSettlement = settlement;
     inFlight = settlement.then(() => undefined);
     void settlement.finally(() => {
-      if (activeSettlement === settlement) activeSettlement = null;
+      if (activeSettlement !== settlement) return;
+      activeSettlement = null;
+      saving = null;
     });
     return settlement;
   };
@@ -144,6 +150,9 @@ export function createDebouncedSaver<T>(
         timer = null;
       }
       return drainSettled();
+    },
+    unsaved() {
+      return hasPending ? pending : saving;
     },
     cancel() {
       if (timer) clearTimeout(timer);

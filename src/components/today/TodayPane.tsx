@@ -128,6 +128,7 @@ export const TodayPane = memo(function TodayPane({
   const snapshotRef = useRef<TodaySnapshot | null>(null);
   const mutationQueueRef = useRef<Promise<void>>(Promise.resolve());
   const paneIdentityRef = useRef(0);
+  const closedRef = useRef(false);
   const workPathRef = useRef(workPath);
   const refreshGenerationRef = useRef(0);
   // Seeded with the mount-time epoch: only rollovers that happen while this
@@ -153,6 +154,13 @@ export const TodayPane = memo(function TodayPane({
     setSelectionError(null);
     setRefreshEpoch(0);
   }, [applySnapshot, workPath]);
+
+  useEffect(() => {
+    closedRef.current = false;
+    return () => {
+      closedRef.current = true;
+    };
+  }, []);
 
   const reload = useCallback(async () => {
     // A sync that outlived a change of workspace still holds the old reload,
@@ -314,8 +322,9 @@ export const TodayPane = memo(function TodayPane({
       if (!workPath || workPathRef.current !== workPath) return null;
       try {
         const outcome = await todayFinalizeSetup(workPath, request);
-        // The setup of a day or workspace that was left must not lead to Execute.
+        // The setup of a day, workspace or Today that was left must not lead to Execute.
         if (
+          closedRef.current ||
           identity !== paneIdentityRef.current ||
           outcome.snapshot.logicalDay !== snapshotRef.current?.logicalDay
         ) {
@@ -325,9 +334,12 @@ export const TodayPane = memo(function TodayPane({
         setRefreshError(null);
         return outcome;
       } catch (err) {
-        if (isTodayConflict(err)) await reload();
-        else console.warn("today finalize setup failed", err);
-        if (identity === paneIdentityRef.current) {
+        if (!isTodayConflict(err)) console.warn("today finalize setup failed", err);
+        else if (!closedRef.current) await reload();
+        if (
+          identity === paneIdentityRef.current &&
+          request.logicalDay === snapshotRef.current?.logicalDay
+        ) {
           setRefreshError(err instanceof Error ? err.message : String(err));
         }
         return null;

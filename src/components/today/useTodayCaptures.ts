@@ -4,20 +4,22 @@
 // day snapshot; accepted captures stay reversible plan items until the atomic
 // Finish setup command materializes them.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   applyCaptureDecision,
   buildCaptureCandidates,
   partitionCandidates,
 } from "../../lib/todayCapture";
-import type { CaptureCandidate, CaptureDecision } from "../../lib/today";
-import { useToday } from "./todayContext";
+import type { CaptureCandidate, CaptureDecision, TodayMutation } from "../../lib/today";
+import { dayKey, useToday, type TodayMutationBuilder } from "./todayContext";
 import { addDaysIso, planEdit } from "./todayPrepareUtils";
 
 export interface CaptureSessionEntry {
   decision: CaptureDecision;
   deferDate: string | null;
 }
+
+const NO_DECISIONS: ReadonlyMap<string, CaptureSessionEntry> = new Map();
 
 export interface TodayCaptures {
   /** All candidates minus session-dismissed ones. */
@@ -27,7 +29,7 @@ export interface TodayCaptures {
   /** Medium/low-confidence rows (behind the "제안" toggle). */
   suggestions: CaptureCandidate[];
   loading: boolean;
-  /** Session decision per captureId (absent = keep, the default state). */
+  /** Decisions of the shown day per captureId (absent = keep, the default state). */
   session: ReadonlyMap<string, CaptureSessionEntry>;
   decide: (candidate: CaptureCandidate, decision: CaptureDecision) => Promise<void>;
 }
@@ -41,7 +43,13 @@ export function useTodayCaptures({ onChanged }: UseTodayCapturesArgs): TodayCapt
   const { workPath, snapshot, mutate, refreshEpoch } = useToday();
   const [candidates, setCandidates] = useState<CaptureCandidate[]>([]);
   const [loading, setLoading] = useState(false);
-  const [session, setSession] = useState<Map<string, CaptureSessionEntry>>(new Map());
+  const shownDay = dayKey(workPath, snapshot?.logicalDay);
+  const shownDayRef = useRef(shownDay);
+  useEffect(() => {
+    shownDayRef.current = shownDay;
+  }, [shownDay]);
+  const [decided, setDecided] = useState({ day: shownDay, entries: NO_DECISIONS });
+  const session = decided.day === shownDay ? decided.entries : NO_DECISIONS;
 
   useEffect(() => {
     let cancelled = false;
@@ -89,58 +97,53 @@ export function useTodayCaptures({ onChanged }: UseTodayCapturesArgs): TodayCapt
 
   const decide = useCallback(
     async (candidate: CaptureCandidate, decision: CaptureDecision) => {
+      if (!snapshot) return;
+      const { logicalDay } = snapshot;
+      const deferDate = decision === "defer" ? addDaysIso(logicalDay, 1) : null;
+      let change: TodayMutation | TodayMutationBuilder;
       if (decision === "addToToday") {
         // Plan edit only — this must NOT create task notes or external
         // calendar events (those stay behind Finish setup / explicit opt-in).
-        if (!snapshot) return;
-        const next = await mutate(
-          planEdit(
-            snapshot.logicalDay,
-            (plan) => applyCaptureDecision({ plan, candidate, decision }).plan,
-          ),
+        change = planEdit(
+          logicalDay,
+          (plan) => applyCaptureDecision({ plan, candidate, decision }).plan,
         );
-        if (next) {
-          setSession((prev) =>
-            new Map(prev).set(candidate.captureId, { decision, deferDate: null }),
-          );
-          onChanged("capture");
-        }
-        return;
-      }
-      if (decision === "defer") {
-        const deferDate = snapshot ? addDaysIso(snapshot.logicalDay, 1) : null;
+      } else if (decision === "defer") {
         if (!deferDate) return;
-        const next = await mutate({
-          type: "setCaptureDecision",
-          captureId: candidate.captureId,
-          decision: "deferred",
-          deferDate,
-        });
-        if (next) {
-          setSession((prev) =>
-            new Map(prev).set(candidate.captureId, { decision, deferDate }),
-          );
-          onChanged("capture");
-        }
-        return;
-      }
-      if (decision === "dismiss") {
-        const next = await mutate({
+        // Tomorrow is counted from this day, so the next day must not take it.
+        change = (day) =>
+          day.logicalDay === logicalDay
+            ? {
+                type: "setCaptureDecision",
+                captureId: candidate.captureId,
+                decision: "deferred",
+                deferDate,
+              }
+            : null;
+      } else if (decision === "dismiss") {
+        change = {
           type: "setCaptureDecision",
           captureId: candidate.captureId,
           decision: "dismissed",
-        });
-        if (next) {
-          setSession((prev) =>
-            new Map(prev).set(candidate.captureId, { decision, deferDate: null }),
-          );
-          onChanged("capture");
-        }
+        };
+      } else {
+        // keep / edit: keep is the default state; edits happen after the task is
+        // materialized, so no separate capture editor is advertised here.
+        return;
       }
-      // keep / edit: keep is the default state; edits happen after the task is
-      // materialized, so no separate capture editor is advertised here.
+      const next = await mutate(change);
+      // Another workspace or day can list the same capture.
+      if (!next || shownDayRef.current !== shownDay) return;
+      setDecided((prev) => ({
+        day: shownDay,
+        entries: new Map(prev.day === shownDay ? prev.entries : []).set(candidate.captureId, {
+          decision,
+          deferDate,
+        }),
+      }));
+      onChanged("capture");
     },
-    [snapshot, mutate, onChanged],
+    [snapshot, shownDay, mutate, onChanged],
   );
 
   return useMemo(

@@ -556,6 +556,22 @@ describe("TodayPrepare", () => {
       expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
     });
 
+    it("does not say saving on the next day when its save starts late", async () => {
+      const answers: ((next: TodaySnapshot | null) => void)[] = [];
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot | null>((resolve) => answers.push(resolve))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await type(container, "메모 A2");
+      await act(async () => sleep(900));
+      await show(nextDay);
+      await act(async () => answers[0](SNAPSHOT));
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saving"));
+      await act(async () => answers[1](SNAPSHOT));
+    });
+
     it("is kept as a copy when its workspace has no day any more", async () => {
       const { container, show } = await renderPrepare();
       await type(container, "메모 A");
@@ -1326,6 +1342,39 @@ describe("TodayPrepare", () => {
       { kind: "capture", captureId: "c1" },
       { kind: "capture", captureId: "c2" },
     ]);
+  });
+
+  it("does not defer a capture of the day before to the next day itself", async () => {
+    const { container, mutate, stored } = await renderPrepare();
+    stored({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" });
+    const defer = buttonByLabel(container, translate("ko", "today.capture.action.defer"))!;
+    await act(async () => defer.click());
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["workspace", SNAPSHOT, "/tmp/other"],
+    ["day", { ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" }, "/tmp/work"],
+  ])("does not show a capture as added in the next %s", async (_what, next, workPath) => {
+    let accept: () => void = () => {};
+    const { container, show } = await renderPrepare(
+      SNAPSHOT,
+      vi.fn(() => new Promise<TodaySnapshot>((resolve) => (accept = () => resolve(SNAPSHOT)))),
+    );
+    const label = translate("ko", "today.capture.action.add");
+    await act(async () => buttonByLabel(container, label)!.click());
+    await show(next, workPath);
+    await act(async () => accept());
+    expect(container.textContent).not.toContain(translate("ko", "today.capture.state.added"));
+  });
+
+  it("forgets the choices about captures when another workspace is shown", async () => {
+    const { container, show } = await renderPrepare();
+    const added = translate("ko", "today.capture.state.added");
+    await act(async () => buttonByLabel(container, translate("ko", "today.capture.action.add"))!.click());
+    expect(container.textContent).toContain(added);
+    await show(SNAPSHOT, "/tmp/other");
+    expect(container.textContent).not.toContain(added);
   });
 
   it("writes an edited outcome to its item when the order changed meanwhile", async () => {
