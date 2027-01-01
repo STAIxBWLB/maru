@@ -43,6 +43,7 @@ import { TaskSheet } from "./TaskSheet";
 import { TodayStageScaffold } from "./TodayStageScaffold";
 import { TodaySyncStatus } from "./TodaySyncStatus";
 import { useToday } from "./todayContext";
+import { planEdit } from "./todayPrepareUtils";
 import { TodayNotesNotice } from "./TodayNotesNotice";
 import {
   entryOfItem,
@@ -206,26 +207,39 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   };
 
   const togglePin = (item: DailyPlanItem) => {
-    if (!plan) return;
+    if (!snapshot) return;
     const flip = (items: DailyPlanItem[]) =>
       items.map((entry) =>
         planItemRefKey(entry.itemRef) === planItemRefKey(item.itemRef)
           ? { ...entry, pinned: !entry.pinned }
           : entry,
       );
-    void mutate({
-      type: "setPlan",
-      plan: { ...plan, top: flip(plan.top), flexible: flip(plan.flexible) },
-    });
+    void mutate(
+      planEdit(snapshot.logicalDay, (current) => ({
+        ...current,
+        top: flip(current.top),
+        flexible: flip(current.flexible),
+      })),
+    );
   };
 
   const promote = (item: DailyPlanItem) => {
-    if (!plan || top.length >= topLaneSize) return;
-    const nextTop = [...top, { ...item, lane: "top" as const, order: top.length }];
-    const nextFlexible = plan.flexible
-      .filter((entry) => planItemRefKey(entry.itemRef) !== planItemRefKey(item.itemRef))
-      .map((entry, index) => ({ ...entry, order: index }));
-    void mutate({ type: "setPlan", plan: { ...plan, top: nextTop, flexible: nextFlexible } });
+    if (!snapshot || top.length >= topLaneSize) return;
+    const isItem = (entry: DailyPlanItem) =>
+      planItemRefKey(entry.itemRef) === planItemRefKey(item.itemRef);
+    void mutate(
+      planEdit(snapshot.logicalDay, (current) => {
+        const queued = current.flexible.find(isItem);
+        if (!queued || current.top.length >= topLaneSize) return null;
+        return {
+          ...current,
+          top: [...current.top, { ...queued, lane: "top", order: current.top.length }],
+          flexible: current.flexible
+            .filter((entry) => !isItem(entry))
+            .map((entry, index) => ({ ...entry, order: index })),
+        };
+      }),
+    );
   };
 
   const openSheet = (item: DailyPlanItem) => {

@@ -22,6 +22,7 @@ import type {
 import type { DocumentPayload, TaskNoteRow } from "../../lib/types";
 import type { TodayContextValue } from "./todayContext";
 import { TodayContext } from "./todayContext";
+import { queuedMutate } from "./queuedMutate.testing";
 import { TodayExecute } from "./TodayExecute";
 
 vi.mock("../../lib/api", async (importOriginal) => {
@@ -200,7 +201,7 @@ async function renderExecute(
     timezone: "Asia/Seoul",
     snapshot,
     loading: false,
-    mutate,
+    mutate: queuedMutate(snapshot, mutate).mutate,
     reload,
   };
   const container = document.createElement("div");

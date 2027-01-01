@@ -91,13 +91,21 @@ export function noteKey(id: string, notes: TodayNotes | null): string | null | u
   return entry ? (entry.taskId ?? entry.relPath) : null;
 }
 
-/** Whether two item ids mean the same note. */
+/** Whether two item ids mean the same note. Two notes can have one `taskId`. */
 export function sameNote(a: string, b: string, notes: TodayNotes | null): boolean {
+  const noteOfA = entryOfItem(notes?.items[a]);
+  const noteOfB = entryOfItem(notes?.items[b]);
+  if (noteOfA && noteOfB) return noteOfA.relPath === noteOfB.relPath;
   const keyOf = (id: string) => {
     const key = noteKey(id, notes);
     return key === undefined ? id : key;
   };
   return a === b || (keyOf(a) !== null && keyOf(a) === keyOf(b));
+}
+
+/** Whether a task could be the note of an item that is not certain. */
+export function couldBeItem(task: TaskEntry, notes: TodayNotes): boolean {
+  return notes.items[task.relPath]?.state === "uncertain";
 }
 
 export function isDoneItem(item: TodayItemNote | undefined): boolean {

@@ -10,7 +10,6 @@ import type {
   DailyPlanV1,
   PlanItemRef,
   TaskEvent,
-  TodayMutation,
   TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
@@ -171,6 +170,8 @@ function doc(relPath: string, content: string, revision = "rev-j1"): DocumentPay
   };
 }
 
+const roots: ReturnType<typeof createRoot>[] = [];
+
 interface RenderResult {
   container: HTMLElement;
   root: ReturnType<typeof createRoot>;
@@ -200,12 +201,13 @@ async function renderReview(options?: {
     timezone: "Asia/Seoul",
     snapshot: options?.snapshot ?? SNAPSHOT,
     loading: false,
-    mutate: vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>(async () => null),
+    mutate: async () => null,
     reload: async () => {},
   };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
+  roots.push(root);
   await act(async () => {
     root.render(
       <LocaleContext.Provider
@@ -231,7 +233,8 @@ describe("TodayReview", () => {
     Element.prototype.scrollIntoView = vi.fn();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => roots.splice(0).forEach((root) => root.unmount()));
     vi.clearAllMocks();
     document.body.innerHTML = "";
   });

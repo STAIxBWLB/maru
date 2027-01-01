@@ -638,7 +638,7 @@ export function createAutoPlanner(deps: AutoPlannerDeps): AutoPlanner {
   ) => {
     // Stale discard: a newer schedule/cancel superseded this run, or the
     // snapshot moved on while the run was in flight — drop the result.
-    const stale =
+    let stale =
       runGeneration !== generation || (deps.getSnapshot()?.revision ?? null) !== startRevision;
     if (!stale && result && startRevision !== null) {
       try {
@@ -646,8 +646,9 @@ export function createAutoPlanner(deps: AutoPlannerDeps): AutoPlanner {
         // firing mid-apply queues a rerun instead of racing the mutation.
         await deps.mutate({ type: "setPlan", plan: result }, startRevision);
       } catch {
-        // Apply failures (e.g. revision conflict) are non-fatal; the next
-        // scheduled run replans from the newer snapshot.
+        // Apply failures are non-fatal. When the snapshot moved on while the
+        // plan waited for its turn, the change is still unplanned.
+        stale = (deps.getSnapshot()?.revision ?? null) !== startRevision;
       }
     }
     running = false;

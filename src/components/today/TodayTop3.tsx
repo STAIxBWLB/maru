@@ -20,14 +20,13 @@ import type {
   CaptureCandidate,
   DailyPlanItem,
   PlanItemRef,
-  TodayMutation,
   TodayNotes,
 } from "../../lib/today";
 import { canNameTask, itemsByTask } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
 import { usePointerReorder } from "../ui/usePointerReorder";
-import { emptyPlanShell, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
-import { entryOfItem, noteKey, noteTitle } from "./useTodayNotes";
+import { planEdit, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
+import { couldBeItem, entryOfItem, noteKey, noteTitle, sameNote } from "./useTodayNotes";
 
 interface TodayTop3Props {
   /** What the picker offers. */
@@ -56,7 +55,7 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
   const topLaneSize = settings.topLaneSize;
 
   const [announcement, setAnnouncement] = useState("");
-  const [editingIndex, setEditingIndex] = useState<number | null>(null);
+  const [editingKey, setEditingKey] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
   const [adding, setAdding] = useState(false);
   const [addOutcome, setAddOutcome] = useState("");
@@ -101,13 +100,10 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
         task.status !== "cancelled" &&
         task.status !== "backlog" &&
         canNameTask(task, noteKeyOf) &&
+        !couldBeItem(task, notes) &&
         planned(task) === undefined,
     );
   }, [tasks, snapshot, notes]);
-
-  const applyMutation = async (mutation: TodayMutation) => {
-    await mutate(mutation);
-  };
 
   const persistOrder = (
     ordered: DailyPlanItem[],
@@ -119,9 +115,17 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
     setOptimisticTop(reindexed);
     markManualOrder(reindexed.map((item) => item.itemRef));
     setAnnouncement(t("today.top3.moved", { title: displayTitle(moved), rank: to + 1 }));
-    const plan = { ...(snapshot.plan ?? emptyPlanShell(snapshot)), top: reindexed };
+    const rank = new Map(reindexed.map((item) => [planItemKey(item), item.order]));
+    const rankOf = (item: DailyPlanItem) => rank.get(planItemKey(item)) ?? rank.size + item.order;
     const mutationId = ++orderMutationRef.current;
-    void applyMutation({ type: "setPlan", plan }).finally(() => {
+    void mutate(
+      planEdit(snapshot.logicalDay, (plan) => ({
+        ...plan,
+        top: [...plan.top]
+          .sort((a, b) => rankOf(a) - rankOf(b))
+          .map((item, order) => ({ ...item, order })),
+      })),
+    ).finally(() => {
       if (orderMutationRef.current === mutationId) setOptimisticTop(null);
     });
   };
@@ -165,18 +169,26 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
       onOpenTaskSheet(item.itemRef.taskId);
       return;
     }
-    setEditingIndex(index);
-    setEditValue(item?.outcome ?? "");
+    if (!item) return;
+    setEditingKey(planItemKey(item));
+    setEditValue(item.outcome ?? "");
   };
 
   const commitEdit = () => {
-    if (editingIndex === null || !snapshot) return;
-    const next = top.map((item, index) =>
-      index === editingIndex ? { ...item, outcome: editValue.trim() || null } : item,
+    if (editingKey === null || !snapshot) return;
+    const edited = (items: DailyPlanItem[]) =>
+      items.map((item) =>
+        planItemKey(item) === editingKey ? { ...item, outcome: editValue.trim() || null } : item,
+      );
+    void mutate(
+      planEdit(snapshot.logicalDay, (plan) => ({
+        ...plan,
+        top: edited(plan.top),
+        flexible: edited(plan.flexible),
+        overflow: edited(plan.overflow),
+      })),
     );
-    const plan = { ...(snapshot.plan ?? emptyPlanShell(snapshot)), top: next };
-    void applyMutation({ type: "setPlan", plan });
-    setEditingIndex(null);
+    setEditingKey(null);
   };
 
   const openAdd = () => {
@@ -205,10 +217,22 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
       proposedBlock: null,
       calendarSync: { status: "none" },
     };
-    const next = [...top, item];
-    markManualOrder(next.map((entry) => entry.itemRef));
-    const plan = { ...(snapshot.plan ?? emptyPlanShell(snapshot)), top: next };
-    void applyMutation({ type: "setPlan", plan }).then(() => onChanged("tasks"));
+    markManualOrder([...top, item].map((entry) => entry.itemRef));
+    let full = false;
+    void mutate(
+      planEdit(snapshot.logicalDay, (plan) => {
+        full = plan.top.length >= topLaneSize;
+        const planned = [...plan.top, ...plan.flexible, ...plan.overflow].some(
+          ({ itemRef }) =>
+            itemRef.kind === "task" && sameNote(itemRef.taskId, addTaskId, notes),
+        );
+        if (planned || full) return null;
+        return { ...plan, top: [...plan.top, { ...item, order: plan.top.length }] };
+      }),
+    ).then((next) => {
+      if (!next && full) setShowMaxWarning(true);
+      onChanged("tasks");
+    });
     setAdding(false);
   };
 
@@ -255,14 +279,14 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
                   />
                 </button>
                 <span className="today-top3-rank">{index + 1}</span>
-                {editingIndex === index ? (
+                {editingKey === id ? (
                   <input
                     className="today-top3-edit-input"
                     value={editValue}
                     onChange={(event) => setEditValue(event.target.value)}
                     onKeyDown={(event) => {
                       if (event.key === "Enter") commitEdit();
-                      if (event.key === "Escape") setEditingIndex(null);
+                      if (event.key === "Escape") setEditingKey(null);
                     }}
                     placeholder={t("today.top3.outcomePlaceholder")}
                     aria-label={t("today.top3.editOutcome")}
@@ -291,7 +315,7 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
                   >
                     <ArrowDown size={14} strokeWidth={1.9} aria-hidden="true" />
                   </button>
-                  {editingIndex === index ? (
+                  {editingKey === id ? (
                     <button
                       type="button"
                       className="today-icon-button today-icon-button-sm"

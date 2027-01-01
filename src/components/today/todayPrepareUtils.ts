@@ -3,6 +3,7 @@
 
 import type { CaptureCandidate, DailyPlanV1, PlanItemRef, TodaySnapshot } from "../../lib/today";
 import type { TaskEntry } from "../../lib/tasks";
+import type { TodayMutationBuilder } from "./todayContext";
 
 /** Empty plan used as the base when the day's first plan edit (capture add /
  *  manual outcome) lands before any planner run produced one. */
@@ -15,6 +16,19 @@ export function emptyPlanShell(snapshot: TodaySnapshot): DailyPlanV1 {
     overflow: [],
     reasons: [],
     warnings: [],
+  };
+}
+
+/** A change of the plan for the write queue. It is for one day only: after a
+ *  rollover the plan belongs to another one. */
+export function planEdit(
+  logicalDay: string,
+  edit: (plan: DailyPlanV1) => DailyPlanV1 | null,
+): TodayMutationBuilder {
+  return (current) => {
+    if (current.logicalDay !== logicalDay) return null;
+    const plan = edit(current.plan ?? emptyPlanShell(current));
+    return plan && { type: "setPlan", plan };
   };
 }
 

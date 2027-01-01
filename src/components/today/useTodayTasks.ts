@@ -14,8 +14,9 @@ import { useToday } from "./todayContext";
 export interface TodayTasks {
   /** Most recently scanned task rows (empty until the first scan lands). */
   tasks: TaskEntry[];
-  /** Re-scan and return the fresh rows (callers needing the result inline). */
-  refresh: () => Promise<TaskEntry[]>;
+  /** Re-scan and return the fresh rows (callers needing the result inline).
+   *  Null when the scan failed: that is not a workspace without tasks. */
+  refresh: () => Promise<TaskEntry[] | null>;
 }
 
 export function useTodayTasks(): TodayTasks {
@@ -25,7 +26,7 @@ export function useTodayTasks(): TodayTasks {
   // A scan that was overtaken by a later one must not replace its rows.
   const scanSeq = useRef(0);
 
-  const refresh = useCallback(async (): Promise<TaskEntry[]> => {
+  const refresh = useCallback(async (): Promise<TaskEntry[] | null> => {
     if (!workPath) return [];
     const seq = ++scanSeq.current;
     try {
@@ -33,7 +34,7 @@ export function useTodayTasks(): TodayTasks {
       if (seq === scanSeq.current) setTasks(entries);
       return entries;
     } catch {
-      return [];
+      return null;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshEpoch is the deliberate re-fetch trigger from useToday(); the callback body doesn't read it directly but must be re-created so callers pick up the bump
   }, [workPath, refreshEpoch]);

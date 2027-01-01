@@ -12,7 +12,7 @@ import {
 } from "../../lib/todayCapture";
 import type { CaptureCandidate, CaptureDecision } from "../../lib/today";
 import { useToday } from "./todayContext";
-import { addDaysIso, emptyPlanShell } from "./todayPrepareUtils";
+import { addDaysIso, planEdit } from "./todayPrepareUtils";
 
 export interface CaptureSessionEntry {
   decision: CaptureDecision;
@@ -93,10 +93,12 @@ export function useTodayCaptures({ onChanged }: UseTodayCapturesArgs): TodayCapt
         // Plan edit only — this must NOT create task notes or external
         // calendar events (those stay behind Finish setup / explicit opt-in).
         if (!snapshot) return;
-        const plan = snapshot.plan ?? emptyPlanShell(snapshot);
-        const outcome = applyCaptureDecision({ plan, candidate, decision });
-        if (!outcome.mutation) return;
-        const next = await mutate(outcome.mutation);
+        const next = await mutate(
+          planEdit(
+            snapshot.logicalDay,
+            (plan) => applyCaptureDecision({ plan, candidate, decision }).plan,
+          ),
+        );
         if (next) {
           setSession((prev) =>
             new Map(prev).set(candidate.captureId, { decision, deferDate: null }),

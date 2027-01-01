@@ -669,6 +669,20 @@ describe("createAutoPlanner", () => {
     expect(autoPlanner.running).toBe(false);
   });
 
+  it("plans again when the snapshot moved on before the plan could be stored", async () => {
+    const mutate = vi.fn(async () => {
+      snapshot = { ...snapshot, revision: "rev-2" };
+      throw new Error("outdated");
+    });
+    const { autoPlanner, invokePlan } = planner({ mutate });
+    invokePlan.mockResolvedValueOnce(plan());
+    autoPlanner.schedule("tasks");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(invokePlan.mock.calls.map(([ctx]) => ctx.inputRevision)).toEqual(["rev-1", "rev-2"]);
+  });
+
   it("keeps a single active run and re-runs with the latest reason", async () => {
     const reasons: string[] = [];
     let release!: () => void;
