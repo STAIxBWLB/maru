@@ -105,15 +105,14 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
     [t],
   );
 
-  const deferredCancelledIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const event of events ?? []) {
-      if ((event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId) {
-        ids.add(event.taskId);
-      }
-    }
-    return ids;
-  }, [events]);
+  const deferrals = useMemo(
+    () =>
+      (events ?? []).filter(
+        (event) =>
+          (event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId,
+      ),
+    [events],
+  );
 
   const planItems = useMemo(
     () => [
@@ -153,31 +152,33 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
       const decided =
         itemNote?.state === "closed" ||
         (ref.kind === "task" &&
-          (deferredCancelledIds.has(ref.taskId) ||
-            (entry !== null && deferredCancelledIds.has(taskKeyOf(entry)))));
+          deferrals.some((event) => {
+            if (event.taskId === ref.taskId) return true;
+            if (!itemNote || !("note" in itemNote) || !entry) return false;
+            // Two notes can have one taskId, so the path in the event decides.
+            const { taskPath } = (event.payload ?? {}) as { taskPath?: string };
+            return taskPath
+              ? [entry.relPath, ...itemNote.note.earlierPaths].includes(taskPath)
+              : event.taskId === taskKeyOf(entry);
+          }));
       if (!decided) unresolved.push({ key, title });
     }
     const completedUnplanned: GroupRow[] = (notes?.completed ?? [])
       .filter(({ note }) => !note || !plannedPaths.has(note.relPath))
       .map(({ title, note }, index) => ({ key: note?.relPath ?? `trashed:${index}`, title }));
-    const deferredCancelled: GroupRow[] = (events ?? [])
-      .filter(
-        (event) =>
-          (event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId,
-      )
-      .map((event) => {
-        const payload = (event.payload ?? {}) as { deferDate?: string };
-        return {
-          key: `${event.kind}:${event.taskId}:${event.ts}`,
-          title: titleFor(event.taskId!),
-          detail:
-            event.kind === "task_deferred"
-              ? t("today.review.deferred.deferred", { date: payload.deferDate ?? "" })
-              : t("today.review.deferred.cancelled"),
-        };
-      });
+    const deferredCancelled: GroupRow[] = deferrals.map((event) => {
+      const payload = (event.payload ?? {}) as { deferDate?: string };
+      return {
+        key: `${event.kind}:${event.taskId}:${event.ts}`,
+        title: titleFor(event.taskId!),
+        detail:
+          event.kind === "task_deferred"
+            ? t("today.review.deferred.deferred", { date: payload.deferDate ?? "" })
+            : t("today.review.deferred.cancelled"),
+      };
+    });
     return { completedPlanned, completedUnplanned, plannedNotCompleted, unresolved, deferredCancelled };
-  }, [planItems, notes, deferredCancelledIds, events, tasks, t]);
+  }, [planItems, notes, deferrals, tasks, t]);
 
   const saveReflection = async () => {
     if (!workPath || !journalPath || !journal) return;

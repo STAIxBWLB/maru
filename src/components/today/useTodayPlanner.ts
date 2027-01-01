@@ -26,7 +26,7 @@ import {
   type AutoPlanner,
 } from "../../lib/todayPlan";
 import { dayKey, useToday } from "./todayContext";
-import { couldBeItem, noteKey, sameNote } from "./useTodayNotes";
+import { couldBeItem, notePath, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
 /** How a manual plan run ended, as the brain dump panel says it. */
@@ -175,7 +175,7 @@ export function useTodayPlanner({
         capacityMinutes: capacity.focusCapMinutes,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
         topLaneSize: settings.topLaneSize,
-        noteKeyOf: (id) => noteKey(id, answer),
+        notePathOf: (id) => notePath(id, answer),
       });
       // The stored decisions say which carried-over items the person placed, so
       // their lane stays also after Prepare was left and opened again.

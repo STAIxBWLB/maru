@@ -1270,6 +1270,23 @@ describe("TodayPrepare", () => {
       .toEqual([{ kind: "task", taskId: twin.relPath }]);
   });
 
+  it("gives each of two notes with one taskId its own estimate", async () => {
+    const twins = [90, 10].map((estimateMinutes, index) =>
+      noteRow(`twin-${index}`, { frontmatter: { taskId: "task-1", status: "active", estimateMinutes } }));
+    vi.mocked(scanTaskNotes).mockResolvedValue(twins);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(twins));
+    const [first, second] = twins.map((row, order) => ({
+      ...planItem({ kind: "task", taskId: row.relPath }, order, 30), estimateProvisional: true,
+    }));
+    const start = { ...SNAPSHOT, yesterday: [], plan: { ...PLAN, top: [first, second] } };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    expect(Object.fromEntries([...stored().plan!.top, ...stored().plan!.flexible].map((item) => [
+      (item.itemRef as { taskId: string }).taskId, item.estimateMinutes,
+    ]))).toEqual({ [twins[0].relPath]: 90, [twins[1].relPath]: 10 });
+  });
+
   it("leaves an item of Top 3 in its place for the choice today, also above the limit", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
     const start = {

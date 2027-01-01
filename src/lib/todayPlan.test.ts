@@ -264,23 +264,60 @@ describe("items that name a note by another key", () => {
     return [...built.top, ...built.flexible, ...built.overflow].map((entry) => entry.itemRef);
   };
   const tasks = [task({ taskId: "t1", relPath: PATH })];
-  const noteKeyOf = (id: string) => (id === PATH ? "t1" : undefined);
+  const notePathOf = (id: string) => (id === PATH ? PATH : undefined);
 
   it("keeps the reference that the plan has", () => {
     const pinned = plan({ top: [item({ key: `task:${PATH}` })] });
-    expect(planOf({ tasks, pinned, noteKeyOf })).toEqual([{ kind: "task", taskId: PATH }]);
+    expect(planOf({ tasks, pinned, notePathOf })).toEqual([{ kind: "task", taskId: PATH }]);
   });
 
   it("does not place the note of an item that asks for a decision", () => {
     const yesterday: YesterdayItem[] = [{ taskId: PATH, title: "a", status: "todo", resolution: null }];
-    expect(planOf({ tasks, yesterday, noteKeyOf })).toEqual([]);
+    expect(planOf({ tasks, yesterday, notePathOf })).toEqual([]);
   });
 
   it("does not place a note whose path names another note", () => {
     const reused = [task({ relPath: PATH })];
     expect(planOf({ tasks: reused })).toEqual([{ kind: "task", taskId: PATH }]);
-    expect(planOf({ tasks: reused, noteKeyOf: () => "tasks/archive/a.md" })).toEqual([]);
-    expect(planOf({ tasks: reused, noteKeyOf: () => null })).toEqual([]);
+    expect(planOf({ tasks: reused, notePathOf: () => "tasks/archive/a.md" })).toEqual([]);
+    expect(planOf({ tasks: reused, notePathOf: () => null })).toEqual([]);
+  });
+
+  describe("when two notes have one taskId", () => {
+    const TWIN = "tasks/active/b.md";
+    const twins = [
+      task({ taskId: "t1", relPath: PATH, estimateMinutes: 90 }),
+      task({ taskId: "t1", relPath: TWIN, estimateMinutes: 10 }),
+    ];
+    // Rust does not choose a note for the shared taskId.
+    const twinPathOf = (id: string) => (id === PATH || id === TWIN ? id : null);
+    const estimates = (pinned: DailyPlanV1) => {
+      const built = buildDeterministicPlan({
+        logicalDay: DAY, inputRevision: "rev-1", tasks: twins, acceptedCaptures: [], yesterday: [],
+        pinned, notePathOf: twinPathOf,
+      });
+      return [...built.top, ...built.flexible].map((entry) => [
+        planItemRefKey(entry.itemRef), entry.estimateMinutes,
+      ]);
+    };
+
+    it("keeps each item with its own note", () => {
+      const pinned = plan({
+        top: [item({ key: `task:${PATH}`, lane: "top" })],
+        flexible: [item({ key: `task:${TWIN}` })],
+      });
+      expect(estimates(pinned)).toEqual([[`task:${PATH}`, 90], [`task:${TWIN}`, 10]]);
+    });
+
+    it("does not take the item of one note for the other", () => {
+      const pinned = plan({ top: [item({ key: `task:${PATH}`, lane: "top" })] });
+      expect(estimates(pinned).map(([key]) => key)).toEqual(["task:t1", `task:${PATH}`]);
+    });
+
+    it("places the shared taskId once", () => {
+      expect(estimates(plan())).toHaveLength(1);
+      expect(estimates(plan({ top: [item({ key: "task:t1", lane: "top" })] }))).toHaveLength(1);
+    });
   });
 });
 

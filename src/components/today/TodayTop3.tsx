@@ -26,7 +26,7 @@ import { canNameTask, itemsByTask } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
 import { usePointerReorder } from "../ui/usePointerReorder";
 import { planEdit, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
-import { couldBeItem, entryOfItem, noteKey, noteTitle, sameNote } from "./useTodayNotes";
+import { couldBeItem, entryOfItem, notePath, noteTitle, sameNote } from "./useTodayNotes";
 
 interface TodayTop3Props {
   /** What the picker offers. */
@@ -83,14 +83,14 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
     // Only the answer says which tasks these are.
     if (!notes) return [];
     const plan = snapshot?.plan;
-    const noteKeyOf = (id: string) => noteKey(id, notes);
+    const notePathOf = (id: string) => notePath(id, notes);
     const planned = itemsByTask(
       [...(plan?.top ?? []), ...(plan?.flexible ?? []), ...(plan?.overflow ?? [])]
         .map((item) => item.itemRef)
         .filter((ref): ref is Extract<PlanItemRef, { kind: "task" }> => ref.kind === "task")
         .map((ref) => ref.taskId),
       (id) => id,
-      noteKeyOf,
+      notePathOf,
     );
     // A plan item for an id that two notes share would name neither of them.
     const seen = new Set<string>();
@@ -108,7 +108,7 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
         task.status !== "cancelled" &&
         task.status !== "backlog" &&
         !shared.has(taskKeyOf(task)) &&
-        canNameTask(task, noteKeyOf) &&
+        canNameTask(task, notePathOf) &&
         !couldBeItem(task, notes) &&
         planned(task) === undefined,
     );
