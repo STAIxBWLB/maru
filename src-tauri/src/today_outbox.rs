@@ -1353,6 +1353,13 @@ fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRe
     }
 }
 
+/// Whether a later sync tries this request without the person: none sends a task
+/// request, and each skips one that waits for the sign-in.
+fn sync_takes(record: &OutboxRecord) -> bool {
+    record.op.is_calendar()
+        && (record.status != OutboxStatus::AuthBlocked || send_gate::insert_unconfirmed(record))
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -1458,8 +1465,7 @@ fn drain_record(
                 match send_lock::sending(work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
-                        // No sync sends a task request by itself.
-                        let later = if current.op.is_calendar() {
+                        let later = if sync_takes(&current) {
                             ", or leave this request to a later sync"
                         } else {
                             ""
@@ -1508,11 +1514,7 @@ fn drain_record(
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
                 Decision::Hold(mut reason) if run.chosen => {
-                    if !current.op.is_calendar()
-                        || current.status == OutboxStatus::AuthBlocked
-                            && !send_gate::insert_unconfirmed(&current)
-                    {
-                        // No automatic run takes this row, so only the person tries again.
+                    if !sync_takes(&current) {
                         reason = reason.replace("next sync", "next Retry");
                     }
                     run.leave(&current, UnfinishedState::Held, reason);
