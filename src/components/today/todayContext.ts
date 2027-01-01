@@ -28,6 +28,8 @@ export interface TodayContextValue {
   /** TasksSettings.defaultTaskList — the Google Tasks list a web `upsert`
    *  creates into when the note names none. */
   defaultTaskList?: string | null;
+  /** `workspace.config.yaml` sets that list, not the settings of the app. */
+  taskListFromWorkspace?: boolean;
   /** Loaded day snapshot. Null = degraded read-only mode (backend
    *  unavailable or `today.enabled` off); the shell still renders. */
   snapshot: TodaySnapshot | null;

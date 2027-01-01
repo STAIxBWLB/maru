@@ -540,7 +540,8 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
-        let missing = || "The matching task note is missing.".to_string();
+        let missing =
+            || format!("{rel} is missing. Put the note back, then repair the task list again.");
         return Err(repair_conflict(sends.err().unwrap_or_else(missing)));
     }
     let raw = fs::read_to_string(&note)
@@ -548,7 +549,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // Either spelling makes the retry a change of that task.
     if link_of(record.op, &raw).0.is_some() {
         return Err(repair_conflict(
-            "The matching task is already linked to a provider task.",
+            "The matching task is already linked to a provider task. Choose Retry to update that task.",
         ));
     }
 
@@ -569,19 +570,19 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     }
     if !has_unusable_task_list_linkage(&record) {
         return Err(repair_conflict(
-            "The stored task-list linkage is no longer eligible for repair.",
+            "The task-list linkage is not eligible for repair: Google has not refused this list since the last change of the request. Choose Retry; if Google refuses it again, repair it then.",
         ));
     }
     // The request keeps the list of its last call, so this one was refused.
     if note_list_id.is_none() && current_list_id == Some(default_task_list_id) {
         return Err(repair_conflict(
-            "The request already has the default task list. Choose another one in the Tasks settings.",
+            "The request already has the default task list. Set another default task list first.",
         ));
     }
     if let Some(note_list_id) = note_list_id.as_deref().filter(|value| !value.is_empty()) {
         if note_list_id != default_task_list_id && Some(note_list_id) != current_list_id {
             return Err(repair_conflict(
-                "The task note has a different task-list linkage. Repair was not applied.",
+                "The task note names another task list. Choose Retry to send the request to that list.",
             ));
         }
     }
@@ -616,7 +617,22 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         replace_note(workspace, &work, record.op, &rel, &raw, &updated_note)
             .map_err(repair_conflict)?;
     }
-    write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
+    if let Err(err) = write_record_in_transaction(lease, &work, &record) {
+        // Or the next scheduled try sends the task to a list that the request
+        // does not name.
+        let restored = if updated_note == raw {
+            Ok(())
+        } else {
+            replace_note(workspace, &work, record.op, &rel, &updated_note, &raw)
+        };
+        let note = restored.map_or_else(
+            |kept| format!("{rel} already has the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the new list"),
+            |()| format!("{rel} is as it was"),
+        );
+        return Err(repair_conflict(format!(
+            "Cannot store the repair of the request: {err}. {note}. Check that Maru can write into .maru, then repair the task list again"
+        )));
+    }
     Ok(WebActionLinkageRepairOutcome { changed: true })
 }
 
@@ -1732,6 +1748,7 @@ mod tests {
     mod receipt_recovery;
 
     use super::*;
+    use crate::today_outbox::tests::gws_failure_text;
     use crate::today_outbox::{list_records, write_record, OutboxOp, OutboxStatus};
     use crate::today_store::today_mutate;
 
@@ -1783,7 +1800,8 @@ mod tests {
         apply_with_list(tmp, "invalid-list");
         let mut record = list_records(tmp.path()).unwrap().pop().unwrap();
         record.status = OutboxStatus::AuthBlocked;
-        record.last_error = Some("Invalid task list".to_string());
+        record.last_error = Some(gws_failure_text(400, "Invalid task list ID"));
+        record.list_repaired = Some(false);
         write_record(tmp.path(), &record).unwrap();
         read_record(tmp.path(), &record.id).unwrap()
     }
@@ -1828,7 +1846,8 @@ mod tests {
         let mut record = list_records(tmp.path()).unwrap().pop().unwrap();
         assert_eq!(record.payload.as_ref().unwrap().title, "Synthetic task");
         record.status = OutboxStatus::AuthBlocked;
-        record.last_error = Some("Invalid task list".into());
+        record.last_error = Some(gws_failure_text(400, "Invalid task list ID"));
+        record.list_repaired = Some(false);
         write_record(tmp.path(), &record).unwrap();
         let record = read_record(tmp.path(), &record.id).unwrap();
         let repaired = run(ipc::web_action_repair_task_list_linkage(
@@ -2592,7 +2611,11 @@ mod tests {
         let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
         let record = blocked_web_upsert(&tmp);
         let error = repair(&tmp, &record, "invalid-list").unwrap_err();
-        assert!(error.message.contains("settings"), "{}", error.message);
+        assert!(
+            error.message.contains("another default"),
+            "{}",
+            error.message
+        );
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
         let note = tmp.path().join("tasks/active/task.md");
         assert_eq!(fs::read_to_string(note).unwrap(), raw);
@@ -2665,6 +2688,57 @@ mod tests {
         assert!(error.message.contains("expected hash"), "{}", error.message);
         assert_eq!(fs::read_to_string(&note).unwrap(), edited);
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+    }
+
+    /// Only the outbox file cannot be written. A note that kept the new list
+    /// would take the next scheduled try there.
+    #[test]
+    fn repair_puts_the_note_back_when_the_request_cannot_be_stored() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        for edited in [false, true] {
+            let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+            let original = blocked_web_upsert(&tmp);
+            let work = tmp.path().canonicalize().unwrap();
+            let note = work.join("tasks/active/task.md");
+            let stored = crate::today_store::today_dir(&work)
+                .join("outbox")
+                .join(format!("{}.json", original.id));
+            let kept = stored.with_extension("kept");
+            let (from, to) = (stored.clone(), kept.clone());
+            let target = note.clone();
+            let hook =
+                PathTransactionTestHook::new(note.clone(), "task-before-replace", move || {
+                    if !to.exists() {
+                        fs::rename(&from, &to).unwrap();
+                        fs::create_dir_all(from.join("full")).unwrap();
+                    } else if edited {
+                        let text = fs::read_to_string(&target).unwrap();
+                        fs::write(&target, text + "Later.\n").unwrap();
+                    }
+                });
+            let error = repair(&tmp, &original, "current-list").unwrap_err();
+            drop(hook);
+            fs::remove_dir_all(&stored).unwrap();
+            fs::rename(&kept, &stored).unwrap();
+            let text = fs::read_to_string(&note).unwrap();
+            let says = if edited {
+                assert!(text.contains("current-list"), "{text}");
+                "already has the new list"
+            } else {
+                assert_eq!(text, raw);
+                "is as it was"
+            };
+            assert!(error.message.contains(says), "{}", error.message);
+            assert!(error.message.contains("repair the task list again"));
+            let current = read_record(tmp.path(), &original.id).unwrap();
+            assert_eq!(current, original);
+            assert!(repair(&tmp, &current, "current-list").unwrap().changed);
+            let record = read_record(tmp.path(), &original.id).unwrap();
+            assert_eq!(record.google_task_list_id.as_deref(), Some("current-list"));
+            assert_eq!(record.list_repaired, Some(true));
+        }
     }
 
     #[test]

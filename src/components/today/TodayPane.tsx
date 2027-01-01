@@ -375,6 +375,7 @@ export const TodayPane = memo(function TodayPane({
       defaultCalendar: effectiveSettings.defaultCalendar,
       gwsBinary: effectiveSettings.gwsBinary,
       defaultTaskList: effectiveSettings.defaultTaskList,
+      taskListFromWorkspace: effectiveSettings.taskListFromWorkspace,
       snapshot,
       loading,
       refreshing,

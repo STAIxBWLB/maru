@@ -1349,8 +1349,20 @@ describe("normalizeMaruSettings", () => {
     expect(effective.weekStartsOn).toBe(0);
     expect(effective.calendarStartHour).toBe(7);
     expect(effective.defaultTaskList).toBe("work");
+    expect(effective.taskListFromWorkspace).toBe(true);
     expect(effective.defaultCalendar).toBe("teaching");
     expect(effective.hooks.appendVaultLog).toBe(false);
+  });
+
+  it.each([
+    ["no task list", { root: "ops/tasks" }, "mine", undefined],
+    ["an empty task list", { google: { tasks: { default_list: "" } } }, null, undefined],
+    ["the same task list", { default_task_list: "mine" }, "mine", true],
+  ])("says where the task list comes from when the workspace has %s", (_name, block, list, from) => {
+    const base = normalizeMaruSettings({ tasks: { defaultTaskList: "mine" } }).tasks;
+    const effective = applyWorkspaceTasksOverrides(base, { task_management: block });
+    expect(effective.defaultTaskList).toBe(list);
+    expect(effective.taskListFromWorkspace).toBe(from);
   });
 
   it("defaults first-run terminal layout to collapsed shell autoload", () => {

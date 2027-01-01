@@ -431,8 +431,8 @@ export interface OutboxRecord {
   attempts: number;
   nextRetryAt?: string | null;
   lastError?: string | null;
-  /** A repair changed the list since the last call, so `lastError` is about
-   *  another list. */
+  /** Whether a repair changed the list since the last call, so that `lastError`
+   *  is about another list. Absent in records of older versions. */
   listRepaired?: boolean | null;
   createdAt: string;
   updatedAt: string;
@@ -441,6 +441,8 @@ export interface OutboxRecord {
   /** `authBlocked` only: whether the saved error is a sign-in failure. Any
    *  other held request failed for the reason in `lastError`. */
   signInRequired?: boolean | null;
+  /** Computed by Rust: Google refused the task list in its last answer. */
+  taskListRefused?: boolean | null;
 }
 
 // Plan 12 reconciliation markers (today_outbox.rs): an unknown external

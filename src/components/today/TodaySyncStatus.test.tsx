@@ -102,6 +102,7 @@ async function renderSection(
   pending: WebActionSummary[] = [],
   topPending = false,
   topTruncated = 0,
+  taskListFromWorkspace = false,
 ): Promise<HTMLElement> {
   vi.mocked(readTaskIntegrations).mockResolvedValue(listing(records));
   vi.mocked(webActionsScan).mockResolvedValue(pending);
@@ -114,17 +115,22 @@ async function renderSection(
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  await renderWorkspace(root, "/tmp/work");
+  await renderWorkspace(root, "/tmp/work", taskListFromWorkspace);
   return container;
 }
 
-async function renderWorkspace(root: Root, workPath: string): Promise<void> {
+async function renderWorkspace(
+  root: Root,
+  workPath: string,
+  taskListFromWorkspace = false,
+): Promise<void> {
   const contextValue: TodayContextValue = {
     workPath,
     settings: { ...DEFAULT_MARU_SETTINGS.tasks.today, autoPlan: false },
     timezone: "Asia/Seoul",
     gwsBinary: "/opt/gws",
     defaultTaskList: "list-default",
+    taskListFromWorkspace,
     snapshot: { logicalDay: "2026-08-16" } as TodaySnapshot,
     loading: false,
     mutate: vi.fn(async () => null),
@@ -518,7 +524,8 @@ describe("TodaySyncStatus", () => {
       googleTaskId: "",
       googleTaskListId: "invalid-list",
       webActionId: "wa-1",
-      lastError: "Invalid task list",
+      taskListRefused: true,
+      listRepaired: false,
     });
     const container = await renderSection([blocked]);
     await act(async () => {
@@ -684,6 +691,8 @@ describe("TodaySyncStatus", () => {
         googleTaskId: "",
         googleTaskListId: null,
         webActionId: "wa-1",
+        taskListRefused: true,
+        listRepaired: false,
       }),
     ]);
     await act(async () => {
@@ -718,7 +727,8 @@ describe("TodaySyncStatus", () => {
       status: "authBlocked",
       googleTaskId: "provider-task",
       webActionId: "wa-1",
-      lastError: "Invalid task list",
+      taskListRefused: true,
+      listRepaired: false,
     });
     const container = await renderSection([notRepairable]);
     await act(async () => {
@@ -733,6 +743,8 @@ describe("TodaySyncStatus", () => {
         googleTaskId: "",
         googleTaskListId: null,
         webActionId: "wa-1",
+        taskListRefused: true,
+        listRepaired: false,
       }),
     ]);
     await act(async () => {
@@ -748,15 +760,19 @@ describe("TodaySyncStatus", () => {
     await act(async () => {
       repair?.click();
     });
-    expect(errorContainer.textContent).toContain(translate("ko", "today.sync.repairTaskListError"));
+    expect(errorContainer.querySelector('[role="alert"]')?.textContent).toBe(
+      translate("ko", "today.sync.repairTaskListError", {
+        reason: "web_action_repair_conflict: changed",
+      }),
+    );
     expect(taskIntegrationsRetry).not.toHaveBeenCalled();
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
   it.each([
-    ["Invalid task list ID", true],
-    ["Rate limit exceeded", false],
-  ])("offers the repair to a web request that waits after %s: %s", async (lastError, offered) => {
+    ["a refused list", true, true],
+    ["another answer", undefined, false],
+  ])("offers the repair to a web request that waits after %s", async (_name, refused, offered) => {
     const container = await renderSection([
       record({
         op: "upsert",
@@ -764,7 +780,10 @@ describe("TodaySyncStatus", () => {
         googleTaskId: "",
         googleTaskListId: "gone-list",
         webActionId: "wa-1",
-        lastError,
+        // The words of the message decide nothing: Rust reads the answer.
+        lastError: "Invalid task list ID",
+        taskListRefused: refused,
+        listRepaired: false,
       }),
     ]);
     await act(async () => headerButton(container).click());
@@ -773,27 +792,52 @@ describe("TodaySyncStatus", () => {
     );
   });
 
-  it.each(["retryNeeded", "authBlocked"] as const)(
-    "names the setting when a %s request already has the default list",
-    async (status) => {
+  it("lets a request of an older version be sent before it offers the repair", async () => {
+    const container = await renderSection([
+      record({
+        op: "upsert",
+        status: "retryNeeded",
+        googleTaskId: "",
+        googleTaskListId: "gone-list",
+        webActionId: "wa-1",
+        taskListRefused: true,
+      }),
+    ]);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
+    expect(container.textContent).toContain(translate("ko", "today.sync.retryTaskListHint"));
+    vi.mocked(taskIntegrationsDrain).mockResolvedValue({ drained: 0, failed: 1, blocked: 0 });
+    await press("today.sync.retry");
+    expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws", [
+      "ob-1",
+    ]);
+  });
+
+  it.each([
+    ["retryNeeded", false, "today.sync.sameTaskListHint"],
+    ["authBlocked", false, "today.sync.sameTaskListHint"],
+    ["retryNeeded", true, "today.sync.sameTaskListWorkspaceHint"],
+  ] as const)(
+    "names where to change the list when a %s request already has the default (workspace: %s)",
+    async (status, taskListFromWorkspace, hint) => {
       const refused = record({
         op: "upsert",
         status,
         googleTaskId: "",
         googleTaskListId: "list-default",
         webActionId: "wa-1",
-        lastError: "Invalid task list ID",
+        taskListRefused: true,
       });
-      const container = await renderSection([refused]);
+      const container = await renderSection([refused], [], false, 0, taskListFromWorkspace);
       await act(async () => headerButton(container).click());
       expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
-      expect(container.textContent).toContain(translate("ko", "today.sync.sameTaskListHint"));
+      expect(container.textContent).toContain(translate("ko", hint));
     },
   );
 
   it.each([
     ["a repaired request", { googleTaskListId: "list-b", listRepaired: true }],
-    ["a sign-in failure", { googleTaskListId: null, signInRequired: true, lastError: "401" }],
+    ["a sign-in failure", { signInRequired: true, lastError: "401", taskListRefused: undefined }],
   ])("offers no repair for %s", async (_name, fields) => {
     const container = await renderSection([
       record({
@@ -801,7 +845,8 @@ describe("TodaySyncStatus", () => {
         status: "authBlocked",
         googleTaskId: "",
         webActionId: "wa-1",
-        lastError: "Invalid task list ID",
+        taskListRefused: true,
+        listRepaired: false,
         ...fields,
       }),
     ]);
@@ -817,13 +862,14 @@ describe("TodaySyncStatus", () => {
       googleTaskId: "",
       googleTaskListId: "gone-list",
       webActionId: "wa-1",
-      lastError: "Invalid task list ID",
+      taskListRefused: true,
+      listRepaired: false,
     });
     const container = await renderSection([refused]);
     await act(async () => headerButton(container).click());
     vi.mocked(webActionRepairTaskListLinkage).mockResolvedValue({ changed: true });
     vi.mocked(readTaskIntegrations).mockResolvedValue(
-      listing([{ ...refused, googleTaskListId: "list-default" }]),
+      listing([{ ...refused, googleTaskListId: "list-default", listRepaired: true }]),
     );
     const repair = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
       (button) => button.textContent?.includes(translate("ko", "today.sync.repairTaskList")),
@@ -1700,7 +1746,8 @@ describe("TodaySyncStatus", () => {
         googleTaskListId: null,
         webActionId: "wa-1",
         recordRevision: "rev-1",
-        lastError: "invalid task list",
+        taskListRefused: true,
+        listRepaired: false,
       },
       { state: "failed", reason: UNKNOWN },
     );

@@ -27,7 +27,7 @@ export interface SyncResult {
   webOutcome: WebActionsOutcome | null;
   /** The apply could not take over the Top lane of the web. */
   topProblem: "conflict" | { reason: string } | null;
-  repairResult: "success" | "error" | null;
+  repairResult: "success" | { error: string } | null;
 }
 
 export interface SyncState extends SyncResult {
