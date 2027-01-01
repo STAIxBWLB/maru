@@ -333,7 +333,7 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   Completing a note that is done and in the archive, or undoing one that is
   neither done nor cancelled, returns `task_state_conflict` and writes nothing.
   A completion or an undo that stopped before the move can run again; an
-  archived active note that still has a completion date is not such an undo. A web
+  archived active note that still has `done` or `completedAt` is not such an undo. A web
   receipt is exempt, because the web has already marked its note as done.
   A pending edit never acquires a newer revision automatically.
   Provider calls run outside the lock. Write-back takes it again and checks
@@ -399,6 +399,14 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     on standard error. The JSON no longer has `taskFailed` and `taskBlocked`,
     because a calendar sync sends no task request. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
+  - Today asks Rust which note each item in the plan, in the list from yesterday
+    and under completed today means, and shows the title of that note before you
+    complete it or undo it. When the note is missing or not certain, the item says
+    why and its button is off: put the note back, change a `taskId` that two notes
+    share, or open the note in **Tasks**. In the list from yesterday you can still
+    keep such an item for later, and take one whose note is missing off the list.
+    When the notes cannot be read, the last answer stays with the reason and a
+    button to read again.
   - Each control in **Today > Sync status** sends only its own requests.
     **Retry** sends the request on that row. **Refresh all** first lists every
     waiting request and what will happen to it. It sends nothing until you

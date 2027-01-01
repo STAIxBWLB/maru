@@ -20,15 +20,17 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
-import type { TaskEntry } from "../../lib/tasks";
 import type {
   DailyPlanItem,
+  TodayItemNote,
+  TodayNotes,
   YesterdayItem,
   YesterdayResolution,
 } from "../../lib/today";
-import { isTaskConflict, taskTransition } from "../../lib/today";
+import { isTaskConflict, isTaskStateConflict, taskTransition } from "../../lib/today";
 import { useToday } from "./todayContext";
-import { addDaysIso, humanizeTaskIdentifier, taskKeyOf } from "./todayPrepareUtils";
+import { addDaysIso, humanizeTaskIdentifier } from "./todayPrepareUtils";
+import { entryOfItem, isDoneItem, needsDecision, noteProblem } from "./useTodayNotes";
 
 const COLLAPSED_ROW_COUNT = 2;
 const PAGE_SIZE = 25;
@@ -38,11 +40,21 @@ type YesterdayGroup = "done" | "progress" | "carryover";
 interface TodayYesterdayProps {
   /** Auto-plan trigger after a decision lands. */
   onChanged: (kind: string) => void;
-  tasks: TaskEntry[];
+  /** Which note each item means (`useTodayNotes`). */
+  notes: TodayNotes | null;
 }
 
-function groupOf(item: YesterdayItem): YesterdayGroup | null {
-  if (item.status === "done") return "done";
+/** Whether a decision can be carried out. Defer and cancel change the note; the
+ *  others write only the plan. An item whose note is gone can be cancelled,
+ *  which is the way to take it off the list. */
+function canDecide(item: TodayItemNote | undefined, resolution: YesterdayResolution): boolean {
+  if (resolution === "cancel") return item?.state === "open" || item?.state === "missing";
+  return resolution !== "defer" || item?.state === "open";
+}
+
+function groupOf(item: YesterdayItem, itemNote: TodayItemNote | undefined): YesterdayGroup | null {
+  if (isDoneItem(itemNote)) return "done";
+  if (itemNote?.state === "closed") return null;
   if (item.resolution === "defer" || item.resolution === "cancel") return null;
   const progress = item.progress ?? 0;
   if (item.status === "in-progress" || progress > 0) return "progress";
@@ -73,7 +85,7 @@ function ProgressRing({ percent }: { percent: number }) {
   );
 }
 
-export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
+export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
   const { t, locale } = useTranslation();
   const { workPath, snapshot, mutate, settings, reload } = useToday();
   const topLaneSize = settings.topLaneSize;
@@ -108,13 +120,10 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
 
   const resolveItemTitle = useCallback(
     (item: YesterdayItem): string => {
-      if (item.title.trim()) return item.title;
-      const entry = tasks.find(
-        (task) => taskKeyOf(task) === item.taskId || task.relPath === item.taskId,
-      );
-      return entry?.title ?? humanizeTaskIdentifier(item.taskId, t("today.task.untitled"));
+      const title = entryOfItem(notes?.items[item.taskId])?.title ?? item.title;
+      return title.trim() ? title : humanizeTaskIdentifier(item.taskId, t("today.task.untitled"));
     },
-    [tasks, t],
+    [notes, t],
   );
 
   const filteredItems = useMemo(() => {
@@ -145,11 +154,11 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
     };
     for (const item of filteredItems) {
       if (!pagedIds.has(item.taskId)) continue;
-      const group = groupOf(item);
+      const group = groupOf(item, notes?.items[item.taskId]);
       if (group) result[group].push(item);
     }
     return result;
-  }, [filteredItems, pagedIds]);
+  }, [filteredItems, pagedIds, notes]);
 
   const dateLabel = useMemo(() => {
     if (!snapshot) return "";
@@ -214,7 +223,8 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
   };
 
   const decide = async (item: YesterdayItem, resolution: YesterdayResolution, bulk = false) => {
-    if (!snapshot || busyTaskIds.has(item.taskId)) return;
+    const itemNote = notes?.items[item.taskId];
+    if (!snapshot || busyTaskIds.has(item.taskId) || !canDecide(itemNote, resolution)) return;
     const topContainsItem = snapshot.plan?.top.some(
       (entry) =>
         entry.itemRef.kind === "task" && entry.itemRef.taskId === item.taskId,
@@ -233,10 +243,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
       const deferDate =
         resolution === "defer" ? addDaysIso(snapshot.logicalDay, 1) : null;
       if ((resolution === "defer" || resolution === "cancel") && workPath) {
-        const entry = tasks.find(
-          (task) =>
-            taskKeyOf(task) === item.taskId || task.relPath === item.taskId,
-        );
+        const entry = entryOfItem(itemNote);
         if (entry) {
           await taskTransition(workPath, {
             taskId: entry.taskId ?? item.taskId,
@@ -271,6 +278,10 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
         setNotice(t("today.execute.conflict"));
         setMenuTaskId(null);
         void reload();
+      } else if (isTaskStateConflict(err)) {
+        setNotice(t("today.yesterday.closed"));
+        setMenuTaskId(null);
+        void reload();
       } else {
         setNotice(err instanceof Error ? err.message : String(err));
       }
@@ -288,6 +299,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
       (entry) =>
         entry.itemRef.kind === "task" && entry.itemRef.taskId === item.taskId,
     );
+    const itemNote = notes?.items[item.taskId];
     const topFull = !topContainsItem && (snapshot?.plan?.top.length ?? 0) >= topLaneSize;
     return (
       <div
@@ -324,11 +336,21 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
               <Clock size={12} aria-hidden="true" />
               {t("today.yesterday.decision.keepLater")}
             </button>
-            <button type="button" role="menuitem" onClick={() => void decide(item, "defer")}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canDecide(itemNote, "defer")}
+              onClick={() => void decide(item, "defer")}
+            >
               <Clock size={12} aria-hidden="true" />
               {t("today.yesterday.decision.defer")}
             </button>
-            <button type="button" role="menuitem" onClick={() => void decide(item, "cancel")}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!canDecide(itemNote, "cancel")}
+              onClick={() => void decide(item, "cancel")}
+            >
               <X size={12} aria-hidden="true" />
               {t("today.yesterday.decision.cancel")}
             </button>
@@ -338,7 +360,9 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
     );
   };
 
-  const selectedItems = filteredItems.filter((item) => selected.has(item.taskId));
+  const selectedItems = filteredItems.filter(
+    (item) => selected.has(item.taskId) && needsDecision(item, notes),
+  );
   const availableTopSlots = Math.max(0, topLaneSize - (snapshot?.plan?.top.length ?? 0));
   const applyBulk = async (resolution: YesterdayResolution) => {
     // Clear only once. A later success must not dismiss a conflict on an earlier row.
@@ -349,12 +373,13 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
   };
 
   const renderRow = (group: YesterdayGroup, item: YesterdayItem) => {
-    const needsDecision = item.resolution == null;
+    const undecided = needsDecision(item, notes);
+    const problem = undecided ? noteProblem(notes?.items[item.taskId]) : null;
     const title = resolveItemTitle(item);
     return (
       <li key={item.taskId} className="today-yesterday-row">
         <div className="today-yesterday-row-main">
-          {needsDecision ? (
+          {undecided ? (
             <input
               type="checkbox"
               checked={selected.has(item.taskId)}
@@ -379,7 +404,10 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
           <span className="today-yesterday-title">
             {title}
           </span>
-          {group === "carryover" && needsDecision ? (
+          {problem ? (
+            <span className="today-exec-subtitle">{t(`today.notes.reason.${problem}`)}</span>
+          ) : null}
+          {group === "carryover" && undecided ? (
             <span className="today-yesterday-flag">{t("today.yesterday.needsDecision")}</span>
           ) : null}
           {group !== "done" && item.resolution ? (
@@ -388,7 +416,7 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
             </span>
           ) : null}
         </div>
-        {group !== "done" && needsDecision ? decisionButtons(item) : null}
+        {undecided ? decisionButtons(item) : null}
       </li>
     );
   };
@@ -507,10 +535,18 @@ export function TodayYesterday({ onChanged, tasks }: TodayYesterdayProps) {
             <button type="button" onClick={() => void applyBulk("keepLater")}>
               {t("today.yesterday.decision.keepLater")}
             </button>
-            <button type="button" onClick={() => void applyBulk("defer")}>
+            <button
+              type="button"
+              disabled={!selectedItems.every((item) => canDecide(notes?.items[item.taskId], "defer"))}
+              onClick={() => void applyBulk("defer")}
+            >
               {t("today.yesterday.decision.defer")}
             </button>
-            <button type="button" onClick={() => void applyBulk("cancel")}>
+            <button
+              type="button"
+              disabled={!selectedItems.every((item) => canDecide(notes?.items[item.taskId], "cancel"))}
+              onClick={() => void applyBulk("cancel")}
+            >
               {t("today.yesterday.decision.cancel")}
             </button>
           </div>

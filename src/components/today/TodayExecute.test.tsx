@@ -8,14 +8,15 @@ import { loadLocale, LocaleContext, t as translate } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
+import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { requestsChanged } from "../../lib/todaySyncStore";
 import type {
   DailyPlanItem,
   DailyPlanV1,
   OutboxRecord,
   PlanItemRef,
-  TaskEvent,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import type { DocumentPayload, TaskNoteRow } from "../../lib/types";
@@ -27,7 +28,6 @@ vi.mock("../../lib/api", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../lib/api")>();
   return {
     ...original,
-    scanTaskNotes: vi.fn(),
     readDocument: vi.fn(),
     readTaskMetadata: vi.fn(),
     updateTaskDetails: vi.fn(),
@@ -38,8 +38,8 @@ vi.mock("../../lib/today", async (importOriginal) => {
   const original = await importOriginal<typeof import("../../lib/today")>();
   return {
     ...original,
-    readTaskEvents: vi.fn(),
     readTaskIntegrations: vi.fn(),
+    readTodayNotes: vi.fn(),
     taskTransition: vi.fn(),
     todayCalendarPublish: vi.fn(),
     sha256Hex: vi.fn(),
@@ -52,10 +52,10 @@ vi.mock("../studio/MarkdownSourceEditor", () => ({
   ),
 }));
 
-import { readDocument, readTaskMetadata, scanTaskNotes, updateTaskDetails } from "../../lib/api";
+import { readDocument, readTaskMetadata, updateTaskDetails } from "../../lib/api";
 import {
-  readTaskEvents,
   readTaskIntegrations,
+  readTodayNotes,
   sha256Hex,
   taskTransition,
   todayCalendarPublish,
@@ -131,6 +131,13 @@ const ACTIVE_ROWS: TaskNoteRow[] = [
   taskRow("tasks/active/gamma.md", { taskId: "t3", title: "감마 작업", status: "active" }),
 ];
 
+const ALPHA = "tasks/active/alpha.md";
+const ARCHIVED = "tasks/archive/alpha.md";
+const doneNote = (frontmatter: Record<string, unknown> = {}): FixtureRow => ({
+  ...taskRow(ARCHIVED, { title: "알파 작업", status: "done", done: DAY, ...frontmatter }),
+  earlierPaths: [ALPHA],
+});
+
 function metadataFor(row: TaskNoteRow, body = "") {
   return {
     relPath: row.relPath,
@@ -166,14 +173,17 @@ interface RenderResult {
   reload: ReturnType<typeof vi.fn<() => Promise<void>>>;
 }
 
+/** What Rust says about the notes from now on. */
+function answerWith(rows: FixtureRow[] | TodayNotes) {
+  vi.mocked(readTodayNotes).mockResolvedValue(Array.isArray(rows) ? todayNotes(rows) : rows);
+}
+
 async function renderExecute(
   snapshot: TodaySnapshot = SNAPSHOT,
-  rows: TaskNoteRow[] = ACTIVE_ROWS,
-  events: TaskEvent[] = [],
+  rows: FixtureRow[] | TodayNotes = ACTIVE_ROWS,
   outbox: OutboxRecord[] = [],
 ): Promise<RenderResult> {
-  vi.mocked(scanTaskNotes).mockResolvedValue(rows);
-  vi.mocked(readTaskEvents).mockResolvedValue(events);
+  answerWith(rows);
   vi.mocked(readTaskIntegrations).mockResolvedValue({ records: outbox, unreadable: [] });
   vi.mocked(sha256Hex).mockResolvedValue("hash-abc");
   vi.mocked(readDocument).mockResolvedValue(doc("tasks/active/alpha.md", "note content"));
@@ -292,11 +302,11 @@ describe("TodayExecute", () => {
     };
     vi.mocked(taskTransition).mockImplementation(async () => {
       // The completion moves the note; its request still names the old path.
-      vi.mocked(scanTaskNotes).mockResolvedValue([
+      answerWith([
         {
           ...ACTIVE_ROWS[0],
           relPath: "tasks/archive/alpha.md",
-          frontmatter: { ...ACTIVE_ROWS[0].frontmatter, googleTaskId: "gt-1" },
+          frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY, googleTaskId: "gt-1" },
         },
       ]);
       vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [request], unreadable: [] });
@@ -321,7 +331,7 @@ describe("TodayExecute", () => {
     ["today.execute.sync.authBlocked", true, "error[api]: Invalid Credentials"],
     ["today.sync.status.verifyExternal", false, "provider_outcome_unknown: timed out"],
   ] as const)("shows a held request as %s", async (label, signInRequired, lastError) => {
-    const { container } = await renderExecute(SNAPSHOT, ACTIVE_ROWS, [], [
+    const { container } = await renderExecute(SNAPSHOT, ACTIVE_ROWS, [
       {
         id: "ob-1",
         op: "complete",
@@ -337,11 +347,9 @@ describe("TodayExecute", () => {
         updatedAt: "2026-07-21T00:01:00Z",
       },
     ]);
-    vi.mocked(taskTransition).mockResolvedValue({
-      taskId: "t1",
-      newTaskHash: "hash-new",
-      bucket: "active",
-      syncStatus: "syncing",
+    vi.mocked(taskTransition).mockImplementation(async () => {
+      answerWith([{ ...doneNote({ taskId: "t1" }), earlierPaths: [ALPHA] }]);
+      return { taskId: "t1", newTaskHash: "hash-new", bucket: "archive", syncStatus: "syncing" };
     });
     await act(async () => {
       completeButtons(container)[0].click();
@@ -373,7 +381,7 @@ describe("TodayExecute", () => {
     ["another task request sent later", { op: "upsert", status: "synced" }],
   ] as const)("keeps the badge of the waiting completion beside %s", async (_, other) => {
     const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
-    const { container } = await renderExecute(SNAPSHOT, [done], [], [
+    const { container } = await renderExecute(SNAPSHOT, [done], [
       requestOf({}),
       requestOf({ id: "ob-2", updatedAt: LATER, ...other }),
     ]);
@@ -384,7 +392,7 @@ describe("TodayExecute", () => {
 
   it("shows the request of a completion that failed after it was queued", async () => {
     const { container } = await renderExecute();
-    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(readTodayNotes).mockClear();
     vi.mocked(taskTransition).mockImplementation(async () => {
       vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [requestOf({})], unreadable: [] });
       requestsChanged("/tmp/work"); // as the real command does
@@ -395,22 +403,20 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")).not.toBeNull();
     expect(container.querySelector(".today-sync-status")).not.toBeNull();
     // The command can have changed the note before it stopped.
-    expect(scanTaskNotes).toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
   });
 
   it("completes with the revision that a send left in the note", async () => {
     const { container } = await renderExecute();
-    // A scan that began before the send answers last.
-    let late: (rows: TaskNoteRow[]) => void = () => {};
-    vi.mocked(scanTaskNotes).mockImplementationOnce(
+    // A read that began before the send answers last.
+    let late: (notes: TodayNotes) => void = () => {};
+    vi.mocked(readTodayNotes).mockImplementationOnce(
       () => new Promise((resolve) => { late = resolve; }),
     );
     await act(async () => requestsChanged("/tmp/work"));
-    vi.mocked(scanTaskNotes).mockResolvedValue(
-      ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" })),
-    );
+    answerWith(ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" })));
     await act(async () => requestsChanged("/tmp/work"));
-    await act(async () => late(ACTIVE_ROWS));
+    await act(async () => late(todayNotes(ACTIVE_ROWS)));
     await act(async () => completeButtons(container)[0].click());
     expect(taskTransition).toHaveBeenCalledWith(
       "/tmp/work",
@@ -427,7 +433,7 @@ describe("TodayExecute", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     const sent = ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" }));
-    vi.mocked(scanTaskNotes).mockResolvedValue(sent);
+    answerWith(sent);
     vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(sent[0]));
     await act(async () => requestsChanged("/tmp/work"));
     expect(input.value).toBe("Draft");
@@ -440,16 +446,11 @@ describe("TodayExecute", () => {
   });
 
   it("keeps the badge and the undo of a completed note without a taskId", async () => {
-    // The event and the request name the note where it was, the scan where it is.
+    // The request names the note where it was, the answer where it is.
     const moved = taskRow("tasks/archive/alpha.md", {
       title: "알파 작업", status: "done", done: DAY, googleTaskId: "gt-1",
     });
-    const { container } = await renderExecute(SNAPSHOT, [moved], [{
-      ts: "2026-07-21T10:00:00+09:00",
-      kind: "task_completed",
-      taskId: "tasks/active/alpha.md",
-      payload: { taskPath: "tasks/archive/alpha.md", bucket: "archive" },
-    }], [requestOf({})]);
+    const { container } = await renderExecute(SNAPSHOT, [moved], [requestOf({})]);
     const badges = container.querySelectorAll(".today-panel-done .today-sync-badge");
     expect(Array.from(badges, (badge) => badge.textContent)).toEqual([
       translate("ko", "today.sync.status.waiting"),
@@ -465,12 +466,6 @@ describe("TodayExecute", () => {
     );
   });
 
-  const completedAt = (taskId: string, path: string): TaskEvent => ({
-    ts: "2026-07-21T10:00:00+09:00",
-    kind: "task_completed",
-    taskId,
-    payload: { taskPath: path, bucket: "archive" },
-  });
   const planOf = (taskId: string): TodaySnapshot => ({
     ...SNAPSHOT,
     plan: { ...PLAN, top: [planItem({ kind: "task", taskId }, 0, 60)] },
@@ -479,28 +474,26 @@ describe("TodayExecute", () => {
     container.querySelectorAll<HTMLButtonElement>(
       `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
     );
-  const ALPHA = "tasks/active/alpha.md";
-  const ARCHIVED = "tasks/archive/alpha.md";
-  const doneNote = (frontmatter: Record<string, unknown> = {}) =>
-    taskRow(ARCHIVED, { title: "알파 작업", status: "done", done: DAY, ...frontmatter });
 
   it("undoes the completed note, not a new one at its old path", async () => {
     const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
-    const { container } = await renderExecute(
-      planOf(ALPHA), [reused, doneNote()], [completedAt(ALPHA, ARCHIVED)],
-    );
+    const { container } = await renderExecute(planOf(ALPHA), [reused, doneNote()]);
     expect(undoButtons(container)).toHaveLength(1);
     await act(async () => undoButtons(container)[0].click());
     expect(taskTransition).toHaveBeenCalledTimes(1);
     expect(taskTransition).toHaveBeenCalledWith(
-      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ARCHIVED }),
     );
   });
 
   it("does not undo when only a new note has the old path", async () => {
     const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
     const { container } = await renderExecute(
-      planOf(ALPHA), [reused], [completedAt(ALPHA, ARCHIVED)],
+      planOf(ALPHA),
+      todayNotes([reused], {
+        completed: [{ title: "알파 작업" }],
+        items: { [ALPHA]: { state: "missing" } },
+      }),
     );
     expect(undoButtons(container)[0].disabled).toBe(true);
     await act(async () => undoButtons(container)[0].click());
@@ -518,31 +511,153 @@ describe("TodayExecute", () => {
     const planRow = () => container.querySelector(".today-panel-top3 .today-exec-row")!;
     expect(planRow().classList.contains("done")).toBe(false);
 
-    const events = [completedAt(ALPHA, ARCHIVED)];
-    vi.mocked(scanTaskNotes).mockResolvedValue([doneNote(frontmatter)]);
-    vi.mocked(readTaskEvents).mockResolvedValue(events);
+    answerWith([doneNote(frontmatter)]);
     await act(async () => requestsChanged("/tmp/work")); // as "Apply web changes" does
     expect(planRow().classList.contains("done")).toBe(true);
     expect(undoButtons(container)).toHaveLength(1);
 
     vi.mocked(taskTransition).mockImplementation(async (_work, request) => {
-      vi.mocked(scanTaskNotes).mockResolvedValue([before]);
-      vi.mocked(readTaskEvents).mockResolvedValue([
-        ...events, { ...events[0], kind: "task_reopened", taskId: request.taskId },
-      ]);
+      answerWith([before]);
       return { taskId: request.taskId, newTaskHash: "h", bucket: "active", syncStatus: "local" };
     });
     await act(async () => undoButtons(container)[0].click());
     expect(taskTransition).toHaveBeenCalledWith(
-      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+      "/tmp/work",
+      expect.objectContaining({
+        kind: "reopen",
+        taskPath: ARCHIVED,
+        taskId: "taskId" in frontmatter ? "t1" : ARCHIVED,
+      }),
     );
     expect(undoButtons(container)).toHaveLength(0);
     expect(planRow().classList.contains("done")).toBe(false);
   });
 
+  const pathPlan = (lane: "top" | "flexible", outcome: string | null = null): TodaySnapshot => ({
+    ...SNAPSHOT,
+    plan: {
+      ...PLAN,
+      top: [],
+      [lane]: [{ ...planItem({ kind: "task", taskId: ALPHA }, 0, 30), lane, outcome }],
+    },
+  });
+
+  it("completes the note of an item that names its path, also when the note has a taskId", async () => {
+    const { container } = await renderExecute(pathPlan("top"), ACTIVE_ROWS);
+    await act(async () => completeButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work", expect.objectContaining({ kind: "complete", taskPath: ALPHA, taskId: "t1" }),
+    );
+  });
+
+  it.each(["top", "flexible"] as const)(
+    "shows the title of the note that a completion changes, %s",
+    async (lane) => {
+      // Another note has the old path of the item now.
+      const other = taskRow(ALPHA, { title: "다른 작업", status: "active" });
+      const moved = {
+        ...taskRow("tasks/backlog/alpha.md", { title: "알파 작업", status: "active" }),
+        earlierPaths: [ALPHA],
+      };
+      const { container } = await renderExecute(pathPlan(lane, "보고서 끝내기"), [other, moved]);
+      const row = container.querySelector(".today-exec-row")!;
+      expect(row.textContent).toContain("보고서 끝내기");
+      expect(row.textContent).toContain("알파 작업");
+      expect(row.textContent).not.toContain("다른 작업");
+      await act(async () => completeButtons(container)[0].click());
+      expect(taskTransition).toHaveBeenCalledWith(
+        "/tmp/work", expect.objectContaining({ taskPath: moved.relPath }),
+      );
+    },
+  );
+
+  it.each(["top", "flexible"] as const)(
+    "shows a completed item with its badge and no complete button, %s",
+    async (lane) => {
+      // A create request has no Google ID yet and names the path before the move.
+      const { container } = await renderExecute(pathPlan(lane), [doneNote()], [
+        requestOf({ op: "upsert", googleTaskId: undefined }),
+      ]);
+      const row = container.querySelector(".today-exec-row")!;
+      expect(row.classList.contains("done")).toBe(true);
+      expect(completeButtons(container)).toHaveLength(0);
+      const badges = container.querySelectorAll(".today-exec-row .today-sync-badge");
+      expect(Array.from(badges, (badge) => badge.textContent)).toEqual(
+        Array(2).fill(translate("ko", "today.sync.status.waiting")),
+      );
+    },
+  );
+
+  it("does not show a cancelled item as done or open", async () => {
+    const cancelled = { ...taskRow(ARCHIVED, { title: "알파 작업", status: "cancelled" }), earlierPaths: [ALPHA] };
+    const { container } = await renderExecute(pathPlan("top"), [cancelled]);
+    const row = container.querySelector(".today-exec-row")!;
+    expect(row.classList.contains("done")).toBe(false);
+    expect(row.textContent).toContain(translate("ko", "today.review.deferred.cancelled"));
+    expect(completeButtons(container)).toHaveLength(0);
+  });
+
+  it.each([
+    ["missing", { state: "missing" }],
+    ["duplicateTaskId", { state: "uncertain", reason: "duplicateTaskId" }],
+    ["logUnreadable", { state: "uncertain", reason: "logUnreadable" }],
+    ["moveNotLogged", { state: "uncertain", reason: "moveNotLogged" }],
+  ] as const)("says why an item has no note and does not complete it: %s", async (reason, item) => {
+    const { container } = await renderExecute(
+      pathPlan("top"), todayNotes(ACTIVE_ROWS, { items: { [ALPHA]: item } }),
+    );
+    expect(container.querySelector(".today-exec-row")!.textContent).toContain(
+      translate("ko", `today.notes.reason.${reason}`),
+    );
+    expect(completeButtons(container)[0].disabled).toBe(true);
+  });
+
+  it("keeps the last answer and says so when a read fails, and can read again", async () => {
+    const { container } = await renderExecute(SNAPSHOT, [doneNote({ taskId: "t1" })]);
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("no access"));
+    await act(async () => requestsChanged("/tmp/work"));
+    const notice = () => container.querySelector(".today-notice");
+    expect(notice()?.textContent).toContain(
+      translate("ko", "today.notes.unreadable", { reason: "no access" }),
+    );
+    expect(undoButtons(container)).toHaveLength(1);
+    answerWith(ACTIVE_ROWS);
+    await act(async () => notice()!.querySelector("button")!.click());
+    expect(notice()).toBeNull();
+    expect(undoButtons(container)).toHaveLength(0);
+  });
+
+  it("says that the event log could not be read", async () => {
+    const { container } = await renderExecute(
+      SNAPSHOT, todayNotes(ACTIVE_ROWS, { logError: "line 3" }),
+    );
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.notes.logUnreadable", { reason: "line 3" }),
+    );
+  });
+
+  it("sends one completion while the command and the read after it run", async () => {
+    const { container } = await renderExecute();
+    let finish: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementation(() => new Promise((resolve) => {
+      finish = () => resolve({ taskId: "t1", newTaskHash: "h", bucket: "archive", syncStatus: "local" });
+    }));
+    await act(async () => completeButtons(container)[0].click());
+    expect(completeButtons(container)[0].disabled).toBe(true);
+    expect(completeButtons(container)[1].disabled).toBe(false);
+    let land: (notes: TodayNotes) => void = () => {};
+    vi.mocked(readTodayNotes).mockImplementation(() => new Promise((resolve) => { land = resolve; }));
+    await act(async () => finish());
+    expect(completeButtons(container)[0].disabled).toBe(true);
+    await act(async () => completeButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledTimes(1);
+    await act(async () => land(todayNotes(ACTIVE_ROWS)));
+    expect(completeButtons(container)[0].disabled).toBe(false);
+  });
+
   it("reads the queue again after the day is opened, which settles open requests", async () => {
     const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
-    const { container, rescan } = await renderExecute(SNAPSHOT, [done], [], [
+    const { container, rescan } = await renderExecute(SNAPSHOT, [done], [
       requestOf({ status: "syncing" }),
     ]);
     vi.mocked(readTaskIntegrations).mockResolvedValue({
@@ -572,7 +687,7 @@ describe("TodayExecute", () => {
 
   it("says that a task is already completed and reads the tasks again", async () => {
     const { container } = await renderExecute();
-    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(readTodayNotes).mockClear();
     vi.mocked(taskTransition).mockRejectedValue(
       new IpcError({ code: "task_state_conflict", message: "the note is done" }),
     );
@@ -582,7 +697,7 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")?.textContent).toContain(
       translate("ko", "today.execute.alreadyDone"),
     );
-    expect(scanTaskNotes).toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
     // Nothing was completed here, so no row claims it.
     expect(container.querySelector(".today-panel-done")?.textContent).toContain(
       translate("ko", "today.execute.done.empty"),
@@ -592,7 +707,7 @@ describe("TodayExecute", () => {
   it("says that there is nothing to undo when the note is not closed", async () => {
     const done = taskRow("tasks/archive/done8.md", { taskId: "t8", status: "done", done: DAY });
     const { container } = await renderExecute(SNAPSHOT, [...ACTIVE_ROWS, done]);
-    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(readTodayNotes).mockClear();
     vi.mocked(taskTransition).mockRejectedValue(
       new IpcError({ code: "task_state_conflict", message: "the note is active" }),
     );
@@ -606,7 +721,7 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")?.textContent).toContain(
       translate("ko", "today.execute.notDone"),
     );
-    expect(scanTaskNotes).toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
   });
 
   it("always renders the Done Today section, with an empty state when idle", async () => {
@@ -617,15 +732,7 @@ describe("TodayExecute", () => {
   });
 
   it("issues a reopen transition from the Done Today undo action", async () => {
-    const events: TaskEvent[] = [
-      {
-        ts: "2026-07-21T10:00:00+09:00",
-        kind: "task_completed",
-        taskId: "t8",
-        payload: { taskPath: "tasks/archive/done8.md", bucket: "archive" },
-      },
-    ];
-    const rows = [
+    const rows: FixtureRow[] = [
       ...ACTIVE_ROWS,
       taskRow("tasks/archive/done8.md", {
         taskId: "t8",
@@ -637,7 +744,7 @@ describe("TodayExecute", () => {
     ];
     const bucketTargets = { active: "done8-2.md" };
     rows[3].bucketTargets = bucketTargets;
-    const { container } = await renderExecute(SNAPSHOT, rows, events);
+    const { container } = await renderExecute(SNAPSHOT, rows);
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("완료된 작업");
     const undo = Array.from(donePanel.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -669,7 +776,7 @@ describe("TodayExecute", () => {
       bucketTargets: { backlog: "alpha-2.md" },
       frontmatter: { ...ACTIVE_ROWS[0].frontmatter, title: "First edit" },
     };
-    vi.mocked(scanTaskNotes).mockRejectedValue(new Error("scan unavailable"));
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("scan unavailable"));
     vi.mocked(updateTaskDetails).mockResolvedValue(saved);
     vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(saved, "saved body"));
     await editSheetTitle(sheet, "First edit");
@@ -691,10 +798,10 @@ describe("TodayExecute", () => {
         new IpcError({ code: "task_conflict", message: "note moved" }),
       );
       vi.mocked(readTaskMetadata).mockRejectedValue(new Error("note missing"));
-      if (outcome === "removed") vi.mocked(scanTaskNotes).mockResolvedValue([]);
+      if (outcome === "removed") answerWith([]);
       if (outcome === "archived") {
         const archived = taskRow("tasks/archive/alpha.md", { taskId: "t1", title: "Archived", status: "done" });
-        vi.mocked(scanTaskNotes).mockResolvedValue([archived]);
+        answerWith([archived]);
         vi.mocked(readTaskMetadata).mockImplementation(async (_, relPath) => {
           if (relPath !== archived.relPath) throw new Error("note moved");
           return metadataFor(archived, "archived body");

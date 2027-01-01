@@ -22,6 +22,7 @@ import { useToday } from "./todayContext";
 import { TodayBrainDump } from "./TodayBrainDump";
 import { TodayCapacityCards } from "./TodayCapacityCards";
 import { TodayCapture } from "./TodayCapture";
+import { TodayNotesNotice } from "./TodayNotesNotice";
 import { TodayStageScaffold } from "./TodayStageScaffold";
 import { TodayTop3 } from "./TodayTop3";
 import { TodayYesterday } from "./TodayYesterday";
@@ -29,6 +30,7 @@ import { taskKeyOf } from "./todayPrepareUtils";
 import { useActiveSection } from "./useActiveSection";
 import { useCalendarCommitments } from "./useCalendarCommitments";
 import { useTodayCaptures } from "./useTodayCaptures";
+import { needsDecision, useTodayNotes } from "./useTodayNotes";
 import { useTodayPlanner, type TodayPlanner } from "./useTodayPlanner";
 
 interface TodayPrepareProps {
@@ -91,9 +93,11 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
     contentRef,
   );
 
+  const answer = useTodayNotes();
+  const { notes } = answer;
   const unresolvedCount = useMemo(
-    () => (snapshot?.yesterday ?? []).filter((item) => item.resolution == null).length,
-    [snapshot],
+    () => (snapshot?.yesterday ?? []).filter((item) => needsDecision(item, notes)).length,
+    [snapshot, notes],
   );
 
   const finalize = async (action: "confirm" | "skip") => {
@@ -173,6 +177,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
       finishSetupBusy={finishing}
     >
       <div className="today-content" ref={contentRef}>
+        <TodayNotesNotice {...answer} />
         <div className="today-grid">
           <TodayBrainDump
             planning={planner.planning}
@@ -197,7 +202,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
           />
           <TodayYesterday
             onChanged={planner.notifyChange}
-            tasks={planner.tasks}
+            notes={notes}
           />
         </div>
       </div>

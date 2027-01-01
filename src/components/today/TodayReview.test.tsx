@@ -11,6 +11,7 @@ import type {
   PlanItemRef,
   TaskEvent,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import type { DocumentPayload, TaskNoteRow } from "../../lib/types";
@@ -33,11 +34,13 @@ vi.mock("../../lib/today", async (importOriginal) => {
   return {
     ...original,
     readTaskEvents: vi.fn(),
+    readTodayNotes: vi.fn(),
   };
 });
 
 import { readDocument, saveDocument, scanTaskNotes } from "../../lib/api";
-import { readTaskEvents } from "../../lib/today";
+import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
+import { readTaskEvents, readTodayNotes } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -172,8 +175,13 @@ interface RenderResult {
   root: ReturnType<typeof createRoot>;
 }
 
-async function renderReview(options?: { journalMissing?: boolean }): Promise<RenderResult> {
+async function renderReview(options?: {
+  journalMissing?: boolean;
+  notes?: TodayNotes;
+  snapshot?: TodaySnapshot;
+}): Promise<RenderResult> {
   vi.mocked(scanTaskNotes).mockResolvedValue(ROWS);
+  vi.mocked(readTodayNotes).mockResolvedValue(options?.notes ?? todayNotes(ROWS));
   vi.mocked(readTaskEvents).mockResolvedValue(EVENTS);
   if (options?.journalMissing) {
     vi.mocked(readDocument).mockRejectedValue(new Error("not found"));
@@ -187,7 +195,7 @@ async function renderReview(options?: { journalMissing?: boolean }): Promise<Ren
     workPath: "/tmp/work",
     settings: { ...DEFAULT_MARU_SETTINGS.tasks.today, autoPlan: false },
     timezone: "Asia/Seoul",
-    snapshot: SNAPSHOT,
+    snapshot: options?.snapshot ?? SNAPSHOT,
     loading: false,
     mutate: vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>(async () => null),
     reload: async () => {},
@@ -237,6 +245,47 @@ describe("TodayReview", () => {
     expect(groups[1].textContent).toContain("추가 작업");
     expect(groups[2].textContent).toContain("베타 작업");
     expect(groups[2].textContent).toContain("감마 작업");
+  });
+
+  const planOf = (taskId: string): TodaySnapshot => ({
+    ...SNAPSHOT,
+    plan: { ...PLAN, top: [planItem({ kind: "task", taskId }, 0)], flexible: [] },
+  });
+  const groupTexts = (container: HTMLElement) =>
+    Array.from(
+      container.querySelectorAll(".today-panel-summary .today-review-group"),
+      (group) => group.textContent ?? "",
+    );
+
+  it("counts a completion of an item that names its old path once, as planned", async () => {
+    const moved: FixtureRow = {
+      ...taskRow("tasks/archive/report.md", { title: "보고서", status: "done", done: DAY }),
+      earlierPaths: ["tasks/active/report.md"],
+    };
+    const { container } = await renderReview({
+      snapshot: planOf("tasks/active/report.md"),
+      notes: todayNotes([moved]),
+    });
+    const [planned, unplanned] = groupTexts(container);
+    expect(planned).toContain("보고서");
+    expect(unplanned).not.toContain("보고서");
+  });
+
+  it("keeps a completion whose note is in the trash", async () => {
+    const { container } = await renderReview({
+      snapshot: planOf("t2"),
+      notes: todayNotes(ROWS.slice(1, 2), { completed: [{ title: "버린 작업" }] }),
+    });
+    expect(groupTexts(container)[1]).toContain("버린 작업");
+  });
+
+  it("does not show a cancelled item as completed or unresolved", async () => {
+    const { container } = await renderReview({
+      snapshot: planOf("t2"),
+      notes: todayNotes([taskRow("tasks/archive/beta.md", { taskId: "t2", title: "베타 작업", status: "cancelled" })]),
+    });
+    expect(groupTexts(container)[0]).not.toContain("베타 작업");
+    expect(container.querySelector(".today-panel-unresolved")!.textContent).not.toContain("베타 작업");
   });
 
   it("lists deferred items with their defer date", async () => {

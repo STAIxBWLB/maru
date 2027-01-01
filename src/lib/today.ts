@@ -284,8 +284,8 @@ export interface TaskTransitionRequest {
   expectedTaskHash: string;
   bucketTargets?: TaskBucketTargets;
   deferDate?: string | null;
-  /** Logical-day date (YYYY-MM-DD) written to `done` on complete and used
-   *  for the event log month. Keeps the transition clock-free. */
+  /** Logical-day date (YYYY-MM-DD) written to `done` on complete and logged as
+   *  the day of the event. Read the events of a day with its `day`. */
   date?: string | null;
   /** RFC3339 timestamp written to `completedAt` and the event `ts`. */
   nowIso?: string | null;
@@ -973,8 +973,8 @@ export function isTaskConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "task_conflict";
 }
 
-/** `task_transition` refused a completion of a completed note, or an undo of a
- *  note that is not closed. Nothing was written. */
+/** `task_transition` refused a completion, a cancellation or a deferral of a
+ *  closed note, or an undo of a note that is not closed. Nothing was written. */
 export function isTaskStateConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "task_state_conflict";
 }

@@ -45,9 +45,11 @@ vi.mock("../../lib/maruDir", async (importOriginal) => {
 vi.mock("../../lib/today", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/today")>()),
   taskTransition: vi.fn(),
+  readTodayNotes: vi.fn(),
 }));
 
-import { taskTransition } from "../../lib/today";
+import { readTodayNotes, taskTransition } from "../../lib/today";
+import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { IpcError } from "../../lib/ipcError";
 import { scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
@@ -137,6 +139,20 @@ const CANDIDATES: CaptureCandidate[] = [
   candidate("c4", "kakao", "인사팀 근무제도 안내", "medium"),
 ];
 
+function noteRow(taskId: string, over: Partial<FixtureRow> = {}): FixtureRow {
+  return {
+    path: `/tmp/work/tasks/active/${taskId}.md`, relPath: `tasks/active/${taskId}.md`,
+    fileName: `${taskId}.md`, bucket: "active", sizeBytes: 10, updatedAt: null,
+    revision: "displayed", frontmatter: { taskId, title: "검토" }, ...over,
+  };
+}
+
+const YESTERDAY_ROWS: FixtureRow[] = [
+  noteRow("y1", { frontmatter: { taskId: "y1", title: "완료된 일", status: "done" } }),
+  noteRow("y2", { frontmatter: { taskId: "y2", title: "진행 중인 일" } }),
+  noteRow("y3", { frontmatter: { taskId: "y3", title: "이월된 일" } }),
+];
+
 interface RenderResult {
   container: HTMLElement;
   root: ReturnType<typeof createRoot>;
@@ -209,6 +225,7 @@ describe("TodayPrepare", () => {
     Element.prototype.scrollIntoView = vi.fn();
     vi.mocked(buildCaptureCandidates).mockResolvedValue(CANDIDATES);
     vi.mocked(scanTaskNotes).mockResolvedValue([]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(YESTERDAY_ROWS));
   });
 
   afterEach(() => {
@@ -628,11 +645,9 @@ describe("TodayPrepare", () => {
   });
 
   it.each(["defer", "cancel"] as const)("keeps yesterday unresolved on a %s conflict", async decision => {
-    vi.mocked(scanTaskNotes).mockResolvedValue([{
-      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
-      fileName: "task.md", bucket: "active", sizeBytes: 10, updatedAt: null,
-      revision: "displayed", bucketTargets: { archive: "task-2.md" }, frontmatter: { taskId: "y9", title: "검토" },
-    }]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { bucketTargets: { archive: "task-2.md" } })]),
+    );
     vi.mocked(taskTransition).mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));
     const { container, mutate } = await renderPrepare({
       ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
@@ -652,16 +667,13 @@ describe("TodayPrepare", () => {
   });
 
   it("defers yesterday's task with the revision that a send left in the note", async () => {
-    const row = (revision: string) => [{
-      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
-      fileName: "task.md", bucket: "active" as const, sizeBytes: 10, updatedAt: null,
-      revision, frontmatter: { taskId: "y9", title: "검토" },
-    }];
-    vi.mocked(scanTaskNotes).mockResolvedValue(row("displayed"));
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
     const { container } = await renderPrepare({
       ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
     });
-    vi.mocked(scanTaskNotes).mockResolvedValue(row("sent-revision"));
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { revision: "sent-revision" })]),
+    );
     await act(async () => requestsChanged("/tmp/work"));
     const item = container.querySelector<HTMLElement>(".today-yesterday-row")!;
     await act(async () => item.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
@@ -672,20 +684,66 @@ describe("TodayPrepare", () => {
       expect.objectContaining({ kind: "defer", expectedTaskHash: "sent-revision" }));
   });
 
+  const yesterdayOf = (...ids: string[]): TodaySnapshot => ({
+    ...SNAPSHOT,
+    yesterday: ids.map((taskId) => ({ taskId, title: taskId, status: "done", resolution: null })),
+  });
+  const rowOf = (container: HTMLElement, text: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>(".today-yesterday-row"))
+      .find((row) => row.textContent?.includes(text))!;
+  const openMenu = async (row: HTMLElement) => {
+    await act(async () => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    return (decision: "defer" | "cancel" | "flexible") =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) =>
+        button.textContent?.includes(translate("ko", `today.yesterday.decision.${decision}`)))!;
+  };
+
+  it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
+      noteRow("y8", { frontmatter: { taskId: "y8", title: "되돌린 일", status: "active" } }),
+      noteRow("y9", { frontmatter: { taskId: "y9", title: "끝난 일", status: "done" } }),
+    ]));
+    const { container, finalizeSetup } = await renderPrepare(yesterdayOf("y8", "y9"));
+    expect(rowOf(container, "되돌린 일").querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(rowOf(container, "끝난 일").querySelector('input[type="checkbox"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(finalizeSetup).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(
+      translate("ko", "today.preflight.description", { count: 1 }),
+    );
+  });
+
+  it("does not defer or cancel an item whose note is not certain, and says why", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([], { items: { y9: { state: "uncertain", reason: "duplicateTaskId" } } }),
+    );
+    const { container } = await renderPrepare(yesterdayOf("y9"));
+    const row = rowOf(container, "y9");
+    expect(row.textContent).toContain(translate("ko", "today.notes.reason.duplicateTaskId"));
+    const choice = await openMenu(row);
+    expect(choice("defer").disabled).toBe(true);
+    expect(choice("cancel").disabled).toBe(true);
+    expect(choice("flexible").disabled).toBe(false);
+  });
+
+  it("takes an item off the list when its note is gone", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([], { items: { y9: { state: "missing" } } }),
+    );
+    const { container, mutate } = await renderPrepare(yesterdayOf("y9"));
+    const choice = await openMenu(rowOf(container, "y9"));
+    expect(choice("defer").disabled).toBe(true);
+    await act(async () => choice("cancel").click());
+    expect(taskTransition).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledWith({
+      type: "applyYesterdayDecision", taskId: "y9", resolution: "cancel",
+    });
+  });
+
   it("resolves empty yesterday titles from the live task scan", async () => {
-    vi.mocked(scanTaskNotes).mockResolvedValue([
-      {
-        revision: "displayed-revision",
-        path: "/tmp/work/tasks/weekly-report.md",
-        relPath: "tasks/weekly-report.md",
-        fileName: "weekly-report.md",
-        displayTitle: "주간 보고서 작성",
-        bucket: "active",
-        sizeBytes: 0,
-        updatedAt: null,
-        frontmatter: { taskId: "y9" },
-      },
-    ]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { displayTitle: "주간 보고서 작성", frontmatter: { taskId: "y9" } })]),
+    );
     const snapshot: TodaySnapshot = {
       ...SNAPSHOT,
       yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
