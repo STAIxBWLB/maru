@@ -944,7 +944,9 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           const logged = closedBy.get(row.relPath);
           const at = logged ?? row.frontmatter.completedAt;
           const done = logged === undefined ? row.frontmatter.status === "done" : logged !== null;
-          const gone = cancelled.has(row.relPath);
+          const gone =
+            cancelled.has(row.relPath) ||
+            (logged === undefined && row.frontmatter.status === "cancelled");
           const status = done ? "done" : gone ? "cancelled" : "active";
           const note = { ...row, status, earlierPaths: [] };
           const item = { state: done || gone ? "closed" : "open", note };
