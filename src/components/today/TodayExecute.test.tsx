@@ -570,6 +570,45 @@ describe("TodayExecute", () => {
     expect(taskTransition).toHaveBeenCalledTimes(1);
   });
 
+  it("says that a task is already completed and reads the tasks again", async () => {
+    const { container } = await renderExecute();
+    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_state_conflict", message: "the note is done" }),
+    );
+    await act(async () => {
+      completeButtons(container)[0].click();
+    });
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.execute.alreadyDone"),
+    );
+    expect(scanTaskNotes).toHaveBeenCalled();
+    // Nothing was completed here, so no row claims it.
+    expect(container.querySelector(".today-panel-done")?.textContent).toContain(
+      translate("ko", "today.execute.done.empty"),
+    );
+  });
+
+  it("says that there is nothing to undo when the note is not closed", async () => {
+    const done = taskRow("tasks/archive/done8.md", { taskId: "t8", status: "done", done: DAY });
+    const { container } = await renderExecute(SNAPSHOT, [...ACTIVE_ROWS, done]);
+    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_state_conflict", message: "the note is active" }),
+    );
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
+        )!
+        .click();
+    });
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.execute.notDone"),
+    );
+    expect(scanTaskNotes).toHaveBeenCalled();
+  });
+
   it("always renders the Done Today section, with an empty state when idle", async () => {
     const { container } = await renderExecute();
     const donePanel = container.querySelector(".today-panel-done")!;
@@ -966,6 +1005,32 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")?.textContent).toContain(
       translate("ko", "today.calendar.blocked"),
     );
+  });
+
+  it("shows a refused completion beside the notice of a blocked publish", async () => {
+    const { container } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    vi.mocked(todayCalendarPublish).mockResolvedValue({
+      published: 0,
+      failed: 0,
+      blocked: true,
+      snapshot: blockSnapshot({ status: "selected", destination: null }),
+    });
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_state_conflict", message: "the note is done" }),
+    );
+    await act(async () => {
+      completeButtons(container)[0].click();
+    });
+    const notices = [...container.querySelectorAll(".today-notice")].map((el) => el.textContent);
+    expect(notices).toEqual([
+      translate("ko", "today.execute.alreadyDone"),
+      translate("ko", "today.calendar.blocked"),
+    ]);
   });
 
   it("names the failure that stopped a publish instead of asking for a sign-in", async () => {

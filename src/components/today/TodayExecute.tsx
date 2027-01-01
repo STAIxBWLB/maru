@@ -32,6 +32,7 @@ import {
   isExternalReconciliation,
   isCalendarUnconfirmed,
   isTaskConflict,
+  isTaskStateConflict,
   readTaskEvents,
   readTaskIntegrations,
   taskTransition,
@@ -119,7 +120,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const [outbox, setOutbox] = useState<OutboxRecord[]>([]);
   /** Optimistic completions/reopens keyed by the plan ref task id. */
   const [optimistic, setOptimistic] = useState<Record<string, DoneRow | null>>({});
-  const [taskNotice, setTaskNotice] = useState<"conflict" | "error" | null>(null);
+  const [taskNotice, setTaskNotice] = useState<
+    "conflict" | "alreadyDone" | "notDone" | "error" | null
+  >(null);
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
   const logicalDay = snapshot?.logicalDay ?? "";
@@ -313,6 +316,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       if (isTaskConflict(err)) {
         setTaskNotice("conflict");
         void reload();
+      } else if (isTaskStateConflict(err)) {
+        setTaskNotice(kind === "complete" ? "alreadyDone" : "notDone");
       } else {
         setTaskNotice("error");
       }
@@ -526,10 +531,16 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       onSelectStep={(id) => onNavigate(id as TodayRoute)}
     >
       <div className="today-content">
-        {taskNotice || calendarNotice ? (
+        {taskNotice ? (
           <p className="today-notice" role="alert">
             <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
-            {(taskNotice ?? calendarNotice) === "conflict"
+            {t(`today.execute.${taskNotice}`)}
+          </p>
+        ) : null}
+        {calendarNotice ? (
+          <p className="today-notice" role="alert">
+            <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
+            {calendarNotice === "conflict"
               ? t("today.execute.conflict")
               : calendarNotice === "calendarBlocked"
                 ? t("today.calendar.blocked")
