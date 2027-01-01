@@ -6,7 +6,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { invokeE2EOverride } from "./e2eInvoke";
 import { IpcError, normalizeIpcError } from "./ipcError";
 import { requestsChanged } from "./todaySyncStore";
-import type { TaskBucketTargets } from "./types";
+import type { TaskBucketTargets, TaskNoteRow, TaskStatus } from "./types";
 
 /** Single invoke funnel for every Today command. In a plain browser (dev /
  *  Playwright) commands resolve through per-command e2e fixtures when
@@ -194,6 +194,36 @@ export interface CarryoverRef {
   itemRef: PlanItemRef;
   /** Logical day (YYYY-MM-DD) the item was carried over from. */
   carriedFrom: string;
+  /** The path in `itemRef` is where the note was when this day began. */
+  pathCurrent?: boolean;
+}
+
+export interface TodayNote extends TaskNoteRow {
+  status: TaskStatus;
+  /** Where the note was before its logged moves. No other note is there now. */
+  earlierPaths: string[];
+}
+
+export type TodayItemNote =
+  | { state: "open" | "closed"; note: TodayNote }
+  | { state: "missing" }
+  | { state: "uncertain"; reason: "duplicateTaskId" | "logUnreadable" | "moveNotLogged" };
+
+export interface CompletedToday {
+  title: string;
+  completedAt?: string;
+  /** Absent when the completed note is gone, for example to the trash. */
+  note?: TodayNote;
+}
+
+/** Which note each plan item and completed row means, decided by Rust. */
+export interface TodayNotes {
+  logicalDay: string;
+  completed: CompletedToday[];
+  /** By the id in the plan item: a `taskId` or a path. */
+  items: Record<string, TodayItemNote>;
+  /** The event log could not be read. */
+  logError?: string;
 }
 
 /** The per-day unit persisted at `<work>/.maru/today/YYYY-MM-DD.json`. */
@@ -649,6 +679,11 @@ export async function readTaskEvents(
     month: month ?? null,
     day: day ?? null,
   });
+}
+
+/** The note of each plan item and the tasks completed on `logicalDay`. */
+export async function readTodayNotes(workPath: string, logicalDay: string): Promise<TodayNotes> {
+  return todayInvoke<TodayNotes>("read_today_notes", { workPath, logicalDay });
 }
 
 export async function taskTransition(

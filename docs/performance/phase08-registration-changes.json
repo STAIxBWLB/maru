@@ -273,6 +273,13 @@
       "module": "src-tauri/src/hwped.rs",
       "originalDisposition": "ISOLATED",
       "reason": "Issue #748. Export validates the format before lookup, runs ahwp convert and checks output size and signature before returning bytes and ordered redacted warnings."
+    },
+    {
+      "name": "read_today_notes",
+      "owner": "08-11",
+      "module": "src-tauri/src/today_notes.rs",
+      "originalDisposition": "ISOLATED",
+      "reason": "Issue #816. Reads the plan, the task notes and the event log on a blocking worker and says which note each plan item and completed row means."
     }
   ],
   "relocations": [

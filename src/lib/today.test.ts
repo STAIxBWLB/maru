@@ -11,6 +11,7 @@ import {
   isTaskConflict,
   isTodayConflict,
   readTaskEvents,
+  readTodayNotes,
   readTaskIntegrations,
   sha256Hex,
   taskIntegrationsDrain,
@@ -98,6 +99,14 @@ describe("today command wrappers", () => {
       workPath: "/work",
       month: null,
       day: "2026-07-21",
+    });
+  });
+
+  it("readTodayNotes names the workspace and the day", async () => {
+    await readTodayNotes("/work", "2026-07-21");
+    expect(invokeMock).toHaveBeenCalledWith("read_today_notes", {
+      workPath: "/work",
+      logicalDay: "2026-07-21",
     });
   });
 

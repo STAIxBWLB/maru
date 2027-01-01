@@ -314,6 +314,7 @@ fn run_complete(
         "task_completed",
         Some(request.task_id.clone()),
         json!({
+            "fromPath": ctx.rel_path,
             "taskPath": final_rel,
             "bucket": "archive",
             "displayTitle": request
@@ -391,7 +392,7 @@ fn run_reopen(
         &ctx.date,
         "task_reopened",
         Some(task_id.to_string()),
-        json!({ "taskPath": final_rel, "bucket": "active" }),
+        json!({ "fromPath": ctx.rel_path, "taskPath": final_rel, "bucket": "active" }),
         ctx.now_iso.clone(),
     );
     let _ = note_task_transition(&ctx.work, &ctx.date, task_id, "active");
@@ -413,7 +414,7 @@ fn run_cancel(ctx: TransitionContext, task_id: &str) -> Result<TransitionResult,
         &ctx.date,
         "task_cancelled",
         Some(task_id.to_string()),
-        json!({ "taskPath": final_rel, "bucket": "archive" }),
+        json!({ "fromPath": ctx.rel_path, "taskPath": final_rel, "bucket": "archive" }),
         ctx.now_iso.clone(),
     )?;
     let _ = note_task_transition(&ctx.work, &ctx.date, task_id, "cancelled");

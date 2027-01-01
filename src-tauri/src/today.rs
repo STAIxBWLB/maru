@@ -347,8 +347,14 @@ pub struct YesterdayItem {
 #[serde(rename_all = "camelCase")]
 pub struct CarryoverRef {
     pub item_ref: PlanItemRef,
-    /// Logical day (YYYY-MM-DD) the item was carried over from.
+    /// Logical day (YYYY-MM-DD) the item was carried over from. An item whose
+    /// note was not certain keeps the first one, so that the moves since then
+    /// still count.
     pub carried_from: String,
+    /// The item names the path its note had at the rollover: only later moves
+    /// count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub path_current: bool,
 }
 
 /// The per-day unit persisted at `<work>/.maru/today/YYYY-MM-DD.json`.

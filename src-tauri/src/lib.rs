@@ -97,6 +97,7 @@ pub mod today;
 pub mod today_ai;
 pub mod today_calendar;
 pub mod today_lifecycle;
+pub mod today_notes;
 pub mod today_notify;
 pub mod today_outbox;
 pub mod today_store;
@@ -390,6 +391,7 @@ pub fn run() {
             today_store::ipc::today_finalize_setup,
             today_store::ipc::today_rollover,
             today_store::ipc::read_task_events,
+            today_notes::ipc::read_today_notes,
             // Maru Today (AI planning contracts)
             today_ai::ipc::today_build_plan_request,
             today_ai::ipc::today_apply_plan_result,
