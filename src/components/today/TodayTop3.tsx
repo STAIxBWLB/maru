@@ -205,14 +205,16 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
   const confirmAdd = () => {
     if (!snapshot || !addTaskId || top.length >= topLaneSize) return;
     // Stale picker selection guard: never add a ref already in the plan.
-    if (!pickerTasks.some((task) => taskKeyOf(task) === addTaskId)) return;
+    const picked = pickerTasks.find((task) => taskKeyOf(task) === addTaskId);
+    if (!picked) return;
+    const estimateMinutes = picked.estimateMinutes ?? null;
     const item: DailyPlanItem = {
       itemRef: { kind: "task", taskId: addTaskId },
       lane: "top",
       order: top.length,
       outcome: addOutcome.trim() || null,
-      estimateMinutes: null,
-      estimateProvisional: true,
+      estimateMinutes,
+      estimateProvisional: estimateMinutes === null,
       pinned: false,
       proposedBlock: null,
       calendarSync: { status: "none" },

@@ -8,11 +8,12 @@ import { createDebouncedSaver } from "../../lib/debouncedSave";
 import { reportTeardownSaveFailure, useTeardownFlush } from "../../lib/teardownSave";
 import { useTranslation } from "../../lib/i18n";
 import { dayKey, useToday } from "./todayContext";
+import type { PlanOutcome } from "./useTodayPlanner";
 
 const MAX_BRAIN_DUMP_CHARS = 2000;
 const AUTOSAVE_DEBOUNCE_MS = 800;
 
-type SaveStatus = "idle" | "saving" | "saved" | "planning" | "planned";
+type SaveStatus = "idle" | "saving" | "saved" | PlanOutcome;
 
 /** A scheduled brain-dump edit paired with the workPath active when it was
  *  scheduled (review finding #5) — a schedule-time snapshot, not the live
@@ -40,7 +41,7 @@ interface TodayBrainDumpProps {
   /** Item count adjusted by the last auto-applied plan (transient). */
   lastDiffCount: number | null;
   /** Manual "자동 계획 만들기" run. */
-  onAutoPlan: () => void;
+  onAutoPlan: () => Promise<PlanOutcome | null>;
   /** Called after a brain-dump autosave lands (auto-plan trigger). */
   onSaved: () => void;
   /** Register a flush hook so Finish/Quick skip can persist the typed tail
@@ -89,14 +90,7 @@ export function TodayBrainDump({
     if (lastDiffCount !== null) setUndoAvailable(true);
   }, [lastDiffCount]);
 
-  // Manual plan run finished → transient "planned" status.
-  const wasPlanningRef = useRef(false);
-  useEffect(() => {
-    if (wasPlanningRef.current && !planning) {
-      setStatus("planned");
-    }
-    wasPlanningRef.current = planning;
-  }, [planning]);
+  const handleAutoPlan = async () => setStatus((await onAutoPlan()) ?? "idle");
 
   const save = useCallback(
     async (value: BrainDumpSaveValue) => {
@@ -197,16 +191,7 @@ export function TodayBrainDump({
 
   const statusText = (() => {
     if (planning) return t("today.prepare.braindump.planning");
-    switch (status) {
-      case "saving":
-        return t("today.prepare.braindump.saving");
-      case "saved":
-        return t("today.prepare.braindump.saved");
-      case "planned":
-        return t("today.prepare.braindump.planned");
-      default:
-        return "";
-    }
+    return status === "idle" ? "" : t(`today.prepare.braindump.${status}`);
   })();
 
   const undoDisabled = !undoAvailable || !snapshot;
@@ -243,7 +228,7 @@ export function TodayBrainDump({
           <button
             type="button"
             className="today-button-primary"
-            onClick={onAutoPlan}
+            onClick={() => void handleAutoPlan()}
             disabled={!snapshot || planning}
           >
             <Sparkles size={14} strokeWidth={1.9} aria-hidden="true" />

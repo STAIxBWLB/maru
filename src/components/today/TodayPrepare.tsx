@@ -190,7 +190,7 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
           <TodayBrainDump
             planning={planner.planning}
             lastDiffCount={planner.lastDiffCount}
-            onAutoPlan={() => void planner.runPlanNow()}
+            onAutoPlan={planner.runPlanNow}
             onSaved={() => planner.notifyChange("brainDump")}
             onRegisterFlush={registerBrainDumpFlush}
           />

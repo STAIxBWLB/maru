@@ -29,6 +29,9 @@ import { dayKey, useToday } from "./todayContext";
 import { couldBeItem, noteKey, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
+/** How a manual plan run ended, as the brain dump panel says it. */
+export type PlanOutcome = "planned" | "planUnchanged" | "planUnread" | "planNotSaved";
+
 export interface TodayPlanner {
   /** Most recently scanned task rows (title resolution + outcome picker). */
   tasks: TaskEntry[];
@@ -39,8 +42,9 @@ export interface TodayPlanner {
   lastDiffCount: number | null;
   /** Debounced change notification (no-op when settings.autoPlan is off). */
   notifyChange: (kind: string) => void;
-  /** Immediate plan run (the "자동 계획 만들기" button). */
-  runPlanNow: () => Promise<void>;
+  /** Immediate plan run (the "자동 계획 만들기" button). Null when the person
+   *  went to another workspace or day meanwhile. */
+  runPlanNow: () => Promise<PlanOutcome | null>;
   /** Mark refs as manually ordered so auto-planning keeps their position. */
   markManualOrder: (refs: PlanItemRef[]) => void;
 }
@@ -121,12 +125,14 @@ export function useTodayPlanner({
   );
 
   /** One plan run. Deterministic fallback for now; the AI path replaces the
-   *  body of this callback behind the same AutoPlanner seam. Returns null
-   *  when the run would be a no-op (plan unchanged). */
+   *  body of this callback behind the same AutoPlanner seam. A string says
+   *  why there is no new plan. */
   const invokePlan = useCallback(
-    async (ctx: AutoPlanRunContext): Promise<DailyPlanV1 | null> => {
+    async (
+      ctx: AutoPlanRunContext,
+    ): Promise<DailyPlanV1 | "planUnchanged" | "planUnread"> => {
       const snap = snapshotRef.current;
-      if (!snap) return null;
+      if (!snap) return "planUnread";
       const [scanned, firstAnswer] = await Promise.all([
         refreshTasks(),
         notesRef.current ? null : refreshNotes(),
@@ -134,7 +140,7 @@ export function useTodayPlanner({
       // Without an answer a task could get a second item under another key, and
       // without a scan the plan would lose every item.
       const answer = notesRef.current ?? firstAnswer;
-      if (!answer || !scanned) return null;
+      if (!answer || !scanned) return "planUnread";
       const existing = snap.plan ?? null;
       const existingRefs = refsOf(existing);
       const plannedIds = new Set(existingRefs.map((ref) => ref.kind === "task" && ref.taskId));
@@ -188,11 +194,13 @@ export function useTodayPlanner({
         }
       }
       const merged = preserveProtected(existing, proposed, { manualOrder }, settings.topLaneSize);
-      if (!existing && merged.top.length === 0 && merged.flexible.length === 0) return null;
+      if (!existing && merged.top.length === 0 && merged.flexible.length === 0) {
+        return "planUnchanged";
+      }
       const diff = diffPlans(existing, merged);
       const changed =
         diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
-      return changed > 0 ? merged : null;
+      return changed > 0 ? merged : "planUnchanged";
     },
     [refreshTasks, refreshNotes, getCaptureCandidates, settings],
   );
@@ -219,7 +227,10 @@ export function useTodayPlanner({
         announceDiff(prevPlan, next);
         return next;
       },
-      invokePlan: (ctx) => invokePlanRef.current(ctx),
+      invokePlan: async (ctx) => {
+        const plan = await invokePlanRef.current(ctx);
+        return typeof plan === "string" ? null : plan;
+      },
     });
     plannerRef.current = planner;
     return () => planner.cancel();
@@ -236,15 +247,18 @@ export function useTodayPlanner({
   // Single-flight manual run: a click while one is in flight marks a rerun
   // instead of starting a concurrent run.
   const manualRunRef = useRef<"idle" | "running" | "rerun">("idle");
-  const runPlanNow = useCallback(async () => {
+  const workPathRef = useRef(workPath);
+  workPathRef.current = workPath;
+  const runPlanNow = useCallback(async (): Promise<PlanOutcome | null> => {
     if (manualRunRef.current !== "idle") {
       manualRunRef.current = "rerun";
-      return;
+      return null;
     }
     manualRunRef.current = "running";
     plannerRef.current?.cancel();
     setPlanning(true);
     const startedOn = snapshotRef.current?.logicalDay;
+    let outcome: PlanOutcome | null = null;
     try {
       do {
         manualRunRef.current = "running";
@@ -257,15 +271,20 @@ export function useTodayPlanner({
           inputRevision: snap.revision,
           reason: "brainDump",
         });
+        const found = typeof plan === "string" ? null : plan;
         // Also a run that found nothing to plan asks whether the day changed.
-        const { next, outdated } = await storePlan(plan, snap.revision);
-        if (next) announceDiff(snap.plan ?? null, next);
+        const { next, outdated } = await storePlan(found, snap.revision);
+        if (typeof plan === "string") outcome = plan;
+        else outcome = next ? "planned" : "planNotSaved";
+        if (found && next) announceDiff(snap.plan ?? null, next);
         if (outdated) manualRunRef.current = "rerun";
       } while ((manualRunRef.current as string) === "rerun");
     } finally {
       manualRunRef.current = "idle";
       setPlanning(false);
     }
+    const shown = workPathRef.current === workPath && snapshotRef.current?.logicalDay === startedOn;
+    return shown ? outcome : null;
   }, [workPath, storePlan, announceDiff]);
 
   const markManualOrder = useCallback((refs: PlanItemRef[]) => {
