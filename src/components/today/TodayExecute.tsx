@@ -65,6 +65,12 @@ interface DoneRow {
   syncStatus: RowSyncStatus | null;
 }
 
+/** The note of a completed row. Without a taskId its key is its path, which the
+ *  move to the archive changed. */
+const entryOf = (tasks: TaskEntry[], row: DoneRow) =>
+  tasks.find((task) => taskKeyOf(task) === row.taskId) ??
+  tasks.find((task) => task.relPath === row.relPath);
+
 /** Row badge vocabulary: a request waits until it is sent, and a held one also
  *  says why it is held. */
 type RowSyncStatus = TaskSyncStatus | "waiting" | "requestFailed" | "verifyExternal";
@@ -170,7 +176,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
    *  sent, so the Google ID counts too. */
   const syncStatusFor = useCallback(
     (row: DoneRow): RowSyncStatus | null => {
-      const googleTaskId = tasks.find((task) => taskKeyOf(task) === row.taskId)?.googleTaskId;
+      const googleTaskId = entryOf(tasks, row)?.googleTaskId;
       let latest: OutboxRecord | undefined;
       for (const record of outbox) {
         if (record.op === "calendarUpsert" || record.op === "calendarDelete") continue;
@@ -227,7 +233,10 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     for (const entry of tasks) {
       if (entry.done !== logicalDay) continue;
       const taskId = taskKeyOf(entry);
-      if (rows.has(taskId)) continue;
+      // A note without a taskId has a new key after its move, not a second row.
+      if (rows.has(taskId) || [...rows.values()].some((row) => row.relPath === entry.relPath)) {
+        continue;
+      }
       rows.set(taskId, {
         taskId,
         title: entry.title,
@@ -239,7 +248,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     // Optimistic overrides (null = optimistically reopened).
     for (const [taskId, row] of Object.entries(optimistic)) {
       if (row === null) rows.delete(taskId);
-      else rows.set(taskId, row);
+      // The event names the note where it is now.
+      else if (!rows.has(taskId)) rows.set(taskId, row);
     }
     return [...rows.values()].map((row) => ({
       ...row,
@@ -303,7 +313,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   };
 
   const reopenRow = (row: DoneRow) => {
-    const entry = tasks.find((task) => taskKeyOf(task) === row.taskId);
+    const entry = entryOf(tasks, row);
     if (entry) void runTransition(entry, "reopen", row.taskId);
   };
 

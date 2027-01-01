@@ -429,6 +429,32 @@ describe("TodaySyncStatus", () => {
     },
   );
 
+  it.each(["dialog.cancel", "today.sync.refreshConfirm"] as const)(
+    "keeps saying that requests of the apply are missing after %s",
+    async (answer) => {
+      const container = await renderSection([], [webAction()]);
+      vi.mocked(webActionsApply).mockResolvedValue({ ...APPLIED, listProblem: "ob-bad.json: bad JSON" });
+      await act(async () => headerButton(container).click());
+      vi.mocked(readTaskIntegrations).mockResolvedValue(
+        listing([record({ id: "ob-web", status: "ready" })]),
+      );
+      await press("today.sync.web.apply");
+      const notListed = translate("ko", "today.sync.web.notListed", {
+        reason: "ob-bad.json: bad JSON",
+      });
+      // The question does not list them either, so it says so.
+      const question = document.querySelector('[role="dialog"]')!;
+      expect(question.querySelector('[role="alert"]')?.textContent).toBe(notListed);
+      await press(answer);
+      expect(dialogRows()).toHaveLength(0);
+      expect(taskIntegrationsDrain).toHaveBeenCalledTimes(answer === "dialog.cancel" ? 0 : 1);
+      expect(results(container)).toContain(notListed);
+      // "Refresh all" reads the whole list, so nothing is missing any more.
+      await press("today.sync.refresh");
+      expect(results(container)).not.toContain(notListed);
+    },
+  );
+
   it("does not ask when no applied change has a request", async () => {
     const waiting = record({ id: "ob-other", status: "ready" });
     const container = await renderSection([waiting], [webAction()]);

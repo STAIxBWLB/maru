@@ -12,9 +12,9 @@ export interface SyncRun {
   at: string;
   /** The run stopped with this error. */
   error?: string;
-  /** Where an apply stopped before it could ask; nothing was sent. "apply": some
-   *  web changes may be applied already. "list": its requests could not be read. */
-  stoppedAt?: "apply" | "list";
+  /** The apply of web changes stopped here and sent nothing. Some of them may be
+   *  applied already. */
+  applyStopped?: boolean;
   /** New items Google refused for good: their rows are gone. */
   refused: RefusedInsert[];
   drained: number;
@@ -31,6 +31,10 @@ export interface SyncResult {
 }
 
 export interface SyncState extends SyncResult {
+  /** Why an apply could not list all of its requests. Not a part of the last
+   *  result: another run does not read them, so it stays until the next apply
+   *  or until "Refresh all" has read the list. */
+  listProblem: string | null;
   /** One run at a time, also after the panel was closed and opened again. */
   busy: boolean;
   /** Counts what may have changed the requests, as a finished run or a queued
@@ -44,7 +48,7 @@ const NO_RESULT: SyncResult = {
   topProblem: null,
   repairResult: null,
 };
-const IDLE: SyncState = { ...NO_RESULT, busy: false, changes: 0 };
+const IDLE: SyncState = { ...NO_RESULT, listProblem: null, busy: false, changes: 0 };
 
 const states = new Map<string, SyncState>();
 const listeners = new Set<() => void>();

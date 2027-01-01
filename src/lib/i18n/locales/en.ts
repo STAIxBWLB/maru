@@ -2260,7 +2260,7 @@ export const en: Record<string, string> = {
   "today.sync.authHint": "Google sign-in is required. Re-run the gws CLI auth flow, then retry.",
   "today.sync.requestFailedHint": "This request did not finish, and signing in again will not help. Hover over this row to read the error, fix its cause, then retry.",
   "today.sync.verifyExternalHint": "The provider result is unknown or the local commit failed. Verify the external task before retrying.",
-  "today.sync.unconfirmedInsertHint": "Google may already have this item, so Maru does not send it again. Find it in Google, or create it there, write its ID into the field {field} of the note with the line \"{line}\", then refresh. If no note has that line, add the line to the note of this item too.",
+  "today.sync.unconfirmedInsertHint": "Google may already have this item, so Maru does not send it again. Find it in Google, or create it there, write its ID into the field {field} of the note with the line \"{line}\", then choose Sync status > Refresh all. If no note has that line, add the line to the note of this item too.",
   "today.sync.op.complete": "Complete",
   "today.sync.op.reopen": "Reopen",
   "today.sync.op.delete": "Delete",

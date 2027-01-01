@@ -481,6 +481,8 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
         assert_eq!(fx.log(), "", "case {case}");
         let reason = outcome.unfinished[0].reason.clone();
         assert!(reason.contains("Look for it in Google Tasks"), "{reason}");
+        // No other sync sends a task request.
+        assert!(reason.contains("Sync status > Refresh all"), "{reason}");
         assert!(reason.contains(&record.id), "{reason}");
     }
 }

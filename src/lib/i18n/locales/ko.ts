@@ -2259,7 +2259,7 @@ export const ko: Record<string, string> = {
   "today.sync.authHint": "Google 계정 인증이 필요합니다. gws CLI 인증을 다시 실행한 뒤 재시도해 주세요.",
   "today.sync.requestFailedHint": "이 요청을 마치지 못했습니다. 다시 인증해도 해결되지 않습니다. 이 행에 마우스를 올려 오류를 확인하고, 원인을 고친 뒤 재시도해 주세요.",
   "today.sync.verifyExternalHint": "외부 처리 결과를 먼저 확인하세요. 재시도 전에 외부 작업 상태를 검증해야 합니다.",
-  "today.sync.unconfirmedInsertHint": "Google에 이미 있을 수 있는 항목이라 Maru가 다시 보내지 않습니다. Google에서 찾거나 직접 만든 뒤 그 ID를 \"{line}\" 줄이 있는 노트의 {field} 필드에 적고 새로고침해 주세요. 그 줄이 있는 노트가 없으면 이 항목의 노트에 그 줄도 함께 넣어 주세요.",
+  "today.sync.unconfirmedInsertHint": "Google에 이미 있을 수 있는 항목이라 Maru가 다시 보내지 않습니다. Google에서 찾거나 직접 만든 뒤 그 ID를 \"{line}\" 줄이 있는 노트의 {field} 필드에 적고 \"동기화 상태 > 모두 새로고침\"을 눌러 주세요. 그 줄이 있는 노트가 없으면 이 항목의 노트에 그 줄도 함께 넣어 주세요.",
   "today.sync.op.complete": "완료",
   "today.sync.op.reopen": "다시 열기",
   "today.sync.op.delete": "삭제",

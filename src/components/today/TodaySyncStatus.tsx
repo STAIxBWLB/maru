@@ -100,11 +100,6 @@ function taskStem(taskPath: string): string {
   return fileName.replace(/\.md$/i, "");
 }
 
-const STOPPED_TEXT = {
-  apply: "today.sync.applyFailed",
-  list: "today.sync.web.notListed",
-} as const;
-
 /** Badge vocabulary: only a request that is being sent reads as "syncing". */
 function badgeStatus(status: OutboxStatus): Exclude<OutboxStatus, "prepared" | "ready"> | "waiting" {
   return status === "prepared" || status === "ready" ? "waiting" : status;
@@ -196,7 +191,7 @@ function WorkspaceSyncStatus() {
   const [expanded, setExpanded] = useState(false);
   /** The open question, with the requests it lists. */
   const [question, setQuestion] = useState<SendQuestion | null>(null);
-  const { busy, changes, run, webOutcome, topProblem, repairResult } =
+  const { busy, changes, run, webOutcome, topProblem, repairResult, listProblem } =
     useSyncState(workPath);
 
   // A read that was overtaken by a later one must not replace its answer.
@@ -326,6 +321,7 @@ function WorkspaceSyncStatus() {
     const asked = folds.current;
     const waiting = await readRequests().then(({ records }) => records.filter(isUnsent), () => null);
     releaseSync(workPath);
+    if (waiting) updateSync(workPath, { listProblem: null });
     if (waiting?.length) ask({ control: "refresh", records: waiting }, asked);
     else if (waiting && startSyncRun(workPath)) {
       const at = new Date().toISOString();
@@ -354,17 +350,19 @@ function WorkspaceSyncStatus() {
     const at = new Date().toISOString();
     const asked = folds.current;
     let failed: SyncRun | null = null;
-    const stop = (stoppedAt: SyncRun["stoppedAt"], reason: unknown) => {
-      const error = ipcErrorMessage(reason);
-      failed = { control: "apply", at, error, stoppedAt, refused: [], drained: 0, unfinished: [] };
-    };
+    updateSync(workPath, { listProblem: null });
     let queued: string[] = [];
+    const notListed = new Set<string>();
     try {
       const outcome = await webActionsApply(workPath, at, defaultTaskList);
       updateSync(workPath, { webOutcome: outcome });
       queued = outcome.outboxIds;
+      if (outcome.listProblem) notListed.add(outcome.listProblem);
     } catch (reason) {
-      stop("apply", reason);
+      const error = ipcErrorMessage(reason);
+      failed = {
+        control: "apply", at, error, applyStopped: true, refused: [], drained: 0, unfinished: [],
+      };
     }
     if (logicalDay) {
       try {
@@ -382,16 +380,17 @@ function WorkspaceSyncStatus() {
         const { records: current, unreadable: files } = await readRequests();
         listed = current.filter((record) => queued.includes(record.id) && isUnsent(record));
         const missing = queued.filter((id) => !current.some((record) => record.id === id));
-        if (missing.length) {
-          const reasonOf = (id: string) =>
+        for (const id of missing) {
+          notListed.add(
             files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`)?.reason ??
-            `The request file ${id}.json is not in the list.`;
-          stop("list", missing.map(reasonOf).join("\n"));
+              `The request file ${id}.json is not in the list.`,
+          );
         }
       }
     } catch (reason) {
-      stop("list", reason);
+      notListed.add(ipcErrorMessage(reason));
     }
+    if (notListed.size) updateSync(workPath, { listProblem: [...notListed].join("\n") });
     finishSyncRun(workPath, { run: failed });
     if (listed.length) ask({ control: "apply", records: listed }, asked);
   };
@@ -410,6 +409,7 @@ function WorkspaceSyncStatus() {
     topTruncated === 0 &&
     topProblem === null &&
     repairResult === null &&
+    listProblem === null &&
     listError === null
   ) {
     return null;
@@ -511,6 +511,11 @@ function WorkspaceSyncStatus() {
               {topProblem === "conflict"
                 ? t("today.sync.web.topConflict")
                 : t("today.sync.web.topFailed", topProblem)}
+            </p>
+          ) : null}
+          {listProblem !== null ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.web.notListed", { reason: listProblem })}
             </p>
           ) : null}
           {listError !== null ? (
@@ -645,7 +650,7 @@ function WorkspaceSyncStatus() {
           ) : null}
           {run && errorLines.length > 0 ? (
             <p className="today-sync-web-result" role="alert">
-              {t(run.stoppedAt ? STOPPED_TEXT[run.stoppedAt] : "today.sync.failed", {
+              {t(run.applyStopped ? "today.sync.applyFailed" : "today.sync.failed", {
                 reason: errorLines.join("\n"),
               })}
             </p>
@@ -685,6 +690,7 @@ function WorkspaceSyncStatus() {
         <TodaySyncRefreshDialog
           records={question.records}
           applied={question.control === "apply"}
+          listProblem={listProblem}
           onCancel={() => setQuestion(null)}
           onConfirm={() => void confirmSend(question)}
         />

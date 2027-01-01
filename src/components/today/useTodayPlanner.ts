@@ -5,8 +5,7 @@
 // in behind the same seam.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { scanTaskNotes } from "../../lib/api";
-import { rowsToTaskEntries, type TaskEntry } from "../../lib/tasks";
+import type { TaskEntry } from "../../lib/tasks";
 import type {
   CalendarCommitment,
   CaptureCandidate,
@@ -26,6 +25,7 @@ import {
   type AutoPlanner,
 } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
+import { useTodayTasks } from "./useTodayTasks";
 
 export interface TodayPlanner {
   /** Most recently scanned task rows (title resolution + outcome picker). */
@@ -54,8 +54,8 @@ interface UseTodayPlannerArgs {
 const DIFF_SUMMARY_MS = 6000;
 
 export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayPlannerArgs): TodayPlanner {
-  const { workPath, settings, snapshot, mutate, refreshEpoch } = useToday();
-  const [tasks, setTasks] = useState<TaskEntry[]>([]);
+  const { workPath, settings, snapshot, mutate } = useToday();
+  const { tasks, refresh: refreshTasks } = useTodayTasks();
   const [planning, setPlanning] = useState(false);
   const [lastDiffCount, setLastDiffCount] = useState<number | null>(null);
 
@@ -65,22 +65,6 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
   commitmentsRef.current = commitments ?? [];
   const manualOrderRef = useRef<Set<string>>(new Set());
   const diffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const refreshTasks = useCallback(async (): Promise<TaskEntry[]> => {
-    if (!workPath) return [];
-    try {
-      const entries = rowsToTaskEntries(await scanTaskNotes(workPath));
-      setTasks(entries);
-      return entries;
-    } catch {
-      return [];
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshEpoch is the deliberate re-fetch trigger from useToday(); the callback body doesn't read it directly but must be re-created so callers pick up the bump
-  }, [workPath, refreshEpoch]);
-
-  useEffect(() => {
-    void refreshTasks();
-  }, [refreshTasks]);
 
   const announceDiff = useCallback((prev: DailyPlanV1 | null, next: DailyPlanV1 | null) => {
     const diff = diffPlans(prev, next);

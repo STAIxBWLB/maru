@@ -473,6 +473,8 @@ export interface WebActionsOutcome {
   /** Requests of the accepted actions that have not been sent, for the drain
    *  that follows. */
   outboxIds: string[];
+  /** Why `outboxIds` may miss some of them. The actions are applied. */
+  listProblem?: string | null;
 }
 
 /** Result of the narrow local-only repair for one blocked web task upsert. */

@@ -398,6 +398,73 @@ describe("TodayExecute", () => {
     expect(scanTaskNotes).toHaveBeenCalled();
   });
 
+  it("completes with the revision that a send left in the note", async () => {
+    const { container } = await renderExecute();
+    // A scan that began before the send answers last.
+    let late: (rows: TaskNoteRow[]) => void = () => {};
+    vi.mocked(scanTaskNotes).mockImplementationOnce(
+      () => new Promise((resolve) => { late = resolve; }),
+    );
+    await act(async () => requestsChanged("/tmp/work"));
+    vi.mocked(scanTaskNotes).mockResolvedValue(
+      ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" })),
+    );
+    await act(async () => requestsChanged("/tmp/work"));
+    await act(async () => late(ACTIVE_ROWS));
+    await act(async () => completeButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work",
+      expect.objectContaining({ kind: "complete", expectedTaskHash: "sent-revision" }),
+    );
+  });
+
+  it("does not save an open draft over the revision that a send left in the note", async () => {
+    const { container } = await renderExecute();
+    const sheet = await openSheet(container);
+    const input = sheet.querySelector<HTMLInputElement>(".task-schedule-editor input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sent = ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" }));
+    vi.mocked(scanTaskNotes).mockResolvedValue(sent);
+    vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(sent[0]));
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(input.value).toBe("Draft");
+    const submit = sheet.querySelector<HTMLButtonElement>(
+      ".task-detail-save-actions button:last-child",
+    )!;
+    expect(submit.disabled).toBe(true);
+    await act(async () => submit.click());
+    expect(updateTaskDetails).not.toHaveBeenCalled();
+  });
+
+  it("keeps the badge and the undo of a completed note without a taskId", async () => {
+    // The event and the request name the note where it was, the scan where it is.
+    const moved = taskRow("tasks/archive/alpha.md", {
+      title: "알파 작업", status: "done", done: DAY, googleTaskId: "gt-1",
+    });
+    const { container } = await renderExecute(SNAPSHOT, [moved], [{
+      ts: "2026-07-21T10:00:00+09:00",
+      kind: "task_completed",
+      taskId: "tasks/active/alpha.md",
+      payload: { taskPath: "tasks/archive/alpha.md", bucket: "archive" },
+    }], [requestOf({})]);
+    const badges = container.querySelectorAll(".today-panel-done .today-sync-badge");
+    expect(Array.from(badges, (badge) => badge.textContent)).toEqual([
+      translate("ko", "today.sync.status.waiting"),
+    ]);
+    const undo = container.querySelectorAll<HTMLButtonElement>(
+      `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
+    );
+    expect(undo).toHaveLength(1);
+    await act(async () => undo[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work",
+      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/alpha.md" }),
+    );
+  });
+
   it("reads the queue again after the day is opened, which settles open requests", async () => {
     const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
     const { container, rescan } = await renderExecute(SNAPSHOT, [done], [], [

@@ -36,12 +36,15 @@ export function refreshIds(records: OutboxRecord[]): string[] {
 export function TodaySyncRefreshDialog({
   records,
   applied,
+  listProblem,
   onCancel,
   onConfirm,
 }: {
   records: OutboxRecord[];
   /** The requests come from web changes that are in the notes already. */
   applied: boolean;
+  /** Why requests of the apply are missing in this list. */
+  listProblem: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -63,6 +66,11 @@ export function TodaySyncRefreshDialog({
           </DialogSurfaceDescription>
         </div>
       </div>
+      {listProblem !== null ? (
+        <p className="today-sync-web-result" role="alert">
+          {t("today.sync.web.notListed", { reason: listProblem })}
+        </p>
+      ) : null}
       <ul className="today-sync-refresh-list" aria-label={t("today.sync.refreshTitle")}>
         {records.map((record) => (
           <li key={record.id} className="today-sync-status-row">

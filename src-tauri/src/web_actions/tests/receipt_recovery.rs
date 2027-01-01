@@ -813,6 +813,7 @@ fn apply_names_only_the_requests_of_the_accepted_actions() {
     let rows = list_records(work).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(outcome.outbox_ids, vec![rows[0].id.clone()]);
+    assert_eq!(outcome.list_problem, None);
     assert_eq!(fs::read_to_string(work.join(stale_note)).unwrap(), changed);
     assert!(stale.exists());
     assert!(!receipt_intent::pending(work, &rows[0]).unwrap());
@@ -823,6 +824,49 @@ fn apply_names_only_the_requests_of_the_accepted_actions() {
     let replay = apply(&tmp);
     assert_eq!((replay.skipped, replay.outbox_ids.len()), (1, 0));
     assert_eq!(list_records(work).unwrap(), rows);
+}
+
+#[test]
+fn apply_says_when_it_cannot_read_its_requests() {
+    use crate::atomic_file::PathTransactionTestHook;
+    let _home = Home::new();
+    // (what breaks between the apply and the listing, requests still named)
+    for (one_file, named) in [(true, 1), (false, 0)] {
+        let (tmp, first) = setup("upsert", NOTE, CONTENT);
+        let work = tmp.path().canonicalize().unwrap();
+        let other = "tasks/active/other.md";
+        fs::write(work.join(other), CONTENT).unwrap();
+        let original = fs::read_to_string(&first).unwrap();
+        write_receipt(
+            &work,
+            OTHER_ID,
+            &original.replace(ID, OTHER_ID).replace(NOTE, other),
+        );
+        let outbox = work.join(".maru/today/outbox");
+        let broken = std::sync::Arc::new(std::sync::Mutex::new(PathBuf::new()));
+        let hook = {
+            let (work, outbox, broken) = (work.clone(), outbox.clone(), broken.clone());
+            PathTransactionTestHook::new(work.clone(), "web-action:before-listing", move || {
+                let path = if one_file {
+                    let rows = list_records(&work).unwrap();
+                    outbox.join(format!("{}.json", rows[0].id))
+                } else {
+                    fs::rename(&outbox, work.join("moved")).unwrap();
+                    outbox.clone()
+                };
+                fs::write(&path, "{broken").unwrap();
+                *broken.lock().unwrap() = path;
+            })
+        };
+        let outcome = apply(&tmp);
+        drop(hook);
+        // The actions stay applied, and the answer says that requests are missing.
+        assert_eq!((outcome.applied, outcome.stale), (2, 0), "{outcome:?}");
+        assert_eq!(outcome.outbox_ids.len(), named, "{outcome:?}");
+        let problem = outcome.list_problem.expect("names the problem");
+        let broken = broken.lock().unwrap();
+        assert!(problem.contains(&*broken.to_string_lossy()), "{problem}");
+    }
 }
 
 #[test]

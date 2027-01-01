@@ -39,9 +39,10 @@ use crate::today::{
 };
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
-    belongs_to_web_action, has_unusable_task_list_linkage, link_of, list_records, new_record,
+    belongs_to_web_action, has_unusable_task_list_linkage, link_of, list_all_records, new_record,
     note_to_send, read_record, record_revision, replace_note, web_action_record,
-    write_record_in_transaction, OutboxOp, OutboxRecordDraft, OutboxStatus, UpsertPayload,
+    write_record_in_transaction, OutboxListing, OutboxOp, OutboxRecordDraft, OutboxStatus,
+    UpsertPayload,
 };
 use crate::today_store::{
     load_snapshot, today_mutate_in_transaction, JOURNAL_END_MARKER, JOURNAL_START_MARKER,
@@ -121,6 +122,9 @@ pub struct WebActionsOutcome {
     /// action that was applied before names none.
     #[serde(default)]
     pub outbox_ids: Vec<String>,
+    /// Why `outbox_ids` may miss some of them. The actions are applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_problem: Option<String>,
 }
 
 // --- Receipt parsing + validation --------------------------------------------
@@ -1527,10 +1531,25 @@ pub(crate) fn web_actions_apply_in_transaction(
             }
         }
     }
+    if accepted.is_empty() {
+        return Ok(outcome);
+    }
+    #[cfg(test)]
+    PathTransactionLease::test_stage(std::slice::from_ref(&work), "web-action:before-listing");
     // The actions are applied; an unreadable listing only leaves their requests
-    // waiting in the outbox.
-    outcome.outbox_ids = list_records(&work)
-        .unwrap_or_default()
+    // waiting in the outbox. No action is accepted beside a file that is
+    // unreadable from the start, so one found here can hold a request of this run.
+    let listing = list_all_records(&work).unwrap_or_else(|reason| {
+        outcome.list_problem = Some(reason);
+        OutboxListing::default()
+    });
+    if !listing.unreadable.is_empty() {
+        let files = listing.unreadable.iter();
+        let lines = files.map(|entry| format!("Cannot read {}: {}", entry.file, entry.reason));
+        outcome.list_problem = Some(lines.collect::<Vec<_>>().join("\n"));
+    }
+    outcome.outbox_ids = listing
+        .records
         .into_iter()
         .filter(|row| row.status == OutboxStatus::Ready)
         .filter(|row| accepted.iter().any(|id| belongs_to_web_action(row, id)))
