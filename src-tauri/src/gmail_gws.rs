@@ -167,17 +167,7 @@ pub fn fetch_gmail_unread(
         .map_err(|err| format!("gws_spawn_failed: {err}"))?;
 
     if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        // gws prints the structured error on stdout. Only its code is used:
-        // other stdout text may be mail content and must not be classified.
-        let code = gws_error_code(&String::from_utf8_lossy(&output.stdout))
-            .or_else(|| gws_error_code(&detail));
-        let kind = if gws_failure_needs_auth(code, &detail) {
-            "auth_required"
-        } else {
-            "gws_failed"
-        };
-        return Err(format!("{kind}: {detail}"));
+        return Err(failed_call(&output, "gws_failed"));
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -603,11 +593,12 @@ fn ensure_gmail_label(gws_bin: &PathBuf, name: &str) -> Result<GmailLabel, Strin
     if let Some(label) = labels.into_iter().find(|label| label.name == name) {
         return Ok(label);
     }
-    create_gmail_label(gws_bin, name).or_else(|_| {
+    // Another call can have made the label meanwhile.
+    create_gmail_label(gws_bin, name).or_else(|refused| {
         list_gmail_labels(gws_bin)?
             .into_iter()
             .find(|label| label.name == name)
-            .ok_or_else(|| format!("gmail_label_missing: {name}"))
+            .ok_or(refused)
     })
 }
 
@@ -676,17 +667,33 @@ fn gws_command(gws_bin: &PathBuf) -> Command {
     cmd
 }
 
+/// What a failed gws call says, with `auth_required` or `operation` in front.
+/// gws prints the structured error on stdout, and a wrapper can drop stderr. Only
+/// that error is read there: other stdout text may be mail content.
+fn failed_call(output: &std::process::Output, operation: &str) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let (code, message) = gws_error(&String::from_utf8_lossy(&output.stdout))
+        .or_else(|| gws_error(&stderr))
+        .map_or((None, String::new()), |(code, text)| (Some(code), text));
+    let kind = if gws_failure_needs_auth(code, &format!("{stderr}\n{message}")) {
+        "auth_required"
+    } else {
+        operation
+    };
+    let said = without_gws_banner(&stderr);
+    let detail = [said.trim(), message.trim()]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .map_or_else(
+            || format!("gws gave no reason. {GWS_SILENT_HINT}"),
+            str::to_string,
+        );
+    format!("{kind}: {detail}")
+}
+
 fn parse_gws_json_output(output: std::process::Output, operation: &str) -> Result<String, String> {
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr.trim();
-        let kind =
-            if detail.contains("scope") || detail.contains("consent") || detail.contains("token") {
-                "auth_required"
-            } else {
-                operation
-            };
-        return Err(format!("{kind}: {detail}"));
+        return Err(failed_call(&output, operation));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -1144,25 +1151,74 @@ mod tests {
                 &json!({"error": {"code": 0, "message": message, "reason": "list_failed"}}),
             )
             .unwrap();
-            let tmp = tempfile::tempdir().unwrap();
-            let bin = tmp.path().join("fake-gws");
-            crate::test_support::write_executable_fixture(
-                &bin,
-                format!("#!/bin/sh\ncat >&2 <<'STDERR'\nerror[api]: {message}\nSTDERR\ncat <<'STDOUT'\n{printed}\nSTDOUT\nexit 1\n"),
-                0o755,
-            )
-            .unwrap();
-            fs::write(
-                tmp.path().join("workspace.config.yaml"),
-                format!(
-                    "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
-                    bin.display()
-                ),
-            )
-            .unwrap();
-            let vault = tmp.path().to_string_lossy().to_string();
-            let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
-            assert!(error.starts_with(expected), "{error}");
+            // A wrapper can drop the standard error of gws.
+            for stderr in [format!("error[api]: {message}"), String::new()] {
+                let script = format!("cat >&2 <<'STDERR'\n{stderr}\nSTDERR\ncat <<'STDOUT'\n{printed}\nSTDOUT\nexit 1\n");
+                let tmp = vault_with_gws(&script);
+                let vault = tmp.path().to_string_lossy().to_string();
+                let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
+                assert!(error.starts_with(expected), "{error}");
+                assert!(error.len() > expected.len(), "{error}");
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn vault_with_gws(script: &str) -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("fake-gws");
+        let script = format!("#!/bin/sh\n{script}");
+        crate::test_support::write_executable_fixture(&bin, script, 0o755).unwrap();
+        let config = format!(
+            "io:\n  providers:\n    gws:\n      gws_binary: {}\n",
+            bin.display()
+        );
+        fs::write(tmp.path().join("workspace.config.yaml"), config).unwrap();
+        tmp
+    }
+
+    /// Mail on standard output is no answer of Google, whatever its words are.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_without_an_answer_is_not_classified_by_other_output() {
+        let tmp = vault_with_gws("echo 'Subject: your login token and scope'\nexit 1\n");
+        let vault = tmp.path().to_string_lossy().to_string();
+        let error = fetch_gmail_unread(Some(vault), None, None).unwrap_err();
+        assert!(
+            error.starts_with("gws_failed: gws gave no reason. "),
+            "{error}"
+        );
+        assert!(!error.contains("Subject"), "{error}");
+    }
+
+    /// The code in the answer of Google decides, at each of the three calls.
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_gmail_decision_is_named_by_the_code_of_google() {
+        for (code, message, auth) in [
+            (401, "Request is invalid", true),
+            (403, "Request had insufficient authentication scopes.", true),
+            (403, "Quota project not set for this auth", false),
+            (429, "Too many token requests", false),
+        ] {
+            for (call, operation) in [
+                ("labels list", "gmail_labels_list"),
+                ("labels create", "gmail_labels_create"),
+                ("messages modify", "gmail_messages_modify"),
+            ] {
+                let refused = crate::today_outbox::tests::gws_failure_script(code, message);
+                let refused = refused.trim_start_matches("#!/bin/sh\n");
+                let tmp = vault_with_gws(&format!(
+                    "case \"$*\" in\n*\"{call}\"*) ;;\n*\"labels list\"*) echo '{{\"labels\":[]}}'; exit 0 ;;\n*) echo '{{\"id\":\"l-1\",\"name\":\"Maru\"}}'; exit 0 ;;\nesac\n{refused}"
+                ));
+                let vault = tmp.path().to_string_lossy().to_string();
+                let error =
+                    decide_gmail_item_now(Some(&vault), "m-1".to_string(), GmailDecision::Accepted)
+                        .unwrap_err();
+                let kind = if auth { "auth_required" } else { operation };
+                assert!(error.starts_with(&format!("{kind}: ")), "{call}: {error}");
+                assert!(error.contains(message), "{call}: {error}");
+            }
         }
     }
 
