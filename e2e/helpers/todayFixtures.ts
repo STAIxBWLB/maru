@@ -919,8 +919,9 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           displayTitle?: string;
           frontmatter: Record<string, unknown>;
         };
-        // The time of the completion; null after an undo.
+        // The time of the completion; null after an undo or a cancellation.
         const closedBy = new Map<string, string | null>();
+        const cancelled = new Set<string>();
         for (const event of state.events as {
           ts: string;
           kind: string;
@@ -930,6 +931,12 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           const path = event.payload?.taskPath ?? event.taskId;
           if (event.kind === "task_completed") closedBy.set(path, event.ts);
           if (event.kind === "task_reopened") closedBy.set(path, null);
+          if (event.kind === "task_cancelled") {
+            closedBy.set(path, null);
+            cancelled.add(path);
+          } else if (event.kind === "task_completed" || event.kind === "task_reopened") {
+            cancelled.delete(path);
+          }
         }
         const items: Record<string, unknown> = {};
         const completed: unknown[] = [];
@@ -937,8 +944,10 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           const logged = closedBy.get(row.relPath);
           const at = logged ?? row.frontmatter.completedAt;
           const done = logged === undefined ? row.frontmatter.status === "done" : logged !== null;
-          const note = { ...row, status: done ? "done" : "active", earlierPaths: [] };
-          const item = { state: done ? "closed" : "open", note };
+          const gone = cancelled.has(row.relPath);
+          const status = done ? "done" : gone ? "cancelled" : "active";
+          const note = { ...row, status, earlierPaths: [] };
+          const item = { state: done || gone ? "closed" : "open", note };
           items[row.relPath] = item;
           if (row.frontmatter.taskId) items[String(row.frontmatter.taskId)] = item;
           if (done && (row.frontmatter.done === day || logged?.startsWith(day))) {

@@ -140,7 +140,8 @@ fn move_of(event: &TaskEvent, before: &[Move]) -> Option<Move> {
 /// Where the logged moves lead.
 enum End<'a> {
     At(&'a str),
-    Trashed,
+    /// The place from which it went to the trash.
+    Trashed(&'a str),
     /// Another note came to the place without an event that says that the first
     /// one left.
     Lost,
@@ -152,7 +153,7 @@ fn follow<'a>(moves: impl Iterator<Item = &'a Move>, path: &'a str, mut moved: b
         if step.from.as_deref() == Some(at) {
             match &step.to {
                 Some(to) => at = to,
-                None => return End::Trashed,
+                None => return End::Trashed(at),
             }
             moved = true;
         } else if moved && step.to.as_deref() == Some(at) {
@@ -286,9 +287,10 @@ impl<'a> Reading<'a> {
 
     fn resolve(&self, id: &str) -> TodayItemNote {
         let settled = |row: &TaskNoteRow| TodayItemNote {
-            state: match status_of(row) {
-                TaskStatus::Done | TaskStatus::Cancelled => TodayItemState::Closed,
-                _ => TodayItemState::Open,
+            state: if is_closed(row) {
+                TodayItemState::Closed
+            } else {
+                TodayItemState::Open
             },
             reason: None,
             note: Some(self.note(row)),
@@ -315,17 +317,23 @@ impl<'a> Reading<'a> {
             return uncertain(UncertainReason::LogUnreadable);
         }
         let (since, moves) = self.moves_for(id);
-        let at = match follow(moves, id, false) {
-            End::At(at) => at,
-            End::Trashed => return missing,
+        let (at, trashed) = match follow(moves, id, false) {
+            End::At(at) => (at, false),
+            End::Trashed(at) => (at, true),
             End::Lost => return uncertain(UncertainReason::MoveNotLogged),
         };
         // A later note at the path may have made the logged move.
         if at != id && self.may_have_been_archived(id, since) {
             return uncertain(UncertainReason::MoveNotLogged);
         }
-        match self.at(at) {
-            Some(row) if row.bucket == TaskBucket::Archive => settled(row),
+        // What is at the place after the trash is another note.
+        match self.at(at).filter(|_| !trashed) {
+            Some(row)
+                if row.bucket == TaskBucket::Archive
+                    && (!is_closed(row) || self.came_here_by_event(row)) =>
+            {
+                settled(row)
+            }
             _ if self.may_have_been_archived(at, since) => {
                 uncertain(UncertainReason::MoveNotLogged)
             }
@@ -341,7 +349,7 @@ impl<'a> Reading<'a> {
         self.notes.iter().any(|note| {
             note.bucket == TaskBucket::Archive
                 && may_be_same_note(path, &note.rel_path)
-                && matches!(status_of(note), TaskStatus::Done | TaskStatus::Cancelled)
+                && is_closed(note)
                 && self.closed_on(note).is_none_or(|day| day.as_str() >= since)
                 && !self.came_here_by_event(note)
         })
@@ -373,10 +381,23 @@ impl<'a> Reading<'a> {
         })
     }
 
+    /// The notes that say that they were completed on the day. The log adds
+    /// those that are in the trash now.
     fn completed(&self) -> Vec<CompletedToday> {
         let day = self.snapshot.logical_day.as_str();
-        let mut rows: Vec<CompletedToday> = Vec::new();
-        let mut listed = BTreeSet::new();
+        let of_day = |row: &&TaskNoteRow| {
+            status_of(row) == TaskStatus::Done && done_day(row).as_deref() == Some(day)
+        };
+        let mut rows: Vec<CompletedToday> = self
+            .notes
+            .iter()
+            .filter(of_day)
+            .map(|row| CompletedToday {
+                title: row.display_title.clone(),
+                completed_at: string_field(&row.frontmatter, "completedAt"),
+                note: Some(self.note(row)),
+            })
+            .collect();
         for (index, event) in self.moves.iter().enumerate() {
             let Some(to) = event.to.as_deref() else {
                 continue;
@@ -393,53 +414,28 @@ impl<'a> Reading<'a> {
             if next.is_some_and(|step| step.to.is_some()) {
                 continue;
             }
-            let (at, trashed) = match follow(later.iter(), to, true) {
-                End::At(at) => (Some(at), false),
-                End::Trashed => (None, true),
-                End::Lost => continue,
-            };
-            let by_id = event.key.as_deref().map(|key| self.with_task_id(key));
-            let note = match by_id.as_deref() {
-                Some([row]) => Some(*row),
-                _ => at.and_then(|at| self.at(at)),
-            };
-            match note {
-                Some(row) => {
-                    if status_of(row) == TaskStatus::Done && listed.insert(row.rel_path.as_str()) {
-                        rows.push(self.completed_row(row));
-                    }
-                }
-                None if trashed => rows.push(CompletedToday {
+            let trashed = matches!(follow(later.iter(), to, true), End::Trashed(_));
+            let key = event.key.as_deref();
+            if trashed && key.is_none_or(|key| self.with_task_id(key).len() != 1) {
+                rows.push(CompletedToday {
                     title: event.title.clone().unwrap_or_else(|| file_stem(to)),
                     completed_at: Some(event.ts.clone()),
                     note: None,
-                }),
-                // Moved or deleted without an event, so its status is not known.
-                None => {}
+                });
             }
         }
-        for row in &self.notes {
-            if status_of(row) == TaskStatus::Done
-                && done_day(row).as_deref() == Some(day)
-                && listed.insert(row.rel_path.as_str())
-            {
-                rows.push(self.completed_row(row));
-            }
-        }
+        // In the order of the completions; those without a time come last.
+        rows.sort_by_key(|row| (row.completed_at.is_none(), row.completed_at.clone()));
         rows
-    }
-
-    fn completed_row(&self, row: &TaskNoteRow) -> CompletedToday {
-        CompletedToday {
-            title: row.display_title.clone(),
-            completed_at: string_field(&row.frontmatter, "completedAt"),
-            note: Some(self.note(row)),
-        }
     }
 }
 
 fn status_of(row: &TaskNoteRow) -> TaskStatus {
     task_status(&row.frontmatter, row.bucket)
+}
+
+fn is_closed(row: &TaskNoteRow) -> bool {
+    matches!(status_of(row), TaskStatus::Done | TaskStatus::Cancelled)
 }
 
 fn done_day(row: &TaskNoteRow) -> Option<String> {
@@ -646,6 +642,17 @@ mod tests {
 
         /// Runs a transition and gives the path the note has then.
         fn step(&self, day: &str, kind: TaskTransitionKind, key: &str, rel: &str) -> String {
+            self.step_at(day, &format!("{day}T10:00:00+09:00"), kind, key, rel)
+        }
+
+        fn step_at(
+            &self,
+            day: &str,
+            now: &str,
+            kind: TaskTransitionKind,
+            key: &str,
+            rel: &str,
+        ) -> String {
             let rows = self.rows();
             let row = rows.iter().find(|row| row.rel_path == rel).unwrap();
             task_transition(
@@ -658,7 +665,7 @@ mod tests {
                     bucket_targets: Some(row.bucket_targets.clone()),
                     defer_date: None,
                     date: Some(day.into()),
-                    now_iso: Some(format!("{day}T10:00:00+09:00")),
+                    now_iso: Some(now.into()),
                     web_action_id: None,
                     payload: json!({ "displayTitle": row.display_title }),
                 },
@@ -697,6 +704,24 @@ mod tests {
                 Some(row.bucket_targets.clone()),
             )
             .unwrap();
+        }
+
+        fn trash(&self, day: &str, rel: &str) {
+            let rows = self.rows();
+            let row = rows.iter().find(|row| row.rel_path == rel).unwrap();
+            task_trash(self.path(), rel.into(), row.revision.clone(), None).unwrap();
+            // The trash uses the clock, so give the event the day of the test.
+            let log = fs::read_dir(self.log("2026-07").parent().unwrap())
+                .unwrap()
+                .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+                .collect::<String>();
+            let trashed = log.lines().find(|line| line.contains("task_trashed"));
+            let mut event: TaskEvent = serde_json::from_str(trashed.unwrap()).unwrap();
+            event.day = Some(day.into());
+            let kept = log.lines().filter(|line| !line.contains("task_trashed"));
+            let kept: String = kept.map(|line| format!("{line}\n")).collect();
+            let event = serde_json::to_string(&event).unwrap();
+            fs::write(self.log("2026-07"), format!("{kept}{event}\n")).unwrap();
         }
 
         fn read(&self, day: &str) -> TodayNotes {
@@ -987,20 +1012,7 @@ mod tests {
         work.active("First");
         work.plan(TUE, &[TASK]);
         work.step(TUE, Complete, TASK, TASK);
-        let hash = work.rows()[0].revision.clone();
-        task_trash(work.path(), DONE.into(), hash, None).unwrap();
-        // The trash uses the clock, so give the event the day of the test.
-        let log = fs::read_dir(work.log("2026-07").parent().unwrap())
-            .unwrap()
-            .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
-            .collect::<String>();
-        let trashed = log.lines().find(|line| line.contains("task_trashed"));
-        let mut event: TaskEvent = serde_json::from_str(trashed.unwrap()).unwrap();
-        event.day = Some(TUE.into());
-        let kept = log.lines().filter(|line| !line.contains("task_trashed"));
-        let kept: String = kept.map(|line| format!("{line}\n")).collect();
-        let event = serde_json::to_string(&event).unwrap();
-        fs::write(work.log("2026-07"), format!("{kept}{event}\n")).unwrap();
+        work.trash(TUE, DONE);
 
         work.write(DONE, "status: done\ndone: 2026-07-01", "Other");
         assert_eq!(work.completed(TUE), [("First".into(), None)]);
@@ -1306,6 +1318,81 @@ mod tests {
         let item = work.read(TUE).items[TASK].clone();
         assert_eq!(item.reason, Some(UncertainReason::MoveNotLogged));
         assert!(item.note.is_none());
+    }
+
+    #[test]
+    fn a_completion_after_midnight_counts_for_the_day_that_is_not_over() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(MON, &[TASK]);
+        work.step_at(MON, "2026-07-21T01:00:00+09:00", Complete, TASK, TASK);
+        let done = [("First".to_string(), Some(DONE.to_string()))];
+        assert_eq!(work.completed(MON), done);
+        work.open(TUE);
+        assert!(work.completed(TUE).is_empty());
+        let first = at(Closed, "tasks/archive/task.md First");
+        assert_eq!(work.item(TUE, DONE), first);
+    }
+
+    #[test]
+    fn a_second_note_in_the_archive_is_not_the_one_completed_there() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(MON, &[TASK]);
+        work.step(MON, Complete, TASK, TASK);
+        work.open(TUE);
+        let first = at(Closed, "tasks/archive/task.md First");
+        assert_eq!(work.item(TUE, DONE), first);
+        // The first one is open again, and the second one took its free place.
+        // No event says so.
+        work.set_status(DONE, TaskStatus::Active);
+        assert_eq!(work.rows()[0].rel_path, TASK);
+        assert_eq!(work.item(TUE, DONE), at(Missing, ""));
+        work.write("tasks/backlog/task.md", "status: backlog", "Second");
+        work.set_status("tasks/backlog/task.md", TaskStatus::Done);
+        assert!(work.rows().iter().any(|row| row.rel_path == DONE));
+        assert_eq!(work.item(TUE, DONE), at(Uncertain, ""));
+        assert!(work.completed(MON).is_empty());
+        work.write(DONE, "status: done", "Second");
+        assert!(work.completed(MON).is_empty());
+    }
+
+    #[test]
+    fn a_later_note_in_the_trash_does_not_hide_a_missing_event() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[TASK]);
+        work.set_status(TASK, TaskStatus::Done);
+        assert_eq!(work.item(TUE, TASK), at(Uncertain, ""));
+        work.active("Second");
+        work.trash(TUE, TASK);
+        assert_eq!(work.item(TUE, TASK), at(Uncertain, ""));
+    }
+
+    #[test]
+    fn a_note_completed_again_under_another_name_leaves_the_list_of_the_first_day() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.write(TASK, "taskId: first\nstatus: active", "First");
+        work.plan(MON, &["first"]);
+        work.step(MON, Complete, "first", TASK);
+        work.open(TUE);
+        work.active("Second");
+        let back = work.step(TUE, Reopen, "first", DONE);
+        assert_eq!(back, "tasks/active/task-2.md");
+        let done = work.step(TUE, Complete, "first", &back);
+        // `atask` writes no old path.
+        let log = fs::read_to_string(work.log("2026-07")).unwrap();
+        let log: String = [TASK, DONE, &back].iter().fold(log, |log, from| {
+            log.replace(&format!("\"fromPath\":\"{from}\","), "")
+        });
+        assert!(!log.contains("fromPath"));
+        fs::write(work.log("2026-07"), log).unwrap();
+        assert!(work.completed(MON).is_empty());
+        assert_eq!(work.completed(TUE), [("First".into(), Some(done))]);
     }
 
     #[test]
