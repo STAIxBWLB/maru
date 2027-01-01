@@ -174,13 +174,15 @@ interface RenderResult {
 }
 
 /** What Rust says about the notes from now on. */
-function answerWith(rows: FixtureRow[] | TodayNotes) {
-  vi.mocked(readTodayNotes).mockResolvedValue(Array.isArray(rows) ? todayNotes(rows) : rows);
+function answerWith(rows: FixtureRow[] | TodayNotes | Promise<TodayNotes>) {
+  vi.mocked(readTodayNotes).mockReturnValue(
+    Promise.resolve(Array.isArray(rows) ? todayNotes(rows) : rows),
+  );
 }
 
 async function renderExecute(
   snapshot: TodaySnapshot = SNAPSHOT,
-  rows: FixtureRow[] | TodayNotes = ACTIVE_ROWS,
+  rows: FixtureRow[] | TodayNotes | Promise<TodayNotes> = ACTIVE_ROWS,
   outbox: OutboxRecord[] = [],
 ): Promise<RenderResult> {
   answerWith(rows);
@@ -610,6 +612,18 @@ describe("TodayExecute", () => {
       translate("ko", `today.notes.reason.${reason}`),
     );
     expect(completeButtons(container)[0].disabled).toBe(true);
+  });
+
+  it("completes nothing and says no reason before the first answer", async () => {
+    const { container } = await renderExecute(SNAPSHOT, new Promise(() => {}));
+    const buttons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".today-exec-complete"),
+    );
+    expect(buttons.length).toBeGreaterThan(0);
+    expect(buttons.every((button) => button.disabled)).toBe(true);
+    for (const reason of ["missing", "duplicateTaskId", "logUnreadable", "moveNotLogged"]) {
+      expect(container.textContent).not.toContain(translate("ko", `today.notes.reason.${reason}`));
+    }
   });
 
   it("keeps the last answer and says so when a read fails, and can read again", async () => {

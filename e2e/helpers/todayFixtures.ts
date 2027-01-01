@@ -975,11 +975,13 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           taskId: string;
           taskPath: string;
           kind: string;
+          date: string;
           nowIso?: string | null;
         };
         state.transitionCounter += 1;
         state.events.push({
-          ts: request.nowIso ?? "2026-07-21T12:00:00+09:00",
+          // The day of the fixture: `nowIso` is the real time of the run.
+          ts: `${request.date}T12:00:00+09:00`,
           kind: request.kind === "complete" ? "task_completed" : `task_${request.kind}ed`,
           taskId: request.taskId,
           payload: { taskPath: request.taskPath },

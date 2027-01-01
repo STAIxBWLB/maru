@@ -174,7 +174,8 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
       onSelectStep={select}
       onQuickSkip={() => requestFinalize("skip")}
       onFinishSetup={() => requestFinalize("confirm")}
-      finishSetupBusy={finishing}
+      // The first answer says how many items still need a decision.
+      finishSetupBusy={finishing || (!notes && !answer.error)}
     >
       <div className="today-content" ref={contentRef}>
         <TodayNotesNotice {...answer} />

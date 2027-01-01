@@ -40,7 +40,8 @@ type YesterdayGroup = "done" | "progress" | "carryover";
 interface TodayYesterdayProps {
   /** Auto-plan trigger after a decision lands. */
   onChanged: (kind: string) => void;
-  /** Which note each item means (`useTodayNotes`). */
+  /** Which note each item means (`useTodayNotes`). Null before the first
+   *  answer: what is done is not known then, so no item is listed. */
   notes: TodayNotes | null;
 }
 
@@ -152,7 +153,7 @@ export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
       progress: [],
       carryover: [],
     };
-    for (const item of filteredItems) {
+    for (const item of notes ? filteredItems : []) {
       if (!pagedIds.has(item.taskId)) continue;
       const group = groupOf(item, notes?.items[item.taskId]);
       if (group) result[group].push(item);
@@ -361,7 +362,7 @@ export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
   };
 
   const selectedItems = filteredItems.filter(
-    (item) => selected.has(item.taskId) && needsDecision(item, notes),
+    (item) => notes && selected.has(item.taskId) && needsDecision(item, notes),
   );
   const availableTopSlots = Math.max(0, topLaneSize - (snapshot?.plan?.top.length ?? 0));
   const applyBulk = async (resolution: YesterdayResolution) => {
@@ -555,7 +556,9 @@ export function TodayYesterday({ onChanged, notes }: TodayYesterdayProps) {
           <p className="today-notice" role="alert">{notice}</p>
         ) : null}
         {total === 0 ? (
-          <p className="today-panel-empty">{t("today.yesterday.empty")}</p>
+          <p className="today-panel-empty">
+            {t(notes ? "today.yesterday.empty" : "today.yesterday.unread")}
+          </p>
         ) : (
           <div className="today-yesterday-groups">
             {renderGroup("done", "today.yesterday.done.title", "today.yesterday.done.subtitle")}

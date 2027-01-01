@@ -12,6 +12,7 @@ import type {
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import type { TodayContextValue } from "./todayContext";
@@ -697,6 +698,46 @@ describe("TodayPrepare", () => {
       Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) =>
         button.textContent?.includes(translate("ko", `today.yesterday.decision.${decision}`)))!;
   };
+
+  it("lists no carryover and does not finish setup before the first answer", async () => {
+    let answer: (notes: TodayNotes) => void = () => {};
+    vi.mocked(readTodayNotes).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { container } = await renderPrepare();
+    const finish = container.querySelector<HTMLButtonElement>(".today-finish-setup")!;
+    expect(container.querySelector(".today-yesterday-row")).toBeNull();
+    expect(container.textContent).toContain(translate("ko", "today.yesterday.unread"));
+    expect(finish.disabled).toBe(true);
+    await act(async () => answer(todayNotes(YESTERDAY_ROWS)));
+    expect(rowOf(container, "완료된 일").querySelector('input[type="checkbox"]')).toBeNull();
+    expect(finish.disabled).toBe(false);
+  });
+
+  it("lists no carryover when the first read fails, and still lets setup finish", async () => {
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("folder is locked"));
+    const { container } = await renderPrepare();
+    expect(container.querySelector(".today-yesterday-row")).toBeNull();
+    expect(container.querySelector(".today-notice")!.textContent).toContain("folder is locked");
+    expect(container.querySelector<HTMLButtonElement>(".today-finish-setup")!.disabled).toBe(false);
+  });
+
+  it("says that a task is closed already and reads the notes again", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
+    const { container, mutate } = await renderPrepare(yesterdayOf("y9"));
+    vi.mocked(taskTransition).mockImplementationOnce(async (workPath) => {
+      requestsChanged(workPath); // as the real command does at every end
+      throw new IpcError({ code: "task_state_conflict", message: "the note is done" });
+    });
+    vi.mocked(readTodayNotes).mockClear();
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { frontmatter: { taskId: "y9", title: "검토", status: "done" } })]),
+    );
+    const choice = await openMenu(rowOf(container, "검토"));
+    await act(async () => choice("defer").click());
+    expect(mutate).not.toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
+    expect(container.textContent).toContain(translate("ko", "today.yesterday.closed"));
+    expect(rowOf(container, "검토").querySelector('input[type="checkbox"]')).toBeNull();
+  });
 
   it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
