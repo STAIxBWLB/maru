@@ -236,11 +236,6 @@ pub struct DrainOutcome {
     /// What stopped the run after it had started on its requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Requests that failed or are held and that the caller does not count.
-    #[serde(skip)]
-    pub other_failed: usize,
-    #[serde(skip)]
-    pub other_blocked: usize,
     /// The person chose the rows of this run, so a hold writes none of them.
     #[serde(skip)]
     chosen: bool,
@@ -285,22 +280,6 @@ pub struct UnfinishedRequest {
 }
 
 impl DrainOutcome {
-    fn blocked_for(&mut self, counted: bool) -> &mut usize {
-        if counted {
-            &mut self.blocked
-        } else {
-            &mut self.other_blocked
-        }
-    }
-
-    fn failed_for(&mut self, counted: bool) -> &mut usize {
-        if counted {
-            &mut self.failed
-        } else {
-            &mut self.other_failed
-        }
-    }
-
     fn leave(&mut self, record: &OutboxRecord, state: UnfinishedState, reason: String) {
         self.unfinished.push(UnfinishedRequest {
             id: record.id.clone(),
@@ -1374,6 +1353,35 @@ fn write_back_revision(path: &Path, record: &OutboxRecord) -> Result<WriteBackRe
     }
 }
 
+/// Whether a later sync tries this request without the person: none sends a task
+/// request, and each skips one that waits for the sign-in.
+fn sync_takes(record: &OutboxRecord) -> bool {
+    record.op.is_calendar()
+        && (record.status != OutboxStatus::AuthBlocked || send_gate::insert_unconfirmed(record))
+}
+
+/// The control in Today that sends this request again. The row of an insert with
+/// an unknown result has no Retry.
+fn resend_control(record: &OutboxRecord) -> &'static str {
+    if send_gate::insert_unconfirmed(record) {
+        "Refresh all"
+    } else {
+        "Retry"
+    }
+}
+
+/// The advice of `reason` names the control of this request when no later sync
+/// tries it. Only the advice: a path in the text may say "next sync" too.
+fn name_control(record: &OutboxRecord, mut reason: String) -> String {
+    if !sync_takes(record) {
+        let next = resend_control(record);
+        for lead in ["; the next ", ". The next "] {
+            reason = reason.replace(&format!("{lead}sync "), &format!("{lead}{next} "));
+        }
+    }
+    reason
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -1467,7 +1475,9 @@ fn drain_record(
             }
             // Checked before the call; from here on the aliases pinned below count.
             if alias_for(&selected_note)? != selected_alias {
-                return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
+                return Err(
+                    "Outbox task alias changed; nothing was sent. Send this request again".into(),
+                );
             }
             let mut decision = send_gate::decide(work, &current, gws_bin.err());
             // The note before and after Maru wrote the line of this request.
@@ -1479,8 +1489,14 @@ fn drain_record(
                 match send_lock::sending(work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
+                        let later = if sync_takes(&current) {
+                            ", or leave this request to a later sync"
+                        } else {
+                            ""
+                        };
                         decision = Decision::Hold(format!(
-                            "Nothing was sent. {error}. Then choose Retry in Today, or leave this request to a later sync"
+                            "Nothing was sent. {error}. Then choose {control} in Today{later}",
+                            control = resend_control(&current)
                         ));
                     }
                 }
@@ -1522,13 +1538,8 @@ fn drain_record(
                 }
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
-                Decision::Hold(mut reason) if run.chosen => {
-                    if current.status == OutboxStatus::AuthBlocked
-                        && !send_gate::insert_unconfirmed(&current)
-                    {
-                        // The automatic run skips this row, so only the person tries again.
-                        reason = reason.replace("next sync", "next Retry");
-                    }
+                Decision::Hold(reason) if run.chosen => {
+                    let reason = name_control(&current, reason);
                     run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }
@@ -1719,7 +1730,9 @@ fn drain_record(
                 record.attempts = record.attempts.saturating_add(1);
                 let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
                 record.next_retry_at = Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                record.last_error = Some(error);
+                // The control follows from the new text, not from the mark of the call.
+                record.last_error = Some(error.clone());
+                record.last_error = Some(name_control(record, error));
                 set_record_status_in_transaction(
                     lease,
                     work,
@@ -1974,8 +1987,8 @@ pub fn task_integrations_drain(
     drain_counting(work_path, now_iso, gws_path, None, |_| true)
 }
 
-/// Send every due record and count those of the given kinds. A sign-in problem
-/// is reported for all of them, as it stops all of them.
+/// Send every due record of the wanted kinds. A record of another kind stays as
+/// it is and is not a part of the outcome.
 ///
 /// `ids` limits the run to the rows a person chose: those are sent before their
 /// next try and while blocked, and no other row is touched. A chosen row that
@@ -1987,9 +2000,9 @@ pub(crate) fn drain_counting(
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
-    counted: impl Fn(OutboxOp) -> bool,
+    wanted: impl Fn(OutboxOp) -> bool,
 ) -> Result<DrainOutcome, String> {
-    let mut outcome = drain_reporting(work_path, now_iso, gws_path, ids, counted)?;
+    let mut outcome = drain_reporting(work_path, now_iso, gws_path, ids, wanted)?;
     match outcome.error.take() {
         Some(error) => Err(outcome.named_in(error)),
         None => Ok(outcome),
@@ -2007,10 +2020,10 @@ pub(crate) fn drain_reporting(
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
-    counted: impl Fn(OutboxOp) -> bool,
+    wanted: impl Fn(OutboxOp) -> bool,
 ) -> Result<DrainOutcome, String> {
     let mut unchecked = None;
-    match drain_rows(work_path, now_iso, gws_path, ids, counted, &mut unchecked) {
+    match drain_rows(work_path, now_iso, gws_path, ids, wanted, &mut unchecked) {
         Ok(mut outcome) => {
             outcome.error = match outcome.error {
                 Some(error) => Some(with_unchecked(error, unchecked)),
@@ -2027,7 +2040,7 @@ fn drain_rows(
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
-    counted: impl Fn(OutboxOp) -> bool,
+    wanted: impl Fn(OutboxOp) -> bool,
     unchecked: &mut Option<String>,
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
@@ -2078,7 +2091,7 @@ fn drain_rows(
     if let Err(error) = recovery {
         for record in records
             .iter()
-            .filter(|r| is_chosen(ids, r) && r.status != OutboxStatus::Synced)
+            .filter(|r| is_chosen(ids, r) && wanted(r.op) && r.status != OutboxStatus::Synced)
         {
             // Google may have this one, which no answer may hide. A row that
             // is still being sent has the same text only for a crash.
@@ -2100,7 +2113,7 @@ fn drain_rows(
     let mut guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
-        .filter(|record| is_chosen(ids, record))
+        .filter(|record| is_chosen(ids, record) && wanted(record.op))
         .cloned()
     {
         let chosen = outcome.chosen;
@@ -2120,12 +2133,11 @@ fn drain_rows(
                     OutboxStatus::RetryNeeded | OutboxStatus::AuthBlocked
                 )
             {
-                let counts = counted(record.op);
-                *outcome.blocked_for(counts) += 1;
+                outcome.blocked += 1;
                 if send_gate::insert_unconfirmed(&record) {
-                    outcome.unconfirmed += usize::from(counts);
+                    outcome.unconfirmed += 1;
                 }
-                let reason = guard.held_now(&record);
+                let reason = name_control(&record, guard.held_now(&record));
                 outcome.leave(&record, UnfinishedState::Held, reason);
             } else if chosen && record.status != OutboxStatus::Synced {
                 let reason = unchecked
@@ -2153,7 +2165,7 @@ fn drain_rows(
             Ok(true) => "missing or inconsistent acknowledgement, or unfinished intent. Review the pending web action and apply it again.".to_string(),
             Err(reason) => reason,
         };
-        *outcome.blocked_for(counted(record.op)) += 1;
+        outcome.blocked += 1;
         let id = record.web_action_id.as_deref().unwrap_or_default();
         let reason = format!("Receipt {id}: {cause}");
         outcome.leave(&record, UnfinishedState::Held, reason);
@@ -2170,8 +2182,6 @@ fn drain_rows(
             outcome.leave(&record, UnfinishedState::NotSent, reason);
             continue;
         }
-        let counts = counted(record.op);
-        let before = outcome.sent.clone();
         let drained = drain_record(
             &work,
             gws_bin.as_deref().map_err(|_| &guard),
@@ -2181,9 +2191,6 @@ fn drain_rows(
             &caller_parent,
             &mut outcome,
         );
-        if !counts {
-            outcome.sent = before;
-        }
         let (status, saved) = match drained {
             Ok(drained) => drained,
             Err(error) => {
@@ -2191,11 +2198,11 @@ fn drain_rows(
                 // before a retry.
                 let unknown = error.starts_with(PROVIDER_OUTCOME_UNKNOWN);
                 if unknown || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED) {
-                    *outcome.blocked_for(counts) += 1;
-                    outcome.unconfirmed += usize::from(unknown && counts);
+                    outcome.blocked += 1;
+                    outcome.unconfirmed += usize::from(unknown);
                     outcome.leave(&record, UnfinishedState::Held, error.clone());
                 } else {
-                    *outcome.failed_for(counts) += 1;
+                    outcome.failed += 1;
                     outcome.leave(&record, UnfinishedState::Failed, error.clone());
                 }
                 if stopped.is_none() {
@@ -2251,14 +2258,14 @@ fn drain_rows(
         }
         match status {
             OutboxStatus::Synced => {
-                outcome.drained += usize::from(counts);
+                outcome.drained += 1;
                 outcome.ended.push(record.id);
             }
             OutboxStatus::AuthBlocked => {
-                *outcome.blocked_for(counts) += 1;
+                outcome.blocked += 1;
                 // A held chosen row was not saved and is still what it was.
                 if send_gate::insert_unconfirmed(stored.as_ref().unwrap_or(&record)) {
-                    outcome.unconfirmed += usize::from(counts);
+                    outcome.unconfirmed += 1;
                 }
             }
             // Another drain owns this record.
@@ -2267,7 +2274,7 @@ fn drain_rows(
                     outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
                 }
             }
-            _ => *outcome.failed_for(counts) += 1,
+            _ => outcome.failed += 1,
         }
     }
     Ok(outcome)

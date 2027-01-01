@@ -516,8 +516,8 @@ fn scan_notes(work: &Path, default_tz: Tz) -> Result<Scan, String> {
 pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
-    /// | `refused`, or `held` | `failed` | `not sent` for a request of this run
-    /// that Google did not carry out, task requests included
+    /// | `refused`, or `held` | `failed` | `not sent` for a calendar request of
+    /// this run that Google did not carry out
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
@@ -545,16 +545,10 @@ pub struct CalendarSyncOutcome {
     /// Notes that still wait for an earlier request after the run (a dry run:
     /// before it); not re-planned.
     pub pending: usize,
-    /// Outbox totals of this run, calendar requests only. The run also sends due
-    /// task requests; `task_failed` and `task_blocked` report those.
+    /// Outbox totals of this run, which sends calendar requests only (#782).
     pub drained: usize,
     pub failed: usize,
     pub blocked: usize,
-    /// Task requests this run also sent that failed or are held.
-    #[serde(default)]
-    pub task_failed: usize,
-    #[serde(default)]
-    pub task_blocked: usize,
     /// At least one request blocked in this run failed on sign-in.
     #[serde(default)]
     pub sign_in_required: bool,
@@ -568,9 +562,9 @@ pub struct CalendarSyncOutcome {
 }
 
 impl CalendarSyncOutcome {
-    /// Requests of this run that failed or are held, the task requests included.
+    /// Requests of this run that failed or are held.
     fn problems(&self) -> usize {
-        self.failed + self.blocked + self.task_failed + self.task_blocked
+        self.failed + self.blocked
     }
 }
 
@@ -836,8 +830,6 @@ fn sync_reporting(
     outcome.sign_in_required = drain.sign_in_required;
     outcome.unconfirmed = drain.unconfirmed;
     outcome.sent = std::mem::take(&mut drain.sent);
-    outcome.task_failed = drain.other_failed;
-    outcome.task_blocked = drain.other_blocked;
     // The drain may have ended what a note was waiting for. A request that cannot
     // be read now still waits, unless this run ended it.
     let (mut listing, complete) = match list_all_records(&work) {
@@ -985,7 +977,7 @@ pub(crate) fn render_calendar_sync(
             }
         }
     }
-    let mut counts = vec![
+    let counts = [
         ("Scanned", outcome.scanned),
         ("Insert", outcome.inserts),
         ("Patch", outcome.patches),
@@ -996,10 +988,6 @@ pub(crate) fn render_calendar_sync(
         ("Pending", outcome.pending),
         ("Drained", outcome.drained),
     ];
-    if outcome.task_failed + outcome.task_blocked > 0 {
-        counts.push(("Tasks failed", outcome.task_failed));
-        counts.push(("Tasks held", outcome.task_blocked));
-    }
     let rows: Vec<(&str, String)> = counts
         .iter()
         .map(|(key, value)| (*key, value.to_string()))
@@ -1073,11 +1061,7 @@ pub(crate) fn render_calendar_sync(
         }
     }
     text.push_str("\n\n");
-    text.push_str(&style.summary(
-        outcome.failed + outcome.task_failed,
-        outcome.blocked + outcome.task_blocked,
-        outcome.drained,
-    ));
+    text.push_str(&style.summary(outcome.failed, outcome.blocked, outcome.drained));
     text
 }
 
@@ -1090,13 +1074,14 @@ pub(crate) struct ProblemRecord {
     pub task_path: String,
 }
 
-/// The outbox records left failed or blocked, read-only, for the report.
+/// The calendar records left failed or blocked, read-only, for the report.
 fn problem_records(work: &Path) -> Vec<ProblemRecord> {
     let Ok(records) = crate::today_outbox::list_records(work) else {
         return Vec::new();
     };
     records
         .into_iter()
+        .filter(|record| record.op.is_calendar())
         .filter_map(|record| {
             let (state, blocked) = match record.status {
                 OutboxStatus::AuthBlocked => ("blocked", true),
@@ -1317,8 +1302,98 @@ mod tests {
         crate::today_outbox::enqueue_record(tmp.path(), draft, NOW).unwrap();
     }
 
+    /// The files of the task requests in the outbox, by name.
+    fn task_files(tmp: &tempfile::TempDir) -> BTreeMap<String, Vec<u8>> {
+        let rows = stored_requests(tmp.path().to_string_lossy().into_owned()).unwrap();
+        rows.iter()
+            .filter(|row| !row.op.is_calendar())
+            .map(|row| {
+                let name = format!(".maru/today/outbox/{}.json", row.id);
+                let bytes = fs::read(tmp.path().join(&name)).unwrap();
+                (name, bytes)
+            })
+            .collect()
+    }
+
+    /// Send only this request, as the person does in Sync status.
+    fn send_chosen(tmp: &tempfile::TempDir, gws: &Path, id: &str) -> DrainOutcome {
+        drain_reporting(
+            tmp.path().to_string_lossy().into_owned(),
+            NOW.into(),
+            Some(gws.to_string_lossy().into_owned()),
+            Some(&[id.to_string()]),
+            |_| true,
+        )
+        .unwrap()
+    }
+
     #[test]
-    fn the_run_counts_its_own_events_and_not_the_tasks_it_also_sends() {
+    fn a_sync_leaves_every_task_request_as_it_is_until_the_person_sends_it() {
+        // (state, time of the next try): a first try, a later one that is due, a held one.
+        for (status, retry_at) in [
+            (OutboxStatus::Ready, None),
+            (OutboxStatus::RetryNeeded, Some("2026-07-20T09:00:00+09:00")),
+            (OutboxStatus::AuthBlocked, None),
+        ] {
+            let tmp = fixture();
+            queue_task_insert(&tmp);
+            write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+            let mut task = list_records(tmp.path()).unwrap().remove(0);
+            task.status = status;
+            task.next_retry_at = retry_at.map(String::from);
+            task.last_error = retry_at.map(|_| "slow down".into());
+            let file = format!(".maru/today/outbox/{}.json", task.id);
+            write(
+                &tmp.path().join(file),
+                &serde_json::to_string(&task).unwrap(),
+            );
+            let before = task_files(&tmp);
+            let todo = note(&tmp, "tasks/active/todo.md");
+            let (gws, log) = fake_gws(tmp.path(), "gws", "new-1");
+
+            let outcome = run(&tmp, &gws, NOW);
+            assert_eq!(count(&log, "events insert"), 1, "{status:?}");
+            assert_eq!(count(&log, "tasks "), 0, "{status:?}");
+            assert_eq!(
+                (outcome.drained, outcome.failed, outcome.blocked),
+                (1, 0, 0),
+                "{status:?}"
+            );
+            assert_eq!(before.len(), 1);
+            assert_eq!(task_files(&tmp), before, "{status:?}");
+            assert_eq!(note(&tmp, "tasks/active/todo.md"), todo, "{status:?}");
+            // The report is about the calendar, so it names no task request.
+            assert!(outcome
+                .changes
+                .iter()
+                .all(|change| change.rel_path != "tasks/active/todo.md"));
+            assert_eq!(problem_records(tmp.path()), Vec::new(), "{status:?}");
+
+            // It still waits in Sync status, and the choice there sends it.
+            let open = open_requests(&tmp);
+            assert_eq!(open.len(), 1, "{status:?}");
+            assert_eq!((&open[0].id, open[0].status), (&task.id, status));
+            assert_eq!(send_chosen(&tmp, &gws, &task.id).drained, 1, "{status:?}");
+            assert_eq!(count(&log, "tasks insert"), 1, "{status:?}");
+            assert!(open_requests(&tmp).is_empty(), "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_task_request_alone_does_not_make_a_sync_need_gws() {
+        let tmp = fixture();
+        queue_task_insert(&tmp);
+        let before = task_files(&tmp);
+        let missing = tmp.path().join("no-gws").to_string_lossy().into_owned();
+        let work = tmp.path().to_string_lossy().into_owned();
+        let (outcome, error) =
+            sync_reporting(work, None, Some(missing), NOW.into(), false).unwrap();
+        assert_eq!((error, outcome.problems()), (None, 0));
+        assert_eq!(task_files(&tmp), before);
+    }
+
+    #[test]
+    fn the_run_sends_its_own_events_and_no_task_request() {
         for (event, lost) in [(false, true), (true, true), (false, false), (true, false)] {
             let tmp = fixture();
             queue_task_insert(&tmp);
@@ -1334,7 +1409,7 @@ mod tests {
             }
             let outcome = run(&tmp, &gws, NOW);
             let label = format!("event {event}, lost {lost}");
-            assert_eq!(count(&log, "tasks insert"), 1, "{label}");
+            assert_eq!(count(&log, "tasks "), 0, "{label}");
             assert_eq!(count(&log, "events insert"), usize::from(event), "{label}");
             let (held, made) = (usize::from(event && lost), usize::from(event && !lost));
             assert_eq!(
@@ -1347,7 +1422,6 @@ mod tests {
                 (made, made),
                 "{label}"
             );
-            assert_eq!(outcome.task_blocked, usize::from(lost), "{label}");
             if event {
                 let text = note(&tmp, "tasks/active/focus.md");
                 assert_eq!(text.contains("calendarEventInsert: "), lost, "{label}");
@@ -1728,7 +1802,7 @@ mod tests {
     }
 
     #[test]
-    fn the_run_reports_task_requests_that_failed_and_new_events_google_refused() {
+    fn the_run_reports_new_events_google_refused() {
         let tmp = fixture();
         queue_task_insert(&tmp);
         write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
@@ -1737,25 +1811,21 @@ mod tests {
         crate::test_support::write_executable_fixture(&gws, script, 0o755).unwrap();
         let outcome = run(&tmp, &gws, NOW);
         assert_eq!((outcome.failed, outcome.drained), (1, 0));
-        assert_eq!((outcome.task_failed, outcome.task_blocked), (1, 0));
-        assert_eq!(outcome.problems(), 2);
+        assert_eq!(outcome.problems(), 1);
         let refused: Vec<&str> = outcome
             .changes
             .iter()
             .filter(|change| change.action == "refused")
             .map(|change| change.rel_path.as_str())
             .collect();
-        assert_eq!(refused.len(), 2);
-        assert!(refused.contains(&"tasks/active/todo.md"));
-        assert!(refused.contains(&"tasks/active/focus.md"));
+        assert_eq!(refused, ["tasks/active/focus.md"]);
         let style = crate::cli_output::stdout_style();
         let report = render_calendar_sync(&style, &outcome, &[], tmp.path());
         assert!(
             report.contains("refused tasks/active/focus.md: "),
             "{report}"
         );
-        assert!(report.contains("Tasks failed"), "{report}");
-        // Both requests are gone, so there is no record to look at.
+        // The request is gone, so there is no record to look at.
         assert!(!report.contains("Attention"), "{report}");
     }
 
@@ -1919,7 +1989,7 @@ mod tests {
             };
             let event = shown("tasks/active/focus.md");
             assert!(event.contains(reason), "{action}: {event}");
-            assert!(!shown("tasks/active/todo.md").is_empty(), "{action}");
+            assert!(shown("tasks/active/todo.md").is_empty(), "{action}");
             // The report says it once, although the record is listed as well.
             let report = render_calendar_sync(
                 &crate::cli_output::stdout_style(),
@@ -1927,7 +1997,6 @@ mod tests {
                 &problem_records(tmp.path()),
                 tmp.path(),
             );
-            // Two requests can fail with the same text, so look at this note only.
             let line = crate::cli_output::sanitize_terminal_text(&event);
             let listed = format!("{line} (tasks/active/focus.md)");
             assert_eq!(report.matches(listed.as_str()).count(), 1, "{report}");
@@ -1937,7 +2006,7 @@ mod tests {
     }
 
     #[test]
-    fn a_web_change_that_waits_for_its_receipt_is_shown_with_its_reason() {
+    fn a_web_change_that_waits_for_its_receipt_is_held_when_the_person_sends_it() {
         let tmp = fixture();
         queue_task_insert(&tmp);
         let mut record = list_records(tmp.path()).unwrap().remove(0);
@@ -1949,23 +2018,15 @@ mod tests {
         write(&path, &serde_json::to_string(&record).unwrap());
         let (gws, log) = fake_gws(tmp.path(), "gws", "new-1");
         let outcome = run(&tmp, &gws, NOW);
-        assert_eq!((outcome.task_blocked, outcome.sign_in_required), (1, false));
+        // A web change is a task request, so the sync does not look at it.
+        assert_eq!((outcome.problems(), outcome.changes.len()), (0, 0));
+        let sent = send_chosen(&tmp, &gws, &record.id);
+        assert_eq!((sent.blocked, sent.sign_in_required), (1, false));
         assert_eq!(count(&log, "insert"), 0);
-        let held = &outcome.changes[0];
-        assert_eq!(held.action, "held");
+        let held = &sent.unfinished[0];
+        assert_eq!(held.state.label(), "held");
         assert_eq!(held.rel_path, "tasks/active/todo.md");
-        assert!(held.reason.as_deref().unwrap().starts_with("Receipt 6f2c"));
-        let report = render_calendar_sync(
-            &crate::cli_output::stdout_style(),
-            &outcome,
-            &problem_records(tmp.path()),
-            tmp.path(),
-        );
-        assert!(
-            report.contains("held tasks/active/todo.md: Receipt"),
-            "{report}"
-        );
-        assert!(!report.contains("were not readable"), "{report}");
+        assert!(held.reason.starts_with("Receipt 6f2c"), "{}", held.reason);
     }
 
     #[test]

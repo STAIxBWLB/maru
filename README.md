@@ -343,7 +343,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Google Tasks or Calendar, and create it there if it is missing. Then write
     its ID into the note as `googleTaskId` or `calendarEventId` (or
     `calendar_event_id`), beside the `googleTaskInsert` or `calendarEventInsert`
-    line of that request, and sync again. The ID alone does not end the hold. If
+    line of that request, and choose **Refresh all** in **Today > Sync status**.
+    The ID alone does not end the hold. If
     the line is gone, copy it from the message of the held request into that one
     note. Later requests for the note wait.
     Before each insert Maru writes the ID of the outbox record into the note as
@@ -383,20 +384,24 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     a task needs to be saved again. Then retry the request if it is held. A failed insert from an older
     version that may have reached Google is held as well.
   - A calendar sync shows each note that waits for an earlier request and each
-    request that failed or was held in this run, with the reason. It also sends
-    the task requests that are due and counts them on their own.
+    request that failed or was held in this run, with the reason. It sends
+    calendar requests only. A task request, its first try as well as a later one,
+    waits in **Today > Sync status** until you send it there.
     `maru calendar-sync` exits with 1 when a request failed or was held in this
     run, and when an error such as a missing gws stopped the sending, with and
     without `--json`. Once the sending starts, the JSON result is printed in every
     such case; an error before that prints no result. The error is
-    on standard error. A request held since an earlier run does not
+    on standard error. The JSON no longer has `taskFailed` and `taskBlocked`,
+    because a calendar sync sends no task request. A request held since an earlier run does not
     change the exit code; a note that waits for one counts as pending.
   - Each control in **Today > Sync status** sends only its own requests.
-    **Retry** sends the request on that row. **Apply web changes** sends the
-    requests of the web changes it just applied; a change that was applied
-    before sends nothing again. **Refresh all** first lists
-    every waiting request and what will happen to it. It sends nothing until
-    you confirm, and then only what it listed. A request that may already be in
+    **Retry** sends the request on that row. **Refresh all** first lists every
+    waiting request and what will happen to it. It sends nothing until you
+    confirm, and then only what it listed. **Apply web changes** puts the web
+    changes into the notes and the plan, then lists the requests of these
+    changes and asks in the same way. If you cancel, the changes stay and the
+    requests wait for **Refresh all**. A change that was applied before sends
+    nothing again. A request that may already be in
     Google stays held and does not stop the others. A request that Maru holds
     before the call keeps its record, and only the listed requests are checked
     for an interrupted send. Opening Today or a sync checks all of them, and so

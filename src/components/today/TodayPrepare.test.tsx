@@ -52,6 +52,7 @@ import { IpcError } from "../../lib/ipcError";
 import { scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
 import { buildCaptureCandidates } from "../../lib/todayCapture";
+import { requestsChanged } from "../../lib/todaySyncStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -648,6 +649,27 @@ describe("TodayPrepare", () => {
       }));
     expect(container.textContent).toContain(translate("ko", "today.execute.conflict"));
     expect(mutate).not.toHaveBeenCalledWith(expect.objectContaining({ type: "applyYesterdayDecision" }));
+  });
+
+  it("defers yesterday's task with the revision that a send left in the note", async () => {
+    const row = (revision: string) => [{
+      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
+      fileName: "task.md", bucket: "active" as const, sizeBytes: 10, updatedAt: null,
+      revision, frontmatter: { taskId: "y9", title: "검토" },
+    }];
+    vi.mocked(scanTaskNotes).mockResolvedValue(row("displayed"));
+    const { container } = await renderPrepare({
+      ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
+    });
+    vi.mocked(scanTaskNotes).mockResolvedValue(row("sent-revision"));
+    await act(async () => requestsChanged("/tmp/work"));
+    const item = container.querySelector<HTMLElement>(".today-yesterday-row")!;
+    await act(async () => item.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    const choice = Array.from(item.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find((button) => button.textContent?.includes(translate("ko", "today.yesterday.decision.defer")))!;
+    await act(async () => choice.click());
+    expect(taskTransition).toHaveBeenCalledWith("/tmp/work",
+      expect.objectContaining({ kind: "defer", expectedTaskHash: "sent-revision" }));
   });
 
   it("resolves empty yesterday titles from the live task scan", async () => {

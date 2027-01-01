@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { invokeE2EOverride } from "./e2eInvoke";
 import { IpcError, normalizeIpcError } from "./ipcError";
+import { requestsChanged } from "./todaySyncStore";
 import type { TaskBucketTargets } from "./types";
 
 /** Single invoke funnel for every Today command. In a plain browser (dev /
@@ -22,6 +23,20 @@ async function todayInvoke<T>(command: string, args: Record<string, unknown>): P
     return await invoke<T>(command, args);
   } catch (err) {
     throw normalizeIpcError(err);
+  }
+}
+
+/** For a command on a note that can queue a Google request. The request stays
+ *  queued when the command stops after it, so every end reads the queue again.
+ *  A sync run does not need this: `finishSyncRun` says the same at its end. */
+async function queueingInvoke<T>(
+  command: string,
+  args: Record<string, unknown> & { workPath: string },
+): Promise<T> {
+  try {
+    return await todayInvoke<T>(command, args);
+  } finally {
+    requestsChanged(args.workPath);
   }
 }
 
@@ -458,6 +473,8 @@ export interface WebActionsOutcome {
   /** Requests of the accepted actions that have not been sent, for the drain
    *  that follows. */
   outboxIds: string[];
+  /** Why `outboxIds` may miss some of them. The actions are applied. */
+  listProblem?: string | null;
 }
 
 /** Result of the narrow local-only repair for one blocked web task upsert. */
@@ -537,8 +554,8 @@ export interface CalendarSyncChange {
 
 /** One `calendar_sync_run` (issue #316): timed notes reconciled one-way to
  *  the configured calendar. Planned ops are enqueued into the Google outbox
- *  and drained in the same run; `drained/failed/blocked` count calendar requests only;
- *  the task requests sent along are in `taskFailed` and `taskBlocked`. */
+ *  and drained in the same run, which sends calendar requests only: a task
+ *  request leaves when the person chooses it in Sync status (#782). */
 export interface CalendarSyncOutcome {
   destination: string;
   dryRun: boolean;
@@ -556,8 +573,6 @@ export interface CalendarSyncOutcome {
   signInRequired?: boolean;
   /** Events whose result nobody knows, included in `blocked`. */
   unconfirmed?: number;
-  taskFailed?: number;
-  taskBlocked?: number;
   /** What Google confirmed; `inserts`, `patches` and `deletes` are the plan. */
   sent: { inserts: number; patches: number; deletes: number };
   changes: CalendarSyncChange[];
@@ -640,7 +655,7 @@ export async function taskTransition(
   workPath: string,
   request: TaskTransitionRequest,
 ): Promise<TaskTransitionOutcome> {
-  return todayInvoke<TaskTransitionOutcome>("task_transition", { workPath, request });
+  return queueingInvoke<TaskTransitionOutcome>("task_transition", { workPath, request });
 }
 
 export async function taskTrash(
@@ -649,7 +664,7 @@ export async function taskTrash(
   expectedTaskHash: string,
   remoteDelete?: boolean | null,
 ): Promise<TaskTrashOutcome> {
-  return todayInvoke<TaskTrashOutcome>("task_trash", {
+  return queueingInvoke<TaskTrashOutcome>("task_trash", {
     workPath,
     taskPath,
     expectedTaskHash,
@@ -717,8 +732,7 @@ export async function webActionsApply(
 /**
  * Changes only the task-list linkage for one guarded, web-originated blocked
  * upsert. It never calls Google, drains the outbox, commits, or moves a
- * receipt; the existing Retry action sends the request, or the next
- * scheduled sync when it waits for its next try.
+ * receipt; the request waits until the person sends it with Retry or Refresh all.
  */
 export async function webActionRepairTaskListLinkage(
   workPath: string,

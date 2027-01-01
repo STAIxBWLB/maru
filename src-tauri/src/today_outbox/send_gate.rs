@@ -142,7 +142,7 @@ pub(super) fn request_key(op: OutboxOp) -> &'static str {
 pub(super) fn unknown_insert_text(record: &OutboxRecord, detail: &str) -> String {
     let (app, field) = target(record.op);
     let text = format!(
-        "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item. Look for it in {app}, and create it there if it is missing. Then write its ID as {field} into the note with the line \"{key}: {id}\" (add that line if no note has it) and sync again; Maru does not send this insert again",
+        "{PROVIDER_OUTCOME_UNKNOWN} Google may have created this item. Look for it in {app}, and create it there if it is missing. Then write its ID as {field} into the note with the line \"{key}: {id}\" (add that line if no note has it) and choose Today > Sync status > Refresh all; Maru does not send this insert again",
         key = request_key(record.op),
         id = record.id,
     );
@@ -186,7 +186,9 @@ pub(super) fn held_reason(record: &OutboxRecord) -> String {
     }
     let error = &error[..error.len() - note_detail(error).len()];
     if asks_for_check(error) {
-        error.to_string()
+        // The step that versions up to 1.1.40 stored. Not every sync sends a task.
+        let step = ") and choose Today > Sync status > Refresh all; Maru";
+        error.replacen(") and sync again; Maru", step, 1)
     } else {
         unknown_insert_text(record, error)
     }

@@ -2,11 +2,12 @@
 // the web-action receipts the Maru web app commits for the desktop to apply.
 // Lists outbox records with per-row op + status badges (icon + text, never
 // color-only), attempts, and last-error tooltips. Every control sends only the
-// requests it names (#782): Retry sends its row, "Refresh all" sends the rows
-// of the list the person confirmed, and applying web actions sends the requests
-// of the actions it applied. Applying is a deliberate, separate button: it
-// never commits or pushes, so the resulting working-tree changes ride the
-// user's normal Git Sync. What a run did is kept per workspace in
+// requests it names (#782): Retry sends its row, and "Refresh all" and applying
+// web actions send the rows of the list the person confirmed. For the web
+// actions the question comes after they are applied, and lists only their
+// requests. Applying is a deliberate, separate button: it never commits or
+// pushes, so the resulting working-tree changes ride the user's normal Git
+// Sync. What a run did is kept per workspace in
 // todaySyncStore; a request that the last run names shows the answer of that
 // run, not a guess from its stored status. Renders nothing when the outbox and the pending
 // receipts are empty and no result is shown; problem rows, pending receipts,
@@ -17,6 +18,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Clock,
   CloudDownload,
   Loader2,
   RefreshCw,
@@ -98,18 +100,9 @@ function taskStem(taskPath: string): string {
   return fileName.replace(/\.md$/i, "");
 }
 
-/** Badge vocabulary: in-flight states all read as "syncing". */
-function badgeStatus(status: OutboxStatus): "syncing" | "synced" | "retryNeeded" | "authBlocked" {
-  switch (status) {
-    case "synced":
-      return "synced";
-    case "retryNeeded":
-      return "retryNeeded";
-    case "authBlocked":
-      return "authBlocked";
-    default:
-      return "syncing";
-  }
+/** Badge vocabulary: only a request that is being sent reads as "syncing". */
+function badgeStatus(status: OutboxStatus): Exclude<OutboxStatus, "prepared" | "ready"> | "waiting" {
+  return status === "prepared" || status === "ready" ? "waiting" : status;
 }
 
 function StatusBadge({ status, labelOverride }: { status: OutboxStatus; labelOverride?: string }) {
@@ -122,6 +115,8 @@ function StatusBadge({ status, labelOverride }: { status: OutboxStatus; labelOve
         <Loader2 size={12} strokeWidth={1.9} className="today-spin" aria-hidden="true" />
       ) : badge === "synced" && !labelOverride ? (
         <Check size={12} strokeWidth={2.2} aria-hidden="true" />
+      ) : badge === "waiting" && !labelOverride ? (
+        <Clock size={12} strokeWidth={1.9} aria-hidden="true" />
       ) : (
         <TriangleAlert size={12} strokeWidth={1.9} aria-hidden="true" />
       )}
@@ -160,6 +155,13 @@ function hasUnusableTaskList(record: OutboxRecord) {
   );
 }
 
+const isUnsent = (record: OutboxRecord) => record.status !== "synced";
+
+interface SendQuestion {
+  control: "refresh" | "apply";
+  records: OutboxRecord[];
+}
+
 /** A new instance per workspace: lists, late reads and the open question of
  *  another workspace never reach this one. */
 export function TodaySyncStatus() {
@@ -169,7 +171,8 @@ export function TodaySyncStatus() {
 
 function WorkspaceSyncStatus() {
   const { t } = useTranslation();
-  const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings } = useToday();
+  const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings, refreshEpoch } =
+    useToday();
   const topLaneSize = settings.topLaneSize;
   const logicalDay = snapshot?.logicalDay ?? null;
 
@@ -186,18 +189,20 @@ function WorkspaceSyncStatus() {
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
-  /** The requests listed in the open "Refresh all" question. */
-  const [refreshList, setRefreshList] = useState<OutboxRecord[] | null>(null);
-  const { busy, ended, run, webOutcome, topProblem, repairResult } =
+  /** The open question, with the requests it lists. */
+  const [question, setQuestion] = useState<SendQuestion | null>(null);
+  const { busy, changes, run, webOutcome, topProblem, repairResult, listProblem } =
     useSyncState(workPath);
 
   // A read that was overtaken by a later one must not replace its answer.
   const readSeq = useRef(0);
   const loadSeq = useRef(0);
+  /** Counts the folds of the section: a list asked for before one asks nothing. */
+  const folds = useRef(0);
 
-  /** The requests, or null when they cannot be read: the last known list stays. */
-  const readRequests = useCallback(async (): Promise<OutboxRecord[] | null> => {
-    if (!workPath) return null;
+  /** The requests. When they cannot be read, the last known list stays. */
+  const readRequests = useCallback(async (): Promise<OutboxListing> => {
+    if (!workPath) return { records: [], unreadable: [] };
     const seq = ++readSeq.current;
     try {
       const current = await readTaskIntegrations(workPath);
@@ -207,10 +212,10 @@ function WorkspaceSyncStatus() {
         setUnchecked(current.unchecked);
         setListError(null);
       }
-      return current.records;
+      return current;
     } catch (reason) {
       if (seq === readSeq.current) setListError(ipcErrorMessage(reason));
-      return null;
+      throw reason;
     }
   }, [workPath]);
 
@@ -218,7 +223,7 @@ function WorkspaceSyncStatus() {
     if (!workPath) return;
     const seq = ++loadSeq.current;
     const overtaken = () => seq !== loadSeq.current;
-    await readRequests();
+    await readRequests().catch(() => {});
     try {
       const actions = await webActionsScan(workPath);
       if (!overtaken()) setWebActions(actions);
@@ -236,10 +241,11 @@ function WorkspaceSyncStatus() {
     setTopTruncated(preview.truncated);
   }, [workPath, logicalDay, topLaneSize, readRequests]);
 
-  // Also after each run, whichever panel started it.
+  // Also after each run, whichever panel started it, each queued request, and each
+  // reload of the day, which settles the requests that an earlier run left open.
   useEffect(() => {
     void load();
-  }, [load, ended]);
+  }, [load, changes, refreshEpoch]);
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
@@ -291,8 +297,7 @@ function WorkspaceSyncStatus() {
   };
 
   /** Local-only repair. A successful repair deliberately stops before Retry:
-   * Retry sends the request at once. One that waits for its next try can also go
-   * out with the next scheduled sync. */
+   * only the person sends the request. */
   const repairTaskListLinkage = async (record: OutboxRecord) => {
     const taskListId = defaultTaskList?.trim();
     if (!workPath || !taskListId || !startSyncRun(workPath)) return;
@@ -304,13 +309,20 @@ function WorkspaceSyncStatus() {
     }
   };
 
+  /** Folding the section answers "no", also to a list that is still being read. */
+  const ask = (next: SendQuestion, foldsBefore: number) => {
+    if (folds.current === foldsBefore) setQuestion(next);
+  };
+
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
     if (!workPath || !claimSync(workPath)) return;
-    const waiting = (await readRequests())?.filter((record) => record.status !== "synced");
+    const asked = folds.current;
+    const waiting = await readRequests().then(({ records }) => records.filter(isUnsent), () => null);
     releaseSync(workPath);
-    if (waiting?.length) setRefreshList(waiting);
+    if (waiting) updateSync(workPath, { listProblem: null });
+    if (waiting?.length) ask({ control: "refresh", records: waiting }, asked);
     else if (waiting && startSyncRun(workPath)) {
       const at = new Date().toISOString();
       finishSyncRun(workPath, {
@@ -319,36 +331,37 @@ function WorkspaceSyncStatus() {
     }
   };
 
-  const confirmRefresh = async (listed: OutboxRecord[]) => {
-    setRefreshList(null);
+  const confirmSend = async ({ control, records: listed }: SendQuestion) => {
+    setQuestion(null);
     if (!workPath || !startSyncRun(workPath)) return;
-    finishSyncRun(workPath, { run: await send("refresh", refreshIds(listed)) });
+    // What the apply did stays beside the result of its requests.
+    if (control === "apply") updateSync(workPath, { webOutcome, topProblem });
+    finishSyncRun(workPath, { run: await send(control, refreshIds(listed)) });
   };
 
   /**
    * One "apply what came from the web" action: the pending action receipts,
-   * then a drain of the requests they queued and no other in the same click,
-   * then the web-selected Top 3 back into the day snapshot. Never commits or
-   * pushes.
+   * then the web-selected Top 3 back into the day snapshot. The requests that
+   * the actions queued are listed and sent only after a yes; without one they
+   * wait for "Refresh all". Never commits or pushes.
    */
   const applyWebActions = async () => {
     if (!workPath || !startSyncRun(workPath)) return;
     const at = new Date().toISOString();
-    let sent: SyncRun | null = null;
+    const asked = folds.current;
+    let failed: SyncRun | null = null;
+    updateSync(workPath, { listProblem: null });
+    let queued: string[] = [];
+    const notListed = new Set<string>();
     try {
       const outcome = await webActionsApply(workPath, at, defaultTaskList);
       updateSync(workPath, { webOutcome: outcome });
-      if (outcome.outboxIds.length > 0) sent = await send("apply", outcome.outboxIds);
+      queued = outcome.outboxIds;
+      if (outcome.listProblem) notListed.add(outcome.listProblem);
     } catch (reason) {
       const error = ipcErrorMessage(reason);
-      sent = {
-        control: "apply",
-        at,
-        error,
-        applyFailed: true,
-        refused: [],
-        drained: 0,
-        unfinished: [],
+      failed = {
+        control: "apply", at, error, applyStopped: true, refused: [], drained: 0, unfinished: [],
       };
     }
     if (logicalDay) {
@@ -361,7 +374,25 @@ function WorkspaceSyncStatus() {
         updateSync(workPath, { topProblem: { reason: ipcErrorMessage(reason) } });
       }
     }
-    finishSyncRun(workPath, { run: sent });
+    let listed: OutboxRecord[] = [];
+    try {
+      if (queued.length) {
+        const { records: current, unreadable: files } = await readRequests();
+        listed = current.filter((record) => queued.includes(record.id) && isUnsent(record));
+        const missing = queued.filter((id) => !current.some((record) => record.id === id));
+        for (const id of missing) {
+          notListed.add(
+            files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`)?.reason ??
+              `The request file ${id}.json is not in the list.`,
+          );
+        }
+      }
+    } catch (reason) {
+      notListed.add(ipcErrorMessage(reason));
+    }
+    if (notListed.size) updateSync(workPath, { listProblem: [...notListed].join("\n") });
+    finishSyncRun(workPath, { run: failed });
+    if (listed.length) ask({ control: "apply", records: listed }, asked);
   };
 
   const webPending = webActions.length > 0 || topPending;
@@ -378,6 +409,7 @@ function WorkspaceSyncStatus() {
     topTruncated === 0 &&
     topProblem === null &&
     repairResult === null &&
+    listProblem === null &&
     listError === null
   ) {
     return null;
@@ -399,7 +431,11 @@ function WorkspaceSyncStatus() {
         type="button"
         className="today-sync-status-header"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={() => {
+          if (expanded) folds.current += 1;
+          setExpanded(!expanded);
+          setQuestion(null);
+        }}
       >
         <span className="today-sync-status-title">{t("today.sync.title")}</span>
         {webPending ? (
@@ -475,6 +511,11 @@ function WorkspaceSyncStatus() {
               {topProblem === "conflict"
                 ? t("today.sync.web.topConflict")
                 : t("today.sync.web.topFailed", topProblem)}
+            </p>
+          ) : null}
+          {listProblem !== null ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.web.notListed", { reason: listProblem })}
             </p>
           ) : null}
           {listError !== null ? (
@@ -609,7 +650,7 @@ function WorkspaceSyncStatus() {
           ) : null}
           {run && errorLines.length > 0 ? (
             <p className="today-sync-web-result" role="alert">
-              {t(run.applyFailed ? "today.sync.applyFailed" : "today.sync.failed", {
+              {t(run.applyStopped ? "today.sync.applyFailed" : "today.sync.failed", {
                 reason: errorLines.join("\n"),
               })}
             </p>
@@ -634,7 +675,7 @@ function WorkspaceSyncStatus() {
               {t("today.sync.unfinished", { count: unexplained })}
             </p>
           ) : null}
-          {succeeded && run.control !== "apply" ? (
+          {succeeded ? (
             <p className="today-sync-web-result" role="status">
               {run.control === "retry"
                 ? t("today.sync.retrySuccess")
@@ -645,11 +686,13 @@ function WorkspaceSyncStatus() {
           ) : null}
         </div>
       ) : null}
-      {refreshList ? (
+      {question ? (
         <TodaySyncRefreshDialog
-          records={refreshList}
-          onCancel={() => setRefreshList(null)}
-          onConfirm={() => void confirmRefresh(refreshList)}
+          records={question.records}
+          applied={question.control === "apply"}
+          listProblem={listProblem}
+          onCancel={() => setQuestion(null)}
+          onConfirm={() => void confirmSend(question)}
         />
       ) : null}
     </section>

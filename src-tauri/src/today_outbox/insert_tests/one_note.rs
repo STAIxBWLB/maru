@@ -240,6 +240,52 @@ fn a_refused_insert_stays_while_the_trash_has_its_line() {
     held((fx.drained(&row), fx.log()), &[PATH, TRASHED, &record.id]);
 }
 
+/// A calendar sync repeats only calendar requests, so the text that a sent
+/// request leaves names what sends this one again.
+#[test]
+fn a_kept_line_names_what_repeats_the_request() {
+    for (op, note, next, other) in [
+        (
+            OutboxOp::Upsert,
+            task("active", "Ship it", ""),
+            "; the next Retry ",
+            "next sync",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            event("Meet", ""),
+            "; the next sync ",
+            "next Retry",
+        ),
+    ] {
+        for (edit, advice) in [
+            (
+                format!("mkdir -p .maru/trash/tasks && cp {PATH} {TRASHED}"),
+                "Remove it from every note",
+            ),
+            (
+                "chmod 500 tasks/active".to_string(),
+                "Check the permissions",
+            ),
+        ] {
+            let fx = Fixture::new();
+            fx.config();
+            fx.note(PATH, &note);
+            let record = fx.queue(op, PATH, "");
+            // The list is gone, so the request would end and take its line along.
+            let gone = refused("Not Found").replace("400", "404");
+            fx.drain(&during(&fx, &edit, &gone), NOW);
+            let open = fs::Permissions::from_mode(0o700);
+            fs::set_permissions(fx.work().join("tasks/active"), open).unwrap();
+            let reason = fx.record(&record.id).last_error.unwrap();
+            assert!(reason.contains("Not Found"), "{op:?}: {reason}");
+            assert!(reason.contains(advice), "{op:?}: {reason}");
+            assert!(reason.contains(next), "{op:?}: {reason}");
+            assert!(!reason.contains(other), "{op:?}: {reason}");
+        }
+    }
+}
+
 #[test]
 fn a_completion_that_was_not_sent_does_not_let_a_reopen_be_queued() {
     let fx = Fixture::new();

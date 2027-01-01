@@ -780,22 +780,92 @@ fn a_new_request_reads_no_note() {
 
 #[test]
 fn a_chosen_request_that_no_sync_repeats_names_the_retry() {
-    for (status, next) in [
-        (OutboxStatus::AuthBlocked, "next Retry"),
-        (OutboxStatus::RetryNeeded, "next sync"),
+    for (op, status, next) in [
+        (OutboxOp::Complete, OutboxStatus::AuthBlocked, "next Retry"),
+        (OutboxOp::Complete, OutboxStatus::RetryNeeded, "next Retry"),
+        (
+            OutboxOp::CalendarUpsert,
+            OutboxStatus::AuthBlocked,
+            "next Retry",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            OutboxStatus::RetryNeeded,
+            "next sync",
+        ),
     ] {
         let fx = Fixture::new();
-        let mut request = fx.queue(OutboxOp::Complete, PATH, "g-1");
+        let mut request = fx.queue(op, PATH, "g-1");
         request.status = status;
         write_record(fx.work(), &request).unwrap();
-        fx.note(PATH, "---\ngoogleTaskId: g-1\nbad: [\n---\n");
+        fx.note(
+            PATH,
+            "---\ngoogleTaskId: g-1\ncalendarEventId: g-1\nbad: [\n---\n",
+        );
         let gws = Some(fx.gws("gws", OK));
         let ids = [request.id.clone()];
         let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
             true
         });
         let reason = run.unwrap().unfinished[0].reason.clone();
-        assert!(reason.contains(next), "{reason}");
+        assert!(reason.contains(next), "{op:?} {status:?}: {reason}");
+    }
+}
+
+#[test]
+fn a_chosen_insert_with_an_unknown_result_names_the_control_it_has() {
+    // The path is not advice, so its words stay.
+    let path = "tasks/active/next sync.md";
+    let fx = Fixture::new();
+    let mut request = fx.queue(OutboxOp::Upsert, path, "");
+    request.status = OutboxStatus::AuthBlocked;
+    request.last_error = Some(PROVIDER_OUTCOME_UNKNOWN.to_string());
+    write_record(fx.work(), &request).unwrap();
+    let line = format!("googleTaskInsert: {}\n", request.id);
+    fx.note(path, &task("active", "Ship it", &line));
+    fx.note(PATH, &task("active", "Ship it", &line));
+    let gws = Some(fx.gws("gws", OK));
+    let ids = [request.id.clone()];
+    let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+        true
+    });
+    let reason = run.unwrap().unfinished[0].reason.clone();
+    assert!(reason.contains("the next Refresh all "), "{reason}");
+    assert!(reason.contains(path), "{reason}");
+    assert!(!reason.contains("the next sync "), "{reason}");
+}
+
+#[test]
+fn only_a_request_that_a_sync_takes_is_left_to_a_later_sync() {
+    for (op, status, later) in [
+        (OutboxOp::Complete, OutboxStatus::Ready, false),
+        (OutboxOp::CalendarDelete, OutboxStatus::Ready, true),
+        (OutboxOp::CalendarDelete, OutboxStatus::AuthBlocked, false),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        let ids = "googleTaskId: g-1\ncalendarEventId: g-1\n";
+        fx.note(
+            PATH,
+            &if op.is_calendar() {
+                event("Meet", &format!("status: cancelled\n{ids}"))
+            } else {
+                task("done", "Ship it", ids)
+            },
+        );
+        let mut request = fx.queue(op, PATH, "g-1");
+        request.status = status;
+        write_record(fx.work(), &request).unwrap();
+        let other = fx.other_process();
+        other.try_lock().unwrap();
+        let gws = Some(fx.gws("gws", OK));
+        let ids = [request.id.clone()];
+        let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
+            true
+        });
+        let reason = run.unwrap().unfinished[0].reason.clone();
+        assert!(reason.contains("choose Retry in Today"), "{reason}");
+        assert_eq!(reason.contains("later sync"), later, "{reason}");
     }
 }
 

@@ -205,7 +205,7 @@ test("finish setup atomically materializes accepted captures and confirms the da
   await expect(page.locator(".today-panel-done")).toBeVisible();
 });
 
-test("execute: Top 3 completion flows through task_transition with a syncing badge", async ({
+test("execute: Top 3 completion flows through task_transition and shows its waiting request", async ({
   page,
 }) => {
   // dayState "executing" routes the auto-open straight to the Execute stage.
@@ -231,7 +231,8 @@ test("execute: Top 3 completion flows through task_transition with a syncing bad
   await expect(page.locator(".today-sync-status")).toBeVisible();
 
   // Complete A: task_transition fires with the expected-hash optimistic
-  // concurrency payload, and the row appears in Done Today as syncing.
+  // concurrency payload, and the row appears in Done Today; its
+  // request waits until the person sends it.
   const rowA = top3Panel.locator(".today-exec-row", { hasText: TASK_A_TITLE });
   await rowA.getByRole("button", { name: "완료" }).click();
   await expect
@@ -253,7 +254,7 @@ test("execute: Top 3 completion flows through task_transition with a syncing bad
 
   const doneRowA = donePanel.locator(".today-exec-row", { hasText: TASK_A_TITLE });
   await expect(doneRowA).toBeVisible();
-  await expect(doneRowA.locator(".today-sync-badge")).toContainText("동기화 중");
+  await expect(doneRowA.locator(".today-sync-badge")).toContainText("대기 중");
 
   // Keyboard-only activation: focus the C row, Tab onto its complete button,
   // Enter — a second task_transition fires.
@@ -264,9 +265,12 @@ test("execute: Top 3 completion flows through task_transition with a syncing bad
   await expect
     .poll(async () => callsOf(await readTodayCalls(page), "task_transition").length)
     .toBe(2);
-  await expect(
-    donePanel.locator(".today-exec-row", { hasText: TASK_C_TITLE }),
-  ).toBeVisible();
+  const doneRowC = donePanel.locator(".today-exec-row", { hasText: TASK_C_TITLE });
+  await expect(doneRowC).toBeVisible();
+  // C has no Google link, so next to the failed request only that of A is listed.
+  await expect(doneRowC.locator(".today-sync-badge")).toHaveCount(0);
+  await page.locator(".today-sync-status-header").click();
+  await expect(page.locator(".today-sync-status-row")).toHaveCount(2);
 });
 
 test("review: planned-vs-completed groups render and the reflection saves", async ({ page }) => {

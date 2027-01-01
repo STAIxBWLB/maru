@@ -8,6 +8,7 @@ import { loadLocale, LocaleContext, t as translate } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
+import { requestsChanged } from "../../lib/todaySyncStore";
 import type {
   DailyPlanItem,
   DailyPlanV1,
@@ -274,20 +275,45 @@ describe("TodayExecute", () => {
     });
   });
 
-  it("shows the completed row in Done Today immediately with a syncing badge", async () => {
+  it("shows the completed row in Done Today immediately with its queued request", async () => {
     const { container } = await renderExecute();
-    vi.mocked(taskTransition).mockResolvedValue({
-      taskId: "t1",
-      newTaskHash: "hash-new",
-      bucket: "archive",
-      syncStatus: "syncing",
+    const request: OutboxRecord = {
+      id: "ob-1",
+      op: "complete",
+      taskPath: "tasks/active/alpha.md",
+      googleTaskId: "gt-1",
+      googleTaskListId: null,
+      status: "ready",
+      attempts: 0,
+      nextRetryAt: null,
+      lastError: null,
+      createdAt: "2026-07-21T00:00:00Z",
+      updatedAt: "2026-07-21T00:00:00Z",
+    };
+    vi.mocked(taskTransition).mockImplementation(async () => {
+      // The completion moves the note; its request still names the old path.
+      vi.mocked(scanTaskNotes).mockResolvedValue([
+        {
+          ...ACTIVE_ROWS[0],
+          relPath: "tasks/archive/alpha.md",
+          frontmatter: { ...ACTIVE_ROWS[0].frontmatter, googleTaskId: "gt-1" },
+        },
+      ]);
+      vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [request], unreadable: [] });
+      requestsChanged("/tmp/work"); // as the real command does
+      return { taskId: "t1", newTaskHash: "hash-new", bucket: "archive", syncStatus: "syncing" };
     });
+    expect(container.querySelector(".today-sync-status")).toBeNull();
     await act(async () => {
       completeButtons(container)[0].click();
     });
     const donePanel = container.querySelector(".today-panel-done")!;
     expect(donePanel.textContent).toContain("알파 작업");
-    expect(donePanel.textContent).toContain(translate("ko", "today.execute.sync.syncing"));
+    expect(donePanel.querySelector(".today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.waiting"),
+    );
+    // With an empty queue before, this is the only control that sends it.
+    expect(container.querySelector(".today-sync-status")).not.toBeNull();
   });
 
   it.each([
@@ -322,6 +348,210 @@ describe("TodayExecute", () => {
     });
     expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
       translate("ko", label),
+    );
+  });
+
+  const requestOf = (over: Partial<OutboxRecord>): OutboxRecord => ({
+    id: "ob-1",
+    op: "complete",
+    taskPath: "tasks/active/alpha.md",
+    googleTaskId: "gt-1",
+    googleTaskListId: null,
+    status: "ready",
+    attempts: 0,
+    nextRetryAt: null,
+    lastError: null,
+    createdAt: "2026-07-21T00:00:00Z",
+    updatedAt: "2026-07-21T00:00:00Z",
+    ...over,
+  });
+  const LATER = "2026-07-21T01:00:00Z";
+
+  it.each([
+    ["a calendar request sent later", { op: "calendarUpsert", status: "synced" }],
+    ["a calendar request that waits for a retry", { op: "calendarDelete", status: "retryNeeded" }],
+    ["another task request sent later", { op: "upsert", status: "synced" }],
+  ] as const)("keeps the badge of the waiting completion beside %s", async (_, other) => {
+    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const { container } = await renderExecute(SNAPSHOT, [done], [], [
+      requestOf({}),
+      requestOf({ id: "ob-2", updatedAt: LATER, ...other }),
+    ]);
+    expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.waiting"),
+    );
+  });
+
+  it("shows the request of a completion that failed after it was queued", async () => {
+    const { container } = await renderExecute();
+    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(taskTransition).mockImplementation(async () => {
+      vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [requestOf({})], unreadable: [] });
+      requestsChanged("/tmp/work"); // as the real command does
+      throw new Error("the note could not be moved");
+    });
+    expect(container.querySelector(".today-sync-status")).toBeNull();
+    await act(async () => completeButtons(container)[0].click());
+    expect(container.querySelector(".today-notice")).not.toBeNull();
+    expect(container.querySelector(".today-sync-status")).not.toBeNull();
+    // The command can have changed the note before it stopped.
+    expect(scanTaskNotes).toHaveBeenCalled();
+  });
+
+  it("completes with the revision that a send left in the note", async () => {
+    const { container } = await renderExecute();
+    // A scan that began before the send answers last.
+    let late: (rows: TaskNoteRow[]) => void = () => {};
+    vi.mocked(scanTaskNotes).mockImplementationOnce(
+      () => new Promise((resolve) => { late = resolve; }),
+    );
+    await act(async () => requestsChanged("/tmp/work"));
+    vi.mocked(scanTaskNotes).mockResolvedValue(
+      ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" })),
+    );
+    await act(async () => requestsChanged("/tmp/work"));
+    await act(async () => late(ACTIVE_ROWS));
+    await act(async () => completeButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work",
+      expect.objectContaining({ kind: "complete", expectedTaskHash: "sent-revision" }),
+    );
+  });
+
+  it("does not save an open draft over the revision that a send left in the note", async () => {
+    const { container } = await renderExecute();
+    const sheet = await openSheet(container);
+    const input = sheet.querySelector<HTMLInputElement>(".task-schedule-editor input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Draft");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const sent = ACTIVE_ROWS.map((row) => ({ ...row, revision: "sent-revision" }));
+    vi.mocked(scanTaskNotes).mockResolvedValue(sent);
+    vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(sent[0]));
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(input.value).toBe("Draft");
+    const submit = sheet.querySelector<HTMLButtonElement>(
+      ".task-detail-save-actions button:last-child",
+    )!;
+    expect(submit.disabled).toBe(true);
+    await act(async () => submit.click());
+    expect(updateTaskDetails).not.toHaveBeenCalled();
+  });
+
+  it("keeps the badge and the undo of a completed note without a taskId", async () => {
+    // The event and the request name the note where it was, the scan where it is.
+    const moved = taskRow("tasks/archive/alpha.md", {
+      title: "알파 작업", status: "done", done: DAY, googleTaskId: "gt-1",
+    });
+    const { container } = await renderExecute(SNAPSHOT, [moved], [{
+      ts: "2026-07-21T10:00:00+09:00",
+      kind: "task_completed",
+      taskId: "tasks/active/alpha.md",
+      payload: { taskPath: "tasks/archive/alpha.md", bucket: "archive" },
+    }], [requestOf({})]);
+    const badges = container.querySelectorAll(".today-panel-done .today-sync-badge");
+    expect(Array.from(badges, (badge) => badge.textContent)).toEqual([
+      translate("ko", "today.sync.status.waiting"),
+    ]);
+    const undo = container.querySelectorAll<HTMLButtonElement>(
+      `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
+    );
+    expect(undo).toHaveLength(1);
+    await act(async () => undo[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work",
+      expect.objectContaining({ kind: "reopen", taskPath: "tasks/archive/alpha.md" }),
+    );
+  });
+
+  const completedAt = (taskId: string, path: string): TaskEvent => ({
+    ts: "2026-07-21T10:00:00+09:00",
+    kind: "task_completed",
+    taskId,
+    payload: { taskPath: path, bucket: "archive" },
+  });
+  const planOf = (taskId: string): TodaySnapshot => ({
+    ...SNAPSHOT,
+    plan: { ...PLAN, top: [planItem({ kind: "task", taskId }, 0, 60)] },
+  });
+  const undoButtons = (container: HTMLElement) =>
+    container.querySelectorAll<HTMLButtonElement>(
+      `.today-panel-done button[aria-label="${translate("ko", "today.execute.done.undo")}"]`,
+    );
+  const ALPHA = "tasks/active/alpha.md";
+  const ARCHIVED = "tasks/archive/alpha.md";
+  const doneNote = (frontmatter: Record<string, unknown> = {}) =>
+    taskRow(ARCHIVED, { title: "알파 작업", status: "done", done: DAY, ...frontmatter });
+
+  it("undoes the completed note, not a new one at its old path", async () => {
+    const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
+    const { container } = await renderExecute(
+      planOf(ALPHA), [reused, doneNote()], [completedAt(ALPHA, ARCHIVED)],
+    );
+    expect(undoButtons(container)).toHaveLength(1);
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledTimes(1);
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+    );
+  });
+
+  it("does not undo when only a new note has the old path", async () => {
+    const reused = taskRow(ALPHA, { title: "알파 작업", status: "active" });
+    const { container } = await renderExecute(
+      planOf(ALPHA), [reused], [completedAt(ALPHA, ARCHIVED)],
+    );
+    expect(undoButtons(container)[0].disabled).toBe(true);
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).not.toHaveBeenCalled();
+  });
+
+  // The web names a completed note by its path, also when it has a taskId.
+  it.each([
+    ["without a taskId", ALPHA, {}],
+    ["with a taskId", "t1", { taskId: "t1" }],
+    ["with a taskId that the plan names by its path", ALPHA, { taskId: "t1" }],
+  ])("shows and undoes a web completion of a note %s", async (_, ref, frontmatter) => {
+    const before = taskRow(ALPHA, { title: "알파 작업", status: "active", ...frontmatter });
+    const { container } = await renderExecute(planOf(ref), [before]);
+    const planRow = () => container.querySelector(".today-panel-top3 .today-exec-row")!;
+    expect(planRow().classList.contains("done")).toBe(false);
+
+    const events = [completedAt(ALPHA, ARCHIVED)];
+    vi.mocked(scanTaskNotes).mockResolvedValue([doneNote(frontmatter)]);
+    vi.mocked(readTaskEvents).mockResolvedValue(events);
+    await act(async () => requestsChanged("/tmp/work")); // as "Apply web changes" does
+    expect(planRow().classList.contains("done")).toBe(true);
+    expect(undoButtons(container)).toHaveLength(1);
+
+    vi.mocked(taskTransition).mockImplementation(async (_work, request) => {
+      vi.mocked(scanTaskNotes).mockResolvedValue([before]);
+      vi.mocked(readTaskEvents).mockResolvedValue([
+        ...events, { ...events[0], kind: "task_reopened", taskId: request.taskId },
+      ]);
+      return { taskId: request.taskId, newTaskHash: "h", bucket: "active", syncStatus: "local" };
+    });
+    await act(async () => undoButtons(container)[0].click());
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work", expect.objectContaining({ kind: "reopen", taskPath: ARCHIVED, taskId: ALPHA }),
+    );
+    expect(undoButtons(container)).toHaveLength(0);
+    expect(planRow().classList.contains("done")).toBe(false);
+  });
+
+  it("reads the queue again after the day is opened, which settles open requests", async () => {
+    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const { container, rescan } = await renderExecute(SNAPSHOT, [done], [], [
+      requestOf({ status: "syncing" }),
+    ]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue({
+      records: [requestOf({ status: "authBlocked", lastError: "provider_outcome_unknown: lost" })],
+      unreadable: [],
+    });
+    await act(async () => rescan());
+    expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.verifyExternal"),
     );
   });
 

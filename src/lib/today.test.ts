@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
 }));
+vi.mock("./todaySyncStore", () => ({ requestsChanged: vi.fn() }));
 
 import { invoke } from "@tauri-apps/api/core";
 import { IpcError } from "./ipcError";
@@ -27,6 +28,7 @@ import {
   type TodayMutation,
   type TodaySnapshot,
 } from "./today";
+import { requestsChanged } from "./todaySyncStore";
 
 const invokeMock = vi.mocked(invoke);
 
@@ -110,6 +112,19 @@ describe("today command wrappers", () => {
     };
     await taskTransition("/work", request);
     expect(invokeMock).toHaveBeenCalledWith("task_transition", { workPath: "/work", request });
+  });
+
+  it.each([
+    ["taskTransition", () => taskTransition("/work", {} as Parameters<typeof taskTransition>[1])],
+    ["taskTrash", () => taskTrash("/work", "tasks/a.md", "hash")],
+  ])("%s reads the queue again, also when it fails after it queued a request", async (_, run) => {
+    vi.mocked(requestsChanged).mockClear();
+    invokeMock.mockResolvedValueOnce({});
+    await run();
+    expect(requestsChanged).toHaveBeenCalledWith("/work");
+    invokeMock.mockRejectedValueOnce("the note could not be moved");
+    await expect(run()).rejects.toBeDefined();
+    expect(requestsChanged).toHaveBeenCalledTimes(2);
   });
 
   it("taskTrash defaults remoteDelete to null", async () => {

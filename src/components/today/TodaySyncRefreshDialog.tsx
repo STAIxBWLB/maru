@@ -1,5 +1,5 @@
-// Asks before "Refresh all" sends anything: lists the requests that wait in the
-// outbox and what happens to each one (#782).
+// Asks before "Refresh all" or the applied web changes send anything: lists the
+// requests and what happens to each one (#782).
 
 import { useTranslation } from "../../lib/i18n";
 import type { OutboxRecord } from "../../lib/today";
@@ -13,7 +13,7 @@ import {
 
 type RefreshEffect = "send" | "saved" | "held" | "verify" | "check" | "apply";
 
-/** What a confirmed refresh does with one request. Rust decides again. */
+/** What a confirmed send does with one request. Rust decides again. */
 function refreshEffect(record: OutboxRecord): RefreshEffect {
   if (record.status === "syncing") return "check";
   // Apply finishes this one; a drain leaves it alone.
@@ -25,7 +25,7 @@ function refreshEffect(record: OutboxRecord): RefreshEffect {
   return "send";
 }
 
-/** The requests that a confirmed refresh passes on. A held insert is one of
+/** The requests that a confirmed send passes on. A held insert is one of
  *  them: Rust sends the next change once the note has its Google ID. */
 export function refreshIds(records: OutboxRecord[]): string[] {
   return records
@@ -35,10 +35,16 @@ export function refreshIds(records: OutboxRecord[]): string[] {
 
 export function TodaySyncRefreshDialog({
   records,
+  applied,
+  listProblem,
   onCancel,
   onConfirm,
 }: {
   records: OutboxRecord[];
+  /** The requests come from web changes that are in the notes already. */
+  applied: boolean;
+  /** Why requests of the apply are missing in this list. */
+  listProblem: string | null;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -55,9 +61,16 @@ export function TodaySyncRefreshDialog({
       <div className="dialog-header">
         <div>
           <DialogSurfaceTitle>{t("today.sync.refreshTitle")}</DialogSurfaceTitle>
-          <DialogSurfaceDescription>{t("today.sync.refreshDescription")}</DialogSurfaceDescription>
+          <DialogSurfaceDescription>
+            {t(applied ? "today.sync.web.sendDescription" : "today.sync.refreshDescription")}
+          </DialogSurfaceDescription>
         </div>
       </div>
+      {listProblem !== null ? (
+        <p className="today-sync-web-result" role="alert">
+          {t("today.sync.web.notListed", { reason: listProblem })}
+        </p>
+      ) : null}
       <ul className="today-sync-refresh-list" aria-label={t("today.sync.refreshTitle")}>
         {records.map((record) => (
           <li key={record.id} className="today-sync-status-row">

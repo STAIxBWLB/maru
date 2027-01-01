@@ -2,10 +2,13 @@
 // scanTaskNotes + rowsToTaskEntries (the same loading approach the Prepare
 // planner uses) so Execute/Review/TaskSheet consumers resolve plan itemRefs
 // to real task rows without duplicating the scan plumbing.
+// A send writes the Google ID into the note, so the rows are read again after
+// each run: a change made with the revision before it would be refused.
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { scanTaskNotes } from "../../lib/api";
 import { rowsToTaskEntries, type TaskEntry } from "../../lib/tasks";
+import { useSyncState } from "../../lib/todaySyncStore";
 import { useToday } from "./todayContext";
 
 export interface TodayTasks {
@@ -17,13 +20,17 @@ export interface TodayTasks {
 
 export function useTodayTasks(): TodayTasks {
   const { workPath, refreshEpoch } = useToday();
+  const { changes } = useSyncState(workPath);
   const [tasks, setTasks] = useState<TaskEntry[]>([]);
+  // A scan that was overtaken by a later one must not replace its rows.
+  const scanSeq = useRef(0);
 
   const refresh = useCallback(async (): Promise<TaskEntry[]> => {
     if (!workPath) return [];
+    const seq = ++scanSeq.current;
     try {
       const entries = rowsToTaskEntries(await scanTaskNotes(workPath));
-      setTasks(entries);
+      if (seq === scanSeq.current) setTasks(entries);
       return entries;
     } catch {
       return [];
@@ -33,7 +40,7 @@ export function useTodayTasks(): TodayTasks {
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, changes]);
 
   return { tasks, refresh };
 }
