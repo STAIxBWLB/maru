@@ -307,6 +307,17 @@ describe("TodayReview", () => {
     expect(container.querySelector(".today-notice")!.textContent).toContain("log is locked");
   });
 
+  it("does not choose between two notes with the taskId of a deferral", async () => {
+    const twins = ["하나", "둘"].map((title, index) =>
+      taskRow(`tasks/active/twin-${index}.md`, { taskId: "twin", title, status: "active" }));
+    vi.mocked(scanTaskNotes).mockResolvedValueOnce([...ROWS, ...twins]);
+    vi.mocked(readTaskEvents).mockResolvedValueOnce([{ ...EVENTS[2], taskId: "twin" }]);
+    const { container } = await renderReview();
+    const row = container.querySelector(".today-panel-deferred li")!;
+    expect(row.textContent).toContain("twin");
+    expect(row.textContent).not.toMatch(/하나|둘/);
+  });
+
   it("keeps a completion whose note is in the trash", async () => {
     const { container } = await renderReview({
       snapshot: planOf("t2"),

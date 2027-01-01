@@ -279,7 +279,7 @@ function defaultTaskRows() {
       TASK_DONE,
       TASK_DONE_TITLE,
       "done",
-      { done: FIXTURE_DAY, completedAt: "2026-07-21T09:05:00+09:00" },
+      { done: FIXTURE_DAY, completedAt: "2026-07-21T09:05:00+09:00", googleTaskId: "gt-1" },
       "archive",
     ),
   ];

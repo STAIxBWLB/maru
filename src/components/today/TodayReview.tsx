@@ -124,12 +124,12 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
 
   const groups = useMemo(() => {
     // An event names the task by the ID of its note, or by the item ID. Without
-    // an item only a taskId finds the note: another one can be at the path now.
+    // an item only a taskId that one note has finds it: another note can be at
+    // the path now.
     const titleFor = (taskId: string) => {
       const itemNote = notes?.items[taskId];
-      const entry = itemNote
-        ? entryOfItem(itemNote)
-        : tasks.find((task) => task.taskId === taskId);
+      const named = itemNote ? [] : tasks.filter((task) => task.taskId === taskId);
+      const entry = itemNote ? entryOfItem(itemNote) : named.length === 1 ? named[0] : null;
       return entry?.title ?? humanizeTaskIdentifier(taskId, t("today.task.untitled"));
     };
     const completedPlanned: GroupRow[] = [];

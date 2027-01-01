@@ -57,7 +57,7 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 - **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and byte-accounting regressions.
 
 - **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it first and a list-read error outlasts the question.
-- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Test completed rows by taskId and path, a reused old path and an unlogged move.
+- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Screens take an item's note from `useTodayNotes`, not a scan. Test completed rows by taskId and path, a reused old path and an unlogged move.
 
 - **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the umask in parallel tests.
 
@@ -74,11 +74,11 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 - **Radix dialog and executable Rust fixtures (2026-10-05)**: before adding or changing a dialog
   test or a generated executable fixture, read `README.md` §Verification and CI for the canonical
   unmount and readiness helpers.
-- **Stale native-e2e binary**: cargo does not track `dist/` as an input, so `make test-e2e-native`
+- **Stale native-e2e binary**: cargo does not track `dist/`, so `make test-e2e-native`
   touches `src-tauri/build.rs` first. A webview stuck on `about:blank` is this.
 - **`VITE_NATIVE_E2E=1` output is not shippable**: re-run `pnpm build:frontend` before inspecting a
   production artifact. The `native-e2e` cargo feature must never reach a release; three guards check.
-- **Maru storage**: add a row to `MARU_LAYOUT` in `src-tauri/src/maru_dir.rs` when introducing a new `.maru` entry.
+- **Maru storage**: add a row to `MARU_LAYOUT` in `src-tauri/src/maru_dir.rs` for a new `.maru` entry.
 - **Command isolation**: when adding or removing a `#[tauri::command]`, update the expected count
   in the `check-command-isolation` Makefile target and regenerate the evidence under
   `docs/performance/` from the source and actual check results.
@@ -86,10 +86,9 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
   `src/foundations.css`.
 - **Every `dangerouslySetInnerHTML` sink** must trace to the DOMPurify-backed helper, or
   `check-dom-sanitizer` fails.
-- **Generated, do not hand-edit**: `src-tauri/icons/` (regenerate with `make icons` from
-  `src/assets/brand/`), `src-tauri/gen/schemas/`, `dist/`, both lockfiles.
-- **Never lower the version** in `package.json`: CI fails the PR, because a lower version overwrites
-  `latest.json` and strands updaters. Release tags must start with `v`.
+- **Generated, do not hand-edit**: `src-tauri/icons/` (`make icons` from `src/assets/brand/`), `src-tauri/gen/schemas/`, `dist/`, both lockfiles.
+- **Never lower the version** in `package.json`: CI fails the PR, as it overwrites `latest.json`
+  and strands updaters. Release tags must start with `v`.
 - **Module boundaries**: `src/lib/` must not import components, except for the documented type-only
   legacy boundaries (`import type` only, as in `knowledgeModeStore.ts` and `terminalPanelStore.ts`).
   Nothing imports `src/App.tsx`, and shared state uses keyed module stores with
