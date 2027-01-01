@@ -388,14 +388,24 @@ impl<'a> Reading<'a> {
         let of_day = |row: &&TaskNoteRow| {
             status_of(row) == TaskStatus::Done && done_day(row).as_deref() == Some(day)
         };
-        let mut rows: Vec<CompletedToday> = self
+        // Each row with the place of its completion in the log, which gives the
+        // order; a note without one where it is now comes last.
+        let logged = |path: &str| {
+            self.moves.iter().rposition(|event| {
+                event.kind == "task_completed" && event.to.as_deref() == Some(path)
+            })
+        };
+        let mut rows: Vec<(usize, CompletedToday)> = self
             .notes
             .iter()
             .filter(of_day)
-            .map(|row| CompletedToday {
-                title: row.display_title.clone(),
-                completed_at: string_field(&row.frontmatter, "completedAt"),
-                note: Some(self.note(row)),
+            .map(|row| {
+                let listed = CompletedToday {
+                    title: row.display_title.clone(),
+                    completed_at: string_field(&row.frontmatter, "completedAt"),
+                    note: Some(self.note(row)),
+                };
+                (logged(&row.rel_path).unwrap_or(usize::MAX), listed)
             })
             .collect();
         for (index, event) in self.moves.iter().enumerate() {
@@ -417,16 +427,16 @@ impl<'a> Reading<'a> {
             let trashed = matches!(follow(later.iter(), to, true), End::Trashed(_));
             let key = event.key.as_deref();
             if trashed && key.is_none_or(|key| self.with_task_id(key).len() != 1) {
-                rows.push(CompletedToday {
+                let listed = CompletedToday {
                     title: event.title.clone().unwrap_or_else(|| file_stem(to)),
                     completed_at: Some(event.ts.clone()),
                     note: None,
-                });
+                };
+                rows.push((index, listed));
             }
         }
-        // In the order of the completions; those without a time come last.
-        rows.sort_by_key(|row| (row.completed_at.is_none(), row.completed_at.clone()));
-        rows
+        rows.sort_by_key(|(place, _)| *place);
+        rows.into_iter().map(|(_, row)| row).collect()
     }
 }
 
