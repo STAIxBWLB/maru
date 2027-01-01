@@ -531,18 +531,22 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       onSelectStep={(id) => onNavigate(id as TodayRoute)}
     >
       <div className="today-content">
-        {taskNotice || calendarNotice ? (
+        {taskNotice ? (
           <p className="today-notice" role="alert">
             <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
-            {(taskNotice ?? calendarNotice) === "conflict"
+            {t(`today.execute.${taskNotice}`)}
+          </p>
+        ) : null}
+        {calendarNotice ? (
+          <p className="today-notice" role="alert">
+            <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
+            {calendarNotice === "conflict"
               ? t("today.execute.conflict")
               : calendarNotice === "calendarBlocked"
                 ? t("today.calendar.blocked")
                 : calendarNotice === "publishStopped"
                   ? t("today.calendar.publishStopped", { error: blockedError ?? "gws" })
-                  : taskNotice === "alreadyDone" || taskNotice === "notDone"
-                    ? t(`today.execute.${taskNotice}`)
-                    : t("today.execute.error")}
+                  : t("today.execute.error")}
           </p>
         ) : null}
         <TodayUnconfirmedEvents disabled={publishing} />

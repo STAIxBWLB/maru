@@ -1728,6 +1728,7 @@ mod tests {
         kind: TaskTransitionKind,
         rel: &str,
         target: &str,
+        written: &str,
     ) {
         use std::os::unix::fs::PermissionsExt;
         let folder = tmp.path().join(target);
@@ -1738,7 +1739,8 @@ mod tests {
         let stopped = task_transition(work(tmp), request(kind, &hash, rel));
         mode(0o700);
         assert_ne!(stopped.unwrap_err().code, TASK_STATE_CONFLICT);
-        assert!(tmp.path().join(rel).is_file());
+        let raw = fs::read_to_string(tmp.path().join(rel)).unwrap();
+        assert!(raw.contains(&format!("status: {written}\n")), "{raw}");
     }
 
     #[cfg(unix)]
@@ -1746,7 +1748,13 @@ mod tests {
     fn a_completion_that_stopped_halfway_runs_again() {
         let _home = crate::atomic_file::phase08_06::Home::new();
         let (tmp, _, _) = setup_task(LINKED);
-        stop_before_the_move(&tmp, TaskTransitionKind::Complete, ACTIVE, "tasks/archive");
+        stop_before_the_move(
+            &tmp,
+            TaskTransitionKind::Complete,
+            ACTIVE,
+            "tasks/archive",
+            "done",
+        );
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         assert!(tmp.path().join(ARCHIVED).is_file());
         assert_only(&drained(&tmp), "completed");
@@ -1758,7 +1766,13 @@ mod tests {
         let _home = crate::atomic_file::phase08_06::Home::new();
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        stop_before_the_move(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "tasks/active");
+        stop_before_the_move(
+            &tmp,
+            TaskTransitionKind::Reopen,
+            ARCHIVED,
+            "tasks/active",
+            "active",
+        );
         step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
         assert!(tmp.path().join(ACTIVE).is_file());
         assert!(!tmp.path().join(ARCHIVED).exists());

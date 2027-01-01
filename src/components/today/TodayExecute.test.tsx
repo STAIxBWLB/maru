@@ -1007,6 +1007,32 @@ describe("TodayExecute", () => {
     );
   });
 
+  it("shows a refused completion beside the notice of a blocked publish", async () => {
+    const { container } = await renderExecute(
+      blockSnapshot({ status: "selected", destination: null }),
+    );
+    vi.mocked(todayCalendarPublish).mockResolvedValue({
+      published: 0,
+      failed: 0,
+      blocked: true,
+      snapshot: blockSnapshot({ status: "selected", destination: null }),
+    });
+    await act(async () => {
+      linkButton(fixedPanel(container), translate("ko", "today.calendar.publishNow")).click();
+    });
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_state_conflict", message: "the note is done" }),
+    );
+    await act(async () => {
+      completeButtons(container)[0].click();
+    });
+    const notices = [...container.querySelectorAll(".today-notice")].map((el) => el.textContent);
+    expect(notices).toEqual([
+      translate("ko", "today.execute.alreadyDone"),
+      translate("ko", "today.calendar.blocked"),
+    ]);
+  });
+
   it("names the failure that stopped a publish instead of asking for a sign-in", async () => {
     const { container } = await renderExecute(
       blockSnapshot({ status: "selected", destination: null }),
