@@ -2260,7 +2260,7 @@
     },
     {
       "path": "src-tauri/src/calendar_sync.rs",
-      "sha256": "03758b5b3840cf13f380aec3c4643739c73bdc3535fc106fc2785412dea575ff"
+      "sha256": "afc26f1a79bf127cb80deee90cc4279df4dd7850836a590a2d12b690fc1f9ed9"
     },
     {
       "path": "src-tauri/src/content_search.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "b357857d52aaaef3871d1c77bc0ca19e686e8877"
+  "sourceCommit": "ff5800859374d2915e6df742b2db55d555101168"
 }
