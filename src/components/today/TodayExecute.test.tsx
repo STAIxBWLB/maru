@@ -8,6 +8,7 @@ import { loadLocale, LocaleContext, t as translate } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
+import { requestsChanged } from "../../lib/todaySyncStore";
 import type {
   DailyPlanItem,
   DailyPlanV1,
@@ -299,6 +300,7 @@ describe("TodayExecute", () => {
         },
       ]);
       vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [request], unreadable: [] });
+      requestsChanged("/tmp/work"); // as the real command does
       return { taskId: "t1", newTaskHash: "hash-new", bucket: "archive", syncStatus: "syncing" };
     });
     expect(container.querySelector(".today-sync-status")).toBeNull();
@@ -346,6 +348,68 @@ describe("TodayExecute", () => {
     });
     expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
       translate("ko", label),
+    );
+  });
+
+  const requestOf = (over: Partial<OutboxRecord>): OutboxRecord => ({
+    id: "ob-1",
+    op: "complete",
+    taskPath: "tasks/active/alpha.md",
+    googleTaskId: "gt-1",
+    googleTaskListId: null,
+    status: "ready",
+    attempts: 0,
+    nextRetryAt: null,
+    lastError: null,
+    createdAt: "2026-07-21T00:00:00Z",
+    updatedAt: "2026-07-21T00:00:00Z",
+    ...over,
+  });
+  const LATER = "2026-07-21T01:00:00Z";
+
+  it.each([
+    ["a calendar request sent later", { op: "calendarUpsert", status: "synced" }],
+    ["a calendar request that waits for a retry", { op: "calendarDelete", status: "retryNeeded" }],
+    ["another task request sent later", { op: "upsert", status: "synced" }],
+  ] as const)("keeps the badge of the waiting completion beside %s", async (_, other) => {
+    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const { container } = await renderExecute(SNAPSHOT, [done], [], [
+      requestOf({}),
+      requestOf({ id: "ob-2", updatedAt: LATER, ...other }),
+    ]);
+    expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.waiting"),
+    );
+  });
+
+  it("shows the request of a completion that failed after it was queued", async () => {
+    const { container } = await renderExecute();
+    vi.mocked(scanTaskNotes).mockClear();
+    vi.mocked(taskTransition).mockImplementation(async () => {
+      vi.mocked(readTaskIntegrations).mockResolvedValue({ records: [requestOf({})], unreadable: [] });
+      requestsChanged("/tmp/work"); // as the real command does
+      throw new Error("the note could not be moved");
+    });
+    expect(container.querySelector(".today-sync-status")).toBeNull();
+    await act(async () => completeButtons(container)[0].click());
+    expect(container.querySelector(".today-notice")).not.toBeNull();
+    expect(container.querySelector(".today-sync-status")).not.toBeNull();
+    // The command can have changed the note before it stopped.
+    expect(scanTaskNotes).toHaveBeenCalled();
+  });
+
+  it("reads the queue again after the day is opened, which settles open requests", async () => {
+    const done = { ...ACTIVE_ROWS[0], frontmatter: { ...ACTIVE_ROWS[0].frontmatter, done: DAY } };
+    const { container, rescan } = await renderExecute(SNAPSHOT, [done], [], [
+      requestOf({ status: "syncing" }),
+    ]);
+    vi.mocked(readTaskIntegrations).mockResolvedValue({
+      records: [requestOf({ status: "authBlocked", lastError: "provider_outcome_unknown: lost" })],
+      unreadable: [],
+    });
+    await act(async () => rescan());
+    expect(container.querySelector(".today-panel-done .today-sync-badge")?.textContent).toBe(
+      translate("ko", "today.sync.status.verifyExternal"),
     );
   });
 

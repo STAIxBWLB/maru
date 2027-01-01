@@ -2284,7 +2284,7 @@ export const ko: Record<string, string> = {
   "today.sync.web.topConflict": "같은 때 Maru에서 계획이 바뀌어 웹에서 고른 오늘의 우선 항목을 적용하지 않았습니다. 웹 변경 적용을 다시 눌러 주세요.",
   "today.sync.web.topFailed": "웹에서 고른 오늘의 우선 항목을 적용하지 못했고 계획은 그대로입니다. 원인을 해결한 뒤 웹 변경을 다시 적용해 주세요. 이유: {reason}",
   "today.sync.web.apply": "웹 변경 적용",
-  "today.sync.web.notListed": "웹 변경은 적용했지만 그 요청 목록을 읽지 못해 아무것도 보내지 않았습니다. 요청은 대기 상태로 남아 있습니다. 원인을 해결한 뒤 모두 새로고침으로 목록을 확인하고 보내 주세요. 이유: {reason}",
+  "today.sync.web.notListed": "웹 변경은 적용했지만 그 요청을 모두 읽지는 못했습니다. 읽지 못한 요청은 보내지 않았고 대기 상태로 남아 있습니다. 원인을 해결한 뒤 모두 새로고침으로 확인하고 보내 주세요. 이유: {reason}",
   "today.sync.web.sendDescription": "이 요청들의 웹 변경은 이미 적용했습니다. 여기에 표시된 요청만 보냅니다. 취소하면 요청은 대기 상태로 남고, 나중에 모두 새로고침으로 보낼 수 있습니다.",
   "today.sync.web.result": "적용 {applied}건, 이미 적용됨 {skipped}건, 재시도 필요 {stale}건, 형식 오류 {invalid}건. 커밋·푸시는 Git Sync에서 진행해 주세요.",
   "today.calendar.add": "캘린더에 추가",

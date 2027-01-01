@@ -265,9 +265,12 @@ test("execute: Top 3 completion flows through task_transition and shows its wait
   await expect
     .poll(async () => callsOf(await readTodayCalls(page), "task_transition").length)
     .toBe(2);
-  await expect(
-    donePanel.locator(".today-exec-row", { hasText: TASK_C_TITLE }),
-  ).toBeVisible();
+  const doneRowC = donePanel.locator(".today-exec-row", { hasText: TASK_C_TITLE });
+  await expect(doneRowC).toBeVisible();
+  // C has no Google link, so next to the failed request only that of A is listed.
+  await expect(doneRowC.locator(".today-sync-badge")).toHaveCount(0);
+  await page.locator(".today-sync-status-header").click();
+  await expect(page.locator(".today-sync-status-row")).toHaveCount(2);
 });
 
 test("review: planned-vs-completed groups render and the reflection saves", async ({ page }) => {

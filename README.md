@@ -343,7 +343,8 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     Google Tasks or Calendar, and create it there if it is missing. Then write
     its ID into the note as `googleTaskId` or `calendarEventId` (or
     `calendar_event_id`), beside the `googleTaskInsert` or `calendarEventInsert`
-    line of that request, and sync again. The ID alone does not end the hold. If
+    line of that request, and choose **Refresh all** in **Today > Sync status**.
+    The ID alone does not end the hold. If
     the line is gone, copy it from the message of the held request into that one
     note. Later requests for the note wait.
     Before each insert Maru writes the ID of the outbox record into the note as

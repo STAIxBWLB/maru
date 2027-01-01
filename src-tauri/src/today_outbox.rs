@@ -1370,6 +1370,18 @@ fn resend_control(record: &OutboxRecord) -> &'static str {
     }
 }
 
+/// The advice of `reason` names the control of this request when no later sync
+/// tries it. Only the advice: a path in the text may say "next sync" too.
+fn name_control(record: &OutboxRecord, mut reason: String) -> String {
+    if !sync_takes(record) {
+        let next = resend_control(record);
+        for lead in ["; the next ", ". The next "] {
+            reason = reason.replace(&format!("{lead}sync "), &format!("{lead}{next} "));
+        }
+    }
+    reason
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -1463,7 +1475,9 @@ fn drain_record(
             }
             // Checked before the call; from here on the aliases pinned below count.
             if alias_for(&selected_note)? != selected_alias {
-                return Err("Outbox task alias changed; nothing was sent. Retry the sync".into());
+                return Err(
+                    "Outbox task alias changed; nothing was sent. Send this request again".into(),
+                );
             }
             let mut decision = send_gate::decide(work, &current, gws_bin.err());
             // The note before and after Maru wrote the line of this request.
@@ -1524,15 +1538,8 @@ fn drain_record(
                 }
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
-                Decision::Hold(mut reason) if run.chosen => {
-                    if !sync_takes(&current) {
-                        // Only the advice: a path in the text may say "next sync" too.
-                        let next = resend_control(&current);
-                        for lead in ["; the next ", ". The next "] {
-                            reason =
-                                reason.replace(&format!("{lead}sync "), &format!("{lead}{next} "));
-                        }
-                    }
+                Decision::Hold(reason) if run.chosen => {
+                    let reason = name_control(&current, reason);
                     run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }
@@ -1723,7 +1730,9 @@ fn drain_record(
                 record.attempts = record.attempts.saturating_add(1);
                 let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
                 record.next_retry_at = Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                record.last_error = Some(error);
+                // The control follows from the new text, not from the mark of the call.
+                record.last_error = Some(error.clone());
+                record.last_error = Some(name_control(record, error));
                 set_record_status_in_transaction(
                     lease,
                     work,
@@ -2128,7 +2137,7 @@ fn drain_rows(
                 if send_gate::insert_unconfirmed(&record) {
                     outcome.unconfirmed += 1;
                 }
-                let reason = guard.held_now(&record);
+                let reason = name_control(&record, guard.held_now(&record));
                 outcome.leave(&record, UnfinishedState::Held, reason);
             } else if chosen && record.status != OutboxStatus::Synced {
                 let reason = unchecked

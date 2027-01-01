@@ -160,6 +160,8 @@ function hasUnusableTaskList(record: OutboxRecord) {
   );
 }
 
+const isUnsent = (record: OutboxRecord) => record.status !== "synced";
+
 interface SendQuestion {
   control: "refresh" | "apply";
   records: OutboxRecord[];
@@ -174,7 +176,8 @@ export function TodaySyncStatus() {
 
 function WorkspaceSyncStatus() {
   const { t } = useTranslation();
-  const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings } = useToday();
+  const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings, refreshEpoch } =
+    useToday();
   const topLaneSize = settings.topLaneSize;
   const logicalDay = snapshot?.logicalDay ?? null;
 
@@ -199,10 +202,12 @@ function WorkspaceSyncStatus() {
   // A read that was overtaken by a later one must not replace its answer.
   const readSeq = useRef(0);
   const loadSeq = useRef(0);
+  /** Counts the folds of the section: a list asked for before one asks nothing. */
+  const folds = useRef(0);
 
   /** The requests. When they cannot be read, the last known list stays. */
-  const readRequests = useCallback(async (): Promise<OutboxRecord[]> => {
-    if (!workPath) return [];
+  const readRequests = useCallback(async (): Promise<OutboxListing> => {
+    if (!workPath) return { records: [], unreadable: [] };
     const seq = ++readSeq.current;
     try {
       const current = await readTaskIntegrations(workPath);
@@ -212,7 +217,7 @@ function WorkspaceSyncStatus() {
         setUnchecked(current.unchecked);
         setListError(null);
       }
-      return current.records;
+      return current;
     } catch (reason) {
       if (seq === readSeq.current) setListError(ipcErrorMessage(reason));
       throw reason;
@@ -241,10 +246,11 @@ function WorkspaceSyncStatus() {
     setTopTruncated(preview.truncated);
   }, [workPath, logicalDay, topLaneSize, readRequests]);
 
-  // Also after each run, whichever panel started it, and each queued request.
+  // Also after each run, whichever panel started it, each queued request, and each
+  // reload of the day, which settles the requests that an earlier run left open.
   useEffect(() => {
     void load();
-  }, [load, changes]);
+  }, [load, changes, refreshEpoch]);
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
@@ -308,16 +314,19 @@ function WorkspaceSyncStatus() {
     }
   };
 
-  const readUnsent = async () =>
-    (await readRequests()).filter((record) => record.status !== "synced");
+  /** Folding the section answers "no", also to a list that is still being read. */
+  const ask = (next: SendQuestion, foldsBefore: number) => {
+    if (folds.current === foldsBefore) setQuestion(next);
+  };
 
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
     if (!workPath || !claimSync(workPath)) return;
-    const waiting = await readUnsent().catch(() => null);
+    const asked = folds.current;
+    const waiting = await readRequests().then(({ records }) => records.filter(isUnsent), () => null);
     releaseSync(workPath);
-    if (waiting?.length) setQuestion({ control: "refresh", records: waiting });
+    if (waiting?.length) ask({ control: "refresh", records: waiting }, asked);
     else if (waiting && startSyncRun(workPath)) {
       const at = new Date().toISOString();
       finishSyncRun(workPath, {
@@ -343,6 +352,7 @@ function WorkspaceSyncStatus() {
   const applyWebActions = async () => {
     if (!workPath || !startSyncRun(workPath)) return;
     const at = new Date().toISOString();
+    const asked = folds.current;
     let failed: SyncRun | null = null;
     const stop = (stoppedAt: SyncRun["stoppedAt"], reason: unknown) => {
       const error = ipcErrorMessage(reason);
@@ -369,13 +379,21 @@ function WorkspaceSyncStatus() {
     let listed: OutboxRecord[] = [];
     try {
       if (queued.length) {
-        listed = (await readUnsent()).filter((record) => queued.includes(record.id));
+        const { records: current, unreadable: files } = await readRequests();
+        listed = current.filter((record) => queued.includes(record.id) && isUnsent(record));
+        const missing = queued.filter((id) => !current.some((record) => record.id === id));
+        if (missing.length) {
+          const reasonOf = (id: string) =>
+            files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`)?.reason ??
+            `The request file ${id}.json is not in the list.`;
+          stop("list", missing.map(reasonOf).join("\n"));
+        }
       }
     } catch (reason) {
       stop("list", reason);
     }
     finishSyncRun(workPath, { run: failed });
-    if (listed.length) setQuestion({ control: "apply", records: listed });
+    if (listed.length) ask({ control: "apply", records: listed }, asked);
   };
 
   const webPending = webActions.length > 0 || topPending;
@@ -414,7 +432,8 @@ function WorkspaceSyncStatus() {
         className="today-sync-status-header"
         aria-expanded={expanded}
         onClick={() => {
-          setExpanded((prev) => !prev);
+          if (expanded) folds.current += 1;
+          setExpanded(!expanded);
           setQuestion(null);
         }}
       >
@@ -662,9 +681,7 @@ function WorkspaceSyncStatus() {
           ) : null}
         </div>
       ) : null}
-      {/* An answer that comes after the person folded the section asks nothing:
-          the requests wait for "Refresh all". */}
-      {expanded && question ? (
+      {question ? (
         <TodaySyncRefreshDialog
           records={question.records}
           applied={question.control === "apply"}

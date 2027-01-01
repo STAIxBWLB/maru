@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { invokeE2EOverride } from "./e2eInvoke";
 import { IpcError, normalizeIpcError } from "./ipcError";
+import { requestsChanged } from "./todaySyncStore";
 import type { TaskBucketTargets } from "./types";
 
 /** Single invoke funnel for every Today command. In a plain browser (dev /
@@ -22,6 +23,20 @@ async function todayInvoke<T>(command: string, args: Record<string, unknown>): P
     return await invoke<T>(command, args);
   } catch (err) {
     throw normalizeIpcError(err);
+  }
+}
+
+/** For a command on a note that can queue a Google request. The request stays
+ *  queued when the command stops after it, so every end reads the queue again.
+ *  A sync run does not need this: `finishSyncRun` says the same at its end. */
+async function queueingInvoke<T>(
+  command: string,
+  args: Record<string, unknown> & { workPath: string },
+): Promise<T> {
+  try {
+    return await todayInvoke<T>(command, args);
+  } finally {
+    requestsChanged(args.workPath);
   }
 }
 
@@ -638,7 +653,7 @@ export async function taskTransition(
   workPath: string,
   request: TaskTransitionRequest,
 ): Promise<TaskTransitionOutcome> {
-  return todayInvoke<TaskTransitionOutcome>("task_transition", { workPath, request });
+  return queueingInvoke<TaskTransitionOutcome>("task_transition", { workPath, request });
 }
 
 export async function taskTrash(
@@ -647,7 +662,7 @@ export async function taskTrash(
   expectedTaskHash: string,
   remoteDelete?: boolean | null,
 ): Promise<TaskTrashOutcome> {
-  return todayInvoke<TaskTrashOutcome>("task_trash", {
+  return queueingInvoke<TaskTrashOutcome>("task_trash", {
     workPath,
     taskPath,
     expectedTaskHash,
@@ -715,8 +730,7 @@ export async function webActionsApply(
 /**
  * Changes only the task-list linkage for one guarded, web-originated blocked
  * upsert. It never calls Google, drains the outbox, commits, or moves a
- * receipt; the existing Retry action sends the request, or the next
- * scheduled sync when it waits for its next try.
+ * receipt; the request waits until the person sends it with Retry or Refresh all.
  */
 export async function webActionRepairTaskListLinkage(
   workPath: string,

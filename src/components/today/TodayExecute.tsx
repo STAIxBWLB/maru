@@ -88,7 +88,7 @@ function outboxToSyncStatus(record: OutboxRecord): RowSyncStatus {
 
 export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const { t } = useTranslation();
-  const { workPath, snapshot, mutate, reload, settings } = useToday();
+  const { workPath, snapshot, mutate, reload, settings, refreshEpoch } = useToday();
   const topLaneSize = settings.topLaneSize;
   const { tasks, refresh } = useTodayTasks();
   const {
@@ -124,9 +124,10 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     };
   }, [workPath, logicalDay]);
 
-  // Together with Sync status below, which also says why a read failed.
+  // Together with Sync status below, which also says why a read failed. Opening
+  // the day settles the requests that an earlier run left open, so not before it.
   useEffect(() => {
-    if (!workPath) return;
+    if (!workPath || !logicalDay) return;
     let cancelled = false;
     readTaskIntegrations(workPath)
       .then(({ records }) => {
@@ -136,7 +137,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     return () => {
       cancelled = true;
     };
-  }, [workPath, changes]);
+  }, [workPath, logicalDay, refreshEpoch, changes]);
 
   const steps = useMemo(
     () => [
@@ -163,18 +164,25 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     [plan],
   );
 
-  /** The status of the latest request of a note. A completion moves the note, and
-   *  its request names the old path until it is sent, so the Google ID counts too. */
+  /** The status of the task request of a note: the latest one that is not sent,
+   *  else the latest. A calendar request says nothing about the completion. A
+   *  completion moves the note, and its request names the old path until it is
+   *  sent, so the Google ID counts too. */
   const syncStatusFor = useCallback(
     (row: DoneRow): RowSyncStatus | null => {
       const googleTaskId = tasks.find((task) => taskKeyOf(task) === row.taskId)?.googleTaskId;
       let latest: OutboxRecord | undefined;
       for (const record of outbox) {
+        if (record.op === "calendarUpsert" || record.op === "calendarDelete") continue;
         if (
-          (record.taskPath === row.relPath ||
-            (googleTaskId && record.googleTaskId === googleTaskId)) &&
-          (!latest || latest.updatedAt <= record.updatedAt)
+          record.taskPath !== row.relPath &&
+          !(googleTaskId && record.googleTaskId === googleTaskId)
         ) {
+          continue;
+        }
+        const sent = record.status === "synced";
+        const latestSent = latest?.status === "synced";
+        if (!latest || (sent === latestSent ? latest.updatedAt <= record.updatedAt : latestSent)) {
           latest = record;
         }
       }
@@ -265,18 +273,13 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
             title: entry.title,
             completedAt: nowIso,
             relPath: entry.relPath,
-            // The queue, read again below, says what its request does.
+            // The queue, read again after the command, says what its request does.
             syncStatus: null,
           },
         }));
       } else {
         setOptimistic((prev) => ({ ...prev, [refTaskId]: null }));
       }
-      void refresh();
-      requestsChanged(workPath);
-      readTaskEvents(workPath, null, snapshot.logicalDay)
-        .then(setEvents)
-        .catch(() => {});
     } catch (err) {
       if (isTaskConflict(err)) {
         setTaskNotice("conflict");
@@ -285,6 +288,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         setTaskNotice("error");
       }
     }
+    // A command that stopped can have changed the note before it did.
+    void refresh();
+    readTaskEvents(workPath, null, snapshot.logicalDay)
+      .then(setEvents)
+      .catch(() => {});
   };
 
   const completeItem = (item: DailyPlanItem) => {

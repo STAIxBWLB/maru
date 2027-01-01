@@ -260,7 +260,9 @@ function defaultDocuments(): Record<string, { content: string; revision?: string
 
 function defaultTaskRows() {
   return [
+    // The one open task with a Google link.
     taskRow(TASK_A, TASK_A_TITLE, "active", {
+      googleTaskId: "gt-plan-draft",
       priority: "high",
       due: FIXTURE_DAY,
       project: "rise-a2cl",
@@ -922,25 +924,32 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
           taskId: request.taskId,
           payload: { taskPath: request.taskPath },
         });
-        // Like the backend: the Google request waits in the outbox.
-        state.outbox.push({
-          id: `obx-transition-${state.transitionCounter}`,
-          op: request.kind,
-          taskPath: request.taskPath,
-          googleTaskId: `gt-transition-${state.transitionCounter}`,
-          googleTaskListId: null,
-          status: "ready",
-          attempts: 0,
-          nextRetryAt: null,
-          lastError: null,
-          createdAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
-          updatedAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
-        });
+        // Like the backend: only the completion of a task with a Google link
+        // leaves a request in the outbox.
+        const task = (
+          state.taskRows as { relPath: string; frontmatter: { googleTaskId?: string } }[]
+        ).find((row) => row.relPath === request.taskPath);
+        const googleTaskId = request.kind === "complete" ? task?.frontmatter.googleTaskId : null;
+        if (googleTaskId) {
+          state.outbox.push({
+            id: `obx-transition-${state.transitionCounter}`,
+            op: request.kind,
+            taskPath: request.taskPath,
+            googleTaskId,
+            googleTaskListId: null,
+            status: "ready",
+            attempts: 0,
+            nextRetryAt: null,
+            lastError: null,
+            createdAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
+            updatedAt: request.nowIso ?? "2026-07-21T12:00:00+09:00",
+          });
+        }
         return {
           taskId: request.taskId,
           newTaskHash: `mock-hash-${state.transitionCounter}`,
           bucket: request.kind === "complete" ? "done" : "active",
-          syncStatus: "syncing",
+          syncStatus: googleTaskId ? "syncing" : "local",
         };
       },
       task_trash: (args) => ({ trashedPath: String(args.taskPath ?? "") }),

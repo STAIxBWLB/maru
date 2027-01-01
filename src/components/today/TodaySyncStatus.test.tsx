@@ -382,6 +382,53 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).not.toHaveBeenCalled();
   });
 
+  it.each(["today.sync.web.apply", "today.sync.refresh"] as const)(
+    "asks nothing when the section was folded and opened again before the list of %s",
+    async (key) => {
+      const waiting = [record({ id: "ob-web", status: "ready" })];
+      const container = await renderSection(waiting, [webAction()]);
+      vi.mocked(webActionsApply).mockResolvedValue(APPLIED);
+      await act(async () => headerButton(container).click());
+      let answer: () => void = () => {};
+      vi.mocked(readTaskIntegrations).mockImplementationOnce(
+        () => new Promise((resolve) => { answer = () => resolve(listing(waiting)); }),
+      );
+      await press(key);
+      await act(async () => headerButton(container).click());
+      await act(async () => headerButton(container).click());
+      await act(async () => answer());
+      expect(dialogRows()).toHaveLength(0);
+      expect(taskIntegrationsDrain).not.toHaveBeenCalled();
+      // The next press asks again.
+      await press("today.sync.refresh");
+      expect(dialogRows()).toHaveLength(1);
+    },
+  );
+
+  it.each(["/w/.maru/tasks/outbox/ob-bad.json", "C:\\w\\outbox\\ob-bad.json"])(
+    "says that a request of the apply could not be read: %s",
+    async (file) => {
+      const container = await renderSection([], [webAction()]);
+      vi.mocked(webActionsApply).mockResolvedValue({ ...APPLIED, outboxIds: ["ob-web", "ob-bad"] });
+      await act(async () => headerButton(container).click());
+      vi.mocked(readTaskIntegrations).mockResolvedValue(
+        listing(
+          [record({ id: "ob-web", status: "ready" })],
+          [
+            { file: file.replace("ob-bad", "ob-old"), reason: "old damage" },
+            { file, reason: "bad JSON" },
+          ],
+        ),
+      );
+      await press("today.sync.web.apply");
+      expect(results(container)).toContain(
+        translate("ko", "today.sync.web.notListed", { reason: "bad JSON" }),
+      );
+      // The one that could be read is still asked for.
+      expect(dialogRows()).toHaveLength(1);
+    },
+  );
+
   it("does not ask when no applied change has a request", async () => {
     const waiting = record({ id: "ob-other", status: "ready" });
     const container = await renderSection([waiting], [webAction()]);
