@@ -458,6 +458,10 @@ fn test_update_frontmatter_keeps_the_comment_behind_a_value() {
             text("b"),
             "title: b # all\n# one",
         ),
+        // YAML reads a comment directly behind a list on one line or a quoted text.
+        ("title: [a, b]# keep\n", text("b"), "title: b # keep"),
+        ("title: [\"a#b\", c]# keep\n", text("b"), "title: b # keep"),
+        ("title: [a#b, c]\n", text("b"), "title: b"),
         // Text, not a comment.
         ("title: a#b\n", text("b"), "title: b"),
         ("title: \"a # b\"\n", text("b"), "title: b"),
@@ -561,4 +565,54 @@ fn test_a_property_below_such_a_name_is_not_reported_as_cleared() {
     let content = content.replace('\n', "\r\n");
     let err = update_frontmatter_content(&content, "due", None).unwrap_err();
     assert!(err.starts_with("header_unsafe"), "{err}");
+}
+
+#[test]
+fn test_a_long_list_with_comments_is_read_a_few_times_only() {
+    let reads = |items: usize| {
+        let list: String = (0..items).map(|i| format!("  - a{i} # c{i}\n")).collect();
+        let content = format!("---\ntags:\n{list}---\n# Test\n");
+        let value = Some(FrontmatterValue::String("b".to_string()));
+        super::ops::HEADER_READS.with(|reads| reads.set(0));
+        let updated = update_frontmatter_content(&content, "tags", value).unwrap();
+        assert_eq!(updated.matches("# c").count(), items);
+        super::ops::HEADER_READS.with(|reads| reads.get())
+    };
+    assert_eq!(reads(300), reads(2));
+}
+
+#[test]
+fn test_an_edit_keeps_the_line_endings_of_the_other_lines() {
+    let content = "---\ntitle: a\ntags: [x]\r\n---\n# Test\n";
+    let value = || Some(FrontmatterValue::String("b".to_string()));
+    for (key, value, expected) in [
+        ("status", value(), "title: a\ntags: [x]\r\nstatus: b\n"),
+        ("title", value(), "title: b\ntags: [x]\r\n"),
+        ("title", None, "tags: [x]\r\n"),
+    ] {
+        let updated = update_frontmatter_content(content, key, value).unwrap();
+        assert_eq!(updated, format!("---\n{expected}---\n# Test\n"));
+    }
+}
+
+#[test]
+fn test_every_reason_why_a_header_cannot_be_read_is_named() {
+    let value = || Some(FrontmatterValue::String("b".to_string()));
+    let (mark, endings, space) = ("byte order mark", "CRLF", "space behind");
+    for (content, named) in [
+        ("\u{feff}---\ntitle: a\n---\n", vec![mark]),
+        ("---\r\ntitle: a\r\n---\r\n", vec![endings]),
+        ("--- \ntitle: a\n---\n", vec![space]),
+        ("\u{feff}---\r\ntitle: a\r\n---\r\n", vec![mark, endings]),
+        ("--- \r\ntitle: a\r\n---\r\n", vec![endings, space]),
+        (
+            "\u{feff}--- \r\ntitle: a\r\n---\r\n",
+            vec![mark, endings, space],
+        ),
+    ] {
+        let error = update_frontmatter_content(content, "title", value()).unwrap_err();
+        for cause in [mark, endings, space] {
+            assert_eq!(error.contains(cause), named.contains(&cause), "{error}");
+        }
+    }
 }
