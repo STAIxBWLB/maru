@@ -836,29 +836,22 @@ fn move_policy_header(source: &Path) -> Result<Option<Vec<u8>>, IpcError> {
     }
     let mut header = prefix.to_vec();
     loop {
-        let chunk = reader
-            .fill_buf()
+        let start = header.len();
+        let read = reader
+            .read_until(b'\n', &mut header)
             .map_err(|e| io_error("Cannot read Markdown policy header", e))?;
-        if chunk.is_empty() {
+        // The rule of `split_fence`. Do not parse or retain body bytes.
+        let end = start + 3;
+        if header[start..].trim_ascii_end() == b"---" && end as u64 <= MAX_TASK_BYTES {
+            header.truncate(end);
             return Ok(Some(header));
-        }
-        let consumed = chunk.len();
-        let search_from = header.len().saturating_sub(3).max(4);
-        header.extend_from_slice(chunk);
-        // This is exactly parse_frontmatter's delimiter search, including its
-        // offset after the opening marker. Do not parse or retain body bytes. Below an
-        // empty header it reads on; `policy` then leaves that text out.
-        if let Some(offset) = header[search_from..].windows(4).position(|v| v == b"\n---") {
-            let end = search_from + offset + 4;
-            if end as u64 <= MAX_TASK_BYTES {
-                header.truncate(end);
-                return Ok(Some(header));
-            }
         }
         if header.len() as u64 > MAX_TASK_BYTES {
             return Err(refused("Markdown frontmatter exceeds the 4 MiB task bound", "keep the current suffix and shorten or repair its frontmatter before changing formats"));
         }
-        reader.consume(consumed);
+        if read == 0 {
+            return Ok(Some(header));
+        }
     }
 }
 

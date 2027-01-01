@@ -347,10 +347,9 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
         return Ok(json!({}));
     }
     let invalid = "its header is not valid YAML";
-    let (yaml, rest) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;
-    if !rest.lines().next().unwrap_or("").trim().is_empty() {
-        return Err("the \"---\" that ends its header has text behind it, so the header may go on below; if that line is a property, put its name in quotes, as in \"---name\": value, check that the Google ID and the other properties are above the line that ends the header, and save it");
-    }
+    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|_| {
+        "no line ends its header; put a line with only \"---\" below its last property and save it"
+    })?;
     let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
     if crate::frontmatter::repeats_google_id(yaml) {
         return Err("its header has the same Google ID, list or calendar property twice; keep one of the two lines");

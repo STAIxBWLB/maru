@@ -5,6 +5,7 @@ import {
   resolveTargetIndexed,
   type EntryIndex,
 } from "./wikilinkSuggestions";
+import { splitFrontmatter } from "./wikilinks";
 
 export interface NeighborhoodTarget {
   /** Display title — falls back to the raw target if unresolved. */
@@ -32,7 +33,6 @@ export interface Neighborhood {
 }
 
 const PEER_LIMIT = 12;
-const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
 const WIKILINK_RE = /\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g;
 
 /** Walk a frontmatter value (string, list, nested map) collecting every
@@ -117,7 +117,7 @@ export function buildNeighborhood(
     });
   }
 
-  const body = draftContent.replace(FRONTMATTER_RE, "");
+  const [, body] = splitFrontmatter(draftContent);
   const mentionTargets: string[] = [];
   const re = new RegExp(WIKILINK_RE.source, "g");
   let m: RegExpExecArray | null;

@@ -11,6 +11,19 @@ describe("splitFrontmatter", () => {
     ]);
   });
 
+  it("ends the block only at a line of its own", () => {
+    const below = "---\n# mine\n---custom: keep\ngoogleTaskId: g-1\n---\n";
+    for (const header of [below, "---\n---\n", "---\na: b\n--- \n", "---\r\na: b\r\n---\r\n"]) {
+      expect(splitFrontmatter(`${header}Body\n\n---\nmore\n`)).toEqual([
+        header,
+        "Body\n\n---\nmore\n",
+      ]);
+    }
+    for (const body of ["----\ntext\n---\n", "---\na: b\n----\n", "--- x\ntext\n---\n"]) {
+      expect(splitFrontmatter(body)).toEqual(["", body]);
+    }
+  });
+
   it("treats malformed frontmatter as body content", () => {
     const content = "---\ntitle: missing close\n# Body\n";
 

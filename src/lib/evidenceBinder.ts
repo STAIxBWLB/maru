@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { MOCK_VAULT_PATH } from "./fixtures";
 import { IpcError, normalizeIpcError } from "./ipcError";
 import { extractOutline } from "./markdown";
+import { splitFrontmatter } from "./wikilinks";
 
 declare global {
   interface Window {
@@ -223,7 +224,7 @@ function sidecarHashMatchesBinding(
 }
 
 function extractMarkdownTasks(markdown: string): string[] {
-  const body = markdown.replace(/^---\n[\s\S]*?\n---\n?/, "");
+  const [, body] = splitFrontmatter(markdown);
   return body
     .split("\n")
     .map((line) => /^\s*[-*+]\s+\[[ xX]\]\s+(.+?)\s*$/.exec(line)?.[1] ?? "")

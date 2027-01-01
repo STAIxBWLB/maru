@@ -225,20 +225,11 @@ fn paragraph_of(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|start| *start <= offset) - 1
 }
 
-/// Byte offset where the body begins, mirroring vault::parse_frontmatter
-/// (opening `---\n`, closing `\n---`, then leading newlines trimmed).
+/// Byte offset where the body of vault::parse_frontmatter begins.
 fn body_start_offset(content: &str) -> usize {
-    if !content.starts_with("---\n") {
-        return 0;
-    }
-    let Some(end) = content[4..].find("\n---") else {
-        return 0;
-    };
-    let mut start = end + 4 + 4;
-    while content.as_bytes().get(start) == Some(&b'\n') {
-        start += 1;
-    }
-    start
+    let body = crate::frontmatter::split_yaml(content)
+        .map_or(content, |(_, rest)| rest.trim_start_matches('\n'));
+    content.len() - body.len()
 }
 
 /// For pure-ASCII phrases require non-word neighbors on both sides so "Rise"
@@ -761,6 +752,20 @@ mod tests {
         // line between) as block 0, then 첫 문단=1, 둘째=2, 셋째=3.
         let paragraphs: Vec<usize> = alpha.spans.iter().map(|s| s.paragraph).collect();
         assert_eq!(paragraphs, vec![0, 1, 3]);
+    }
+
+    #[test]
+    fn the_body_begins_where_the_index_reads_it() {
+        for content in [
+            "no header\n",
+            "---\ntitle: a\n",
+            "---\ntitle: a\n---\n\nbody\n",
+            "---\n---\nbody\n\n---\nmore\n",
+            "---\n\n---custom: a\nb: c\n---\nbody\n",
+        ] {
+            let body = crate::vault::parse_frontmatter(content).body;
+            assert_eq!(&content[body_start_offset(content)..], body, "{content}");
+        }
     }
 
     #[test]

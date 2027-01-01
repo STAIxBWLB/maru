@@ -21,6 +21,13 @@ describe("renderMarkdown", () => {
 });
 
 describe("extractOutline", () => {
+  it("keeps the headings below an empty header and hides all of a header", () => {
+    const empty = extractOutline("---\n---\n# One\n\n---\n# Two\n");
+    expect(empty.map((heading) => heading.text)).toEqual(["One", "Two"]);
+    const below = extractOutline("---\na: b\n---custom: keep\n# mine\n---\n# One\n");
+    expect(below.map((heading) => heading.text)).toEqual(["One"]);
+  });
+
   it("extracts h1-h3 headings outside frontmatter with line numbers", () => {
     const headings = extractOutline("---\ntitle: # Not heading\n---\n# One\n#### Skip\n## Two\n");
 

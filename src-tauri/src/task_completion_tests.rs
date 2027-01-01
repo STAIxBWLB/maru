@@ -1148,7 +1148,9 @@ fn completion_guard_r1_ordinary_suffix_exit_keeps_non_utf8_and_large_body_bytes(
         b"---\ntitle: Ordinary legacy document\n---\nmaruCompletionRequired: true is body prose\n"
             .to_vec();
     large.extend(std::iter::repeat_n(255, 4 * 1024 * 1024 + 1));
-    for bytes in [vec![255, 0, 1], large] {
+    let mut below_empty = b"---\n---\nmaruCompletionRequired: true is body prose\n".to_vec();
+    below_empty.extend(std::iter::repeat_n(255, 4 * 1024 * 1024 + 1));
+    for bytes in [vec![255, 0, 1], large, below_empty] {
         let fixture = Fixture::new(&home, None);
         fs::write(fixture.work.join(TASK_PATH), &bytes).unwrap();
         crate::workspace_files::rename_workspace_entry(
@@ -1173,6 +1175,10 @@ fn completion_guard_text_below_an_empty_header_is_not_a_policy() {
     for (content, refused) in [
         ("---\n---\nmaruCompletionRequired: is prose\n---\n", false),
         ("---\nmaruCompletionRequired: [\n---\n", true),
+        (
+            "---\n\n---custom: a\nmaruCompletionRequired: true\n---\n",
+            true,
+        ),
         ("---\nmaruCompletionRequired: true\n", true),
     ] {
         let fixture = Fixture::new(&home, None);

@@ -519,3 +519,43 @@ fn test_a_first_property_that_starts_with_the_fence_is_not_an_empty_header() {
         "---\n---custom: keep\ngoogleTaskId: g-1\ntitle: b\n---\n# Test\n"
     );
 }
+
+#[test]
+fn test_only_a_line_of_its_own_ends_a_header() {
+    for close in ["---", "--- ", "---\r"] {
+        let content = format!("---\ntitle: a\n{close}\n# Test\n");
+        let (yaml, _) = crate::frontmatter::split_yaml(&content).unwrap();
+        assert_eq!(yaml, "title: a\n", "{close:?}");
+    }
+    assert!(crate::frontmatter::split_yaml("---\ntitle: a\n---").is_ok());
+    for line in ["----", "---x", "--- x", " ---"] {
+        let content = format!("---\ntitle: a\n{line}\n# Test\n");
+        let split = crate::frontmatter::split_yaml(&content);
+        assert_eq!(split, Err("frontmatter_unclosed"), "{line:?}");
+    }
+}
+
+#[test]
+fn test_an_edit_finds_a_property_below_a_name_that_starts_with_the_fence() {
+    let value = |text: &str| Some(FrontmatterValue::String(text.to_string()));
+    for first in ["\n", "# mine\n", "about: |\n  text\n"] {
+        let content = format!("---\n{first}---custom: keep\nstatus: active\n---\n# Test\n");
+        let parts = crate::vault::parse_frontmatter(&content);
+        assert_eq!(parts.meta["---custom"], "keep");
+        assert_eq!(parts.body, "# Test\n");
+        let updated = update_frontmatter_content(&content, "status", value("done")).unwrap();
+        assert_eq!(updated, content.replace("active", "done"));
+        // Maru writes the name as it tells others to write it.
+        let updated = update_frontmatter_content(&content, "---custom", value("new")).unwrap();
+        let expected = content.replace("---custom: keep", "\"---custom\": new");
+        assert_eq!(updated, expected);
+    }
+}
+
+#[test]
+fn test_a_property_below_such_a_name_is_not_reported_as_cleared() {
+    let content = "---\n# mine\n---custom: keep\ndue: tomorrow\n---\n# Test\n";
+    let content = content.replace('\n', "\r\n");
+    let err = update_frontmatter_content(&content, "due", None).unwrap_err();
+    assert!(err.starts_with("header_unsafe"), "{err}");
+}

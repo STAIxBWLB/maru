@@ -1,4 +1,5 @@
 import { listMaruRules, listMaruTemplates, readMaruRule, readMaruTemplate } from "./maruDir";
+import { splitFrontmatter } from "./wikilinks";
 
 export type DocumentCategory =
   | "formal_report"
@@ -156,7 +157,8 @@ function guidelineSummary(
 }
 
 function markdownBody(content: string): string {
-  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\s*\r?\n?/, "");
+  const [frontmatter, body] = splitFrontmatter(content);
+  return frontmatter ? body.trimStart() : body;
 }
 
 export async function fetchTemplates(opts: TemplateListOptions): Promise<TemplateSummary[]> {

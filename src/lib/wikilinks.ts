@@ -1,11 +1,11 @@
+/** Only a line of its own opens or ends a header: `---custom: keep` is a property.
+ *  The same rule as `split_fence` in Rust. */
+const FRONTMATTER_RE = /^---[^\S\n]*\n(?:[\s\S]*?\n)??---[^\S\n]*(?:\n|$)/;
+
 /** Strip YAML frontmatter from markdown, returning [frontmatter, body]. */
 export function splitFrontmatter(content: string): [string, string] {
-  if (!content.startsWith("---")) return ["", content];
-  const end = content.indexOf("\n---", 3);
-  if (end === -1) return ["", content];
-  let to = end + 4;
-  if (content[to] === "\n") to++;
-  return [content.slice(0, to), content.slice(to)];
+  const frontmatter = FRONTMATTER_RE.exec(content)?.[0] ?? "";
+  return [frontmatter, content.slice(frontmatter.length)];
 }
 
 /** Extract all outgoing wikilink targets from content. Finds [[target]] and

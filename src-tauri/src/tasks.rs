@@ -2032,6 +2032,10 @@ mod tests {
         let next = replace_markdown_body("---\ntitle: a\n---\nOld\n", "New\n").unwrap();
         assert_eq!(next, "---\ntitle: a\n---\nNew\n");
         assert!(replace_markdown_body("---\ntitle: a\n", "New\n").is_err());
+        // The Google ID stays in the header.
+        let header = "---\n# mine\n---custom: keep\ngoogleTaskId: g-1\n---\n";
+        let next = replace_markdown_body(&format!("{header}Old\n"), "New\n").unwrap();
+        assert_eq!(next, format!("{header}New\n"));
     }
 
     #[test]

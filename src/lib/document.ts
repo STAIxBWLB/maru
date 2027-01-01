@@ -1,5 +1,6 @@
 import type { DocumentPayload, VaultEntry } from "./types";
 import type { DocumentLabelMode } from "./settings";
+import { splitFrontmatter } from "./wikilinks";
 
 /** Read a single scalar string from a frontmatter map regardless of whether
  *  the value is stored as string, number, boolean, or undefined. */
@@ -73,7 +74,7 @@ export function documentStats(
 } {
   if (!document) return { lines: 0, words: 0, chars: 0 };
   const content = contentOverride ?? document.content;
-  const body = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const [, body] = splitFrontmatter(content);
   const lines = content.split("\n").length;
   const words = body.split(/\s+/).filter(Boolean).length;
   const chars = content.length;

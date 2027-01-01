@@ -422,7 +422,7 @@ fn a_note_with_a_byte_order_mark_is_held_and_keeps_its_text() {
 }
 
 #[test]
-fn a_note_whose_header_may_go_on_behind_its_end_is_held_and_keeps_its_text() {
+fn a_name_that_starts_like_the_end_of_the_header_hides_no_google_id() {
     for first in ["\n", "# mine\n"] {
         let link = "googleTaskId: g-1\ngoogleTaskListId: list-1\n";
         let raw = task("active", "Ship it", link).replacen(
@@ -433,19 +433,21 @@ fn a_note_whose_header_may_go_on_behind_its_end_is_held_and_keeps_its_text() {
         let fx = Fixture::new();
         fx.note(PATH, &raw);
         let queued = fx.queue(OutboxOp::Upsert, PATH, "");
-        let cause = "put its name in quotes";
-        held((fx.drained(&queued), fx.log()), &[PATH, cause, "save it"]);
-        let note = fx.work().join(PATH);
-        assert_eq!(fs::read_to_string(&note).unwrap(), raw);
-
-        // The step the message names keeps the link, so the same request makes no
-        // second task when it is tried again.
-        fx.note(PATH, &raw.replace("---custom:", "\"---custom\":"));
-        let row = fx.stored(fx.record(&queued.id), |record| record.next_retry_at = None);
-        let (row, log) = (fx.drained(&row), fx.log());
+        let (row, log) = (fx.drained(&queued), fx.log());
         assert!(!log.contains("insert"), "{log}");
         sent((row, log), &["Ship it", "g-1", "list-1"]);
+        assert!(fx.read(PATH).contains("---custom: keep\n"));
     }
+}
+
+#[test]
+fn a_note_whose_header_has_no_end_is_held_and_keeps_its_text() {
+    let raw = task("active", "Ship it", "googleTaskId: g-1\n");
+    let at = raw.rfind("---\n").unwrap();
+    held_untouched(
+        &format!("{}--- end\n{}", &raw[..at], &raw[at + 4..]),
+        "no line ends",
+    );
 }
 
 fn held_untouched(raw: &str, cause: &str) {

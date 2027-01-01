@@ -22,7 +22,7 @@ use crate::vault_list::registered_nested_roots;
 
 /// Raise it when a note is read in another way: an unchanged file keeps its entry.
 /// The name of the file stays, and an older version in it is not used.
-const VAULT_CACHE_VERSION: u32 = 5;
+const VAULT_CACHE_VERSION: u32 = 6;
 const VAULT_CACHE_REL: &[&str] = &[".maru", "cache", "workspace-index-v4.json"];
 const LEGACY_VAULT_CACHE_RELS: &[&[&str]] = &[
     &[".maru", "cache", "workspace-index-v3.json"],
