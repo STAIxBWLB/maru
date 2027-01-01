@@ -2338,10 +2338,10 @@ pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String
     let mut listing = list_all_records(&work)?;
     let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
     if listing.records.iter().any(in_flight) {
-        // Without the workspace lock Today does not open either, and says so.
-        if let Ok(_workspace) = AtaskWorkspaceLock::acquire(&work) {
-            listing.unchecked = send_lock::usable(&work).err().map(send_lock::unchecked);
-        }
+        // Under the workspace lock, so that no recovery meets the lock of this check.
+        let checked =
+            AtaskWorkspaceLock::acquire(&work).and_then(|_workspace| send_lock::usable(&work));
+        listing.unchecked = checked.err().map(send_lock::unchecked);
     }
     Ok(listing)
 }

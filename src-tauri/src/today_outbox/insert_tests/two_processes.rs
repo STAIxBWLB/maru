@@ -302,8 +302,21 @@ fn the_list_tells_why_an_interrupted_request_could_not_be_checked() {
     assert_eq!(unchecked(), Some(error));
     assert_eq!(fs::read(record_path(fx.work(), &row.id)).unwrap(), before);
 
-    // A process that is sending is no problem, and the list does not disturb it.
     fs::remove_dir(fx.lock_file()).unwrap();
+
+    // The workspace lock comes first, and its failure is no silence either.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let maru = fx.work().join(".maru");
+        let mode = fs::metadata(&maru).unwrap().permissions();
+        fs::set_permissions(&maru, fs::Permissions::from_mode(0o300)).unwrap();
+        let reason = unchecked();
+        fs::set_permissions(&maru, mode).unwrap();
+        assert!(reason.unwrap().contains("Check"));
+    }
+
+    // A process that is sending is no problem, and the list does not disturb it.
     let other = fx.other_process();
     other.try_lock_shared().unwrap();
     assert_eq!(unchecked(), None);
