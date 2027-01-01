@@ -432,6 +432,9 @@ describe("TodayPrepare", () => {
       errorSpy.mockRestore();
       vi.mocked(writeRecoveryCopy).mockReset();
       vi.mocked(writeRecoveryCopy).mockResolvedValue("/recovery/copy.txt");
+      // The text still waits for the quit, which writes the copy now.
+      await flushPendingSavesForQuit();
+      expect(writeRecoveryCopy).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -485,6 +488,47 @@ describe("TodayPrepare", () => {
       expect(await quit()).toBe("clean");
       expect(mutate).not.toHaveBeenCalled();
       expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it.each([
+      ["workspace", SNAPSHOT, "/tmp/other"],
+      ["day", nextDay, "/tmp/work"],
+    ])("is not replaced by typing in the next %s", async (_what, next, workPath) => {
+      const { container, mutate, show } = await renderPrepare();
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await show(next, workPath);
+      await type(container, "메모 B");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+      expect(vi.mocked(mutate).mock.calls).toEqual([[{ type: "setBrainDump", brainDump: "메모 B" }]]);
+    });
+
+    it("waits for the quit when Prepare is left without a copy", async () => {
+      const { container, root } = await renderPrepare(SNAPSHOT, vi.fn(async () => null));
+      vi.mocked(writeRecoveryCopy).mockRejectedValue(new Error("disk full"));
+      await type(container, "메모 A");
+      await act(async () => root.unmount());
+      expect(await quit()).toBe("failed");
+      vi.mocked(writeRecoveryCopy).mockClear().mockResolvedValue("/recovery/copy.txt");
+      expect(await quit()).toBe("clean");
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
+    });
+
+    it("does not say saved in the next workspace when it is saved late", async () => {
+      let accept: () => void = () => {};
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot>((resolve) => (accept = () => resolve(SNAPSHOT)))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await act(async () => accept());
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saved"));
+      expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saving"));
+      expect(copies()).toEqual([]);
     });
 
     it("is kept as a copy when its workspace has no day any more", async () => {
@@ -1340,13 +1384,14 @@ describe("TodayPrepare", () => {
         ...start, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
       }));
       const view = await renderPrepare(start, mutate);
-      let finish: () => void = () => {};
+      let answer: (rows: (typeof task)[]) => void = () => {};
       vi.mocked(scanTaskNotes).mockResolvedValue([task]);
       vi.mocked(scanTaskNotes).mockImplementationOnce(
-        () => new Promise((resolve) => (finish = () => resolve([task]))),
+        () => new Promise((resolve) => (answer = resolve)),
       );
       await autoPlan(view.container);
-      return { ...view, finish: () => act(async () => finish()) };
+      const finishWith = (rows: (typeof task)[]) => act(async () => answer(rows));
+      return { ...view, finishWith, finish: () => finishWith([task]) };
     };
 
     it("makes no plan for the next day", async () => {
@@ -1354,6 +1399,13 @@ describe("TodayPrepare", () => {
       await show({ ...start, logicalDay: "2026-07-22", revision: "rev-20" });
       await finish();
       expect(plansOf(mutate)).toEqual([]);
+    });
+
+    it("runs again when the same day changed during a run that found nothing", async () => {
+      const { mutate, show, finishWith } = await startRun();
+      await show({ ...start, revision: "rev-3" });
+      await finishWith([]);
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
     });
 
     it("runs again when the same day changed meanwhile", async () => {

@@ -421,6 +421,44 @@ describe("TodayPane", () => {
     expect(seen).toEqual(["rev-20"]);
   });
 
+  it("does not bring the day before back when its save ends after the rollover", async () => {
+    const day = openExecute();
+    const { root } = await day.pane;
+    let answer: () => void = () => {};
+    vi.mocked(todayMutate).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve({ ...SNAPSHOT, revision: "late" }))),
+    );
+    let edit: Promise<TodaySnapshot | null> = Promise.resolve(null);
+    await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => {
+      root.render(
+        <LocaleContext.Provider
+          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+        >
+          <TodayPane
+            route="execute"
+            onRouteChange={() => {}}
+            workPath="/tmp/work"
+            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+            onOpenTasksMode={() => {}}
+            rolloverEpoch={1}
+          />
+        </LocaleContext.Provider>,
+      );
+    });
+    const seen: string[] = [];
+    await act(async () => {
+      answer();
+      expect((await edit)?.revision).toBe("late");
+      await syncPanel.mutate!((current) => {
+        seen.push(current.logicalDay);
+        return null;
+      });
+    });
+    expect(seen).toEqual(["2026-07-22"]);
+  });
+
   it.each(["before", "during"])(
     "does not try a plan edit again in the workspace that was left %s the reload of the conflict",
     async (moment) => {

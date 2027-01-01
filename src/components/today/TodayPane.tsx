@@ -286,7 +286,8 @@ export const TodayPane = memo(function TodayPane({
           try {
             const next = await execute(current, true);
             if (identity === paneIdentityRef.current) {
-              if (next) applySnapshot(next);
+              // A write that ends after the rollover belongs to the day before.
+              if (next && next.logicalDay === snapshotRef.current?.logicalDay) applySnapshot(next);
               if (typeof source !== "function" && source.type === "setCalendarSync") {
                 setSelectionError(null);
               }
@@ -313,7 +314,9 @@ export const TodayPane = memo(function TodayPane({
       try {
         const outcome = await todayFinalizeSetup(workPath, request);
         if (identity === paneIdentityRef.current) {
-          applySnapshot(outcome.snapshot);
+          if (outcome.snapshot.logicalDay === snapshotRef.current?.logicalDay) {
+            applySnapshot(outcome.snapshot);
+          }
           setRefreshError(null);
         }
         return outcome;

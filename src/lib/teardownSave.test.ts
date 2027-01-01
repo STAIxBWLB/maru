@@ -57,7 +57,10 @@ async function readError(): Promise<ErrorValue> {
 // after every test in this file (both describes below), or a notice left
 // behind by one test — e.g. a saver that throws in the useTeardownFlush
 // tests — leaks into a later test's getOperationNotice() as its stale head.
-afterEach(() => {
+afterEach(async () => {
+  // A save that failed for good waits for the quit: no test leaves one behind.
+  mocks.writeRecoveryCopy.mockResolvedValue("recovery/end.md");
+  await flushPendingSavesForQuit();
   let notice = getOperationNotice();
   while (notice) {
     dismissOperationNotice(notice.operationId);
@@ -121,6 +124,24 @@ describe("useTeardownFlush", () => {
 
     expect(save).toHaveBeenCalledTimes(1);
     expect(save).toHaveBeenCalledWith("draft.md");
+  });
+
+  it("keeps the text of an unmounted surface for the quit until it has a copy", async () => {
+    const save = vi.fn(() => Promise.reject(new Error("disk full")));
+    const saver = createDebouncedSaver<string>(save, 250);
+    saver.schedule("draft.md");
+    await mount(saver, (value) => ({ workPath: "/work", filePath: value, content: "text" }));
+    await act(async () => root?.unmount());
+    root = null;
+    expect(await flushPendingSavesForQuit()).toEqual({ kind: "failed", failures: 1 });
+
+    mocks.writeRecoveryCopy.mockClear().mockResolvedValue("recovery/draft.md");
+    expect(await flushPendingSavesForQuit()).toEqual({ kind: "clean" });
+    expect(await flushPendingSavesForQuit()).toEqual({ kind: "clean" });
+    expect(mocks.writeRecoveryCopy).toHaveBeenCalledTimes(1);
+    expect(mocks.writeRecoveryCopy.mock.calls[0].slice(0, 3)).toEqual(["/work", "draft.md", "text"]);
+    // The file can have been changed since: only the copy is tried again.
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it("settles the old saver and registers the new one when the saver prop changes", async () => {

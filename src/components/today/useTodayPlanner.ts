@@ -257,6 +257,9 @@ export function useTodayPlanner({
           const { next, outdated } = await storePlan(plan, snap.revision);
           if (next) announceDiff(snap.plan ?? null, next.plan ?? null);
           if (outdated) manualRunRef.current = "rerun";
+        } else if (snapshotRef.current?.revision !== snap.revision) {
+          // The day changed during a scan that found nothing to plan.
+          manualRunRef.current = "rerun";
         }
       } while ((manualRunRef.current as string) === "rerun");
     } finally {

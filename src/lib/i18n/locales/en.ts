@@ -2791,7 +2791,7 @@ export const en: Record<string, string> = {
   "toast.restore": "Restore",
 
   "save.teardown.failed": "Could not save {file}: {reason}. A recovery copy was kept.",
-  "save.teardown.failedNoCopy": "Could not save {file}: {reason}.",
+  "save.teardown.failedNoCopy": "Could not save {file}: {reason}. No recovery copy could be written either. Check the free disk space and that Maru can write to .maru/recovery in the workspace; quitting Maru tries the copy again.",
   "save.teardown.openCopy": "Open recovery copy",
 
   "updates.checking": "Checking for updates…",

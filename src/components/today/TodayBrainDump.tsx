@@ -3,7 +3,7 @@
 // hosts the Undo affordance with its availability state.
 
 import { Info, RotateCcw, Sparkles } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDebouncedSaver } from "../../lib/debouncedSave";
 import { reportTeardownSaveFailure, useTeardownFlush } from "../../lib/teardownSave";
 import { useTranslation } from "../../lib/i18n";
@@ -25,6 +25,8 @@ interface BrainDumpSaveValue {
    *  snapshot can belong to another workspace by the time this drains. */
   logicalDay: string;
 }
+
+const dayKey = (workPath: string | null, logicalDay = "") => `${workPath ?? ""}\n${logicalDay}`;
 
 function brainDumpRecoveryTarget(value: BrainDumpSaveValue) {
   return {
@@ -69,11 +71,16 @@ export function TodayBrainDump({
   // Another workspace or day always brings its own text, also when both saved
   // texts are the same: unsaved typing belongs to the one it was typed in.
   const snapshotBrainDump = snapshot?.brainDump ?? "";
-  const shownDay = `${workPath ?? ""}\n${snapshot?.logicalDay ?? ""}`;
+  const shownDay = dayKey(workPath, snapshot?.logicalDay);
   const shownDayRef = useRef(shownDay);
   useEffect(() => {
-    if (snapshotBrainDump !== lastSavedRef.current || shownDay !== shownDayRef.current) {
+    const otherDay = shownDay !== shownDayRef.current;
+    if (otherDay) {
       shownDayRef.current = shownDay;
+      setStatus("idle");
+      setUndoAvailable(false);
+    }
+    if (otherDay || snapshotBrainDump !== lastSavedRef.current) {
       lastSavedRef.current = snapshotBrainDump;
       setText(snapshotBrainDump);
     }
@@ -113,6 +120,8 @@ export function TodayBrainDump({
           return null;
         });
         if (next) {
+          // Saved, but the editor shows another workspace or day by now.
+          if (dayKey(value.workPath, value.logicalDay) !== shownDayRef.current) return;
           lastSavedRef.current = value.text;
           setStatus("saved");
           setUndoAvailable(true);
@@ -144,14 +153,21 @@ export function TodayBrainDump({
   useEffect(() => {
     saveRef.current = save;
   }, [save]);
-  // One saver per mount — schedule/flush/cancel via the shared debounced-save
-  // helper; unmount performs the pending save instead of only cancelling it
-  // (D-01, REL-02). Each scheduled value carries its own workPath (review
-  // finding #5): a schedule-time snapshot, not the live render's workPath,
-  // so both the save-vs-skip check above and the teardown describe() below
-  // stay bound to the workspace this edit actually belongs to.
-  const [saver] = useState(() =>
-    createDebouncedSaver<BrainDumpSaveValue>((value) => saveRef.current(value), AUTOSAVE_DEBOUNCE_MS),
+  // One saver per mount, workspace and day, so that new typing cannot replace
+  // an edit of another day that still waits. Leaving either performs the
+  // pending save instead of only cancelling it (D-01, REL-02). Each scheduled
+  // value carries its own workPath (review finding #5): a schedule-time
+  // snapshot, not the live render's workPath, so both the save-vs-skip check
+  // above and the teardown describe() below stay bound to the workspace this
+  // edit actually belongs to.
+  const saver = useMemo(
+    () =>
+      createDebouncedSaver<BrainDumpSaveValue>(
+        (value) => saveRef.current(value),
+        AUTOSAVE_DEBOUNCE_MS,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new day gets its own saver
+    [shownDay],
   );
   useTeardownFlush(saver, brainDumpRecoveryTarget, t);
 

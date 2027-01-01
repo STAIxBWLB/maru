@@ -15,8 +15,9 @@ interface TeardownSaveEntry {
   settle: () => Promise<"failed" | "ok">;
 }
 
-// Module-private registry of mounted savers. A later quit-flush step walks
-// this set to settle every mounted autosave surface before the app exits.
+// Module-private registry of mounted savers, and of unmounted ones whose text
+// is not safe yet. A later quit-flush step walks this set to settle every
+// autosave surface before the app exits.
 const teardownSaves = new Set<TeardownSaveEntry>();
 
 /** Budget for flushPendingSavesForQuit (D-04): the quit path waits this long
@@ -89,6 +90,38 @@ export function settleTeardownSave<T>(
 }
 
 /**
+ * The last settle of a saver whose surface is gone. Nothing else holds its
+ * text any more, so a quit still finds the entry until the text is saved or
+ * copied. A later try writes only the copy: the file itself can have been
+ * opened and changed again since.
+ */
+function settleUnmounted<T>(
+  saver: SettlingDebouncedSaver<T>,
+  describe: (value: T) => TeardownSaveTarget | null,
+  t: Translate,
+): void {
+  const settlement = saver.flushSettled();
+  const attempt = async (): Promise<"failed" | "ok"> => {
+    const settled = await settlement;
+    const target = settled.status === "failed" ? describe(settled.value) : null;
+    if (
+      settled.status === "failed" &&
+      target &&
+      !(await reportTeardownSaveFailure(target, settled.error, t))
+    ) {
+      return "failed";
+    }
+    teardownSaves.delete(entry);
+    return "ok";
+  };
+  let last = attempt();
+  const entry: TeardownSaveEntry = {
+    settle: () => (last = last.then((result) => (result === "ok" ? result : attempt()))),
+  };
+  teardownSaves.add(entry);
+}
+
+/**
  * Flushes every mounted autosave surface for an app quit (D-03, D-04): with
  * no registered surfaces resolves `clean` immediately with no timer armed;
  * otherwise settles each one and races the settles against `budgetMs`. A
@@ -154,7 +187,7 @@ export function useTeardownFlush<T>(
     return () => {
       teardownSaves.delete(entry);
       // Pin them now: the flush settles only after the successor's commit.
-      void settleTeardownSave(saver, describeRef.current, tRef.current);
+      settleUnmounted(saver, describeRef.current, tRef.current);
     };
   }, [saver]);
 }
