@@ -1,7 +1,7 @@
 # Maru
 
 Maru uses a local folder as its workspace (React 19 + TypeScript over Tauri 2 + Rust).
-The desktop binary is `maru`. The standalone `maru-cli` installs as `maru`.
+The desktop binary is `maru`; `maru-cli` also installs as `maru`.
 **`README.md` is the source of truth** for structure, module boundaries, safety contracts,
 releases and scope. Update project rules there.
 
@@ -25,7 +25,7 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 - macOS changes need a real-app check. Chromium cannot verify WKWebView, native PTY, Korean IME,
   menus or notarization. `make test-e2e-native` (macOS WebdriverIO, non-hermetic) runs separately.
   CI compiles it per PR and runs it on `main`.
-- After editing or refreshing this file, run `test "$(wc -c < AGENTS.md)" -le 12000`.
+- After editing this file, run `test "$(wc -c < AGENTS.md)" -le 12000`.
 
 ## Conventions
 
@@ -57,9 +57,9 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 - **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads. Preserve malformed-input, deadline and byte-accounting regressions.
 
 - **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it first and a list-read error outlasts the question.
-- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Test a reused old path and an unlogged move.
+- **Today notes (2027-01-01)**: in `today_notes.rs`, read the event log in written order, not by date; store no derived status. Test completed rows by taskId and path, a reused old path and an unlogged move.
 
-- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the process umask in parallel tests.
+- **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, keep the named path and lifecycle with Unix 0700 `DirBuilder`. Keep the child-process umask-022 tests; never change the umask in parallel tests.
 
 - **Semantic apply (2026-11-10)**: preserve the SDK gate before structural semantic edits commit in `src/lib/diagram/semanticApply.ts`; test refusal without a doc/history commit. Inspection diagnostics are asynchronous and read-only: do not gate load, rewrite source or apply stale results; keep Floorplan local-only. See `docs/diagram.md` §Semantic editing.
 
