@@ -2217,7 +2217,7 @@ export const ko: Record<string, string> = {
   "today.execute.sync.retryNeeded": "동기화 재시도 필요",
   "today.execute.sync.authBlocked": "계정 인증 필요",
   "today.execute.conflict": "태스크가 변경되어 저장하지 못했습니다. 최신 내용을 확인한 뒤 다시 편집하세요.",
-  "today.execute.alreadyDone": "변경하지 않았습니다. 이미 완료되어 보관된 태스크입니다. 다시 완료하려면 먼저 되돌리세요.",
+  "today.execute.alreadyDone": "변경하지 않았습니다. 이미 완료되어 보관된 태스크입니다. 다시 완료하려면 '오늘 완료한 항목'에서 되돌리세요. 목록에 없으면 태스크를 열어 상태를 '할 일'로 바꾸세요.",
   "today.execute.notDone": "변경하지 않았습니다. 완료되거나 취소된 태스크가 아니어서 되돌릴 것이 없습니다. 태스크를 열어 현재 상태를 확인하세요.",
   "today.execute.error": "태스크 상태를 변경하지 못했습니다.",
   "today.execute.flexible.title": "여유 큐",

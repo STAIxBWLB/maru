@@ -132,15 +132,21 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
     let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
     let status = task_status_from_content(&ctx.raw, bucket);
     let archived = bucket == TaskBucket::Archive;
+    let dated = || {
+        let meta = parse_frontmatter(&ctx.raw).meta;
+        meta.contains_key("done") || meta.contains_key("completedAt")
+    };
     let reason = match (kind, status) {
         // Outside the archive, a completion stopped before the move.
         (TaskTransitionKind::Complete, TaskStatus::Done) if archived => {
             "is already in the archive, so it was not completed again. \
-             Refresh Tasks; to complete it again, undo the completion first"
+             Refresh Tasks; to complete it again, undo the completion or set its status \
+             to active first"
         }
         (TaskTransitionKind::Reopen, TaskStatus::Done | TaskStatus::Cancelled) => return Ok(()),
-        // In the archive, an undo stopped before the move.
-        (TaskTransitionKind::Reopen, TaskStatus::Active) if archived => return Ok(()),
+        // In the archive without its dates, an undo stopped before the move.
+        // `run_reopen` takes the dates away in the write that sets the status.
+        (TaskTransitionKind::Reopen, TaskStatus::Active) if archived && !dated() => return Ok(()),
         (TaskTransitionKind::Reopen, _) => {
             "is not completed or cancelled, so there is nothing to undo. \
              Refresh Tasks and check its status"
@@ -1717,8 +1723,16 @@ mod tests {
         let (tmp, _, _) = setup_task(LINKED);
         let archived = tmp.path().join(ARCHIVED);
         fs::create_dir_all(archived.parent().unwrap()).unwrap();
-        fs::write(archived, "---\nstatus: in-progress\n---\n# Body\n").unwrap();
+        fs::rename(tmp.path().join(ACTIVE), &archived).unwrap();
+        fs::write(&archived, "---\nstatus: in-progress\n---\n# Body\n").unwrap();
         assert_refused(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "in-progress");
+        // An undo takes both dates away together with the status. With one left,
+        // somebody changed only the status.
+        for date in [format!("done: {DAY}"), format!("completedAt: \"{NOW}\"")] {
+            let note = format!("---\nstatus: active\n{date}\n---\n# Body\n");
+            fs::write(&archived, note).unwrap();
+            assert_refused(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "active");
+        }
     }
 
     /// The move fails, so the note keeps its folder with the new status.
