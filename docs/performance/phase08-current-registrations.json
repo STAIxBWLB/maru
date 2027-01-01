@@ -2500,7 +2500,7 @@
     },
     {
       "path": "src-tauri/src/today_outbox.rs",
-      "sha256": "32215c4aef8f8550486a0fdfa39d0c8d0c7c7ba09285cc8f79614740382cf477"
+      "sha256": "769add8948bea56e2f21046dcb887fbac2d4665991423d1e52058e87d030acd6"
     },
     {
       "path": "src-tauri/src/today_store.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "127dc70e26eb00b355e5f786f788fda75802b599"
+  "sourceCommit": "1b34ed60d541efba50ddf8eaa0388676c98e54e7"
 }
