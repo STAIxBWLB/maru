@@ -411,7 +411,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     request alone while it is being sent. For this, each process locks a file in
     `~/.maru/send-locks/`, one per workspace. If Maru cannot use that file, it
     sends nothing and leaves an interrupted request as it is, and says why.
-  - The same rule covers an event published from the day plan. Maru records it
+    Run each process with the same home folder (`HOME`): one with another home
+    locks another file and does not see the request that is being sent.
+  - An event published from the day plan does not use this lock. It is not sent
+    again either while its result is unknown. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". Taking the
     item out of the queue does not remove what Maru recorded. An event

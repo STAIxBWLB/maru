@@ -144,6 +144,7 @@ fn a_lock_that_cannot_be_checked_stops_no_other_row() {
     // An insert that is due needs the lock too: held with its reason, no call.
     fx.note("tasks/active/due.md", NOTE);
     let due = fx.insert("tasks/active/due.md");
+    let note = fx.work().join("tasks/active/due.md");
     let outcome = drain_reporting(
         fx.work_path(),
         LATER.to_string(),
@@ -154,6 +155,7 @@ fn a_lock_that_cannot_be_checked_stops_no_other_row() {
     .unwrap();
     let reason = fx.record(&due.id).last_error.unwrap();
     assert!(reason.contains("Cannot use the send lock"), "{reason}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), NOTE);
     let error = outcome.error.unwrap();
     assert!(
         error.contains("Cannot tell whether another Maru process"),
@@ -163,6 +165,73 @@ fn a_lock_that_cannot_be_checked_stops_no_other_row() {
     assert_eq!(fx.calls(""), 0);
     assert_eq!(fx.record(&row.id).status, OutboxStatus::Syncing);
     assert!(!record_path(fx.work(), &unfinished.id).exists());
+    fs::remove_dir(fx.lock_file()).unwrap();
+}
+
+/// The other process stored the new ID and has not written it into the note yet.
+#[test]
+fn a_chosen_request_that_another_process_has_is_not_ended_from_its_note() {
+    for usable in [true, false] {
+        let fx = Fixture::new();
+        let rel = "tasks/active/task.md";
+        fx.note(rel, NOTE);
+        let mut row = fx.insert(rel);
+        fx.set(rel, "googleTaskInsert", Some(&row.id));
+        row.google_task_id = "g-1".into();
+        row.link_pending = Some(true);
+        row.status = OutboxStatus::Syncing;
+        write_record(fx.work(), &row).unwrap();
+        let files = [record_path(fx.work(), &row.id), fx.work().join(rel)];
+        let before = files.each_ref().map(|file| fs::read(file).unwrap());
+        let gws = fx.gws("gws", CREATED);
+        let ids = [row.id.clone()];
+        let chosen = || {
+            let gws = Some(gws.clone());
+            drain_reporting(fx.work_path(), LATER.into(), gws, Some(&ids), |_| true).unwrap()
+        };
+        let other = usable.then(|| fx.other_process());
+        match &other {
+            Some(file) => file.try_lock_shared().unwrap(),
+            None => fs::create_dir_all(fx.lock_file()).unwrap(),
+        }
+
+        let outcome = chosen();
+        assert_eq!((outcome.drained, outcome.unfinished.len()), (0, 1));
+        let left = &outcome.unfinished[0];
+        assert_eq!(left.state, UnfinishedState::NotSent);
+        let why = if usable { "Another sync" } else { "send lock" };
+        assert!(left.reason.contains(why), "{}", left.reason);
+        let after = files.each_ref().map(|file| fs::read(file).unwrap());
+        assert_eq!(after, before);
+
+        // With the lock free, the same choice ends it without a call.
+        if other.is_none() {
+            fs::remove_dir(fx.lock_file()).unwrap();
+        }
+        drop(other);
+        assert_eq!(chosen().drained, 1);
+        assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+        assert_eq!(fx.calls(""), 0);
+    }
+}
+
+#[test]
+fn an_error_of_the_run_does_not_hide_that_the_lock_could_not_be_checked() {
+    let fx = Fixture::new();
+    fx.interrupted("tasks/active/task.md");
+    fx.note("tasks/active/due.md", NOTE);
+    fx.insert("tasks/active/due.md");
+    fs::create_dir_all(fx.lock_file()).unwrap();
+    let missing = fx.work().join("no-gws").to_string_lossy().into_owned();
+    let gws_error = resolve_gws(Some(&missing)).unwrap_err();
+    let outcome =
+        drain_reporting(fx.work_path(), LATER.into(), Some(missing), None, |_| true).unwrap();
+    let error = outcome.error.unwrap();
+    assert!(error.starts_with(&gws_error), "{error}");
+    assert!(
+        error.contains("Cannot tell whether another Maru process"),
+        "{error}"
+    );
     fs::remove_dir(fx.lock_file()).unwrap();
 }
 

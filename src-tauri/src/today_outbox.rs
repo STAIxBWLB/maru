@@ -1406,6 +1406,7 @@ fn drain_record(
             let mut current = read_record(work, &record.id)?;
             // The same revision as the row the caller selected.
             if record_revision(&current) != record_revision(record)
+                || current.status == OutboxStatus::Syncing
                 || !(record_due(&current, now) || can_be_chosen(&current) || {
                     let guard = InsertGuard::new(work, std::slice::from_ref(&current));
                     guard.needs_no_call(&current) || guard.reason_changed(&current)
@@ -2050,10 +2051,13 @@ pub(crate) fn drain_reporting(
         .cloned()
     {
         let chosen = outcome.chosen;
-        if !(record_due(&record, now)
-            || guard.released(&record)
-            || guard.reason_changed(&record)
-            || chosen && (can_be_chosen(&record) || guard.needs_no_call(&record)))
+        // The recovery above leaves a row `syncing` only when another sync may
+        // still have it, so not even its note may end it here.
+        if record.status == OutboxStatus::Syncing
+            || !(record_due(&record, now)
+                || guard.released(&record)
+                || guard.reason_changed(&record)
+                || chosen && (can_be_chosen(&record) || guard.needs_no_call(&record)))
         {
             // Only a row to check in Google stays behind when it was chosen, or
             // one that another sync has.
@@ -2214,7 +2218,10 @@ pub(crate) fn drain_reporting(
         }
     }
     // It stopped no other row, so an error of the run itself comes before it.
-    outcome.error = outcome.error.or(unchecked);
+    outcome.error = match (outcome.error, unchecked) {
+        (Some(error), Some(unchecked)) => Some(format!("{error}\n{unchecked}")),
+        (error, unchecked) => error.or(unchecked),
+    };
     Ok(outcome)
 }
 
