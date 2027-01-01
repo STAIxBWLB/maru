@@ -417,12 +417,19 @@ fn a_note_whose_header_may_go_on_behind_its_end_is_held_and_keeps_its_text() {
             &format!("---\n{first}---custom: keep\n"),
             1,
         );
-        held_untouched(&raw, "put its name in quotes");
-
-        // The step the message names keeps the link, so no second task is made.
         let fx = Fixture::new();
+        fx.note(PATH, &raw);
+        let queued = fx.queue(OutboxOp::Upsert, PATH, "");
+        let cause = "put its name in quotes";
+        held((fx.drained(&queued), fx.log()), &[PATH, cause, "save it"]);
+        let note = fx.work().join(PATH);
+        assert_eq!(fs::read_to_string(&note).unwrap(), raw);
+
+        // The step the message names keeps the link, so the same request makes no
+        // second task when it is tried again.
         fx.note(PATH, &raw.replace("---custom:", "\"---custom\":"));
-        let (row, log) = fx.once(OutboxOp::Upsert, "");
+        let row = fx.stored(fx.record(&queued.id), |record| record.next_retry_at = None);
+        let (row, log) = (fx.drained(&row), fx.log());
         assert!(!log.contains("insert"), "{log}");
         sent((row, log), &["Ship it", "g-1", "list-1"]);
     }
