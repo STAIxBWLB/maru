@@ -2520,7 +2520,7 @@
     },
     {
       "path": "src-tauri/src/vault_guard.rs",
-      "sha256": "482ff68b9d0e577a874813123d07c51c7c4f617e63f7da4d2674c1b71020d8f0"
+      "sha256": "69a244333ce722262c5dcef7efdc9de4c81b3c8adac49f8f577f33bc2df65150"
     },
     {
       "path": "src-tauri/src/vault_list.rs",
@@ -2547,5 +2547,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "e11ec847f7feec47402186f754d3cdb9bf454fc2"
+  "sourceCommit": "54672a39f30784599a2738da15fce4dda207b403"
 }
