@@ -278,7 +278,8 @@ export const TodayPane = memo(function TodayPane({
                 todaySettings.sleepStart,
               );
               if (left()) return null;
-              applySnapshot(fresh);
+              // The reload can end after the rollover: the edit still goes to its own day.
+              if (fresh.logicalDay >= (snapshotRef.current?.logicalDay ?? "")) applySnapshot(fresh);
               return execute(fresh, false);
             }
           };
@@ -310,15 +311,18 @@ export const TodayPane = memo(function TodayPane({
   const finalizeSetup = useCallback(
     async (request: TodayFinalizeSetupRequest) => {
       const identity = paneIdentityRef.current;
-      if (!workPath || identity !== paneIdentityRef.current) return null;
+      if (!workPath || workPathRef.current !== workPath) return null;
       try {
         const outcome = await todayFinalizeSetup(workPath, request);
-        if (identity === paneIdentityRef.current) {
-          if (outcome.snapshot.logicalDay === snapshotRef.current?.logicalDay) {
-            applySnapshot(outcome.snapshot);
-          }
-          setRefreshError(null);
+        // The setup of a day or workspace that was left must not lead to Execute.
+        if (
+          identity !== paneIdentityRef.current ||
+          outcome.snapshot.logicalDay !== snapshotRef.current?.logicalDay
+        ) {
+          return null;
         }
+        applySnapshot(outcome.snapshot);
+        setRefreshError(null);
         return outcome;
       } catch (err) {
         if (isTodayConflict(err)) await reload();

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createDebouncedSaver } from "../../lib/debouncedSave";
 import { reportTeardownSaveFailure, useTeardownFlush } from "../../lib/teardownSave";
 import { useTranslation } from "../../lib/i18n";
-import { useToday } from "./todayContext";
+import { dayKey, useToday } from "./todayContext";
 
 const MAX_BRAIN_DUMP_CHARS = 2000;
 const AUTOSAVE_DEBOUNCE_MS = 800;
@@ -25,8 +25,6 @@ interface BrainDumpSaveValue {
    *  snapshot can belong to another workspace by the time this drains. */
   logicalDay: string;
 }
-
-const dayKey = (workPath: string | null, logicalDay = "") => `${workPath ?? ""}\n${logicalDay}`;
 
 function brainDumpRecoveryTarget(value: BrainDumpSaveValue) {
   return {
@@ -129,7 +127,7 @@ export function TodayBrainDump({
           return;
         }
       }
-      setStatus("idle");
+      if (dayKey(value.workPath, value.logicalDay) === shownDayRef.current) setStatus("idle");
       // mutate() logs the underlying error and resolves null, so the notice
       // can only say that Today did not take the edit (#373).
       const failure = new Error(t(reason));

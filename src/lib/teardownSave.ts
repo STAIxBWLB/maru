@@ -100,15 +100,13 @@ function settleUnmounted<T>(
   describe: (value: T) => TeardownSaveTarget | null,
   t: Translate,
 ): void {
-  const settlement = saver.flushSettled();
-  const attempt = async (): Promise<"failed" | "ok"> => {
-    const settled = await settlement;
+  const failure = saver.flushSettled().then((settled) => {
     const target = settled.status === "failed" ? describe(settled.value) : null;
-    if (
-      settled.status === "failed" &&
-      target &&
-      !(await reportTeardownSaveFailure(target, settled.error, t))
-    ) {
+    return settled.status === "failed" && target ? { target, error: settled.error } : null;
+  });
+  const attempt = async (): Promise<"failed" | "ok"> => {
+    const failed = await failure;
+    if (failed && !(await reportTeardownSaveFailure(failed.target, failed.error, t))) {
       return "failed";
     }
     teardownSaves.delete(entry);

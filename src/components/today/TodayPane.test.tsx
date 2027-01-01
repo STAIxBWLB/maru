@@ -44,6 +44,8 @@ import { todayCalendarPublish, todayFinalizeSetup, todayMutate, todayOpen } from
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+type SetupRequest = Parameters<typeof todayFinalizeSetup>[1];
+
 const SNAPSHOT: TodaySnapshot = {
   logicalDay: "2026-07-21",
   generatedAt: "2026-07-21T03:30:00+09:00",
@@ -439,7 +441,7 @@ describe("TodayPane", () => {
       edit =
         what === "save"
           ? syncPanel.mutate!(addWarning("a"))
-          : syncPanel.finalizeSetup!({} as Parameters<typeof todayFinalizeSetup>[1]);
+          : syncPanel.finalizeSetup!({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest);
     });
     day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
     await act(async () => {
@@ -461,13 +463,69 @@ describe("TodayPane", () => {
     const seen: string[] = [];
     await act(async () => {
       answer();
-      await edit;
+      // A setup that ended for the day before must not lead to Execute.
+      const ended = await edit;
+      if (what === "finished setup") expect(ended).toBeNull();
       await syncPanel.mutate!((current) => {
         seen.push(current.logicalDay);
         return null;
       });
     });
     expect(seen).toEqual(["2026-07-22"]);
+  });
+
+  it("keeps the next day when the reload of a conflict ends after the rollover", async () => {
+    const day = openExecute();
+    await day.pane;
+    const before = await vi.mocked(todayOpen).getMockImplementation()!("", "", "", "", "");
+    let answer: () => void = () => {};
+    vi.mocked(todayMutate).mockRejectedValueOnce(new IpcError({ code: "today_conflict", message: "changed" }));
+    vi.mocked(todayOpen).mockImplementationOnce(
+      () => new Promise((resolve) => (answer = () => resolve(before))),
+    );
+    let edit: Promise<unknown> = Promise.resolve();
+    await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
+    await act(async () => void (await syncPanel.reload!()));
+    vi.mocked(todayMutate).mockResolvedValueOnce({ ...before, revision: "late" });
+    const seen: string[] = [];
+    await act(async () => {
+      answer();
+      await edit;
+      await syncPanel.mutate!((current) => {
+        seen.push(current.logicalDay);
+        return null;
+      });
+    });
+    // The edit is stored on its own day.
+    expect(vi.mocked(todayMutate).mock.calls.map(([, logicalDay]) => logicalDay)).toEqual([
+      SNAPSHOT.logicalDay, SNAPSHOT.logicalDay,
+    ]);
+    expect(seen).toEqual(["2026-07-22"]);
+  });
+
+  it("does not finish a setup of the workspace that was left", async () => {
+    const { root } = await openExecute().pane;
+    const finalizeOfFirst = syncPanel.finalizeSetup!;
+    await act(async () => {
+      root.render(
+        <LocaleContext.Provider
+          value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
+        >
+          <TodayPane
+            route="execute"
+            onRouteChange={() => {}}
+            workPath="/tmp/other"
+            effectiveSettings={DEFAULT_MARU_SETTINGS.tasks}
+            onOpenTasksMode={() => {}}
+          />
+        </LocaleContext.Provider>,
+      );
+    });
+    await act(async () => {
+      expect(await finalizeOfFirst({ logicalDay: SNAPSHOT.logicalDay } as SetupRequest)).toBeNull();
+    });
+    expect(todayFinalizeSetup).not.toHaveBeenCalled();
   });
 
   it.each(["before", "during"])(

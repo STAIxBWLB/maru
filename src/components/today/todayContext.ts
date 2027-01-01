@@ -57,6 +57,10 @@ export interface TodayContextValue {
   reload: () => Promise<TodaySnapshot | null | void>;
 }
 
+/** Names one day of one workspace. */
+export const dayKey = (workPath: string | null, logicalDay = "") =>
+  `${workPath ?? ""}\n${logicalDay}`;
+
 export const TodayContext = createContext<TodayContextValue | null>(null);
 
 export function useToday(): TodayContextValue {

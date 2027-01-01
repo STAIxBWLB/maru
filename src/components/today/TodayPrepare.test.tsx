@@ -166,6 +166,8 @@ interface RenderResult {
   onNavigate: ReturnType<typeof vi.fn>;
   /** Renders a later snapshot. */
   show: (next: TodaySnapshot | null, workPath?: string) => Promise<void>;
+  /** A later snapshot that is stored, but not rendered yet. */
+  stored: (next: TodaySnapshot) => void;
 }
 
 const roots: Root[] = [];
@@ -173,6 +175,7 @@ const roots: Root[] = [];
 async function renderPrepare(
   snapshot: TodaySnapshot = SNAPSHOT,
   mutate: RenderResult["mutate"] = vi.fn(async () => ({ ...snapshot, revision: "rev-2" })),
+  reload: TodayContextValue["reload"] = async () => snapshot,
 ): Promise<RenderResult> {
   const finalizeSetup = vi.fn(async () => ({
     snapshot: {
@@ -194,15 +197,17 @@ async function renderPrepare(
     snapshot,
     loading: false,
     mutate: queue.mutate,
-    reload: async () => snapshot,
+    reload,
     finalizeSetup,
   };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
+  let shownPath = contextValue.workPath;
   const show = (next: TodaySnapshot | null, workPath = contextValue.workPath) => act(async () => {
-    queue.shown(next);
+    queue.shown(next, workPath !== shownPath);
+    shownPath = workPath;
     root.render(
       <LocaleContext.Provider
         value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
@@ -214,7 +219,7 @@ async function renderPrepare(
     );
   });
   await show(snapshot);
-  return { container, root, mutate, finalizeSetup, onNavigate, show };
+  return { container, root, mutate, finalizeSetup, onNavigate, show, stored: queue.shown };
 }
 
 function typeText(el: HTMLTextAreaElement, value: string) {
@@ -529,6 +534,26 @@ describe("TodayPrepare", () => {
       expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saved"));
       expect(container.textContent).not.toContain(translate("ko", "today.prepare.braindump.saving"));
       expect(copies()).toEqual([]);
+    });
+
+    it("leaves the saved status of the next workspace when it fails late", async () => {
+      const answers: ((next: TodaySnapshot | null) => void)[] = [];
+      const { container, show } = await renderPrepare(
+        SNAPSHOT,
+        vi.fn(() => new Promise<TodaySnapshot | null>((resolve) => answers.push(resolve))),
+      );
+      await type(container, "메모 A");
+      await act(async () => sleep(900));
+      await show(SNAPSHOT, "/tmp/other");
+      await type(container, "메모 B");
+      await act(async () => sleep(900));
+      expect(answers).toHaveLength(2);
+      await act(async () => answers[1](SNAPSHOT));
+      const saved = translate("ko", "today.prepare.braindump.saved");
+      expect(container.textContent).toContain(saved);
+      await act(async () => answers[0](null));
+      expect(container.textContent).toContain(saved);
+      expect(copies()).toEqual([["/tmp/work", "today-brain-dump-2026-07-21.txt", "메모 A"]]);
     });
 
     it("is kept as a copy when its workspace has no day any more", async () => {
@@ -1408,6 +1433,37 @@ describe("TodayPrepare", () => {
       expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
     });
 
+    it("runs again when a change that is not rendered yet was stored during a run that found nothing", async () => {
+      const { mutate, stored, finishWith } = await startRun();
+      stored({ ...start, revision: "rev-3" });
+      await finishWith([]);
+      expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    });
+
+    it.each([
+      ["day", { logicalDay: "2026-07-22" }, "/tmp/work"],
+      ["workspace", {}, "/tmp/other"],
+    ])("offers no undo in the next %s when its plan is stored late", async (_what, next, workPath) => {
+      let store: () => void = () => {};
+      const { container, mutate, show } = await renderPrepare(
+        start,
+        vi.fn((mutation) => new Promise<TodaySnapshot>((resolve) => {
+          store = () => resolve({
+            ...start, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
+          });
+        })),
+      );
+      vi.mocked(scanTaskNotes).mockResolvedValue([task]);
+      await autoPlan(container);
+      await show({ ...start, ...next, revision: "rev-20" }, workPath);
+      await act(async () => store());
+      expect(plansOf(mutate)).toHaveLength(1);
+      const undo = Array.from(container.querySelectorAll("button")).find(
+        (button) => button.textContent === translate("ko", "today.prepare.braindump.undo"),
+      )!;
+      expect(undo.disabled).toBe(true);
+    });
+
     it("runs again when the same day changed meanwhile", async () => {
       const { mutate, show, finish } = await startRun();
       await show({ ...start, revision: "rev-3" });
@@ -1562,6 +1618,25 @@ describe("TodayPrepare", () => {
     );
     expect(mutate).not.toHaveBeenCalledWith({ type: "confirmSetup" });
     expect(onNavigate).toHaveBeenCalledWith("execute");
+  });
+
+  it("does not finish the setup of the next day when the day changes during the preflight", async () => {
+    const { container, finalizeSetup, onNavigate } = await renderPrepare(
+      { ...SNAPSHOT, yesterday: [] },
+      undefined,
+      async () => ({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20", yesterday: [] }),
+    );
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(finalizeSetup).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("does not ask about the carryovers of the day before after the rollover", async () => {
+    const { container, show } = await renderPrepare();
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(document.body.querySelector(".today-preflight-dialog")).toBeTruthy();
+    await show({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" });
+    expect(document.body.querySelector(".today-preflight-dialog")).toBeNull();
   });
 
   it("shows the over-capacity warning when the plan exceeds the focus cap", async () => {

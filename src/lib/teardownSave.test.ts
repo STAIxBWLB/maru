@@ -144,6 +144,20 @@ describe("useTeardownFlush", () => {
     expect(save).toHaveBeenCalledTimes(1);
   });
 
+  it("copies the text as it was when the surface was left, also on a later try", async () => {
+    const saver = createDebouncedSaver<string>(() => Promise.reject(new Error("disk full")), 250);
+    saver.schedule("draft.md");
+    let draft = "left";
+    await mount(saver, (value) => ({ workPath: "/work", filePath: value, content: draft }));
+    await act(async () => root?.unmount());
+    root = null;
+    expect((await flushPendingSavesForQuit()).kind).toBe("failed");
+    draft = "opened again";
+    mocks.writeRecoveryCopy.mockClear().mockResolvedValue("recovery/draft.md");
+    expect((await flushPendingSavesForQuit()).kind).toBe("clean");
+    expect(mocks.writeRecoveryCopy.mock.calls.map((call) => call[2])).toEqual(["left"]);
+  });
+
   it("settles the old saver and registers the new one when the saver prop changes", async () => {
     const firstSave = vi.fn();
     const secondSave = vi.fn();
