@@ -330,7 +330,7 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
     let invalid = "its header is not valid YAML";
     let (yaml, rest) = crate::frontmatter::split_yaml(raw).map_err(|_| invalid)?;
     if !rest.lines().next().unwrap_or("").trim().is_empty() {
-        return Err("the \"---\" that ends its header has text behind it, so the header may go on below; put \"---\" on a line of its own and save it");
+        return Err("the \"---\" that ends its header has text behind it, so the header may go on below; if that line is a property, put its name in quotes, as in \"---name\": value, check that the Google ID and the other properties are above the line that ends the header, and save it");
     }
     let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
     if crate::frontmatter::repeats_google_id(yaml) {

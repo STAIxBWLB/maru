@@ -411,12 +411,20 @@ fn a_note_with_a_byte_order_mark_is_held_and_keeps_its_text() {
 #[test]
 fn a_note_whose_header_may_go_on_behind_its_end_is_held_and_keeps_its_text() {
     for first in ["\n", "# mine\n"] {
-        let raw = task("active", "Ship it", "googleTaskId: g-1\n").replacen(
+        let link = "googleTaskId: g-1\ngoogleTaskListId: list-1\n";
+        let raw = task("active", "Ship it", link).replacen(
             "---\n",
             &format!("---\n{first}---custom: keep\n"),
             1,
         );
-        held_untouched(&raw, "has text behind it");
+        held_untouched(&raw, "put its name in quotes");
+
+        // The step the message names keeps the link, so no second task is made.
+        let fx = Fixture::new();
+        fx.note(PATH, &raw.replace("---custom:", "\"---custom\":"));
+        let (row, log) = fx.once(OutboxOp::Upsert, "");
+        assert!(!log.contains("insert"), "{log}");
+        sent((row, log), &["Ship it", "g-1", "list-1"]);
     }
 }
 
