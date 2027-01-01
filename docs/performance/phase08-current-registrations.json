@@ -2502,7 +2502,7 @@
     },
     {
       "path": "src-tauri/src/today_notes.rs",
-      "sha256": "b49f5059b7871862198c9994af16aaf5d107eb399324efb40fdc87104f331da1"
+      "sha256": "bdba0890301f922333d50679157c3a401d1ac3f06305257f866354919bd023a1"
     },
     {
       "path": "src-tauri/src/today_notify.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "c4eb6c164fa99cff40e03afb5ec75a6b7561a14d"
+  "sourceCommit": "96b69009a509233a8e2ff2315a13918964e5285a"
 }
