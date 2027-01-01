@@ -7,6 +7,8 @@
 //! site: the rule broke each time a place had its own check.
 
 use super::*;
+use crate::document::write_version_snapshot_in_transaction;
+use crate::vault_guard::{managed_note, validate_managed_write};
 use serde_json::Value as JsonValue;
 use std::cell::OnceCell;
 use std::process::{Child, Output, Stdio};
@@ -998,6 +1000,7 @@ pub(crate) fn note_to_send(work: &Path, record: &OutboxRecord) -> Result<(String
 /// next for this kind of request.
 pub(crate) fn replace_note(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     op: OutboxOp,
     rel_path: &str,
@@ -1014,6 +1017,15 @@ pub(crate) fn replace_note(
             .canonicalize()
             .map_err(|err| format!("Cannot follow the link {rel_path}: {err}"))?;
     }
+    if let Some((vault, note)) = managed_note(&path)? {
+        // The same as for an edit of its header in the app.
+        validate_managed_write(&vault, &note, updated).map_err(|err| {
+            format!("{rel_path} is the managed note {note} of the workspace {vault}, and it does not have the properties that this workspace asks for ({err}). Correct them in that note")
+        })?;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        let summary = "managed-write auto snapshot";
+        write_version_snapshot_in_transaction(lease, &vault, &note, &stem, raw, summary)?;
+    }
     let written = workspace.replace(&path, raw, updated);
     written.map_err(|err| {
         if op.is_calendar() {
@@ -1028,6 +1040,7 @@ pub(crate) fn replace_note(
 /// when the line was not there yet. The error is the reason to hold the record.
 pub(super) fn mark_note(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
     raw: &str,
@@ -1037,7 +1050,7 @@ pub(super) fn mark_note(
             if marked == raw {
                 return Ok(None);
             }
-            replace_note(workspace, work, record.op, &record.task_path, raw, &marked)?;
+            replace_note(workspace, lease, work, record.op, &record.task_path, raw, &marked)?;
             Ok(Some(marked))
         })
         .map_err(|err| {
@@ -1130,7 +1143,9 @@ fn unmark_note(
         if updated == note.raw {
             return Ok(());
         }
-        replace_note(workspace, work, record.op, &note.rel, &note.raw, &updated)
+        replace_note(
+            workspace, lease, work, record.op, &note.rel, &note.raw, &updated,
+        )
     };
     write().map_err(|err| line_kept(record, &note.rel, &err))
 }
@@ -1232,7 +1247,7 @@ fn keep_container(
         key,
         Some(FrontmatterValue::String(container.to_string())),
     )?;
-    replace_note(workspace, work, record.op, rel, raw, &updated).map_err(|err| {
+    replace_note(workspace, lease, work, record.op, rel, raw, &updated).map_err(|err| {
         if unmarked != raw {
             return line_kept(record, rel, &err);
         }
@@ -1417,7 +1432,7 @@ pub(super) fn settle_deleted_event(
         linked.push(note);
     }
     for note in linked {
-        crate::calendar_sync::forget_event(workspace, work, &note.rel, &note.raw)?;
+        crate::calendar_sync::forget_event(workspace, lease, work, &note.rel, &note.raw)?;
     }
     crate::calendar_sync::forget_ledger_event(work, &call.google_task_id)
 }

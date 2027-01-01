@@ -250,7 +250,7 @@ pub(crate) fn load_registry() -> Result<WorkspaceRegistry, String> {
 
 /// The registry as `load_registry` sees it, without publishing a legacy
 /// `vaults.json` migration: read paths must never write the registry.
-fn load_registry_readonly() -> Result<WorkspaceRegistry, String> {
+pub(crate) fn load_registry_readonly() -> Result<WorkspaceRegistry, String> {
     let mut registry: WorkspaceRegistry = match fs::read_to_string(workspace_registry_path()?) {
         Ok(content) => serde_json::from_str(&content)
             .map_err(|error| format!("Failed to parse workspace list: {error}"))?,

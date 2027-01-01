@@ -30,7 +30,7 @@
 // calendar are never touched.
 
 use crate::atask_lock::AtaskWorkspaceLock;
-use crate::atomic_file::{write_atomic, PathTransactionParent};
+use crate::atomic_file::{write_atomic, PathTransactionLease, PathTransactionParent};
 use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::inbox_settings::workspace_config_path;
 use crate::today::parse_timezone;
@@ -238,6 +238,7 @@ fn link_value(frontmatter: &JsonValue, keys: [&str; 2]) -> Option<String> {
 /// `raw`, so only what is missing is filled.
 pub(crate) fn write_back_event_id(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
     raw: &str,
@@ -268,7 +269,15 @@ pub(crate) fn write_back_event_id(
     if updated == raw {
         return Ok(());
     }
-    crate::today_outbox::replace_note(workspace, work, record.op, &record.task_path, raw, &updated)
+    crate::today_outbox::replace_note(
+        workspace,
+        lease,
+        work,
+        record.op,
+        &record.task_path,
+        raw,
+        &updated,
+    )
 }
 
 /// A write conflict tells the person to refresh Tasks, which does not help with
@@ -302,6 +311,7 @@ pub(crate) fn remember_event(work: &Path, record: &OutboxRecord) -> Result<(), S
 /// still points at this event.
 pub(crate) fn forget_event(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     rel_path: &str,
     raw: &str,
@@ -317,7 +327,7 @@ pub(crate) fn forget_event(
             .map_err(|err| format!("{err} ({rel_path})"))?;
     }
     let op = crate::today_outbox::OutboxOp::CalendarDelete;
-    crate::today_outbox::replace_note(workspace, work, op, rel_path, raw, &updated)
+    crate::today_outbox::replace_note(workspace, lease, work, op, rel_path, raw, &updated)
 }
 
 pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {

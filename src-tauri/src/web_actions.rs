@@ -427,6 +427,7 @@ pub fn web_action_repair_task_list_linkage(
     };
     let mut paths = repair_paths(&work)?;
     paths.push(lexical_work);
+    paths.extend(crate::vault_guard::managed_versions(&paths)?);
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
@@ -601,7 +602,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // as the shared frontmatter implementation produced them, and refuses a
     // note that changed since it was read.
     if updated_note != raw {
-        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
+        replace_note(workspace, lease, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
             let err = err.replace("Refresh Tasks and make a new edit", "Check the note");
             repair_conflict(format!("Cannot write the new list into {rel}: {err}. Check that Maru can write into the folder of this note, then repair the task list again"))
         })?;
@@ -612,7 +613,15 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         let restored = if updated_note == raw {
             Ok(())
         } else {
-            replace_note(workspace, &work, record.op, &rel, &updated_note, &raw)
+            replace_note(
+                workspace,
+                lease,
+                &work,
+                record.op,
+                &rel,
+                &updated_note,
+                &raw,
+            )
         };
         let note = restored.map_or_else(
             |kept| format!("{rel} got the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the list in googleTaskListId of this note, so check it first"),

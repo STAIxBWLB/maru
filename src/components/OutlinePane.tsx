@@ -36,7 +36,7 @@ import {
   chooseFiles,
   chooseWorkspaceDirectory,
 } from "../lib/api";
-import { frontmatterScalar } from "../lib/document";
+import { descriptionLength, frontmatterScalar } from "../lib/document";
 import {
   clearExplorerDragPayload,
   clearFileQueueDragPayload,
@@ -1188,7 +1188,7 @@ function DescriptionInput({ value, readOnly = false, onCommit }: DescriptionInpu
   useEffect(() => {
     setDraft(value);
   }, [value]);
-  const count = [...draft].length;
+  const count = descriptionLength(draft);
   return (
     <div className="inspector-description">
       <textarea

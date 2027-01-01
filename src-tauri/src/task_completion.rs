@@ -116,11 +116,12 @@ fn policy(content: &str) -> Result<Policy, IpcError> {
     Ok(Policy {
         required,
         revision,
+        // As Tasks and execution claims read it: a block text ends in a line break.
         task_id: parts
             .meta
             .get("taskId")
             .and_then(YamlValue::as_str)
-            .map(str::to_owned),
+            .map(|id| id.trim().to_owned()),
         raw_required,
         raw_revision,
     })

@@ -436,6 +436,7 @@ fn transaction_request_with(
             rel,
         )?);
     }
+    paths.extend(crate::vault_guard::managed_versions(&paths)?);
     paths.extend(send_lock::announced(work));
     PathTransactionRequest::new(paths)?
         .require_parent(work)?
@@ -1248,15 +1249,16 @@ fn write_back_provider_ids(
     call.task_path = rel_path;
     lease.ensure_covered([work.join(&call.task_path)])?;
     if call.op.is_calendar() {
-        crate::calendar_sync::write_back_event_id(workspace, work, call, &raw)?;
+        crate::calendar_sync::write_back_event_id(workspace, lease, work, call, &raw)?;
     } else {
-        write_back_task_id(workspace, work, call, &raw)?;
+        write_back_task_id(workspace, lease, work, call, &raw)?;
     }
     send_gate::unmark_answered(workspace, lease, work, call)
 }
 
 fn write_back_task_id(
     workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
     work: &Path,
     record: &OutboxRecord,
     raw: &str,
@@ -1284,7 +1286,15 @@ fn write_back_task_id(
     if updated == raw {
         return Ok(());
     }
-    send_gate::replace_note(workspace, work, record.op, &record.task_path, raw, &updated)
+    send_gate::replace_note(
+        workspace,
+        lease,
+        work,
+        record.op,
+        &record.task_path,
+        raw,
+        &updated,
+    )
 }
 
 /// An update of an item that has an ID. It still has to land when Google does not
@@ -1651,7 +1661,7 @@ fn drain_record(
                 } else if call.op.creates_remote() && call.google_task_id.is_empty() {
                     lease.ensure_covered([work.join(&call.task_path)])?;
                     // The line is in the note before the record can become Syncing.
-                    match send_gate::mark_note(&workspace, work, call, raw) {
+                    match send_gate::mark_note(&workspace, lease, work, call, raw) {
                         Ok(written) => marked = written.map(|now| (raw.clone(), now)),
                         Err(reason) => decision = Decision::Hold(reason),
                     }
@@ -2035,6 +2045,7 @@ fn drain_record(
                         // that stays names a request that still waits for this note.
                         let restored = send_gate::replace_note(
                             &workspace,
+                            lease,
                             work,
                             call.op,
                             &call.task_path,

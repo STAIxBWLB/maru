@@ -141,16 +141,22 @@ fn maru_writes_only_into_the_text_it_judged() {
         }
         assert_eq!(send_gate::note_changed(fx.work(), &call, &now), None);
         let lock = AtaskWorkspaceLock::acquire(fx.work()).unwrap();
-        send_gate::mark_note(&lock, fx.work(), &call, &judged).unwrap_err();
-        call.google_task_id = "g-9".to_string();
-        if op.is_calendar() {
-            let judged = event("Meet", "");
-            crate::calendar_sync::write_back_event_id(&lock, fx.work(), &call, &judged)
-                .unwrap_err();
-            crate::calendar_sync::forget_event(&lock, fx.work(), PATH, &text("Meet")).unwrap_err();
-        } else {
-            write_back_task_id(&lock, fx.work(), &call, &judged).unwrap_err();
-        }
+        let request = outbox_transaction_request(fx.work()).unwrap();
+        with_path_transactions(request, |lease| {
+            send_gate::mark_note(&lock, lease, fx.work(), &call, &judged).unwrap_err();
+            call.google_task_id = "g-9".to_string();
+            if op.is_calendar() {
+                let judged = event("Meet", "");
+                crate::calendar_sync::write_back_event_id(&lock, lease, fx.work(), &call, &judged)
+                    .unwrap_err();
+                crate::calendar_sync::forget_event(&lock, lease, fx.work(), PATH, &text("Meet"))
+                    .unwrap_err();
+            } else {
+                write_back_task_id(&lock, lease, fx.work(), &call, &judged).unwrap_err();
+            }
+            Ok(())
+        })
+        .unwrap();
         assert_eq!(fx.read(PATH), now);
     }
 }
@@ -633,6 +639,49 @@ fn a_note_file_that_is_a_link_stays_a_link() {
     sent((fx.drained(&record), fx.log()), &["tasks insert"]);
     assert!(is_link(&fx));
     assert!(fx.read(target).contains("googleTaskId: g-1"));
+}
+
+#[test]
+fn a_link_to_a_managed_note_is_written_like_an_edit_of_that_note() {
+    const TARGET: &str = "vault/notes/ship.md";
+    let schema =
+        "description: Ship it\ntype: insight\ndomain: operations\ntopics:\n  - \"[[ops]]\"\n";
+    for (extra, valid) in [(schema, true), ("description: Ship it\n", false)] {
+        let home = crate::atomic_file::phase08_06::Home::new();
+        let fx = Fixture::new();
+        fx.config();
+        let raw = task("active", "Ship it", extra);
+        fx.note(TARGET, &raw);
+        fs::create_dir_all(fx.work().join("tasks/active")).unwrap();
+        symlink(fx.work().join(TARGET), fx.work().join(PATH)).unwrap();
+        // As registered: not the real path on macOS.
+        let vault = fx.work().join("vault");
+        crate::scratchpad::phase08_08::registry(&vault, "managed");
+        let record = fx.queue(OutboxOp::Upsert, PATH, "");
+        let drained = fx.drained(&record);
+        let versions = || fs::read_dir(vault.join(".maru/versions")).map_or(0, |dir| dir.count());
+        if valid {
+            sent((drained, fx.log()), &["tasks insert"]);
+            assert!(fx.read(TARGET).contains("googleTaskId: g-1"));
+            // The line of the request and the ID are two writes.
+            assert_eq!(versions(), 2);
+        } else {
+            let reason = drained.last_error.unwrap_or_default();
+            for part in [
+                PATH,
+                "managed note notes/ship.md",
+                "Correct them in that note",
+            ] {
+                assert!(reason.contains(part), "{reason}");
+            }
+            assert_eq!(
+                (fx.log(), fx.read(TARGET), versions()),
+                (String::new(), raw, 0)
+            );
+        }
+        assert!(fx.work().join(PATH).is_symlink());
+        drop(home);
+    }
 }
 
 #[test]

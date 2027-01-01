@@ -1303,9 +1303,14 @@ fn the_line_of_an_unknown_insert_in_two_notes_holds_it() {
 fn a_write_conflict_names_the_next_step_for_its_kind_of_note() {
     let fx = Fixture::new();
     fx.note(PATH, &event("Meet", ""));
-    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(fx.work()).unwrap();
-    let conflict =
-        |op| send_gate::replace_note(&workspace, fx.work(), op, PATH, "older", "new").unwrap_err();
+    let work = fx.work();
+    let workspace = crate::atask_lock::AtaskWorkspaceLock::acquire(work).unwrap();
+    let conflict = |op| {
+        with_path_transactions(outbox_transaction_request(work).unwrap(), |lease| {
+            send_gate::replace_note(&workspace, lease, work, op, PATH, "older", "new")
+        })
+        .unwrap_err()
+    };
     let calendar = conflict(OutboxOp::CalendarUpsert);
     assert!(
         calendar.contains("run the calendar sync again"),

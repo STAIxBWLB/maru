@@ -15,10 +15,10 @@
 //! appended via fs, the sole exception to MCP-only vault writes).
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::vault::parse_frontmatter;
-use crate::vault_list::load_registry;
+use crate::vault_list::{load_registry, load_registry_readonly};
 
 pub const VAULT_NOTE_TYPES: [&str; 8] = [
     "insight",
@@ -104,8 +104,9 @@ fn validate_note_content(content: &str) -> VaultSchemaReport {
 
     match meta.get("description") {
         Some(Value::String(s)) if !s.trim().is_empty() => {
-            // A block text (`|`) ends in a line break that nobody typed.
-            let length = s.trim_end_matches('\n').chars().count();
+            // A block text (`|`) ends in one line break that nobody typed. The
+            // counter in the properties panel leaves out the same one.
+            let length = s.strip_suffix('\n').unwrap_or(s).chars().count();
             if length > DESCRIPTION_MAX {
                 issues.push(issue(
                     "description",
@@ -250,6 +251,53 @@ pub fn validate_managed_write(
     Err(format!("Managed vault schema check failed — {detail}"))
 }
 
+/// The managed workspaces that have one of `paths`, as registered, each with the
+/// real path that led to it. A path can lead there through a link. A workspace in
+/// another one has its own policy, so the innermost one counts.
+fn managed_homes(paths: &[PathBuf]) -> Result<Vec<(String, PathBuf, PathBuf)>, String> {
+    let roots: Vec<_> = load_registry_readonly()?
+        .workspaces
+        .into_iter()
+        .filter_map(|root| Some((Path::new(&root.path).canonicalize().ok()?, root)))
+        .collect();
+    if roots.iter().all(|(_, root)| root.write_policy != "managed") {
+        return Ok(Vec::new());
+    }
+    Ok(paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .filter_map(|real| {
+            let (home, root) = roots
+                .iter()
+                .filter(|(home, _)| real.starts_with(home))
+                .max_by_key(|(home, _)| home.components().count())?;
+            (root.write_policy == "managed").then(|| (root.path.clone(), home.clone(), real))
+        })
+        .collect())
+}
+
+/// The managed note behind `path`: its workspace and its path there.
+pub(crate) fn managed_note(path: &Path) -> Result<Option<(String, String)>, String> {
+    let homes = managed_homes(&[path.to_path_buf()])?;
+    Ok(homes.into_iter().find_map(|(root, home, real)| {
+        let rel = real.strip_prefix(home).ok()?.to_string_lossy();
+        let rel = rel.replace('\\', "/");
+        is_vault_note(&rel).then_some((root, rel))
+    }))
+}
+
+/// Where the versions of the managed notes behind `paths` are stored. A write to
+/// such a note needs this folder in its transaction.
+pub(crate) fn managed_versions(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut folders: Vec<_> = managed_homes(paths)?
+        .into_iter()
+        .map(|(_, home, _)| home.join(".maru/versions"))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    Ok(folders)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +317,23 @@ mod tests {
         assert!(!report.valid);
         let domain = report.issues.iter().find(|i| i.field == "domain").unwrap();
         assert_eq!(domain.code, "missing");
+    }
+
+    #[test]
+    fn only_the_line_break_that_ends_a_block_text_is_left_out() {
+        let long = "가".repeat(DESCRIPTION_MAX);
+        for (text, fits) in [
+            (format!("description: |\n  {long}\n"), true),
+            (format!("description: \"{long}\\n\"\n"), true),
+            (format!("description: \"{long}\\n\\n\"\n"), false),
+            (format!("description: |+\n  {long}\n\n"), false),
+        ] {
+            let from = VALID_NOTE.find("description:").unwrap();
+            let to = VALID_NOTE.find("type:").unwrap();
+            let content = [&VALID_NOTE[..from], &text, &VALID_NOTE[to..]].concat();
+            let report = vault_validate_note(content, "notes/a.md".to_string()).unwrap();
+            assert_eq!(report.valid, fits, "{text}: {:?}", report.issues);
+        }
     }
 
     #[test]
