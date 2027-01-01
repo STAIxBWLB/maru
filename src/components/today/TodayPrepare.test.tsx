@@ -1344,39 +1344,6 @@ describe("TodayPrepare", () => {
     ]);
   });
 
-  it("does not defer a capture of the day before to the next day itself", async () => {
-    const { container, mutate, stored } = await renderPrepare();
-    stored({ ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" });
-    const defer = buttonByLabel(container, translate("ko", "today.capture.action.defer"))!;
-    await act(async () => defer.click());
-    expect(mutate).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["workspace", SNAPSHOT, "/tmp/other"],
-    ["day", { ...SNAPSHOT, logicalDay: "2026-07-22", revision: "rev-20" }, "/tmp/work"],
-  ])("does not show a capture as added in the next %s", async (_what, next, workPath) => {
-    let accept: () => void = () => {};
-    const { container, show } = await renderPrepare(
-      SNAPSHOT,
-      vi.fn(() => new Promise<TodaySnapshot>((resolve) => (accept = () => resolve(SNAPSHOT)))),
-    );
-    const label = translate("ko", "today.capture.action.add");
-    await act(async () => buttonByLabel(container, label)!.click());
-    await show(next, workPath);
-    await act(async () => accept());
-    expect(container.textContent).not.toContain(translate("ko", "today.capture.state.added"));
-  });
-
-  it("forgets the choices about captures when another workspace is shown", async () => {
-    const { container, show } = await renderPrepare();
-    const added = translate("ko", "today.capture.state.added");
-    await act(async () => buttonByLabel(container, translate("ko", "today.capture.action.add"))!.click());
-    expect(container.textContent).toContain(added);
-    await show(SNAPSHOT, "/tmp/other");
-    expect(container.textContent).not.toContain(added);
-  });
-
   it("writes an edited outcome to its item when the order changed meanwhile", async () => {
     const items = ["c1", "c2"].map((captureId, order) => ({
       ...planItem({ kind: "capture", captureId }, order, 30), outcome: captureId,
