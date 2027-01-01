@@ -279,7 +279,7 @@ function defaultTaskRows() {
       TASK_DONE,
       TASK_DONE_TITLE,
       "done",
-      { done: FIXTURE_DAY, completedAt: "2026-07-21T09:05:00+09:00" },
+      { done: FIXTURE_DAY, completedAt: "2026-07-21T09:05:00+09:00", googleTaskId: "gt-1" },
       "archive",
     ),
   ];
@@ -910,17 +910,86 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
             : state.events,
         );
       },
+      // Like the backend: the one answer about which note an item means. The
+      // event log also closes a note here, because the scan rows do not move.
+      read_today_notes: (args) => {
+        const day = String(args.logicalDay);
+        type Row = Record<string, unknown> & {
+          relPath: string;
+          displayTitle?: string;
+          frontmatter: Record<string, unknown>;
+        };
+        // The time of the completion; null after an undo.
+        const closedBy = new Map<string, string | null>();
+        for (const event of state.events as {
+          ts: string;
+          kind: string;
+          taskId: string;
+          payload?: { taskPath?: string };
+        }[]) {
+          const path = event.payload?.taskPath ?? event.taskId;
+          if (event.kind === "task_completed") closedBy.set(path, event.ts);
+          if (event.kind === "task_reopened") closedBy.set(path, null);
+        }
+        const items: Record<string, unknown> = {};
+        const completed: unknown[] = [];
+        for (const row of clone(state.taskRows) as Row[]) {
+          const logged = closedBy.get(row.relPath);
+          const at = logged ?? row.frontmatter.completedAt;
+          const done = logged === undefined ? row.frontmatter.status === "done" : logged !== null;
+          const note = { ...row, status: done ? "done" : "active", earlierPaths: [] };
+          const item = { state: done ? "closed" : "open", note };
+          items[row.relPath] = item;
+          if (row.frontmatter.taskId) items[String(row.frontmatter.taskId)] = item;
+          if (done && (row.frontmatter.done === day || logged?.startsWith(day))) {
+            completed.push({
+              title: String(row.displayTitle ?? row.frontmatter.title ?? row.relPath),
+              completedAt: at,
+              note,
+            });
+          }
+        }
+        // The seeded carryovers have no scan rows of their own.
+        for (const entry of state.snapshot.yesterday as { taskId: string; title: string; status: string }[]) {
+          if (items[entry.taskId]) continue;
+          const done = entry.status === "done";
+          const relPath = `tasks/${done ? "archive" : "active"}/${entry.taskId}.md`;
+          items[entry.taskId] = {
+            state: done ? "closed" : "open",
+            note: {
+              path: `${injected.workPath}/${relPath}`,
+              relPath,
+              fileName: `${entry.taskId}.md`,
+              revision: `seed-${entry.taskId}`,
+              bucket: done ? "archive" : "active",
+              sizeBytes: 128,
+              updatedAt: null,
+              frontmatter: { taskId: entry.taskId, title: entry.title, status: entry.status },
+              status: done ? "done" : "active",
+              earlierPaths: [],
+            },
+          };
+        }
+        return { logicalDay: day, completed, items };
+      },
       task_transition: (args) => {
         const request = args.request as {
           taskId: string;
           taskPath: string;
           kind: string;
+          date: string;
           nowIso?: string | null;
         };
         state.transitionCounter += 1;
         state.events.push({
-          ts: request.nowIso ?? "2026-07-21T12:00:00+09:00",
-          kind: request.kind === "complete" ? "task_completed" : `task_${request.kind}ed`,
+          // The day of the fixture: `nowIso` is the real time of the run.
+          ts: `${request.date}T12:00:00+09:00`,
+          kind: {
+            complete: "task_completed",
+            reopen: "task_reopened",
+            defer: "task_deferred",
+            cancel: "task_cancelled",
+          }[request.kind],
           taskId: request.taskId,
           payload: { taskPath: request.taskPath },
         });

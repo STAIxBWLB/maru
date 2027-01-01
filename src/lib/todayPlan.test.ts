@@ -255,6 +255,35 @@ describe("buildDeterministicPlan", () => {
   });
 });
 
+describe("items that name a note by another key", () => {
+  const PATH = "tasks/active/a.md";
+  const planOf = (args: Partial<Parameters<typeof buildDeterministicPlan>[0]>) => {
+    const built = buildDeterministicPlan({
+      logicalDay: DAY, inputRevision: "rev-1", tasks: [], acceptedCaptures: [], yesterday: [], ...args,
+    });
+    return [...built.top, ...built.flexible, ...built.overflow].map((entry) => entry.itemRef);
+  };
+  const tasks = [task({ taskId: "t1", relPath: PATH })];
+  const noteKeyOf = (id: string) => (id === PATH ? "t1" : undefined);
+
+  it("keeps the reference that the plan has", () => {
+    const pinned = plan({ top: [item({ key: `task:${PATH}` })] });
+    expect(planOf({ tasks, pinned, noteKeyOf })).toEqual([{ kind: "task", taskId: PATH }]);
+  });
+
+  it("does not place the note of an item that asks for a decision", () => {
+    const yesterday: YesterdayItem[] = [{ taskId: PATH, title: "a", status: "todo", resolution: null }];
+    expect(planOf({ tasks, yesterday, noteKeyOf })).toEqual([]);
+  });
+
+  it("does not place a note whose path names another note", () => {
+    const reused = [task({ relPath: PATH })];
+    expect(planOf({ tasks: reused })).toEqual([{ kind: "task", taskId: PATH }]);
+    expect(planOf({ tasks: reused, noteKeyOf: () => "tasks/archive/a.md" })).toEqual([]);
+    expect(planOf({ tasks: reused, noteKeyOf: () => null })).toEqual([]);
+  });
+});
+
 describe("capacity math", () => {
   const busy = (entries: Array<[string, string]>): CalendarCommitment[] =>
     entries.map(([startIso, endIso]) => ({ title: "busy", startIso, endIso, source: "test" }));
@@ -402,6 +431,19 @@ describe("preserveProtected", () => {
     const merged = preserveProtected(existing, proposed);
     expect(merged.top.map((entry) => planItemRefKey(entry.itemRef))).toEqual(["task:pinned"]);
     expect(merged.flexible.map((entry) => planItemRefKey(entry.itemRef))).toEqual(["task:other"]);
+  });
+
+  it("makes room in the top lane for a protected item", () => {
+    const existing = plan({ top: [item({ key: "task:chosen", lane: "top", order: 0 })] });
+    const proposed = plan({
+      top: ["a", "b"].map((id, order) => item({ key: `task:${id}`, lane: "top", order })),
+      flexible: [item({ key: "task:c", lane: "flexible", order: 0 })],
+    });
+    const merged = preserveProtected(existing, proposed, { manualOrder: new Set(["task:chosen"]) }, 2);
+    const rows = (items: typeof merged.top) =>
+      items.map(({ itemRef, lane, order }) => [planItemRefKey(itemRef), lane, order]);
+    expect(rows(merged.top)).toEqual([["task:a", "top", 0], ["task:chosen", "top", 1]]);
+    expect(rows(merged.flexible)).toEqual([["task:b", "flexible", 0], ["task:c", "flexible", 1]]);
   });
 
   it("returns the proposal unchanged without an existing plan", () => {
@@ -625,6 +667,20 @@ describe("createAutoPlanner", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(mutate).not.toHaveBeenCalled();
     expect(autoPlanner.running).toBe(false);
+  });
+
+  it("plans again when the snapshot moved on before the plan could be stored", async () => {
+    const mutate = vi.fn(async () => {
+      snapshot = { ...snapshot, revision: "rev-2" };
+      throw new Error("outdated");
+    });
+    const { autoPlanner, invokePlan } = planner({ mutate });
+    invokePlan.mockResolvedValueOnce(plan());
+    autoPlanner.schedule("tasks");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(mutate).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(invokePlan.mock.calls.map(([ctx]) => ctx.inputRevision)).toEqual(["rev-1", "rev-2"]);
   });
 
   it("keeps a single active run and re-runs with the latest reason", async () => {

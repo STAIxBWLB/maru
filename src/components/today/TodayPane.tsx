@@ -31,7 +31,11 @@ import {
   type TodaySnapshot,
 } from "../../lib/today";
 import { PaneResizeHandle } from "../ui/PaneResizeHandle";
-import { TodayContext, type TodayContextValue } from "./todayContext";
+import {
+  TodayContext,
+  type TodayContextValue,
+  type TodayMutationBuilder,
+} from "./todayContext";
 import { TodayCalendarSyncPanel } from "./TodayCalendarSyncPanel";
 import { TodayExecute } from "./TodayExecute";
 import { TodayPrepare } from "./TodayPrepare";
@@ -231,7 +235,9 @@ export const TodayPane = memo(function TodayPane({
   }, [refreshRequestEpoch, reload]);
 
   const mutate = useCallback(
-    (mutation: TodayMutation): Promise<TodaySnapshot | null> => {
+    (source: TodayMutation | TodayMutationBuilder): Promise<TodaySnapshot | null> => {
+      // A command that outlived a change of workspace still holds the old mutate.
+      if (workPathRef.current !== workPath) return Promise.resolve(null);
       const identity = paneIdentityRef.current;
       return new Promise<TodaySnapshot | null>((resolve) => {
         const run = async () => {
@@ -241,28 +247,24 @@ export const TodayPane = memo(function TodayPane({
             return;
           }
 
-          const prepareMutation = (
-            source: TodayMutation,
-            revision: string,
-          ): TodayMutation =>
-            source.type === "setPlan"
+          const prepareMutation = (base: TodaySnapshot): TodayMutation | null => {
+            const mutation = typeof source === "function" ? source(base) : source;
+            return mutation?.type === "setPlan"
               ? {
-                  ...source,
-                  plan: { ...source.plan, inputRevision: revision },
+                  ...mutation,
+                  plan: { ...mutation.plan, inputRevision: base.revision },
                 }
-              : source;
+              : mutation;
+          };
 
           const execute = async (
             base: TodaySnapshot,
             retryOnConflict: boolean,
           ): Promise<TodaySnapshot | null> => {
+            const mutation = prepareMutation(base);
+            if (!mutation) return null;
             try {
-              return await todayMutate(
-                workPath,
-                base.logicalDay,
-                base.revision,
-                prepareMutation(mutation, base.revision),
-              );
+              return await todayMutate(workPath, base.logicalDay, base.revision, mutation);
             } catch (err) {
               if (!retryOnConflict || !isTodayConflict(err)) throw err;
               const fresh = await todayOpen(
@@ -281,7 +283,9 @@ export const TodayPane = memo(function TodayPane({
             const next = await execute(current, true);
             if (identity === paneIdentityRef.current) {
               if (next) applySnapshot(next);
-              if (mutation.type === "setCalendarSync") setSelectionError(null);
+              if (typeof source !== "function" && source.type === "setCalendarSync") {
+                setSelectionError(null);
+              }
             }
             resolve(next);
           } catch (err) {

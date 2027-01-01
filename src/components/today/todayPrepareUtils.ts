@@ -3,6 +3,7 @@
 
 import type { CaptureCandidate, DailyPlanV1, PlanItemRef, TodaySnapshot } from "../../lib/today";
 import type { TaskEntry } from "../../lib/tasks";
+import type { TodayMutationBuilder } from "./todayContext";
 
 /** Empty plan used as the base when the day's first plan edit (capture add /
  *  manual outcome) lands before any planner run produced one. */
@@ -18,6 +19,19 @@ export function emptyPlanShell(snapshot: TodaySnapshot): DailyPlanV1 {
   };
 }
 
+/** A change of the plan for the write queue. It is for one day only: after a
+ *  rollover the plan belongs to another one. */
+export function planEdit(
+  logicalDay: string,
+  edit: (plan: DailyPlanV1) => DailyPlanV1 | null,
+): TodayMutationBuilder {
+  return (current) => {
+    if (current.logicalDay !== logicalDay) return null;
+    const plan = edit(current.plan ?? emptyPlanShell(current));
+    return plan && { type: "setPlan", plan };
+  };
+}
+
 /** Stable task key, mirroring todayPlan.ts `taskKey`. */
 export function taskKeyOf(task: TaskEntry): string {
   return task.taskId ?? task.relPath;
@@ -28,21 +42,14 @@ export function captureChannel(candidate: CaptureCandidate): string {
   return candidate.provider || "unknown";
 }
 
-/** Display title for a plan item ref: task title, capture title, else the
- *  raw id (honest fallback when the source row has not loaded yet). */
+/** Display title for a plan item ref without its note: the capture title, else
+ *  the readable part of the id. `noteTitle` gives the title of a task. */
 export function resolveRefTitle(
   ref: PlanItemRef,
-  tasks: TaskEntry[],
   captures: CaptureCandidate[],
   untitled = "Untitled task",
 ): string {
-  if (ref.kind === "task") {
-    return (
-      tasks.find(
-        (task) => taskKeyOf(task) === ref.taskId || task.relPath === ref.taskId,
-      )?.title ?? humanizeTaskIdentifier(ref.taskId, untitled)
-    );
-  }
+  if (ref.kind === "task") return humanizeTaskIdentifier(ref.taskId, untitled);
   return (
     captures.find((capture) => capture.captureId === ref.captureId)?.title ??
     humanizeTaskIdentifier(ref.captureId, untitled)

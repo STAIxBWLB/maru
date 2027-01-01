@@ -25,6 +25,9 @@ interface TaskFormFieldsProps {
    *  completion/cancellation must flow through `task_transition` (hash guard,
    *  outbox, events), never through this generic details save. */
   lifecycleStatusLocked?: boolean;
+  /** Another key is another task and drops the draft. By default the `taskId`
+   *  of the entry, or its path. */
+  taskKey?: string;
 }
 
 interface TaskDetailDraft {
@@ -50,6 +53,7 @@ export function TaskFormFields({
   onDirtyChange,
   onRefresh,
   lifecycleStatusLocked = false,
+  taskKey = entry.taskId ?? entry.relPath,
 }: TaskFormFieldsProps) {
   const { t } = useTranslation();
   const [title, setTitle] = useState("");
@@ -68,7 +72,6 @@ export function TaskFormFields({
   // Never combine them into an editable draft across different revisions.
   const detail = metadata?.relPath === entry.relPath ? metadata : null;
   const ready = !loading && !!detail?.revision && detail.revision === entry.revision;
-  const taskKey = entry.taskId ?? entry.relPath;
 
   useEffect(() => {
     setConflict(false);

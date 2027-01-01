@@ -3,9 +3,12 @@
 import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { IpcError } from "../../lib/ipcError";
 import { LocaleContext, t as translate } from "../../lib/i18n";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
 import type { TodayRoute, TodaySnapshot } from "../../lib/today";
+import type { TodayContextValue } from "./todayContext";
+import { emptyPlanShell, planEdit } from "./todayPrepareUtils";
 import { TodayPane } from "./TodayPane";
 
 vi.mock("../../lib/today", async (importOriginal) => {
@@ -18,12 +21,17 @@ vi.mock("../../lib/today", async (importOriginal) => {
   };
 });
 
-const syncPanel = vi.hoisted(() => ({ reload: null as null | (() => Promise<unknown>) }));
+const syncPanel = vi.hoisted(() => ({
+  reload: null as null | (() => Promise<unknown>),
+  mutate: null as null | TodayContextValue["mutate"],
+}));
 vi.mock("./TodaySyncStatus", async () => {
   const { useToday } = await import("./todayContext");
   return {
     TodaySyncStatus: () => {
-      syncPanel.reload = useToday().reload;
+      const today = useToday();
+      syncPanel.reload = today.reload;
+      syncPanel.mutate = today.mutate;
       return null;
     },
   };
@@ -343,10 +351,81 @@ describe("TodayPane", () => {
     expect(onRouteChange).toHaveBeenCalledWith("prepare");
   });
 
+  /** Puts one more warning into the plan: an edit that shows what it was built on. */
+  const addWarning = (text: string) =>
+    planEdit(SNAPSHOT.logicalDay, (plan) => ({ ...plan, warnings: [...plan.warnings, text] }));
+  const sentWarnings = () =>
+    vi.mocked(todayMutate).mock.calls.map(([path, , revision, mutation]) => [
+      path, revision, mutation.type === "setPlan" ? mutation.plan.warnings : null,
+    ]);
+  const openExecute = () => {
+    let stored: TodaySnapshot = { ...SNAPSHOT, dayState: "executing", route: "execute" };
+    let revision = 1;
+    vi.mocked(todayOpen).mockImplementation(async () => stored);
+    vi.mocked(todayMutate).mockImplementation(async (_path, _day, _revision, mutation) => {
+      revision += 1;
+      stored = {
+        ...stored,
+        revision: `rev-${revision}`,
+        plan: mutation.type === "setPlan" ? mutation.plan : stored.plan,
+      };
+      return stored;
+    });
+    return {
+      change: (next: Partial<TodaySnapshot>) => (stored = { ...stored, ...next }),
+      pane: renderPane({ route: "execute", workPath: "/tmp/work" }),
+    };
+  };
+
+  it("builds a queued plan edit on the result of the one before", async () => {
+    await openExecute().pane;
+    await act(async () => {
+      const first = syncPanel.mutate!(addWarning("a"));
+      const second = syncPanel.mutate!(addWarning("b"));
+      await Promise.all([first, second]);
+    });
+    expect(sentWarnings()).toEqual([
+      ["/tmp/work", "rev-1", ["a"]],
+      ["/tmp/work", "rev-2", ["a", "b"]],
+    ]);
+  });
+
+  it("builds a plan edit again after a conflict, and writes nothing when the day is another one", async () => {
+    const day = openExecute();
+    await day.pane;
+    const conflict = () =>
+      vi.mocked(todayMutate).mockRejectedValueOnce(new IpcError({ code: "today_conflict", message: "changed" }));
+    conflict();
+    day.change({ revision: "rev-9", plan: { ...emptyPlanShell(SNAPSHOT), warnings: ["elsewhere"] } });
+    await act(async () => void (await syncPanel.mutate!(addWarning("a"))));
+    expect(sentWarnings()).toEqual([
+      ["/tmp/work", "rev-1", ["a"]],
+      ["/tmp/work", "rev-9", ["elsewhere", "a"]],
+    ]);
+
+    vi.mocked(todayMutate).mockClear();
+    conflict();
+    day.change({ logicalDay: "2026-07-22", revision: "rev-20", plan: null });
+    await act(async () => {
+      expect(await syncPanel.mutate!(addWarning("b"))).toBeNull();
+    });
+    expect(todayMutate).toHaveBeenCalledTimes(1);
+    // The next edit gets the day that the conflict brought, not the old one.
+    const seen: string[] = [];
+    await act(async () => {
+      await syncPanel.mutate!((current) => {
+        seen.push(current.revision);
+        return null;
+      });
+    });
+    expect(seen).toEqual(["rev-20"]);
+  });
+
   it("does not open the workspace of an old reload after a change of workspace", async () => {
     vi.mocked(todayOpen).mockResolvedValue({ ...SNAPSHOT, dayState: "executing", route: "execute" });
     const { root } = await renderPane({ route: "execute", workPath: "/tmp/work" });
     const reloadOfFirst = syncPanel.reload!;
+    const mutateOfFirst = syncPanel.mutate!;
     await act(async () => {
       root.render(
         <LocaleContext.Provider
@@ -365,8 +444,10 @@ describe("TodayPane", () => {
     vi.mocked(todayOpen).mockClear();
     await act(async () => {
       expect(await reloadOfFirst()).toBeNull();
+      expect(await mutateOfFirst({ type: "setBrainDump", brainDump: "a" })).toBeNull();
     });
     expect(todayOpen).not.toHaveBeenCalled();
+    expect(todayMutate).not.toHaveBeenCalled();
 
     await act(async () => {
       await syncPanel.reload!();

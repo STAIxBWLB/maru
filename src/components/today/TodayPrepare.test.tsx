@@ -1,21 +1,24 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LocaleContext, t as translate } from "../../lib/i18n";
 import "../../lib/i18n/testing";
 import { DEFAULT_MARU_SETTINGS } from "../../lib/settings";
+import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import type {
   CaptureCandidate,
   DailyPlanItem,
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import type { TodayContextValue } from "./todayContext";
 import { TodayContext } from "./todayContext";
+import { queuedMutate } from "./queuedMutate.testing";
 import { TodayPrepare } from "./TodayPrepare";
 
 vi.mock("../../lib/api", async (importOriginal) => {
@@ -23,6 +26,7 @@ vi.mock("../../lib/api", async (importOriginal) => {
   return {
     ...original,
     scanTaskNotes: vi.fn(),
+    readTaskMetadata: vi.fn(),
   };
 });
 
@@ -45,11 +49,13 @@ vi.mock("../../lib/maruDir", async (importOriginal) => {
 vi.mock("../../lib/today", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../lib/today")>()),
   taskTransition: vi.fn(),
+  readTodayNotes: vi.fn(),
 }));
 
-import { taskTransition } from "../../lib/today";
+import { readTodayNotes, taskTransition } from "../../lib/today";
+import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { IpcError } from "../../lib/ipcError";
-import { scanTaskNotes } from "../../lib/api";
+import { readTaskMetadata, scanTaskNotes } from "../../lib/api";
 import { writeRecoveryCopy } from "../../lib/maruDir";
 import { buildCaptureCandidates } from "../../lib/todayCapture";
 import { requestsChanged } from "../../lib/todaySyncStore";
@@ -137,18 +143,36 @@ const CANDIDATES: CaptureCandidate[] = [
   candidate("c4", "kakao", "인사팀 근무제도 안내", "medium"),
 ];
 
+function noteRow(taskId: string, over: Partial<FixtureRow> = {}): FixtureRow {
+  return {
+    path: `/tmp/work/tasks/active/${taskId}.md`, relPath: `tasks/active/${taskId}.md`,
+    fileName: `${taskId}.md`, bucket: "active", sizeBytes: 10, updatedAt: null,
+    revision: "displayed", frontmatter: { taskId, title: "검토" }, ...over,
+  };
+}
+
+const YESTERDAY_ROWS: FixtureRow[] = [
+  noteRow("y1", { frontmatter: { taskId: "y1", title: "완료된 일", status: "done" } }),
+  noteRow("y2", { frontmatter: { taskId: "y2", title: "진행 중인 일" } }),
+  noteRow("y3", { frontmatter: { taskId: "y3", title: "이월된 일" } }),
+];
+
 interface RenderResult {
   container: HTMLElement;
   root: ReturnType<typeof createRoot>;
   mutate: ReturnType<typeof vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>>;
   finalizeSetup: ReturnType<typeof vi.fn>;
   onNavigate: ReturnType<typeof vi.fn>;
+  /** Renders a later snapshot. */
+  show: (next: TodaySnapshot, workPath?: string) => Promise<void>;
 }
 
-async function renderPrepare(snapshot: TodaySnapshot = SNAPSHOT): Promise<RenderResult> {
-  const mutate = vi.fn<(mutation: TodayMutation) => Promise<TodaySnapshot | null>>(
-    async () => ({ ...snapshot, revision: "rev-2" }),
-  );
+const roots: Root[] = [];
+
+async function renderPrepare(
+  snapshot: TodaySnapshot = SNAPSHOT,
+  mutate: RenderResult["mutate"] = vi.fn(async () => ({ ...snapshot, revision: "rev-2" })),
+): Promise<RenderResult> {
   const finalizeSetup = vi.fn(async () => ({
     snapshot: {
       ...snapshot,
@@ -161,31 +185,35 @@ async function renderPrepare(snapshot: TodaySnapshot = SNAPSHOT): Promise<Render
     replayed: false,
   }));
   const onNavigate = vi.fn();
+  const queue = queuedMutate(snapshot, mutate);
   const contextValue: TodayContextValue = {
     workPath: "/tmp/work",
     settings: { ...DEFAULT_MARU_SETTINGS.tasks.today, autoPlan: false },
     timezone: "Asia/Seoul",
     snapshot,
     loading: false,
-    mutate,
+    mutate: queue.mutate,
     reload: async () => snapshot,
     finalizeSetup,
   };
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root = createRoot(container);
-  await act(async () => {
+  roots.push(root);
+  const show = (next: TodaySnapshot, workPath = contextValue.workPath) => act(async () => {
+    queue.shown(next);
     root.render(
       <LocaleContext.Provider
         value={{ locale: "ko", setLocale: () => {}, t: (key, vars) => translate("ko", key, vars) }}
       >
-        <TodayContext.Provider value={contextValue}>
+        <TodayContext.Provider value={{ ...contextValue, workPath, snapshot: next }}>
           <TodayPrepare onNavigate={onNavigate} />
         </TodayContext.Provider>
       </LocaleContext.Provider>,
     );
   });
-  return { container, root, mutate, finalizeSetup, onNavigate };
+  await show(snapshot);
+  return { container, root, mutate, finalizeSetup, onNavigate, show };
 }
 
 function typeText(el: HTMLTextAreaElement, value: string) {
@@ -209,9 +237,11 @@ describe("TodayPrepare", () => {
     Element.prototype.scrollIntoView = vi.fn();
     vi.mocked(buildCaptureCandidates).mockResolvedValue(CANDIDATES);
     vi.mocked(scanTaskNotes).mockResolvedValue([]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(YESTERDAY_ROWS));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await unmountReactRoot(root);
     vi.clearAllMocks();
     document.body.innerHTML = "";
   });
@@ -256,7 +286,7 @@ describe("TodayPrepare", () => {
       timezone: "Asia/Seoul",
       snapshot: workPath === "/tmp/workspace-a" ? SNAPSHOT : null,
       loading: false,
-      mutate,
+      mutate: queuedMutate(SNAPSHOT, mutate).mutate,
       reload: async () => SNAPSHOT,
       finalizeSetup: vi.fn(async () => ({ snapshot: SNAPSHOT, materialized: [], replayed: false })),
     });
@@ -264,6 +294,7 @@ describe("TodayPrepare", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    roots.push(root);
     const renderWithWorkPath = (workPath: string) =>
       act(async () => {
         root.render(
@@ -416,7 +447,7 @@ describe("TodayPrepare", () => {
       timezone: "Asia/Seoul",
       snapshot: workPath === "/tmp/workspace-a" ? SNAPSHOT : null,
       loading: false,
-      mutate,
+      mutate: queuedMutate(SNAPSHOT, mutate).mutate,
       reload: async () => SNAPSHOT,
       finalizeSetup: vi.fn(async () => ({ snapshot: SNAPSHOT, materialized: [], replayed: false })),
     });
@@ -424,6 +455,7 @@ describe("TodayPrepare", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
     const root = createRoot(container);
+    roots.push(root);
     const renderWithWorkPath = (workPath: string) =>
       act(async () => {
         root.render(
@@ -628,11 +660,9 @@ describe("TodayPrepare", () => {
   });
 
   it.each(["defer", "cancel"] as const)("keeps yesterday unresolved on a %s conflict", async decision => {
-    vi.mocked(scanTaskNotes).mockResolvedValue([{
-      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
-      fileName: "task.md", bucket: "active", sizeBytes: 10, updatedAt: null,
-      revision: "displayed", bucketTargets: { archive: "task-2.md" }, frontmatter: { taskId: "y9", title: "검토" },
-    }]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { bucketTargets: { archive: "task-2.md" } })]),
+    );
     vi.mocked(taskTransition).mockRejectedValueOnce(new IpcError({ code: "task_conflict", message: "changed" }));
     const { container, mutate } = await renderPrepare({
       ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
@@ -652,16 +682,13 @@ describe("TodayPrepare", () => {
   });
 
   it("defers yesterday's task with the revision that a send left in the note", async () => {
-    const row = (revision: string) => [{
-      path: "/tmp/work/tasks/active/task.md", relPath: "tasks/active/task.md",
-      fileName: "task.md", bucket: "active" as const, sizeBytes: 10, updatedAt: null,
-      revision, frontmatter: { taskId: "y9", title: "검토" },
-    }];
-    vi.mocked(scanTaskNotes).mockResolvedValue(row("displayed"));
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
     const { container } = await renderPrepare({
       ...SNAPSHOT, yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],
     });
-    vi.mocked(scanTaskNotes).mockResolvedValue(row("sent-revision"));
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { revision: "sent-revision" })]),
+    );
     await act(async () => requestsChanged("/tmp/work"));
     const item = container.querySelector<HTMLElement>(".today-yesterday-row")!;
     await act(async () => item.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
@@ -672,20 +699,597 @@ describe("TodayPrepare", () => {
       expect.objectContaining({ kind: "defer", expectedTaskHash: "sent-revision" }));
   });
 
-  it("resolves empty yesterday titles from the live task scan", async () => {
+  const yesterdayOf = (...ids: string[]): TodaySnapshot => ({
+    ...SNAPSHOT,
+    yesterday: ids.map((taskId) => ({ taskId, title: taskId, status: "done", resolution: null })),
+  });
+  const rowOf = (container: HTMLElement, text: string) =>
+    Array.from(container.querySelectorAll<HTMLElement>(".today-yesterday-row"))
+      .find((row) => row.textContent?.includes(text))!;
+  const openMenu = async (row: HTMLElement) => {
+    await act(async () => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+    return (decision: "today" | "defer" | "cancel" | "flexible" | "keepLater") =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find((button) =>
+        button.textContent === translate("ko", `today.yesterday.decision.${decision}`))!;
+  };
+
+  it("shows and opens in Top 3 the note that Rust names, not the one at its old path", async () => {
+    const OLD = "tasks/active/alpha.md";
+    const moved = {
+      ...noteRow("alpha", { frontmatter: { title: "알파 작업", status: "done" } }),
+      relPath: "tasks/archive/alpha.md",
+      earlierPaths: [OLD],
+    };
+    const other = { ...noteRow("alpha", { frontmatter: { title: "다른 작업" } }), relPath: OLD };
+    vi.mocked(scanTaskNotes).mockResolvedValue([other]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([other, moved]));
+    vi.mocked(readTaskMetadata).mockReturnValue(new Promise(() => {}));
+    const { container } = await renderPrepare({
+      ...SNAPSHOT,
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: OLD }, 0, 30)] },
+    });
+    const top = container.querySelector(".today-panel-top3")!;
+    expect(top.textContent).toContain("알파 작업");
+    expect(top.textContent).not.toContain("다른 작업");
+    await act(async () => buttonByLabel(container, translate("ko", "today.top3.editOutcome"))!.click());
+    expect(vi.mocked(readTaskMetadata).mock.calls.map(([, path]) => path)).toEqual([moved.relPath]);
+  });
+
+  it("takes no other decision while the selected items are cancelled", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(
+      ["y8", "y9"].map((id) => noteRow(id, { frontmatter: { taskId: id, title: id } })),
+    ));
+    let finishFirst: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = () => resolve({} as never))),
+    );
+    const { container, mutate } = await renderPrepare(yesterdayOf("y8", "y9"));
+    for (const id of ["y8", "y9"]) {
+      await act(async () => rowOf(container, id).querySelector<HTMLInputElement>("input")!.click());
+    }
+    const bulk = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>(".today-yesterday-bulk button"));
+    const label = translate("ko", "today.yesterday.decision.cancel");
+    await act(async () => bulk().find((button) => button.textContent === label)!.click());
+    expect(bulk().every((button) => button.disabled)).toBe(true);
+    const choice = await openMenu(rowOf(container, "y9"));
+    expect(choice("keepLater").disabled).toBe(true);
+    await act(async () => choice("keepLater").click());
+    expect(mutate).not.toHaveBeenCalled();
+    await act(async () => finishFirst());
+    const decisions = mutate.mock.calls.map(([mutation]) => mutation)
+      .filter((mutation) => mutation.type === "applyYesterdayDecision");
+    expect(decisions).toEqual(
+      ["y8", "y9"].map((taskId) => ({
+        type: "applyYesterdayDecision", taskId, resolution: "cancel",
+      })),
+    );
+    const after = await openMenu(rowOf(container, "y9"));
+    expect(after("keepLater").disabled).toBe(false);
+  });
+
+  it.each(["today", "flexible"] as const)(
+    "makes the first plan of the day for the choice %s, and a new automatic plan keeps it",
+    async (decision) => {
+      const first: TodaySnapshot = { ...SNAPSHOT, plan: null };
+      // Three tasks that the planner puts before the carryover.
+      vi.mocked(scanTaskNotes).mockResolvedValue([
+        ...["n1", "n2", "n3"].map((id) =>
+          noteRow(id, { frontmatter: { taskId: id, title: id, status: "in-progress" } })),
+        noteRow("y3", { frontmatter: { taskId: "y3", title: "이월된 일" } }),
+      ]);
+      // As the backend: a decision writes no plan, `setPlan` writes the given one.
+      const mutate: RenderResult["mutate"] = vi.fn(async (mutation) => ({
+        ...first, revision: "rev-2", plan: mutation.type === "setPlan" ? mutation.plan : null,
+      }));
+      const { container, show } = await renderPrepare(first, mutate);
+      const row = rowOf(container, "이월된 일");
+      await act(async () => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
+      const text = translate("ko", `today.yesterday.decision.${decision}`);
+      await act(async () =>
+        Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+          .find((button) => button.textContent === text)!.click());
+      const plans = () => mutate.mock.calls.flatMap(([mutation]) =>
+        mutation.type === "setPlan" ? [mutation.plan] : []);
+      const ids = (items: DailyPlanV1["top"]) =>
+        items.map((item) => (item.itemRef.kind === "task" ? item.itemRef.taskId : "")).sort();
+      const lane = decision === "today" ? "top" : "flexible";
+      expect(plans()).toHaveLength(1);
+      expect(ids(plans()[0][lane])).toEqual(["y3"]);
+
+      await show({
+        ...first,
+        revision: "rev-2",
+        plan: plans()[0],
+        yesterday: first.yesterday.map((item) =>
+          item.taskId === "y3" ? { ...item, resolution: decision } : item),
+      });
+      const autoPlan = translate("ko", "today.prepare.braindump.autoPlan");
+      await act(async () =>
+        Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+          .find((button) => button.textContent?.includes(autoPlan))!.click());
+      expect(plans()).toHaveLength(2);
+      expect(ids(plans()[1][lane])).toContain("y3");
+      expect(plans()[1].top).toHaveLength(3);
+    },
+  );
+
+  it("lists no carryover and does not finish setup before the first answer", async () => {
+    let answer: (notes: TodayNotes) => void = () => {};
+    vi.mocked(readTodayNotes).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const { container } = await renderPrepare();
+    const finish = container.querySelector<HTMLButtonElement>(".today-finish-setup")!;
+    expect(container.querySelector(".today-yesterday-row")).toBeNull();
+    expect(container.textContent).toContain(translate("ko", "today.notes.unread"));
+    expect(finish.disabled).toBe(true);
+    await act(async () => answer(todayNotes(YESTERDAY_ROWS)));
+    expect(rowOf(container, "완료된 일").querySelector('input[type="checkbox"]')).toBeNull();
+    expect(finish.disabled).toBe(false);
+  });
+
+  it("lists no carryover when the first read fails, and still lets setup finish", async () => {
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("folder is locked"));
+    const { container } = await renderPrepare();
+    expect(container.querySelector(".today-yesterday-row")).toBeNull();
+    expect(container.querySelector(".today-notice")!.textContent).toContain("folder is locked");
+    const finish = container.querySelector<HTMLButtonElement>(".today-finish-setup")!;
+    expect(finish.disabled).toBe(false);
+    // What is done is not known, so every item without a decision counts.
+    const count = SNAPSHOT.yesterday!.filter((item) => item.resolution == null).length;
+    await act(async () => finish.click());
+    expect(document.body.textContent).toContain(
+      translate("ko", "today.preflight.description", { count }),
+    );
+  });
+
+  it("offers no more items to load before the first answer", async () => {
+    vi.mocked(readTodayNotes).mockReturnValue(new Promise(() => {}));
+    const ids = Array.from({ length: 60 }, (_, index) => `many${index}`);
+    const { container } = await renderPrepare(yesterdayOf(...ids));
+    expect(container.querySelector(".today-yesterday-load-more")).toBeNull();
+  });
+
+  it("reads the notes again after a task was cancelled", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
+    const { container } = await renderPrepare(yesterdayOf("y9"));
+    vi.mocked(taskTransition).mockImplementationOnce(async (workPath) => {
+      requestsChanged(workPath); // as the real command does at every end
+      return {} as Awaited<ReturnType<typeof taskTransition>>;
+    });
+    vi.mocked(readTodayNotes).mockClear();
+    const choice = await openMenu(rowOf(container, "검토"));
+    await act(async () => choice("cancel").click());
+    expect(taskTransition).toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
+  });
+
+  it("says that a task is closed already and reads the notes again", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([noteRow("y9")]));
+    const { container, mutate } = await renderPrepare(yesterdayOf("y9"));
+    vi.mocked(taskTransition).mockImplementationOnce(async (workPath) => {
+      requestsChanged(workPath); // as the real command does at every end
+      throw new IpcError({ code: "task_state_conflict", message: "the note is done" });
+    });
+    vi.mocked(readTodayNotes).mockClear();
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { frontmatter: { taskId: "y9", title: "검토", status: "done" } })]),
+    );
+    const choice = await openMenu(rowOf(container, "검토"));
+    await act(async () => choice("defer").click());
+    expect(mutate).not.toHaveBeenCalled();
+    expect(readTodayNotes).toHaveBeenCalled();
+    expect(container.textContent).toContain(translate("ko", "today.yesterday.closed"));
+    expect(rowOf(container, "검토").querySelector('input[type="checkbox"]')).toBeNull();
+  });
+
+  const PATH = "tasks/active/legacy.md";
+  /** A note with a `taskId` that the day names by its path. */
+  const legacy = noteRow("legacy", { frontmatter: { taskId: "task-1", title: "경로로 적힌 일" } });
+  const plansOf = (mutate: RenderResult["mutate"]) =>
+    mutate.mock.calls.flatMap(([mutation]) => (mutation.type === "setPlan" ? [mutation.plan] : []));
+  const idsOf = (plan: DailyPlanV1) =>
+    [...plan.top, ...plan.flexible, ...plan.overflow]
+      .map((item) => (item.itemRef.kind === "task" ? item.itemRef.taskId : ""));
+  /** As the backend: a plan is stored, and so is a decision. */
+  const backend = (start: TodaySnapshot) => {
+    let stored = start;
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) => {
+      if (mutation.type === "setPlan") stored = { ...stored, plan: mutation.plan };
+      if (mutation.type === "applyYesterdayDecision") {
+        stored = {
+          ...stored,
+          yesterday: stored.yesterday.map((item) =>
+            item.taskId === mutation.taskId ? { ...item, resolution: mutation.resolution } : item),
+        };
+      }
+      return stored;
+    });
+    return { mutate, stored: () => stored };
+  };
+  const autoPlan = (container: HTMLElement) => act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) =>
+        button.textContent?.includes(translate("ko", "today.prepare.braindump.autoPlan")))!.click());
+
+  it("plans a carryover once when its item has the path and its note a taskId", async () => {
+    vi.mocked(scanTaskNotes).mockResolvedValue([legacy]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const { mutate, stored } = backend(start);
+    const { container, show } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    await show(stored());
+    await autoPlan(container);
+    expect(idsOf(stored().plan!)).toEqual([PATH]);
+    await show(stored());
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-top3-add")!.click());
+    expect(container.querySelector(".today-top3-addform")).not.toBeNull();
+    expect(Array.from(container.querySelectorAll("option"), (option) => option.textContent))
+      .not.toContain("경로로 적힌 일");
+  });
+
+  it("moves the item that the plan has under the taskId when the carryover names the path", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = {
+      ...yesterdayOf(PATH),
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: "task-1" }, 0, 30)] },
+    };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    expect(stored().plan!.top).toEqual([]);
+    expect(idsOf(stored().plan!)).toEqual(["task-1"]);
+  });
+
+  it("makes no plan before the notes can be read", async () => {
+    const other = noteRow("n1", { frontmatter: { taskId: "n1", title: "n1", status: "in-progress" } });
+    // A new note at the path that an item of yesterday means as another note.
+    const reused = noteRow("reused", { frontmatter: { title: "새 메모", status: "in-progress" } });
+    vi.mocked(scanTaskNotes).mockResolvedValue([legacy, other, reused]);
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("folder is locked"));
+    const { container, mutate } = await renderPrepare({
+      ...yesterdayOf(PATH, reused.relPath),
+      plan: null,
+    });
+    await autoPlan(container);
+    expect(plansOf(mutate)).toEqual([]);
+    const add = container.querySelector<HTMLButtonElement>(".today-top3-add")!;
+    expect(add.disabled).toBe(true);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([legacy, other], { items: { [reused.relPath]: { state: "missing" } } }),
+    );
+    await autoPlan(container);
+    // The first item still asks for a decision, and the path of the second names another note.
+    expect(plansOf(mutate).map(idsOf)).toEqual([["n1"]]);
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(add.disabled).toBe(false);
+    await act(async () => add.click());
+    const offered = Array.from(container.querySelectorAll("option"), (option) => option.textContent);
+    expect(offered).toContain("n1");
+    expect(offered).not.toContain("새 메모");
+  });
+
+  it.each(["cancel", "defer"] as const)(
+    "says that a choice is not saved after the note was moved (%s)",
+    async (resolution) => {
+      const after = resolution === "cancel"
+        ? noteRow("legacy", { bucket: "archive", frontmatter: { ...legacy.frontmatter, status: "cancelled" } })
+        : legacy;
+      const start = {
+        ...yesterdayOf(PATH),
+        plan: { ...PLAN, top: [planItem({ kind: "task", taskId: PATH }, 0, 30)] },
+      };
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+      const real = backend(start);
+      let failing = true;
+      const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+        (failing ? null : real.mutate(mutation)));
+      vi.mocked(taskTransition).mockImplementation(async () => {
+        vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([after]));
+        return {} as never;
+      });
+      const { container } = await renderPrepare(start, mutate);
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice(resolution).click());
+      expect(container.textContent).toContain(translate("ko", "today.yesterday.saveFailed"));
+      if (resolution === "cancel") {
+        // The note is cancelled, so nothing is left to decide.
+        expect(container.querySelectorAll(".today-yesterday-row")).toHaveLength(0);
+        return;
+      }
+      failing = false;
+      const again = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => again(resolution).click());
+      expect(real.stored().plan!.top).toEqual([]);
+      expect(real.stored().yesterday[0].resolution).toBe("defer");
+    },
+  );
+
+  it("does the rest of a choice whose plan was stored but not the decision", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const real = backend(start);
+    let failing = true;
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+      (failing && mutation.type === "applyYesterdayDecision" ? null : real.mutate(mutation)));
+    const { container, show } = await renderPrepare(start, mutate);
+    for (const expected of [null, "flexible"]) {
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice("flexible").click());
+      expect(idsOf(real.stored().plan!)).toEqual([PATH]);
+      expect(real.stored().yesterday[0].resolution).toBe(expected);
+      await show(real.stored());
+      failing = false;
+    }
+  });
+
+  it("keeps the lane of a choice in a new automatic plan after Prepare was opened again", async () => {
     vi.mocked(scanTaskNotes).mockResolvedValue([
-      {
-        revision: "displayed-revision",
-        path: "/tmp/work/tasks/weekly-report.md",
-        relPath: "tasks/weekly-report.md",
-        fileName: "weekly-report.md",
-        displayTitle: "주간 보고서 작성",
-        bucket: "active",
-        sizeBytes: 0,
-        updatedAt: null,
-        frontmatter: { taskId: "y9" },
-      },
+      ...["n1", "n2", "n3"].map((id) =>
+        noteRow(id, { frontmatter: { taskId: id, title: id, status: "in-progress" } })),
+      legacy,
     ]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const { mutate, stored } = backend(start);
+    const first = await renderPrepare(start, mutate);
+    const row = rowOf(first.container, "경로로 적힌 일");
+    await openMenu(row);
+    await act(async () =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((button) => button.textContent === translate("ko", "today.yesterday.decision.today"))!
+        .click());
+    await unmountReactRoot(roots.pop()!);
+    const again = await renderPrepare(stored(), mutate);
+    await autoPlan(again.container);
+    expect(stored().plan!.top.map((item) => item.itemRef)).toContainEqual({ kind: "task", taskId: PATH });
+    expect(stored().plan!.top).toHaveLength(3);
+  });
+
+  it("leaves a carryover undecided and says so when the plan is not saved", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = yesterdayOf(PATH);
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+      (mutation.type === "setPlan" ? null : start));
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    expect(mutate.mock.calls.map(([mutation]) => mutation.type)).toEqual(["setPlan"]);
+    expect(container.textContent).toContain(translate("ko", "today.yesterday.saveFailed"));
+    expect(rowOf(container, "경로로 적힌 일").querySelector('input[type="checkbox"]')).not.toBeNull();
+  });
+
+  it("keeps a plan change that was made while the note of a decision was moved", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    let finish: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({} as never))),
+    );
+    const start = {
+      ...yesterdayOf(PATH),
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: PATH }, 0, 30)] },
+    };
+    const { container, mutate, show } = await renderPrepare(start);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("cancel").click());
+    const added = planItem({ kind: "task", taskId: "added-later" }, 1, 30);
+    await show({ ...start, plan: { ...start.plan, top: [...start.plan.top, added] } });
+    await act(async () => finish());
+    expect(plansOf(mutate).map(idsOf)).toEqual([["added-later"]]);
+  });
+
+  it.each(["stored", "refused"])(
+    "has nothing to say in another workspace about a decision of the one before (%s)",
+    async (outcome) => {
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+      let finish: () => void = () => {};
+      vi.mocked(taskTransition).mockImplementationOnce(
+        () => new Promise((resolve, reject) =>
+          (finish = () => (outcome === "stored" ? resolve({} as never) : reject(new Error("locked"))))),
+      );
+      const start = yesterdayOf(PATH);
+      const { container, mutate, show } = await renderPrepare(start);
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice("cancel").click());
+      await show({ ...yesterdayOf(), plan: null }, "/tmp/other");
+      await act(async () => finish());
+      expect(mutate).not.toHaveBeenCalled();
+      expect(container.querySelector(".today-notice")).toBeNull();
+    },
+  );
+
+  it("keeps two notes with one taskId as two items", async () => {
+    const twin = noteRow("twin", { frontmatter: { taskId: "task-1", title: "같은 ID의 다른 일" } });
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy, twin]));
+    const start = {
+      ...yesterdayOf(twin.relPath),
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: PATH }, 0, 30)] },
+    };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "같은 ID의 다른 일"));
+    await act(async () => choice("flexible").click());
+    expect(stored().plan!.top.map((item) => item.itemRef)).toEqual([{ kind: "task", taskId: PATH }]);
+    expect(stored().plan!.flexible.map((item) => item.itemRef))
+      .toEqual([{ kind: "task", taskId: twin.relPath }]);
+  });
+
+  it("leaves an item of Top 3 in its place for the choice today, also above the limit", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = {
+      ...yesterdayOf(PATH),
+      plan: { ...PLAN, top: [...PLAN.top, planItem({ kind: "task", taskId: PATH }, 3, 30)] },
+    };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("today").click());
+    expect(idsOf(stored().plan!)).toEqual(["t1", "t2", "t3", PATH]);
+    expect(stored().yesterday[0].resolution).toBe("today");
+  });
+
+  it.each([[90, 90, false], [undefined, null, true]] as const)(
+    "gives a carryover the estimate of its note (%s)",
+    async (estimateMinutes, expected, estimateProvisional) => {
+      const note = noteRow("legacy", {
+        frontmatter: { ...legacy.frontmatter, ...(estimateMinutes ? { estimateMinutes } : {}) },
+      });
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([note]));
+      const start = { ...yesterdayOf(PATH), plan: null };
+      const { mutate, stored } = backend(start);
+      const { container } = await renderPrepare(start, mutate);
+      const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+      await act(async () => choice("flexible").click());
+      expect(stored().plan!.flexible[0]).toMatchObject({ estimateMinutes: expected, estimateProvisional });
+    },
+  );
+
+  it("keeps an item that is not certain in a new automatic plan, and adds its task no second time", async () => {
+    const task = noteRow("legacy", {
+      frontmatter: { taskId: "task-1", title: "경로로 적힌 일", status: "in-progress" },
+    });
+    vi.mocked(scanTaskNotes).mockResolvedValue([task]);
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([], { items: { [PATH]: { state: "uncertain", reason: "logUnreadable" } } }),
+    );
+    const start = {
+      ...yesterdayOf(),
+      plan: {
+        ...PLAN,
+        top: [],
+        flexible: [{ ...planItem({ kind: "task", taskId: PATH }, 0, 30), lane: "flexible" as const }],
+      },
+    };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    await autoPlan(container);
+    expect(stored().plan!.flexible.map((item) => item.itemRef)).toEqual([{ kind: "task", taskId: PATH }]);
+    expect(idsOf(stored().plan!)).toEqual([PATH]);
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-top3-add")!.click());
+    expect(Array.from(container.querySelectorAll("option"), (option) => option.textContent))
+      .not.toContain("경로로 적힌 일");
+  });
+
+  it("makes no plan when the tasks cannot be scanned", async () => {
+    const start = yesterdayOf();
+    const { mutate } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    vi.mocked(scanTaskNotes).mockRejectedValue(new Error("folder is locked"));
+    await autoPlan(container);
+    expect(plansOf(mutate)).toEqual([]);
+  });
+
+  it("adds both captures that were chosen before the first one was stored", async () => {
+    const start = { ...yesterdayOf(), plan: null };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    const label = translate("ko", "today.capture.action.add");
+    await act(async () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+        .filter((button) => button.getAttribute("aria-label") === label)
+        .slice(0, 2)
+        .forEach((button) => button.click()));
+    expect(stored().plan!.flexible.map((item) => item.itemRef)).toEqual([
+      { kind: "capture", captureId: "c1" },
+      { kind: "capture", captureId: "c2" },
+    ]);
+  });
+
+  it("writes an edited outcome to its item when the order changed meanwhile", async () => {
+    const items = ["c1", "c2"].map((captureId, order) => ({
+      ...planItem({ kind: "capture", captureId }, order, 30), outcome: captureId,
+    }));
+    const start = { ...yesterdayOf(), plan: { ...PLAN, top: items } };
+    const { mutate, stored } = backend(start);
+    const { container, show } = await renderPrepare(start, mutate);
+    await act(async () =>
+      buttonByLabel(container, translate("ko", "today.top3.editOutcome"))!.click());
+    await show({ ...start, plan: { ...start.plan, top: [items[1], items[0]] } });
+    const input = container.querySelector<HTMLInputElement>(".today-top3-edit-input")!;
+    expect(input.value).toBe("c1");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "새 결과");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => buttonByLabel(container, translate("ko", "today.top3.saveEdit"))!.click());
+    expect(stored().plan!.top.map((item) => [item.itemRef, item.outcome])).toEqual([
+      [items[1].itemRef, "c2"],
+      [items[0].itemRef, "새 결과"],
+    ]);
+  });
+
+  it("starts no further decision of a bulk action after Prepare was left", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(
+      ["y8", "y9"].map((id) => noteRow(id, { frontmatter: { taskId: id, title: id } })),
+    ));
+    let finishFirst: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = () => resolve({} as never))),
+    );
+    const { container, mutate } = await renderPrepare(yesterdayOf("y8", "y9"));
+    for (const id of ["y8", "y9"]) {
+      await act(async () => rowOf(container, id).querySelector<HTMLInputElement>("input")!.click());
+    }
+    const label = translate("ko", "today.yesterday.decision.cancel");
+    await act(async () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>(".today-yesterday-bulk button"))
+        .find((button) => button.textContent === label)!.click());
+    await unmountReactRoot(roots.pop()!);
+    await act(async () => finishFirst());
+    expect(taskTransition).toHaveBeenCalledTimes(1);
+    // The item that had begun is finished.
+    expect(mutate.mock.calls.flatMap(([mutation]) =>
+      mutation.type === "applyYesterdayDecision" ? [mutation.taskId] : [])).toEqual(["y8"]);
+  });
+
+  it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
+      noteRow("y8", { frontmatter: { taskId: "y8", title: "되돌린 일", status: "active" } }),
+      noteRow("y9", { frontmatter: { taskId: "y9", title: "끝난 일", status: "done" } }),
+    ]));
+    const { container, finalizeSetup } = await renderPrepare(yesterdayOf("y8", "y9"));
+    expect(rowOf(container, "되돌린 일").querySelector('input[type="checkbox"]')).not.toBeNull();
+    expect(rowOf(container, "끝난 일").querySelector('input[type="checkbox"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-finish-setup")!.click());
+    expect(finalizeSetup).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(
+      translate("ko", "today.preflight.description", { count: 1 }),
+    );
+  });
+
+  it("does not defer or cancel an item whose note is not certain, and says why", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([], { items: { y9: { state: "uncertain", reason: "duplicateTaskId" } } }),
+    );
+    const { container } = await renderPrepare(yesterdayOf("y9"));
+    const row = rowOf(container, "y9");
+    expect(row.textContent).toContain(translate("ko", "today.notes.reason.duplicateTaskId"));
+    const choice = await openMenu(row);
+    expect(choice("defer").disabled).toBe(true);
+    expect(choice("cancel").disabled).toBe(true);
+    expect(choice("flexible").disabled).toBe(false);
+  });
+
+  it("takes an item off the list when its note is gone", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([], { items: { y9: { state: "missing" } } }),
+    );
+    const { container, mutate } = await renderPrepare(yesterdayOf("y9"));
+    const choice = await openMenu(rowOf(container, "y9"));
+    expect(choice("defer").disabled).toBe(true);
+    await act(async () => choice("cancel").click());
+    expect(taskTransition).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledWith({
+      type: "applyYesterdayDecision", taskId: "y9", resolution: "cancel",
+    });
+  });
+
+  it("resolves empty yesterday titles from the live task scan", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(
+      todayNotes([noteRow("y9", { displayTitle: "주간 보고서 작성", frontmatter: { taskId: "y9" } })]),
+    );
     const snapshot: TodaySnapshot = {
       ...SNAPSHOT,
       yesterday: [{ taskId: "y9", title: "", status: "todo", resolution: null }],

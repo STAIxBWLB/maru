@@ -1,5 +1,5 @@
-// Maru Today — Review stage. Cross-references the confirmed plan against
-// today's task events and the task scan: completed-as-planned, unplanned
+// Maru Today — Review stage. Cross-references the confirmed plan against the
+// notes that Rust names and today's task events: completed-as-planned, unplanned
 // additions, planned-not-completed, deferred/cancelled, and the unresolved
 // remainder that rolls into tomorrow's review. The reflection editor writes
 // only the `## Reflection` body of the daily journal — the managed
@@ -12,12 +12,14 @@ import { readDocument, saveDocument } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import type { DocumentPayload } from "../../lib/types";
-import type { TaskEvent, TodayRoute } from "../../lib/today";
+import type { TaskEvent, TodayNotes, TodayRoute } from "../../lib/today";
 import { readTaskEvents } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
 import { TodayStageScaffold } from "./TodayStageScaffold";
 import { useToday } from "./todayContext";
-import { resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
+import { TodayNotesNotice } from "./TodayNotesNotice";
+import { humanizeTaskIdentifier, taskKeyOf } from "./todayPrepareUtils";
+import { entryOfItem, isDoneItem, noteTitle, useTodayNotes } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
 interface TodayReviewProps {
@@ -36,8 +38,19 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
   const { t } = useTranslation();
   const { workPath, snapshot } = useToday();
   const { tasks } = useTodayTasks();
+  const answer = useTodayNotes();
+  const { notes } = answer;
 
-  const [events, setEvents] = useState<TaskEvent[]>([]);
+  const [log, setLog] = useState<{
+    notes: TodayNotes;
+    events: TaskEvent[] | null;
+    error: string | null;
+  } | null>(null);
+  // A log that was read for an earlier answer does not fit this one.
+  const currentLog = log?.notes === notes ? log : null;
+  /** The log of the day. Null while it is not known. */
+  const events = currentLog?.events ?? null;
+  const eventsError = currentLog?.error ?? null;
   const [journal, setJournal] = useState<DocumentPayload | null>(null);
   const [journalMissing, setJournalMissing] = useState(false);
   const [reflectionDraft, setReflectionDraft] = useState("");
@@ -47,18 +60,22 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
   const logicalDay = snapshot?.logicalDay ?? "";
   const journalPath = logicalDay ? `tasks/daily/${logicalDay}.md` : null;
 
+  // Read again with each answer, so that "Read again" reads both.
   useEffect(() => {
-    if (!workPath || !logicalDay) return;
+    if (!workPath || !logicalDay || !notes) return;
     let cancelled = false;
     readTaskEvents(workPath, null, logicalDay)
       .then((rows) => {
-        if (!cancelled) setEvents(rows);
+        if (!cancelled) setLog({ notes, events: rows, error: null });
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (cancelled) return;
+        setLog({ notes, events: null, error: err instanceof Error ? err.message : String(err) });
+      });
     return () => {
       cancelled = true;
     };
-  }, [workPath, logicalDay]);
+  }, [workPath, logicalDay, notes]);
 
   useEffect(() => {
     if (!workPath || !journalPath) return;
@@ -88,23 +105,9 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
     [t],
   );
 
-  /** Same-day fold of completion events: completed adds, reopened removes. */
-  const doneIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const event of events) {
-      if (!event.taskId) continue;
-      if (event.kind === "task_completed") ids.add(event.taskId);
-      else if (event.kind === "task_reopened") ids.delete(event.taskId);
-    }
-    for (const entry of tasks) {
-      if (entry.done === logicalDay) ids.add(taskKeyOf(entry));
-    }
-    return ids;
-  }, [events, tasks, logicalDay]);
-
   const deferredCancelledIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const event of events) {
+    for (const event of events ?? []) {
       if ((event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId) {
         ids.add(event.taskId);
       }
@@ -122,30 +125,42 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
   );
 
   const groups = useMemo(() => {
-    const titleFor = (taskId: string) =>
-      tasks.find((task) => taskKeyOf(task) === taskId)?.title ?? taskId;
+    // An event names the task by the ID of its note, or by the item ID. Without
+    // an item only a taskId that one note has finds it: another note can be at
+    // the path now.
+    const titleFor = (taskId: string) => {
+      const itemNote = notes?.items[taskId];
+      const named = itemNote ? [] : tasks.filter((task) => task.taskId === taskId);
+      const entry = itemNote ? entryOfItem(itemNote) : named.length === 1 ? named[0] : null;
+      return entry?.title ?? humanizeTaskIdentifier(taskId, t("today.task.untitled"));
+    };
     const completedPlanned: GroupRow[] = [];
     const plannedNotCompleted: GroupRow[] = [];
     const unresolved: GroupRow[] = [];
-    const plannedTaskIds = new Set<string>();
+    const plannedPaths = new Set<string>();
     for (const item of planItems) {
-      const key = planItemRefKey(item.itemRef);
-      const title = item.outcome || resolveRefTitle(item.itemRef, tasks, []);
-      if (item.itemRef.kind === "task") plannedTaskIds.add(item.itemRef.taskId);
-      const completed = item.itemRef.kind === "task" && doneIds.has(item.itemRef.taskId);
-      if (completed) {
+      const ref = item.itemRef;
+      const key = planItemRefKey(ref);
+      const title = item.outcome || noteTitle(ref, notes, t("today.task.untitled"));
+      const itemNote = ref.kind === "task" ? notes?.items[ref.taskId] : undefined;
+      const entry = entryOfItem(itemNote);
+      if (entry) plannedPaths.add(entry.relPath);
+      if (isDoneItem(itemNote)) {
         completedPlanned.push({ key, title });
-      } else {
-        plannedNotCompleted.push({ key, title });
-        if (item.itemRef.kind !== "task" || !deferredCancelledIds.has(item.itemRef.taskId)) {
-          unresolved.push({ key, title });
-        }
+        continue;
       }
+      plannedNotCompleted.push({ key, title });
+      const decided =
+        itemNote?.state === "closed" ||
+        (ref.kind === "task" &&
+          (deferredCancelledIds.has(ref.taskId) ||
+            (entry !== null && deferredCancelledIds.has(taskKeyOf(entry)))));
+      if (!decided) unresolved.push({ key, title });
     }
-    const completedUnplanned: GroupRow[] = [...doneIds]
-      .filter((taskId) => !plannedTaskIds.has(taskId))
-      .map((taskId) => ({ key: `task:${taskId}`, title: titleFor(taskId) }));
-    const deferredCancelled: GroupRow[] = events
+    const completedUnplanned: GroupRow[] = (notes?.completed ?? [])
+      .filter(({ note }) => !note || !plannedPaths.has(note.relPath))
+      .map(({ title, note }, index) => ({ key: note?.relPath ?? `trashed:${index}`, title }));
+    const deferredCancelled: GroupRow[] = (events ?? [])
       .filter(
         (event) =>
           (event.kind === "task_deferred" || event.kind === "task_cancelled") && event.taskId,
@@ -162,7 +177,7 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
         };
       });
     return { completedPlanned, completedUnplanned, plannedNotCompleted, unresolved, deferredCancelled };
-  }, [planItems, doneIds, deferredCancelledIds, events, tasks, t]);
+  }, [planItems, notes, deferredCancelledIds, events, tasks, t]);
 
   const saveReflection = async () => {
     if (!workPath || !journalPath || !journal) return;
@@ -220,26 +235,33 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
       onSelectStep={(id) => onNavigate(id as TodayRoute)}
     >
       <div className="today-content">
+        <TodayNotesNotice {...answer} eventsError={eventsError} />
         <div className="today-grid today-grid-review">
           <section className="today-panel today-panel-summary">
             <header className="today-panel-header">
               <h3 className="today-panel-title">{t("today.review.summary.title")}</h3>
             </header>
             <div className="today-panel-body">
-              <p className="today-review-summary">
-                {t("today.review.summary.counts", {
-                  total: plannedTotal,
-                  completed: completedCount,
-                })}
-              </p>
-              {renderGroup(t("today.review.groups.completedPlanned"), groups.completedPlanned)}
-              {renderGroup(
-                t("today.review.groups.completedUnplanned"),
-                groups.completedUnplanned,
-              )}
-              {renderGroup(
-                t("today.review.groups.plannedNotCompleted"),
-                groups.plannedNotCompleted,
+              {notes ? (
+                <>
+                  <p className="today-review-summary">
+                    {t("today.review.summary.counts", {
+                      total: plannedTotal,
+                      completed: completedCount,
+                    })}
+                  </p>
+                  {renderGroup(t("today.review.groups.completedPlanned"), groups.completedPlanned)}
+                  {renderGroup(
+                    t("today.review.groups.completedUnplanned"),
+                    groups.completedUnplanned,
+                  )}
+                  {renderGroup(
+                    t("today.review.groups.plannedNotCompleted"),
+                    groups.plannedNotCompleted,
+                  )}
+                </>
+              ) : (
+                <p className="today-panel-empty">{t("today.notes.unread")}</p>
               )}
             </div>
           </section>
@@ -249,8 +271,10 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
               <h3 className="today-panel-title">{t("today.review.deferred.title")}</h3>
             </header>
             <div className="today-panel-body">
-              {groups.deferredCancelled.length === 0 ? (
-                <p className="today-panel-empty">{t("today.review.deferred.empty")}</p>
+              {!events || groups.deferredCancelled.length === 0 ? (
+                <p className="today-panel-empty">
+                  {t(events ? "today.review.deferred.empty" : "today.notes.unread")}
+                </p>
               ) : (
                 <ul className="today-review-list">
                   {groups.deferredCancelled.map((row) => (
@@ -272,8 +296,10 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
             </header>
             <p className="today-panel-hint">{t("today.review.unresolved.note")}</p>
             <div className="today-panel-body">
-              {groups.unresolved.length === 0 ? (
-                <p className="today-panel-empty">{t("today.review.groups.empty")}</p>
+              {!events || groups.unresolved.length === 0 ? (
+                <p className="today-panel-empty">
+                  {t(events ? "today.review.groups.empty" : "today.notes.unread")}
+                </p>
               ) : (
                 <ul className="today-review-list">
                   {groups.unresolved.map((row) => (

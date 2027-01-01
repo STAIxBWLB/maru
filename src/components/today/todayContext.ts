@@ -11,6 +11,11 @@ import type {
   TodaySnapshot,
 } from "../../lib/today";
 
+/** A change that is built when its turn in the write queue comes, from the
+ *  snapshot of that moment (and once more after a conflict, so it must have no
+ *  lasting effects of its own). Null = nothing to write. */
+export type TodayMutationBuilder = (current: TodaySnapshot) => TodayMutation | null;
+
 export interface TodayContextValue {
   workPath: string | null;
   settings: TasksTodaySettings;
@@ -37,8 +42,10 @@ export interface TodayContextValue {
   refreshEpoch?: number;
   /** Apply a mutation against the current revision. Returns the new
    *  snapshot, or null in degraded mode / on failure (a conflict reloads
-   *  the snapshot and retries the serialized mutation once). */
-  mutate: (mutation: TodayMutation) => Promise<TodaySnapshot | null>;
+   *  the snapshot and retries the serialized mutation once). A change of a part
+   *  of the plan is a builder: a plan is stored as a whole, so one that was made
+   *  from a rendered snapshot undoes what was queued before it. */
+  mutate: (mutation: TodayMutation | TodayMutationBuilder) => Promise<TodaySnapshot | null>;
   /** Why the last calendar selection or clearing was refused, when the person
    *  has to repair a file first. */
   selectionError?: string | null;

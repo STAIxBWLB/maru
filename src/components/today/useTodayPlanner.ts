@@ -12,6 +12,7 @@ import type {
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import {
@@ -25,6 +26,7 @@ import {
   type AutoPlanner,
 } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
+import { couldBeItem, noteKey, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
 export interface TodayPlanner {
@@ -49,11 +51,25 @@ interface UseTodayPlannerArgs {
   /** The logical day's busy intervals (calendar commitments); feeds the
    *  capacity budget that bounds the flexible lane. */
   commitments?: CalendarCommitment[];
+  /** Which note each item means. */
+  notes: TodayNotes | null;
+  refreshNotes: () => Promise<TodayNotes | null>;
 }
 
 const DIFF_SUMMARY_MS = 6000;
 
-export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayPlannerArgs): TodayPlanner {
+function refsOf(plan: DailyPlanV1 | null): PlanItemRef[] {
+  return [...(plan?.top ?? []), ...(plan?.flexible ?? []), ...(plan?.overflow ?? [])].map(
+    (item) => item.itemRef,
+  );
+}
+
+export function useTodayPlanner({
+  getCaptureCandidates,
+  commitments,
+  notes,
+  refreshNotes,
+}: UseTodayPlannerArgs): TodayPlanner {
   const { workPath, settings, snapshot, mutate } = useToday();
   const { tasks, refresh: refreshTasks } = useTodayTasks();
   const [planning, setPlanning] = useState(false);
@@ -63,6 +79,8 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
   snapshotRef.current = snapshot;
   const commitmentsRef = useRef<CalendarCommitment[]>(commitments ?? []);
   commitmentsRef.current = commitments ?? [];
+  const notesRef = useRef<TodayNotes | null>(notes);
+  notesRef.current = notes;
   const manualOrderRef = useRef<Set<string>>(new Set());
   const diffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -82,6 +100,22 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
     [],
   );
 
+  /** Stores a plan only on the snapshot from which it was made. */
+  const storePlan = useCallback(
+    async (plan: DailyPlanV1, revision: string) => {
+      let outdated = false;
+      const next = await mutate((current) => {
+        outdated = current.revision !== revision;
+        if (!outdated) return { type: "setPlan", plan };
+        // The next run can start before this snapshot is rendered.
+        snapshotRef.current = current;
+        return null;
+      });
+      return { next, outdated };
+    },
+    [mutate],
+  );
+
   /** One plan run. Deterministic fallback for now; the AI path replaces the
    *  body of this callback behind the same AutoPlanner seam. Returns null
    *  when the run would be a no-op (plan unchanged). */
@@ -89,11 +123,19 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
     async (ctx: AutoPlanRunContext): Promise<DailyPlanV1 | null> => {
       const snap = snapshotRef.current;
       if (!snap) return null;
-      const scanned = await refreshTasks();
+      const [scanned, firstAnswer] = await Promise.all([
+        refreshTasks(),
+        notesRef.current ? null : refreshNotes(),
+      ]);
+      // Without an answer a task could get a second item under another key, and
+      // without a scan the plan would lose every item.
+      const answer = notesRef.current ?? firstAnswer;
+      if (!answer || !scanned) return null;
       const existing = snap.plan ?? null;
+      const existingRefs = refsOf(existing);
+      const plannedIds = new Set(existingRefs.map((ref) => ref.kind === "task" && ref.taskId));
       const plannedCaptureIds = new Set(
-        [...(existing?.top ?? []), ...(existing?.flexible ?? []), ...(existing?.overflow ?? [])]
-          .map((item) => item.itemRef)
+        existingRefs
           .filter((ref) => ref.kind === "capture")
           .map((ref) => planItemRefKey(ref)),
       );
@@ -113,24 +155,42 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
       const proposed = buildDeterministicPlan({
         logicalDay: snap.logicalDay,
         inputRevision: ctx.inputRevision ?? snap.revision,
-        tasks: scanned,
+        tasks: scanned.filter(
+          (task) =>
+            !couldBeItem(task, answer) || (task.taskId && plannedIds.has(task.taskId)),
+        ),
         acceptedCaptures,
         yesterday: snap.yesterday,
         pinned: existing,
         capacityMinutes: capacity.focusCapMinutes,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
         topLaneSize: settings.topLaneSize,
+        noteKeyOf: (id) => noteKey(id, answer),
       });
-      const merged = preserveProtected(existing, proposed, {
-        manualOrder: manualOrderRef.current,
-      });
+      // The stored decisions say which carried-over items the person placed, so
+      // their lane stays also after Prepare was left and opened again.
+      const placed = snap.yesterday.filter(
+        (item) => item.resolution === "today" || item.resolution === "flexible",
+      );
+      const manualOrder = new Set(manualOrderRef.current);
+      for (const itemRef of [...existingRefs, ...refsOf(proposed)]) {
+        if (itemRef.kind !== "task") continue;
+        if (
+          placed.some((item) => sameNote(item.taskId, itemRef.taskId, answer)) ||
+          // Its task cannot be found now, which does not mean that it is gone.
+          answer.items[itemRef.taskId]?.state === "uncertain"
+        ) {
+          manualOrder.add(planItemRefKey(itemRef));
+        }
+      }
+      const merged = preserveProtected(existing, proposed, { manualOrder }, settings.topLaneSize);
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) return null;
       const diff = diffPlans(existing, merged);
       const changed =
         diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
       return changed > 0 ? merged : null;
     },
-    [refreshTasks, getCaptureCandidates, settings],
+    [refreshTasks, refreshNotes, getCaptureCandidates, settings],
   );
 
   const invokePlanRef = useRef(invokePlan);
@@ -147,9 +207,10 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
       workPath,
       logicalDay,
       getSnapshot: () => snapshotRef.current,
-      mutate: async (mutation: TodayMutation, _expectedRevision: string) => {
+      mutate: async (mutation: TodayMutation, expectedRevision: string) => {
+        if (mutation.type !== "setPlan") throw new Error("today planner: not a plan");
         const prevPlan = snapshotRef.current?.plan ?? null;
-        const next = await mutate(mutation);
+        const { next } = await storePlan(mutation.plan, expectedRevision);
         if (!next) throw new Error("today planner: mutate failed");
         announceDiff(prevPlan, next.plan ?? null);
         return next;
@@ -158,7 +219,7 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
     });
     plannerRef.current = planner;
     return () => planner.cancel();
-  }, [workPath, logicalDay, mutate, announceDiff]);
+  }, [workPath, logicalDay, storePlan, announceDiff]);
 
   const notifyChange = useCallback(
     (kind: string) => {
@@ -191,15 +252,16 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
           reason: "brainDump",
         });
         if (plan) {
-          const next = await mutate({ type: "setPlan", plan });
+          const { next, outdated } = await storePlan(plan, snap.revision);
           if (next) announceDiff(snap.plan ?? null, next.plan ?? null);
+          if (outdated) manualRunRef.current = "rerun";
         }
       } while ((manualRunRef.current as string) === "rerun");
     } finally {
       manualRunRef.current = "idle";
       setPlanning(false);
     }
-  }, [workPath, mutate, announceDiff]);
+  }, [workPath, storePlan, announceDiff]);
 
   const markManualOrder = useCallback((refs: PlanItemRef[]) => {
     for (const ref of refs) manualOrderRef.current.add(planItemRefKey(ref));
