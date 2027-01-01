@@ -1863,6 +1863,9 @@ mod tests {
 
     #[test]
     fn semantic_title_matches_vault_scan_for_frontmatter_only_document() {
+        // The scan covers the folder of the workspace registry, which other tests
+        // move while they hold this lock.
+        let _home = crate::skill_host::fs::test_maru_home_lock();
         let tmp = TempDir::new().unwrap();
         let root = tmp.path().to_string_lossy().to_string();
         let original =
