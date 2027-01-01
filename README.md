@@ -332,8 +332,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   Refresh Tasks, check the current note and make a new edit.
   Completing a note that is done and in the archive, or undoing one that is
   neither done nor cancelled, returns `task_state_conflict` and writes nothing.
-  A completion or an undo that stopped before the move can run again; an
-  archived active note that still has `done` or `completedAt` is not such an undo. A web
+  A completion that stopped before the move can run again, and so can an undo of
+  an archived note; if the undo of a note in another folder stops there, move the
+  note in its details. An archived active note that still has `done` or
+  `completedAt` is not a stopped undo. A web
   receipt is exempt, because the web has already marked its note as done.
   A pending edit never acquires a newer revision automatically.
   Provider calls run outside the lock. Write-back takes it again and checks
@@ -368,7 +370,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     update sends the text or event that the note has now, and a completion, reopen,
     update or delete that the note no longer asks for ends without a call. A
     completion or reopen that the note still asks for is sent even when Google may
-    already have it; a second one changes nothing there. A request whose note is
+    already have it; a second one changes nothing there. An undo queues a reopen
+    when the completion was sent, is being sent, or may be in a file of
+    `.maru/today/outbox/` that cannot be read. A request whose note is
     unreadable or ambiguous waits, names the note and says what to do; so does a
     task request whose note is missing. A delete whose note is gone is sent. A
     delete waits while its note has the request line of an event insert with an

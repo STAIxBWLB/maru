@@ -719,15 +719,17 @@ pub(crate) fn set_record_status_in_transaction(
     write_record_in_transaction(lease, work, record)
 }
 
-/// True when a `complete` op for this provider task already drained
-/// successfully — the condition under which a local reopen must be mirrored
-/// to the provider.
-pub(crate) fn has_synced_complete(work: &Path, google_task_id: &str) -> Result<bool, String> {
-    Ok(list_records(work)?.iter().any(|record| {
-        record.op == OutboxOp::Complete
-            && record.status == OutboxStatus::Synced
-            && record.google_task_id == google_task_id
-    }))
+/// True when Google has or may soon have a completion of this item, so that an
+/// undo must follow it there: one was sent, one is being sent now, or a file that
+/// cannot be read may be one. A reopen too many changes nothing at Google.
+pub(crate) fn reopen_has_to_follow(work: &Path, google_task_id: &str) -> Result<bool, String> {
+    let listing = list_all_records(work)?;
+    Ok(!listing.unreadable.is_empty()
+        || listing.records.iter().any(|record| {
+            record.op == OutboxOp::Complete
+                && matches!(record.status, OutboxStatus::Synced | OutboxStatus::Syncing)
+                && record.google_task_id == google_task_id
+        }))
 }
 
 pub(crate) fn belongs_to_web_action(record: &OutboxRecord, id: &str) -> bool {
@@ -3560,13 +3562,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn has_synced_complete_matches_by_google_task_id() {
+    fn reopen_has_to_follow_matches_by_google_task_id() {
         let tmp = tempfile::tempdir().unwrap();
         let work = tmp.path();
-        assert!(!has_synced_complete(work, "gtask-1").unwrap());
+        assert!(!reopen_has_to_follow(work, "gtask-1").unwrap());
         sample_record(work, OutboxOp::Complete, OutboxStatus::Synced);
-        assert!(has_synced_complete(work, "gtask-1").unwrap());
-        assert!(!has_synced_complete(work, "gtask-other").unwrap());
+        assert!(reopen_has_to_follow(work, "gtask-1").unwrap());
+        assert!(!reopen_has_to_follow(work, "gtask-other").unwrap());
     }
     #[test]
     fn phase08_12_outbox_all_wrappers_yield_in_polling_task_and_keep_legacy_errors() {

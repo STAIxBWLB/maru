@@ -351,12 +351,11 @@ fn run_reopen(
     ctx: TransitionContext,
     task_id: &str,
 ) -> Result<TransitionResult, String> {
-    // Same durable ordering as complete: the provider mirror (only when a
-    // complete op already drained — a reopen of a task the provider never
-    // saw needs no remote call) is recorded `prepared` BEFORE the local
+    // Same durable ordering as complete: the provider mirror (not for a
+    // completion that Google never got) is recorded `prepared` BEFORE the local
     // mutation, promoted to `ready` after the patch and before the move.
     let prepared = match &ctx.google_task_id {
-        Some(google_task_id) if today_outbox::has_synced_complete(&ctx.work, google_task_id)? => {
+        Some(google_task_id) if today_outbox::reopen_has_to_follow(&ctx.work, google_task_id)? => {
             Some(today_outbox::enqueue_record_in_transaction(
                 lease,
                 &ctx.work,
@@ -1556,6 +1555,48 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn an_undo_while_the_completion_is_being_sent_is_sent_too() {
+        use crate::atomic_file::phase08_06::{Held, Home};
+        let _home = Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let root = tmp.path().canonicalize().unwrap();
+        let held = Held::new(root, "provider-return:task_integrations_drain");
+        std::thread::scope(|scope| {
+            let sync = scope.spawn(|| drained_at(&tmp, None, LATER));
+            held.wait();
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            held.release();
+            assert_eq!(sync.join().unwrap(), ["completed"]);
+        });
+        assert_eq!(drained_at(&tmp, None, LATER), ["needsAction"]);
+        let rows = list_records(tmp.path()).unwrap();
+        assert!(rows.iter().all(|row| row.status == OutboxStatus::Synced));
+        assert!(drained(&tmp).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_of_a_completion_that_cannot_be_read_is_sent() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert_eq!(drained_at(&tmp, None, NOW), ["completed"]);
+        let row = list_records(tmp.path()).unwrap().remove(0);
+        let file = tmp
+            .path()
+            .join(format!(".maru/today/outbox/{}.json", row.id));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        // Held while the file cannot be read, and sent when it can.
+        assert!(drained_at(&tmp, None, LATER).is_empty());
+        fs::write(&file, text).unwrap();
+        assert_only(&drained(&tmp), "needsAction");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn repeated_changes_after_a_sent_completion_end_at_the_last_one() {
         use TaskTransitionKind::{Complete, Reopen};
         let _home = crate::atomic_file::phase08_06::Home::new();
@@ -1672,7 +1713,7 @@ mod tests {
             assert!(drained_at(&tmp, Some(vec![row.id.clone()]), LATER).is_empty());
             assert_eq!(row_of(&tmp, &row.id).status, OutboxStatus::Synced);
             // So it lets no reopen be queued.
-            assert!(!today_outbox::has_synced_complete(tmp.path(), "g-1").unwrap());
+            assert!(!today_outbox::reopen_has_to_follow(tmp.path(), "g-1").unwrap());
             step(&tmp, TaskTransitionKind::Complete, ACTIVE);
             if undo {
                 step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
