@@ -140,6 +140,9 @@ fn follow<'a>(moves: impl Iterator<Item = &'a Move>, path: &'a str, mut moved: b
             }
             moved = true;
         } else if moved && step.to.as_deref() == Some(at) {
+            // ponytail: before the first logged move this looks the same as a note
+            // that came here before it was planned, so the item takes that note.
+            // A plan item that keeps the time it was added would tell them apart.
             return End::Lost;
         }
     }
@@ -688,6 +691,104 @@ mod tests {
             fs::remove_file(work.0.path().join(TASK)).unwrap();
             assert_eq!(work.item(TUE, TASK), at(Uncertain, ""));
         }
+    }
+
+    #[test]
+    fn an_item_is_uncertain_when_another_note_came_to_the_place_of_its_note() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[TASK]);
+        work.step(TUE, Complete, TASK, TASK);
+        // Moved by hand, so no event says that it left the archive path.
+        let kept = "tasks/archive/kept.md";
+        fs::rename(work.0.path().join(DONE), work.0.path().join(kept)).unwrap();
+        work.write("tasks/backlog/task.md", "status: backlog", "Other");
+        assert_eq!(
+            work.step(TUE, Complete, "other", "tasks/backlog/task.md"),
+            DONE
+        );
+        let item = work.read(TUE).items[TASK].clone();
+        assert_eq!(item.reason, Some(UncertainReason::MoveNotLogged));
+        assert!(item.note.is_none());
+        assert_eq!(
+            work.completed(TUE),
+            [
+                ("Other".into(), Some(DONE.to_string())),
+                ("First".into(), Some(kept.to_string())),
+            ]
+        );
+    }
+
+    /// The known limit of `follow`: the log is the same when the second note was
+    /// at the path before the item was planned.
+    #[test]
+    fn a_note_that_came_to_a_path_by_event_is_the_note_of_the_path() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[TASK]);
+        let backlog = "tasks/backlog/task.md";
+        fs::create_dir_all(work.0.path().join("tasks/backlog")).unwrap();
+        fs::rename(work.0.path().join(TASK), work.0.path().join(backlog)).unwrap();
+        work.write(DONE, "status: done\ndone: 2026-07-01", "Second");
+        assert_eq!(work.step(TUE, Reopen, DONE, DONE), TASK);
+        assert_eq!(
+            work.item(TUE, TASK),
+            at(Open, "tasks/active/task.md Second")
+        );
+    }
+
+    /// The names that `TodayNotes` in `src/lib/today.ts` reads.
+    #[test]
+    fn the_answer_has_the_names_the_screen_reads() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        work.active("First");
+        work.plan(TUE, &[TASK, "gone"]);
+        work.step(TUE, Complete, TASK, TASK);
+        work.write("tasks/backlog/task.md", "status: backlog", "Other");
+        let answer = serde_json::to_value(work.read(TUE)).unwrap();
+        assert_eq!(answer["logicalDay"], TUE);
+        assert!(answer.get("logError").is_none());
+        let row = &answer["completed"][0];
+        assert_eq!(row["title"], "First");
+        assert_eq!(row["completedAt"], format!("{TUE}T10:00:00+09:00"));
+        let item = &answer["items"][TASK];
+        assert_eq!(item["state"], "closed");
+        assert!(item.get("reason").is_none());
+        for note in [&row["note"], &item["note"]] {
+            assert_eq!(note["relPath"], DONE);
+            assert_eq!(note["status"], "done");
+            assert_eq!(note["earlierPaths"], json!([TASK]));
+            assert!(note["revision"].is_string());
+            // Only for a name that is taken in the folder the note would go to.
+            assert_eq!(note["bucketTargets"], json!({ "backlog": "task-2.md" }));
+        }
+        assert_eq!(answer["items"]["gone"], json!({ "state": "missing" }));
+
+        fs::write(work.log("2026-07"), "not json\n").unwrap();
+        let answer = serde_json::to_value(work.read(TUE)).unwrap();
+        assert!(answer["logError"].is_string());
+        assert_eq!(
+            answer["items"][TASK],
+            json!({ "state": "uncertain", "reason": "logUnreadable" })
+        );
+
+        let item_ref = PlanItemRef::Task {
+            task_id: TASK.into(),
+        };
+        let carried = |path_current| {
+            let carried_from = MON.to_string();
+            serde_json::to_value(CarryoverRef {
+                item_ref: item_ref.clone(),
+                carried_from,
+                path_current,
+            })
+            .unwrap()
+        };
+        assert_eq!(carried(true)["pathCurrent"], true);
+        assert!(carried(false).get("pathCurrent").is_none());
     }
 
     #[test]

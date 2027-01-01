@@ -359,7 +359,7 @@
       "tests": [
         {
           "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib today_notes",
-          "passed": 13,
+          "passed": 16,
           "failed": 0,
           "ignored": 0,
           "exitCode": 0
