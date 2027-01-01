@@ -2250,6 +2250,15 @@ mod tests {
         use crate::atomic_file::PathTransactionTestHook;
         let tmp = fixture();
         write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+        // The request waits from a run without gws.
+        let stopped = calendar_sync_run(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            Some(tmp.path().join("no-gws").to_string_lossy().to_string()),
+            NOW.to_string(),
+            false,
+        );
+        assert!(stopped.is_err() && list_records(tmp.path()).unwrap().len() == 1);
         let work = tmp.path().canonicalize().unwrap();
         let today = work.join(".maru/today");
         let gws = tmp.path().join("gws-copies-the-outbox");
