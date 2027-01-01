@@ -358,7 +358,7 @@
       },
       "tests": [
         {
-          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib today_notes::",
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib today_notes",
           "passed": 13,
           "failed": 0,
           "ignored": 0,
@@ -380,11 +380,11 @@
         "behaviorCases": [
           "a_path_item_stays_with_its_note_when_another_note_takes_the_path",
           "a_move_without_an_event_makes_the_item_uncertain",
-          "an_unreadable_log_keeps_the_completed_notes_and_says_why",
-          "phase08_11_store_all_wrappers_same_polling_task_yield_joinerror"
+          "an_unreadable_log_keeps_the_completed_notes_and_says_why"
         ],
         "workerProof": "The shared wrapper test observes the worker yield on its polling task and the JoinError.",
-        "platformScope": "Disposable Home and synthetic notes only; no network, provider or credential calls."
+        "platformScope": "Disposable Home and synthetic notes only; no network, provider or credential calls.",
+        "additionalCoverage": "phase08_11_store_all_wrappers_same_polling_task_yield_joinerror"
       }
     },
     {
