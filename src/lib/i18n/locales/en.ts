@@ -2233,6 +2233,7 @@ export const en: Record<string, string> = {
   "today.execute.sync.authBlocked": "Sign-in required",
   "today.execute.conflict": "The task changed. Your edit was not saved. Review the latest task before editing again.",
   "today.execute.alreadyDone": "Nothing was changed: this task is already completed and in the archive. To complete it again, undo it under Done today. If it is not listed there, open the task and set its status to Active.",
+  "today.execute.webWaiting": "Nothing was changed: this task was completed on the web and that change is not applied yet. Choose Apply web changes in Sync status.",
   "today.execute.notDone": "Nothing was changed: this task is not completed or cancelled, so there is nothing to undo. Open the task to see its present status.",
   "today.execute.error": "Could not update the task status.",
   "today.execute.flexible.title": "Flexible queue",

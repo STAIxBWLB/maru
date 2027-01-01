@@ -109,6 +109,7 @@ export const IPC_ERROR_CODES = [
   "today_conflict",
   "task_conflict",
   "task_state_conflict",
+  "task_web_change_waiting",
   "document_conflict",
   "evidence_binder_revision_conflict",
   "web_action_repair_conflict",

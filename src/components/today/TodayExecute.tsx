@@ -34,6 +34,7 @@ import {
   isCalendarUnconfirmed,
   isTaskConflict,
   isTaskStateConflict,
+  isTaskWebChangeWaiting,
   readTaskIntegrations,
   taskTransition,
 } from "../../lib/today";
@@ -100,7 +101,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   /** Paths of the notes that a command or the read after it is changing. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [taskNotice, setTaskNotice] = useState<
-    "conflict" | "alreadyDone" | "notDone" | "error" | null
+    "conflict" | "alreadyDone" | "webWaiting" | "notDone" | "error" | null
   >(null);
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
@@ -202,6 +203,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         void reload();
       } else if (isTaskStateConflict(err)) {
         setTaskNotice(kind === "complete" ? "alreadyDone" : "notDone");
+      } else if (isTaskWebChangeWaiting(err)) {
+        setTaskNotice("webWaiting");
       } else {
         setTaskNotice("error");
       }
@@ -352,6 +355,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     const itemNote = isTask ? notes?.items[ref.taskId] : undefined;
     const entry = entryOfItem(itemNote);
     const done = isDoneItem(itemNote);
+    // A completion that stopped before the move to the archive can run again.
+    const stopped = done && entry !== null && entry.bucket !== "archive";
     const problem = noteProblem(itemNote);
     const title = noteTitle(ref, notes, t("today.task.untitled"));
     return (
@@ -398,13 +403,15 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
               <ArrowUpToLine size={14} strokeWidth={1.9} aria-hidden="true" />
             </button>
           ) : null}
-          {ref.kind === "task" && itemNote?.state !== "closed" ? (
+          {ref.kind === "task" && (itemNote?.state !== "closed" || stopped) ? (
             <button
               type="button"
               className="today-icon-button today-icon-button-sm today-exec-complete"
               aria-label={t("today.execute.complete")}
               title={t("today.execute.complete")}
-              disabled={itemNote?.state !== "open" || !entry || busy.has(entry.relPath)}
+              disabled={
+                (itemNote?.state !== "open" && !stopped) || !entry || busy.has(entry.relPath)
+              }
               onClick={() => entry && void runTransition(entry, "complete", ref.taskId)}
             >
               <Check size={14} strokeWidth={2.2} aria-hidden="true" />

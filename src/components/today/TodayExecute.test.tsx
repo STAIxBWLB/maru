@@ -772,6 +772,40 @@ describe("TodayExecute", () => {
     );
   });
 
+  it("offers a completion again only while the done note is not in the archive", async () => {
+    const stopped = taskRow(ALPHA, { taskId: "t1", title: "알파 작업", status: "done", done: DAY });
+    const { container } = await renderExecute(SNAPSHOT, [stopped, ...ACTIVE_ROWS.slice(1)]);
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_web_change_waiting", message: "a web change waits" }),
+    );
+    const row = [...container.querySelectorAll("li")].find((item) =>
+      item.textContent?.includes("알파 작업"),
+    )!;
+    const again = row.querySelector<HTMLButtonElement>(".today-exec-complete")!;
+    expect(again.disabled).toBe(false);
+    await act(async () => {
+      again.click();
+    });
+    expect(taskTransition).toHaveBeenCalledWith(
+      "/tmp/work",
+      expect.objectContaining({ kind: "complete", taskPath: ALPHA }),
+    );
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.execute.webWaiting"),
+    );
+  });
+
+  it("offers no completion of a done note in the archive", async () => {
+    const { container } = await renderExecute(SNAPSHOT, [
+      doneNote({ taskId: "t1" }),
+      ...ACTIVE_ROWS.slice(1),
+    ]);
+    const row = [...container.querySelectorAll("li")].find((item) =>
+      item.textContent?.includes("알파 작업"),
+    )!;
+    expect(row.querySelector(".today-exec-complete")).toBeNull();
+  });
+
   it("says that there is nothing to undo when the note is not closed", async () => {
     const done = taskRow("tasks/archive/done8.md", { taskId: "t8", status: "done", done: DAY });
     const { container } = await renderExecute(SNAPSHOT, [...ACTIVE_ROWS, done]);

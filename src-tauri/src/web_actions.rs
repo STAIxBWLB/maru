@@ -263,6 +263,21 @@ fn pending_receipt_files(work: &Path) -> Vec<PathBuf> {
     receipt_files_under(work, PENDING_ROOT)
 }
 
+/// Whether a completion from the web waits to be applied to this text of the note.
+/// A receipt for another text can no longer be applied, so it does not count. A
+/// text that git cannot hash counts as waiting: applying it then tells why.
+pub(crate) fn completion_waits(work: &Path, rel_path: &str, path: &Path, raw: &str) -> bool {
+    pending_receipt_files(work)
+        .iter()
+        .filter_map(|file| load_receipt(work, file).ok())
+        .filter(|receipt| receipt.operation == WebActionOperation::Complete)
+        .filter(|receipt| receipt.task_path == rel_path)
+        .any(|receipt| {
+            hash_blob(path, raw.as_bytes())
+                .map_or(true, |sha| sha == receipt.expected_task_blob_sha)
+        })
+}
+
 fn receipt_files_under(work: &Path, root: &str) -> Vec<PathBuf> {
     let root = work.join(root);
     let mut files = Vec::new();

@@ -978,3 +978,9 @@ export function isTaskConflict(err: unknown): boolean {
 export function isTaskStateConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "task_state_conflict";
 }
+
+/** `task_transition` refused to complete a note whose completion from the web
+ *  waits for Apply web changes. Nothing was written. */
+export function isTaskWebChangeWaiting(err: unknown): boolean {
+  return err instanceof IpcError && err.code === "task_web_change_waiting";
+}
