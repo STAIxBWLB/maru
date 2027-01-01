@@ -1721,19 +1721,44 @@ mod tests {
         assert_refused(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "in-progress");
     }
 
+    /// The move fails, so the note keeps its folder with the new status.
+    #[cfg(unix)]
+    fn stop_before_the_move(
+        tmp: &tempfile::TempDir,
+        kind: TaskTransitionKind,
+        rel: &str,
+        target: &str,
+    ) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tmp.path().join(target);
+        fs::create_dir_all(&folder).unwrap();
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
+        mode(0o500);
+        let stopped = task_transition(work(tmp), request(kind, &hash, rel));
+        mode(0o700);
+        assert_ne!(stopped.unwrap_err().code, TASK_STATE_CONFLICT);
+        assert!(tmp.path().join(rel).is_file());
+    }
+
+    #[cfg(unix)]
     #[test]
-    fn a_completion_and_an_undo_that_stopped_halfway_run_again() {
+    fn a_completion_that_stopped_halfway_runs_again() {
         let _home = crate::atomic_file::phase08_06::Home::new();
-        // The note was written, the move did not happen.
-        let (tmp, _, _) = setup_task("---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n");
+        let (tmp, _, _) = setup_task(LINKED);
+        stop_before_the_move(&tmp, TaskTransitionKind::Complete, ACTIVE, "tasks/archive");
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         assert!(tmp.path().join(ARCHIVED).is_file());
-        let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
-        fs::write(
-            tmp.path().join(ARCHIVED),
-            raw.replace("status: done", "status: active"),
-        )
-        .unwrap();
+        assert_only(&drained(&tmp), "completed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_that_stopped_halfway_runs_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        stop_before_the_move(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "tasks/active");
         step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
         assert!(tmp.path().join(ACTIVE).is_file());
         assert!(!tmp.path().join(ARCHIVED).exists());
