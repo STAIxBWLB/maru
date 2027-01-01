@@ -31,8 +31,8 @@ mod send_lock;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
-    insert_outcome, link_conflict, link_of, note_to_send, replace_note, run_gws, without_request,
-    InsertGuard, InsertOutcome,
+    insert_outcome, link_conflict, link_of, may_be_same_note, note_to_send, replace_note, run_gws,
+    without_request, InsertGuard, InsertOutcome,
 };
 
 use crate::atask_lock::AtaskWorkspaceLock;

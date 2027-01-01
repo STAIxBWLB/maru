@@ -337,6 +337,60 @@
       }
     },
     {
+      "name": "read_today_notes",
+      "module": "src-tauri/src/today_notes.rs",
+      "registrationPath": "src-tauri/src/lib.rs::today_notes::ipc::read_today_notes",
+      "originalDisposition": "ISOLATED",
+      "disposition": "ISOLATED",
+      "helperChain": [
+        "src-tauri/src/today_notes.rs::read_today_notes loads the snapshot of the day, scans the task notes and follows the logged moves.",
+        "src-tauri/src/today_store.rs::read_events_from_month reads the month files of the event log from the first day it needs."
+      ],
+      "workerBoundary": "src-tauri/src/today_notes.rs::ipc::read_today_notes owns its String inputs and awaits tauri::async_runtime::spawn_blocking before filesystem work.",
+      "syncCallers": [
+        "src-tauri/src/today_notes.rs::carry_paths uses the same reading inside the rollover of src-tauri/src/today_store.rs."
+      ],
+      "mutationKey": {
+        "readOnly": true,
+        "lexicalPaths": [],
+        "aliasPaths": [],
+        "reason": "Read-only snapshot, note and event reads; no mutation."
+      },
+      "tests": [
+        {
+          "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib today_notes",
+          "passed": 27,
+          "failed": 0,
+          "ignored": 0,
+          "exitCode": 0
+        }
+      ],
+      "processingCaller": {
+        "path": [
+          "src/lib/today.ts"
+        ],
+        "payload": "The answer names the note and its state for each plan item and lists the tasks completed on the day.",
+        "terminalNoticeOwner": "No screen calls it yet; the Today panes own the notice when they do.",
+        "classifier": "TodayNotes items by state, with logError apart from a rejected call.",
+        "successRetention": "The caller keeps the last answer.",
+        "failureReasons": "An invalid day, an unreadable snapshot or an unreadable task folder.",
+        "singleTerminalNoticeOwner": true
+      },
+      "evidence": {
+        "behaviorCases": [
+          "a_path_item_stays_with_its_note_when_another_note_takes_the_path",
+          "a_move_without_an_event_makes_the_item_uncertain",
+          "an_unreadable_log_keeps_the_completed_notes_and_says_why",
+          "a_completion_of_the_day_before_counts_after_the_rollover",
+          "a_logged_move_of_a_later_note_does_not_hide_the_missing_event",
+          "a_completed_row_says_what_the_note_says"
+        ],
+        "workerProof": "The shared wrapper test observes the worker yield on its polling task and the JoinError.",
+        "platformScope": "Disposable Home and synthetic notes only; no network, provider or credential calls.",
+        "additionalCoverage": "phase08_11_store_all_wrappers_same_polling_task_yield_joinerror"
+      }
+    },
+    {
       "name": "today_logical_day",
       "module": "src-tauri/src/today.rs",
       "registrationPath": "src-tauri/src/lib.rs::today::ipc::today_logical_day",

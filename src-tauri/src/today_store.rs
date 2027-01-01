@@ -5,7 +5,8 @@
 // Layout under `<work>/.maru/today/`:
 //   YYYY-MM-DD.json                current TodaySnapshot per logical day
 //   revisions/YYYY-MM-DD/<rev>.json  pre-overwrite snapshots (latest 20 kept)
-//   events/YYYY-MM.jsonl           append-only TaskEvent lines
+//   events/YYYY-MM.jsonl           append-only TaskEvent lines; a new one goes to
+//                                  the newest file, also for a day of an older month
 //   outbox/                        reserved for the integration outbox
 
 use crate::atomic_file::{
@@ -25,6 +26,7 @@ use crate::today::{
     UnresolvedPolicy, YesterdayItem, YesterdayResolution,
 };
 use crate::today_calendar::inserts;
+use crate::today_notes::carry_paths;
 use crate::vault::normalize_existing_dir;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -406,7 +408,7 @@ fn append_task_event(
         task_id,
         payload,
     };
-    append_task_event_at(&events_path(work, &logical_day[..7]), &event)
+    append_task_event_at(&event_log_end(work, &logical_day[..7])?, &event)
 }
 
 /// Append an event with a caller-supplied timestamp/logical day — the
@@ -426,7 +428,7 @@ pub(crate) fn append_task_event_for(
         task_id,
         payload,
     };
-    append_task_event_at(&events_path(work, &logical_day[..7]), &event)
+    append_task_event_at(&event_log_end(work, &logical_day[..7])?, &event)
 }
 
 /// Best-effort reflection of a task lifecycle transition in the day's
@@ -486,6 +488,57 @@ fn read_events_at(path: &Path) -> Result<Vec<TaskEvent>, String> {
         events.push(event);
     }
     Ok(events)
+}
+
+/// The files of the event log from `month` on, in their order.
+fn event_files_from(work: &Path, month: &str) -> Result<Vec<PathBuf>, String> {
+    let listed = match fs::read_dir(today_dir(work).join("events")) {
+        Ok(listed) => listed,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(format!("Cannot list the task event log: {err}")),
+    };
+    let mut files = Vec::new();
+    for entry in listed {
+        let path = entry
+            .map_err(|err| format!("Cannot list the task event log: {err}"))?
+            .path();
+        let stem = path.file_stem().and_then(|stem| stem.to_str());
+        if path.extension().is_some_and(|ext| ext == "jsonl")
+            && stem.is_some_and(|stem| validate_month(stem).is_ok() && stem >= month)
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The file to which an event of `month` goes: the newest one. An event that is
+/// written late then comes after everything that was written before it.
+fn event_log_end(work: &Path, month: &str) -> Result<PathBuf, String> {
+    let newest = event_files_from(work, month)?.pop();
+    Ok(newest.unwrap_or_else(|| events_path(work, month)))
+}
+
+/// All events from the month of `day` on, in the order in which they were
+/// written. An event of `day` can be in the file of a later month.
+pub(crate) fn read_events_from_month(work: &Path, day: &str) -> Result<Vec<TaskEvent>, String> {
+    let month = day
+        .get(..7)
+        .ok_or_else(|| format!("Cannot read the task event log from the day \"{day}\""))?;
+    let mut events = Vec::new();
+    for path in event_files_from(work, month)? {
+        events.extend(read_events_at(&path)?);
+    }
+    Ok(events)
+}
+
+/// The logical day of an event. Old events have only the time.
+pub(crate) fn event_day(event: &TaskEvent) -> &str {
+    event
+        .day
+        .as_deref()
+        .unwrap_or_else(|| event.ts.get(..10).unwrap_or_default())
 }
 
 // --- Commands ---------------------------------------------------------------
@@ -1510,11 +1563,7 @@ fn mutation_event_details(
 /// to enforce one-step undo. Events written by other commands (rollover,
 /// recovery) carry no `logicalDay` payload marker and are ignored here.
 fn last_mutation_event_kind(work: &Path, logical_day: &str) -> Result<Option<String>, String> {
-    let path = events_path(work, &logical_day[..7]);
-    if !path.exists() {
-        return Ok(None);
-    }
-    Ok(read_events_at(&path)?
+    Ok(read_events_from_month(work, logical_day)?
         .into_iter()
         .rfind(|event| {
             event.payload.get("logicalDay").and_then(JsonValue::as_str) == Some(logical_day)
@@ -1714,17 +1763,24 @@ fn rollover_inner(
                 // Journal first: projection only happens for planned/skipped
                 // days and must see the pre-close state.
                 project_journal(work, &work.join("tasks"), &prior)?;
+                let paths = carry_paths(work, &prior);
+                let carry = |item_ref: &PlanItemRef| {
+                    let unchanged = || CarryoverRef {
+                        item_ref: item_ref.clone(),
+                        carried_from: prior_day.clone(),
+                        path_current: false,
+                    };
+                    paths.get(item_ref.id()).cloned().unwrap_or_else(unchanged)
+                };
                 let mut seeded_task_ids = HashSet::new();
                 if let Some(plan) = &prior.plan {
                     for item in plan.items() {
-                        snapshot.carryovers.push(CarryoverRef {
-                            item_ref: item.item_ref.clone(),
-                            carried_from: prior_day.clone(),
-                        });
+                        let carryover = carry(&item.item_ref);
+                        snapshot.carryovers.push(carryover.clone());
                         if let PlanItemRef::Task { task_id } = &item.item_ref {
                             seeded_task_ids.insert(task_id.clone());
                             snapshot.yesterday.push(YesterdayItem {
-                                task_id: task_id.clone(),
+                                task_id: carryover.item_ref.id().to_string(),
                                 title: item.outcome.clone().unwrap_or_default(),
                                 status: "planned".to_string(),
                                 progress: None,
@@ -1742,14 +1798,12 @@ fn rollover_inner(
                     {
                         continue;
                     }
-                    snapshot.carryovers.push(CarryoverRef {
-                        item_ref: PlanItemRef::Task {
-                            task_id: item.task_id.clone(),
-                        },
-                        carried_from: prior_day.clone(),
-                    });
-                    snapshot.yesterday.push(YesterdayItem {
+                    let carryover = carry(&PlanItemRef::Task {
                         task_id: item.task_id.clone(),
+                    });
+                    snapshot.carryovers.push(carryover.clone());
+                    snapshot.yesterday.push(YesterdayItem {
+                        task_id: carryover.item_ref.id().to_string(),
                         title: item.title.clone(),
                         status: item.status.clone(),
                         progress: item.progress,
@@ -1771,6 +1825,7 @@ fn rollover_inner(
                         plan.logical_day = new_day.to_string();
                         plan.input_revision = String::new();
                         for item in plan.items_mut() {
+                            item.item_ref = carry(&item.item_ref).item_ref;
                             item.proposed_block = None;
                             item.calendar_sync = CalendarSyncState::none();
                         }
@@ -1835,32 +1890,19 @@ pub fn read_task_events(
     day: Option<String>,
 ) -> Result<Vec<TaskEvent>, String> {
     let work = normalize_existing_dir(&work_path)?;
-    let (month, day_filter) = match (month, day) {
-        (_, Some(day)) => {
-            validate_logical_day(&day)?;
-            (day[..7].to_string(), Some(day))
-        }
-        (Some(month), None) => {
-            validate_month(&month)?;
-            (month, None)
-        }
-        (None, None) => return Err("today_month_required".to_string()),
-    };
+    if let Some(day) = day {
+        validate_logical_day(&day)?;
+        let mut events = read_events_from_month(&work, &day)?;
+        events.retain(|event| event_day(event) == day);
+        return Ok(events);
+    }
+    let month = month.ok_or_else(|| "today_month_required".to_string())?;
+    validate_month(&month)?;
     let path = events_path(&work, &month);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let events = read_events_at(&path)?;
-    Ok(match day_filter {
-        Some(day) => events
-            .into_iter()
-            .filter(|event| match &event.day {
-                Some(event_day) => event_day == &day,
-                None => event.ts.starts_with(&day),
-            })
-            .collect(),
-        None => events,
-    })
+    read_events_at(&path)
 }
 
 // --- Journal projection ------------------------------------------------------
@@ -2907,6 +2949,32 @@ mod tests {
         .is_empty());
     }
 
+    /// "Apply web changes" writes the day on which the person tapped.
+    #[test]
+    fn a_late_event_goes_to_the_end_of_the_log() {
+        let tmp = tempfile::tempdir().unwrap();
+        let work = tmp.path().to_string_lossy().to_string();
+        let add = |day: &str, id: &str| {
+            let ts = format!("{day}T10:00:00Z");
+            let id = Some(id.to_string());
+            append_task_event_for(tmp.path(), day, "task_completed", id, json!({}), ts).unwrap();
+        };
+        add("2026-07-31", "july");
+        add("2026-08-01", "august");
+        add("2026-07-31", "late");
+        let ids = |events: Vec<TaskEvent>| -> Vec<String> {
+            events
+                .into_iter()
+                .filter_map(|event| event.task_id)
+                .collect()
+        };
+        let all = read_events_from_month(tmp.path(), "2026-07-31").unwrap();
+        assert_eq!(ids(all), ["july", "august", "late"]);
+        let day = |day: &str| read_task_events(work.clone(), None, Some(day.into())).unwrap();
+        assert_eq!(ids(day("2026-07-31")), ["july", "late"]);
+        assert_eq!(ids(day("2026-08-01")), ["august"]);
+    }
+
     #[test]
     fn proposed_block_crossing_sleep_is_rejected_on_set_plan() {
         let tmp = tempfile::tempdir().unwrap();
@@ -3163,7 +3231,12 @@ mod phase08_11 {
         boundary(
             root.into(),
             "read_task_events",
-            ipc::read_task_events(w, None, Some(DAY.into())),
+            ipc::read_task_events(w.clone(), None, Some(DAY.into())),
+        );
+        boundary(
+            root.into(),
+            "read_today_notes",
+            crate::today_notes::ipc::read_today_notes(w, DAY.into()),
         );
     }
     #[test]

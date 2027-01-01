@@ -125,9 +125,10 @@ fn load_context<'a>(
     })
 }
 
-/// A completion of a completed note, or an undo of a note that is not closed,
-/// comes from a screen that shows something else than the note. Both would
-/// write over the status and can send a request that nobody asked for.
+/// A completion of a completed note, a cancel or a deferral of a closed one, or
+/// an undo of a note that is not closed, comes from a screen that shows something
+/// else than the note. It would write over the note and can send a request that
+/// nobody asked for.
 fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(), IpcError> {
     let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
     let status = task_status_from_content(&ctx.raw, bucket);
@@ -142,6 +143,15 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
             "is already in the archive, so it was not completed again. \
              Refresh Tasks; to complete it again, undo the completion or set its status \
              to active first"
+        }
+        // Outside the archive, a cancel stopped before the move.
+        (TaskTransitionKind::Cancel, TaskStatus::Cancelled) if !archived => return Ok(()),
+        (
+            TaskTransitionKind::Cancel | TaskTransitionKind::Defer,
+            TaskStatus::Done | TaskStatus::Cancelled,
+        ) => {
+            "is closed, so it was neither cancelled nor deferred. \
+             Refresh Tasks; to change it, undo the completion or the cancel first"
         }
         (TaskTransitionKind::Reopen, TaskStatus::Done | TaskStatus::Cancelled) => return Ok(()),
         // In the archive without its dates, an undo stopped before the move.
@@ -314,6 +324,7 @@ fn run_complete(
         "task_completed",
         Some(request.task_id.clone()),
         json!({
+            "fromPath": ctx.rel_path,
             "taskPath": final_rel,
             "bucket": "archive",
             "displayTitle": request
@@ -391,7 +402,7 @@ fn run_reopen(
         &ctx.date,
         "task_reopened",
         Some(task_id.to_string()),
-        json!({ "taskPath": final_rel, "bucket": "active" }),
+        json!({ "fromPath": ctx.rel_path, "taskPath": final_rel, "bucket": "active" }),
         ctx.now_iso.clone(),
     );
     let _ = note_task_transition(&ctx.work, &ctx.date, task_id, "active");
@@ -413,7 +424,7 @@ fn run_cancel(ctx: TransitionContext, task_id: &str) -> Result<TransitionResult,
         &ctx.date,
         "task_cancelled",
         Some(task_id.to_string()),
-        json!({ "taskPath": final_rel, "bucket": "archive" }),
+        json!({ "fromPath": ctx.rel_path, "taskPath": final_rel, "bucket": "archive" }),
         ctx.now_iso.clone(),
     )?;
     let _ = note_task_transition(&ctx.work, &ctx.date, task_id, "cancelled");
@@ -656,11 +667,7 @@ pub(crate) fn task_transition_in_transaction(
         request.now_iso.as_deref(),
     )?;
     // The web has written the completion into the note of its receipt.
-    let by_status = matches!(
-        request.kind,
-        TaskTransitionKind::Complete | TaskTransitionKind::Reopen
-    );
-    if web.is_none() && by_status {
+    if web.is_none() {
         refuse_unfit(&ctx, request.kind)?;
     }
     // Never queue a provider operation or patch the note on an occupied move.
@@ -1694,7 +1701,9 @@ mod tests {
     fn assert_refused(tmp: &tempfile::TempDir, kind: TaskTransitionKind, rel: &str, state: &str) {
         let before = files(tmp);
         let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
-        let err = task_transition(work(tmp), request(kind, &hash, rel)).unwrap_err();
+        let mut asked = request(kind, &hash, rel);
+        asked.defer_date = Some(DAY.to_string());
+        let err = task_transition(work(tmp), asked).unwrap_err();
         assert_eq!(err.code, TASK_STATE_CONFLICT, "{err}");
         assert!(err.message.contains(state), "{err}");
         assert!(err.message.contains("Refresh Tasks"), "{err}");
@@ -1707,6 +1716,35 @@ mod tests {
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
         assert_refused(&tmp, TaskTransitionKind::Complete, ARCHIVED, "done");
+    }
+
+    #[test]
+    fn a_closed_note_is_not_cancelled_or_deferred() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let both = [TaskTransitionKind::Cancel, TaskTransitionKind::Defer];
+        for (closing, status) in [
+            (TaskTransitionKind::Complete, "done"),
+            (TaskTransitionKind::Cancel, "cancelled"),
+        ] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, closing, ACTIVE);
+            for kind in both {
+                assert_refused(&tmp, kind, ARCHIVED, status);
+            }
+        }
+        // Completed on the web and not applied yet.
+        let (tmp, _, _) = setup_task(&format!("---\nstatus: done\ndone: {DAY}\n---\n# Body\n"));
+        for kind in both {
+            assert_refused(&tmp, kind, ACTIVE, "done");
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_stopped_before_the_move_runs_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task("---\nstatus: cancelled\n---\n# Body\n");
+        step(&tmp, TaskTransitionKind::Cancel, ACTIVE);
+        assert!(tmp.path().join(ARCHIVED).is_file());
     }
 
     #[test]

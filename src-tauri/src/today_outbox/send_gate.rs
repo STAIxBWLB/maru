@@ -281,7 +281,7 @@ fn may_be_its_note(record: &OutboxRecord, rel_path: &str) -> bool {
 /// which keep the file name or add a number each time. Only for a record that no
 /// note names, as older versions left them. Too wide on purpose: a match only
 /// holds an insert back.
-fn may_be_same_note(recorded: &str, rel_path: &str) -> bool {
+pub(crate) fn may_be_same_note(recorded: &str, rel_path: &str) -> bool {
     if recorded == rel_path {
         return true;
     }

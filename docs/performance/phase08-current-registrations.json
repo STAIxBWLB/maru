@@ -1115,6 +1115,12 @@
     },
     {
       "surface": "app",
+      "name": "read_today_notes",
+      "registrationPath": "src-tauri/src/lib.rs::today_notes::ipc::read_today_notes",
+      "sourcePath": "src-tauri/src/today_notes.rs"
+    },
+    {
+      "surface": "app",
       "name": "read_vault_cache",
       "registrationPath": "src-tauri/src/lib.rs::vault::ipc::read_vault_cache",
       "sourcePath": "src-tauri/src/vault.rs"
@@ -2177,9 +2183,9 @@
     }
   ],
   "counts": {
-    "app": 354,
+    "app": 355,
     "plugin": 8,
-    "total": 362
+    "total": 363
   },
   "sourceFiles": [
     {
@@ -2368,7 +2374,7 @@
     },
     {
       "path": "src-tauri/src/lib.rs",
-      "sha256": "b098d7d83da1d7c171cbcdfe5a1297f45f35defad0406f025f0ce120c966f82f"
+      "sha256": "dccf1010016aee6c2e7d368a1371df5d8981d5f2a01839ae92cb782f4f809a91"
     },
     {
       "path": "src-tauri/src/linter/gaejosik.rs",
@@ -2456,7 +2462,7 @@
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "0f3d9b2fbd8dafbefe3a6b559b4487ddc4361a43826972e2e5b848fe821d1c34"
+      "sha256": "6f0d197a1cbb07a3002d1351706ea21efd2d74fd829362515a0a2ef2c1c2def3"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2480,7 +2486,7 @@
     },
     {
       "path": "src-tauri/src/today.rs",
-      "sha256": "b9772f902ea192d9c2d1ac0ed16f811c754243149ac406f678c0e24739ac30da"
+      "sha256": "d9209e8c5900cb7c525eab03c3016c8aa4892b9baa0cf4c8215979238ed5614a"
     },
     {
       "path": "src-tauri/src/today_ai.rs",
@@ -2492,7 +2498,11 @@
     },
     {
       "path": "src-tauri/src/today_lifecycle.rs",
-      "sha256": "09087ab6547a8ce428c5af48c2315eacbe25ddd4c354015b40f9260096bfce89"
+      "sha256": "13e889bedfc6282c78e6a007c18423ef32fa44c7ece764c4c405bb3e6458be2c"
+    },
+    {
+      "path": "src-tauri/src/today_notes.rs",
+      "sha256": "b49f5059b7871862198c9994af16aaf5d107eb399324efb40fdc87104f331da1"
     },
     {
       "path": "src-tauri/src/today_notify.rs",
@@ -2500,11 +2510,11 @@
     },
     {
       "path": "src-tauri/src/today_outbox.rs",
-      "sha256": "ff755ccc881731edbb14204f8970f15f7270bbacbd6b1ddee184ebb7eed7ae7e"
+      "sha256": "4f5f1eec671d606690988288de7cbb4a483882629eb8610a444681da6e5da383"
     },
     {
       "path": "src-tauri/src/today_store.rs",
-      "sha256": "fe1f3121a722f303edde84e81be43ed4ab2132c92496662401ce03ad66e66591"
+      "sha256": "5561816b85abfc993d8da4ccecf5beea6fd8f7c5704af3c1e1528c7152c5b9e4"
     },
     {
       "path": "src-tauri/src/usage_log.rs",
@@ -2547,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "7c0e316073cff8a79e99ed27ac398a433b8b935a"
+  "sourceCommit": "0495b500a83139dbbdefbbc28c745c02259b229e"
 }

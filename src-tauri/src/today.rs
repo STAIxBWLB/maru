@@ -347,8 +347,14 @@ pub struct YesterdayItem {
 #[serde(rename_all = "camelCase")]
 pub struct CarryoverRef {
     pub item_ref: PlanItemRef,
-    /// Logical day (YYYY-MM-DD) the item was carried over from.
+    /// Logical day (YYYY-MM-DD) the item was carried over from. An item whose
+    /// note was not certain keeps the first one, so that the moves since then
+    /// still count.
     pub carried_from: String,
+    /// The item names the path its note had at the rollover: only later moves
+    /// count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub path_current: bool,
 }
 
 /// The per-day unit persisted at `<work>/.maru/today/YYYY-MM-DD.json`.
@@ -484,7 +490,7 @@ pub struct TodayFinalizeSetupOutcome {
     pub replayed: bool,
 }
 
-/// Append-only event line in `<work>/.maru/today/events/YYYY-MM.jsonl`.
+/// Append-only event line in the newest file of `<work>/.maru/today/events/`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskEvent {
@@ -586,7 +592,7 @@ pub struct TaskTransitionRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defer_date: Option<String>,
     /// Logical-day date (YYYY-MM-DD) written to `done` on complete and used
-    /// for the event log month. Keeps the transition clock-free.
+    /// for the day of the event. Keeps the transition clock-free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// RFC3339 timestamp written to `completedAt` and the event `ts`.
