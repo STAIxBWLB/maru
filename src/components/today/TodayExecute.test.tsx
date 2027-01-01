@@ -934,6 +934,33 @@ describe("TodayExecute", () => {
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
   });
 
+  it("keeps every pin and move that was chosen before the first one was stored", async () => {
+    const queued = { ...PLAN.top[2], lane: "flexible" as const, order: 0 };
+    const plan = { ...PLAN, top: PLAN.top.slice(0, 2), flexible: [queued] };
+    const { container, mutate } = await renderExecute({ ...SNAPSHOT, plan });
+    // As the backend: the answer holds the plan that was sent.
+    mutate.mockImplementation(async (mutation) => ({
+      ...SNAPSHOT,
+      plan: mutation.type === "setPlan" ? mutation.plan : plan,
+    }));
+    const pins = container.querySelectorAll<HTMLButtonElement>(
+      ".today-panel-top3 button[aria-pressed]",
+    );
+    const promote = container.querySelector<HTMLButtonElement>(
+      `button[aria-label="${translate("ko", "today.execute.flexible.promote")}"]`,
+    )!;
+    await act(async () => {
+      pins[0].click();
+      pins[1].click();
+      promote.click();
+    });
+    const last = mutate.mock.calls.at(-1)![0];
+    if (last.type !== "setPlan") throw new Error("no plan was written");
+    expect(last.plan.top.slice(0, 2).map((item) => item.pinned))
+      .toEqual(plan.top.map((item) => !item.pinned));
+    expect(last.plan.top[2].itemRef).toEqual(plan.flexible[0].itemRef);
+  });
+
   // --- Selective calendar sync ------------------------------------------------
 
   function blockSnapshot(calendarSync: DailyPlanItem["calendarSync"]): TodaySnapshot {

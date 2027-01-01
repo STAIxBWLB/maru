@@ -410,6 +410,15 @@ describe("TodayPane", () => {
       expect(await syncPanel.mutate!(addWarning("b"))).toBeNull();
     });
     expect(todayMutate).toHaveBeenCalledTimes(1);
+    // The next edit gets the day that the conflict brought, not the old one.
+    const seen: string[] = [];
+    await act(async () => {
+      await syncPanel.mutate!((current) => {
+        seen.push(current.revision);
+        return null;
+      });
+    });
+    expect(seen).toEqual(["rev-20"]);
   });
 
   it("does not open the workspace of an old reload after a change of workspace", async () => {
