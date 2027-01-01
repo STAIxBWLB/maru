@@ -26,9 +26,10 @@ use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::ipc_error::IpcError;
 #[cfg(test)]
 use crate::ipc_error::TASK_CONFLICT;
+use crate::ipc_error::TASK_STATE_CONFLICT;
 use crate::tasks::{
     bucket_from_task_path, normalize_task_frontmatter_aliases, resolve_tasks_root, string_field,
-    target_path_for_bucket, yaml_to_json, TaskBucket,
+    target_path_for_bucket, task_status_from_content, yaml_to_json, TaskBucket, TaskStatus,
 };
 use crate::today::{
     TaskSyncStatus, TaskTransitionKind, TaskTransitionOutcome, TaskTransitionRequest,
@@ -121,6 +122,37 @@ fn load_context<'a>(
         google_task_list_id: string_field(&frontmatter, "googleTaskListId"),
         now_iso,
         date,
+    })
+}
+
+/// A completion of a completed note, or an undo of a note that is not closed,
+/// comes from a screen that shows something else than the note. Both would
+/// write over the status and can send a request that nobody asked for.
+fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(), IpcError> {
+    let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
+    let status = task_status_from_content(&ctx.raw, bucket);
+    let archived = bucket == TaskBucket::Archive;
+    let reason = match (kind, status) {
+        // Outside the archive, a completion stopped before the move.
+        (TaskTransitionKind::Complete, TaskStatus::Done) if archived => {
+            "is already in the archive, so it was not completed again. \
+             Refresh Tasks; to complete it again, undo the completion first"
+        }
+        (TaskTransitionKind::Reopen, TaskStatus::Done | TaskStatus::Cancelled) => return Ok(()),
+        // In the archive, an undo stopped before the move.
+        (TaskTransitionKind::Reopen, TaskStatus::Active) if archived => return Ok(()),
+        (TaskTransitionKind::Reopen, _) => {
+            "is not completed or cancelled, so there is nothing to undo. \
+             Refresh Tasks and check its status"
+        }
+        _ => return Ok(()),
+    };
+    Err(IpcError {
+        code: TASK_STATE_CONFLICT.to_string(),
+        message: format!(
+            "The task has the status \"{}\" and {reason}",
+            status.as_str()
+        ),
     })
 }
 
@@ -617,6 +649,14 @@ pub(crate) fn task_transition_in_transaction(
         request.date.as_deref(),
         request.now_iso.as_deref(),
     )?;
+    // The web has written the completion into the note of its receipt.
+    let by_status = matches!(
+        request.kind,
+        TaskTransitionKind::Complete | TaskTransitionKind::Reopen
+    );
+    if web.is_none() && by_status {
+        refuse_unfit(&ctx, request.kind)?;
+    }
     // Never queue a provider operation or patch the note on an occupied move.
     if let Some(bucket) = target {
         ctx.destination = crate::tasks::checked_bucket_target(
@@ -1632,6 +1672,81 @@ mod tests {
         assert!(raw.contains("status: active"), "{raw}");
         step(&tmp, TaskTransitionKind::Complete, ARCHIVED);
         assert_only(&drained(&tmp), "completed");
+    }
+
+    /// Every file of the workspace with its content.
+    fn files(tmp: &tempfile::TempDir) -> Vec<(PathBuf, Vec<u8>)> {
+        let all = walkdir::WalkDir::new(tmp.path()).sort_by_file_name();
+        all.into_iter()
+            .map(|entry| entry.unwrap().into_path())
+            .filter(|path| path.is_file() && !path.ends_with("atask.lock"))
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect()
+    }
+
+    /// The refusal names the state, and nothing in the workspace changes.
+    fn assert_refused(tmp: &tempfile::TempDir, kind: TaskTransitionKind, rel: &str, state: &str) {
+        let before = files(tmp);
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
+        let err = task_transition(work(tmp), request(kind, &hash, rel)).unwrap_err();
+        assert_eq!(err.code, TASK_STATE_CONFLICT, "{err}");
+        assert!(err.message.contains(state), "{err}");
+        assert!(err.message.contains("Refresh Tasks"), "{err}");
+        assert_eq!(files(tmp), before);
+    }
+
+    #[test]
+    fn a_completed_note_in_the_archive_is_not_completed_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert_refused(&tmp, TaskTransitionKind::Complete, ARCHIVED, "done");
+    }
+
+    #[test]
+    fn a_note_that_is_not_closed_is_not_reopened() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        for status in ["active", "in-progress", "backlog"] {
+            // The date of an old completion does not make the note done.
+            let (tmp, _, _) = setup_task(&format!(
+                "---\nstatus: {status}\ndone: {DAY}\n---\n# Body\n"
+            ));
+            assert_refused(&tmp, TaskTransitionKind::Reopen, ACTIVE, status);
+        }
+        // Someone is working on it: the folder does not make it a stopped undo.
+        let (tmp, _, _) = setup_task(LINKED);
+        let archived = tmp.path().join(ARCHIVED);
+        fs::create_dir_all(archived.parent().unwrap()).unwrap();
+        fs::write(archived, "---\nstatus: in-progress\n---\n# Body\n").unwrap();
+        assert_refused(&tmp, TaskTransitionKind::Reopen, ARCHIVED, "in-progress");
+    }
+
+    #[test]
+    fn a_completion_and_an_undo_that_stopped_halfway_run_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        // The note was written, the move did not happen.
+        let (tmp, _, _) = setup_task("---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n");
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert!(tmp.path().join(ARCHIVED).is_file());
+        let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
+        fs::write(
+            tmp.path().join(ARCHIVED),
+            raw.replace("status: done", "status: active"),
+        )
+        .unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        assert!(tmp.path().join(ACTIVE).is_file());
+        assert!(!tmp.path().join(ARCHIVED).exists());
+    }
+
+    #[test]
+    fn a_cancelled_note_can_be_reopened_and_completed() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        for kind in [TaskTransitionKind::Reopen, TaskTransitionKind::Complete] {
+            let (tmp, _, _) = setup_task(LINKED);
+            step(&tmp, TaskTransitionKind::Cancel, ACTIVE);
+            step(&tmp, kind, ARCHIVED);
+        }
     }
 
     #[cfg(unix)]

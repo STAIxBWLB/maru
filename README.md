@@ -330,6 +330,10 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   next free name, such as `task-2.md`. A changed, moved or deleted note
   or a destination that changed after the scan returns `task_conflict`.
   Refresh Tasks, check the current note and make a new edit.
+  Completing a note that is done and in the archive, or undoing one that is
+  neither done nor cancelled, returns `task_state_conflict` and writes nothing.
+  A completion or an undo that stopped before the move can run again. A web
+  receipt is exempt, because the web has already marked its note as done.
   A pending edit never acquires a newer revision automatically.
   Provider calls run outside the lock. Write-back takes it again and checks
   the record, path and note before attaching provider IDs. Maru alone handles

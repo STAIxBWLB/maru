@@ -34,6 +34,30 @@ fn assert_held(tmp: &tempfile::TempDir, path: &Path) {
     assert!(path.is_file());
 }
 
+/// The web writes the completion into the note, so a note that is done and in
+/// the archive is what a valid receipt finds.
+#[test]
+fn a_receipt_for_a_note_already_in_the_archive_is_applied_once() {
+    let _home = Home::new();
+    for stage in [None, Some("archive"), Some("ledger")] {
+        let (tmp, pending) = setup("complete", ARCHIVE, LINKED);
+        if let Some(stage) = stage {
+            interrupt(&tmp, stage);
+        }
+        let result = apply(&tmp);
+        let counts = (result.applied, result.skipped, result.stale);
+        let expected = if stage.is_some() {
+            (0, 1, 0)
+        } else {
+            (1, 0, 0)
+        };
+        assert_eq!(counts, expected, "{stage:?} {result:?}");
+        assert!(!pending.exists());
+        assert_eq!(list_records(tmp.path()).unwrap().len(), 1, "{stage:?}");
+        assert!(tmp.path().join(ARCHIVE).is_file());
+    }
+}
+
 #[test]
 fn replay_finishes_only_the_recorded_effect_even_after_redelivery() {
     let _home = Home::new();

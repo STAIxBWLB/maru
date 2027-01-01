@@ -25,6 +25,9 @@ pub const HWPED_FEATURE_REQUIRES_VERSION: &str = "hwped_feature_requires_version
 pub const TODAY_CONFLICT: &str = "today_conflict";
 /// Optimistic-concurrency conflict from `task_transition` / `task_trash`.
 pub const TASK_CONFLICT: &str = "task_conflict";
+/// `task_transition` refused a completion or an undo that does not fit the
+/// status of the note. Nothing was written.
+pub const TASK_STATE_CONFLICT: &str = "task_state_conflict";
 /// Optimistic-concurrency conflict from `save_document`.
 pub const DOCUMENT_CONFLICT: &str = "document_conflict";
 /// Optimistic-concurrency conflict from `evidence_binder_mutate`.
@@ -221,6 +224,7 @@ mod tests {
         );
         assert_eq!(TODAY_CONFLICT, "today_conflict");
         assert_eq!(TASK_CONFLICT, "task_conflict");
+        assert_eq!(TASK_STATE_CONFLICT, "task_state_conflict");
         assert_eq!(DOCUMENT_CONFLICT, "document_conflict");
         assert_eq!(
             EVIDENCE_BINDER_REVISION_CONFLICT,

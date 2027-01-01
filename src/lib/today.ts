@@ -937,3 +937,9 @@ export function insertsUnreadable(err: unknown): string | null {
 export function isTaskConflict(err: unknown): boolean {
   return err instanceof IpcError && err.code === "task_conflict";
 }
+
+/** `task_transition` refused a completion of a completed note, or an undo of a
+ *  note that is not closed. Nothing was written. */
+export function isTaskStateConflict(err: unknown): boolean {
+  return err instanceof IpcError && err.code === "task_state_conflict";
+}

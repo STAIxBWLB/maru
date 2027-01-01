@@ -32,6 +32,7 @@ import {
   isExternalReconciliation,
   isCalendarUnconfirmed,
   isTaskConflict,
+  isTaskStateConflict,
   readTaskEvents,
   readTaskIntegrations,
   taskTransition,
@@ -119,7 +120,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const [outbox, setOutbox] = useState<OutboxRecord[]>([]);
   /** Optimistic completions/reopens keyed by the plan ref task id. */
   const [optimistic, setOptimistic] = useState<Record<string, DoneRow | null>>({});
-  const [taskNotice, setTaskNotice] = useState<"conflict" | "error" | null>(null);
+  const [taskNotice, setTaskNotice] = useState<
+    "conflict" | "alreadyDone" | "notDone" | "error" | null
+  >(null);
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
   const logicalDay = snapshot?.logicalDay ?? "";
@@ -313,6 +316,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       if (isTaskConflict(err)) {
         setTaskNotice("conflict");
         void reload();
+      } else if (isTaskStateConflict(err)) {
+        setTaskNotice(kind === "complete" ? "alreadyDone" : "notDone");
       } else {
         setTaskNotice("error");
       }
@@ -535,7 +540,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
                 ? t("today.calendar.blocked")
                 : calendarNotice === "publishStopped"
                   ? t("today.calendar.publishStopped", { error: blockedError ?? "gws" })
-                  : t("today.execute.error")}
+                  : taskNotice === "alreadyDone" || taskNotice === "notDone"
+                    ? t(`today.execute.${taskNotice}`)
+                    : t("today.execute.error")}
           </p>
         ) : null}
         <TodayUnconfirmedEvents disabled={publishing} />

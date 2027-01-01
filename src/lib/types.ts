@@ -108,6 +108,7 @@ export const IPC_ERROR_CODES = [
   "hwped_feature_requires_version",
   "today_conflict",
   "task_conflict",
+  "task_state_conflict",
   "document_conflict",
   "evidence_binder_revision_conflict",
   "web_action_repair_conflict",
