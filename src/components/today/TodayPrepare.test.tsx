@@ -1615,6 +1615,24 @@ describe("TodayPrepare", () => {
     },
   );
 
+  it.each(["active", "archive"])("offers for Top 3 no task whose taskId a note in %s has too", async (bucket) => {
+    const copyOf = (name: string, folder: string, estimateMinutes: number) =>
+      noteRow(name, {
+        path: `/tmp/work/tasks/${folder}/${name}.md`,
+        relPath: `tasks/${folder}/${name}.md`,
+        bucket: folder as FixtureRow["bucket"],
+        frontmatter: { taskId: "same", title: name, estimateMinutes },
+      });
+    const notes = [copyOf("긴 일", "active", 90), copyOf("짧은 일", bucket, 15), noteRow("n1")];
+    vi.mocked(scanTaskNotes).mockResolvedValue(notes);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(notes));
+    const start = { ...yesterdayOf(), plan: { ...PLAN, top: [] } };
+    const { container } = await renderPrepare(start, backend(start).mutate);
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-top3-add")!.click());
+    const offered = [...container.querySelectorAll<HTMLOptionElement>(".today-top3-select option")];
+    expect(offered.map((option) => option.value)).toEqual(["n1"]);
+  });
+
   describe("what a manual plan says at its end", () => {
     const task = noteRow("n1", { frontmatter: { taskId: "n1", title: "n1", status: "in-progress" } });
     const start: TodaySnapshot = { ...SNAPSHOT, plan: null, yesterday: [] };
