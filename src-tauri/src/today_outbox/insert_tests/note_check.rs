@@ -780,22 +780,62 @@ fn a_new_request_reads_no_note() {
 
 #[test]
 fn a_chosen_request_that_no_sync_repeats_names_the_retry() {
-    for (status, next) in [
-        (OutboxStatus::AuthBlocked, "next Retry"),
-        (OutboxStatus::RetryNeeded, "next sync"),
+    for (op, status, next) in [
+        (OutboxOp::Complete, OutboxStatus::AuthBlocked, "next Retry"),
+        (OutboxOp::Complete, OutboxStatus::RetryNeeded, "next Retry"),
+        (
+            OutboxOp::CalendarUpsert,
+            OutboxStatus::AuthBlocked,
+            "next Retry",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            OutboxStatus::RetryNeeded,
+            "next sync",
+        ),
     ] {
         let fx = Fixture::new();
-        let mut request = fx.queue(OutboxOp::Complete, PATH, "g-1");
+        let mut request = fx.queue(op, PATH, "g-1");
         request.status = status;
         write_record(fx.work(), &request).unwrap();
-        fx.note(PATH, "---\ngoogleTaskId: g-1\nbad: [\n---\n");
+        fx.note(
+            PATH,
+            "---\ngoogleTaskId: g-1\ncalendarEventId: g-1\nbad: [\n---\n",
+        );
         let gws = Some(fx.gws("gws", OK));
         let ids = [request.id.clone()];
         let run = drain_counting(fx.work_path(), NOW.to_string(), gws, Some(&ids[..]), |_| {
             true
         });
         let reason = run.unwrap().unfinished[0].reason.clone();
-        assert!(reason.contains(next), "{reason}");
+        assert!(reason.contains(next), "{op:?} {status:?}: {reason}");
+    }
+}
+
+#[test]
+fn only_a_calendar_request_held_by_the_lock_is_left_to_a_later_sync() {
+    for (op, later) in [
+        (OutboxOp::Complete, false),
+        (OutboxOp::CalendarDelete, true),
+    ] {
+        let fx = Fixture::new();
+        fx.config();
+        let ids = "googleTaskId: g-1\ncalendarEventId: g-1\n";
+        fx.note(
+            PATH,
+            &if later {
+                event("Meet", &format!("status: cancelled\n{ids}"))
+            } else {
+                task("done", "Ship it", ids)
+            },
+        );
+        let request = fx.queue(op, PATH, "g-1");
+        let other = fx.other_process();
+        other.try_lock().unwrap();
+        fx.drain(&fx.gws("gws", OK), NOW);
+        let reason = fx.record(&request.id).last_error.unwrap();
+        assert!(reason.contains("choose Retry in Today"), "{reason}");
+        assert_eq!(reason.contains("later sync"), later, "{reason}");
     }
 }
 

@@ -1458,8 +1458,14 @@ fn drain_record(
                 match send_lock::sending(work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
+                        // No sync sends a task request by itself.
+                        let later = if current.op.is_calendar() {
+                            ", or leave this request to a later sync"
+                        } else {
+                            ""
+                        };
                         decision = Decision::Hold(format!(
-                            "Nothing was sent. {error}. Then choose Retry in Today, or leave this request to a later sync"
+                            "Nothing was sent. {error}. Then choose Retry in Today{later}"
                         ));
                     }
                 }
@@ -1502,10 +1508,11 @@ fn drain_record(
                 // A chosen row keeps its own state, reason and repair; only the
                 // caller learns why it was not sent.
                 Decision::Hold(mut reason) if run.chosen => {
-                    if current.status == OutboxStatus::AuthBlocked
-                        && !send_gate::insert_unconfirmed(&current)
+                    if !current.op.is_calendar()
+                        || current.status == OutboxStatus::AuthBlocked
+                            && !send_gate::insert_unconfirmed(&current)
                     {
-                        // The automatic run skips this row, so only the person tries again.
+                        // No automatic run takes this row, so only the person tries again.
                         reason = reason.replace("next sync", "next Retry");
                     }
                     run.leave(&current, UnfinishedState::Held, reason);
@@ -1989,7 +1996,7 @@ pub(crate) fn drain_reporting(
     wanted: impl Fn(OutboxOp) -> bool,
 ) -> Result<DrainOutcome, String> {
     let mut unchecked = None;
-    match drain_rows(work_path, now_iso, gws_path, ids, counted, &mut unchecked) {
+    match drain_rows(work_path, now_iso, gws_path, ids, wanted, &mut unchecked) {
         Ok(mut outcome) => {
             outcome.error = match outcome.error {
                 Some(error) => Some(with_unchecked(error, unchecked)),
@@ -2006,7 +2013,7 @@ fn drain_rows(
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
-    counted: impl Fn(OutboxOp) -> bool,
+    wanted: impl Fn(OutboxOp) -> bool,
     unchecked: &mut Option<String>,
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;

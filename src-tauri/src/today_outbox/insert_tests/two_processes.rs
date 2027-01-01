@@ -8,7 +8,7 @@ impl Fixture {
         send_lock::path(self.work()).unwrap()
     }
 
-    fn other_process(&self) -> fs::File {
+    pub(super) fn other_process(&self) -> fs::File {
         fs::create_dir_all(self.lock_file().parent().unwrap()).unwrap();
         fs::File::options()
             .create(true)
