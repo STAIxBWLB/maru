@@ -1287,6 +1287,40 @@ describe("TodayPrepare", () => {
     ]))).toEqual({ [twins[0].relPath]: 90, [twins[1].relPath]: 10 });
   });
 
+  it.each(["taskId", "path", "a pinned path"])("plans no taskId that two notes share, and a note once after the repair (planned by %s)", async (planned) => {
+    const noteOf = (name: string, taskId: string, estimateMinutes: number) =>
+      noteRow(name, { frontmatter: { taskId, title: name, status: "in-progress", estimateMinutes } });
+    const [a, b] = [noteOf("a", "same", 90), noteOf("b", "same", 10)];
+    const read = (rows: FixtureRow[], overrides?: Parameters<typeof todayNotes>[1]) => {
+      vi.mocked(scanTaskNotes).mockResolvedValue(rows);
+      vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(rows, overrides));
+    };
+    read([a, b], { items: { same: { state: "uncertain", reason: "duplicateTaskId" } } });
+    const start = yesterdayOf(a.relPath);
+    start.yesterday[0].resolution = "today";
+    // An older plan can have the shared ID already.
+    const ids = planned === "path" ? [a.relPath] : [a.relPath, "same"];
+    start.plan = {
+      ...PLAN,
+      top: ids.map((taskId, order) => ({
+        ...planItem({ kind: "task", taskId }, order, 90),
+        pinned: planned === "a pinned path" && order === 0,
+      })),
+    };
+    const { mutate, stored } = backend(start);
+    const first = await renderPrepare(start, mutate);
+    await autoPlan(first.container);
+    expect(idsOf(stored().plan!)).toEqual(ids);
+    await unmountReactRoot(roots.pop()!);
+    read([a, noteOf("b", "other", 10)]);
+    const again = await renderPrepare(stored(), mutate);
+    await autoPlan(again.container);
+    const minutes = stored().plan!.top.map((item) => item.estimateMinutes);
+    expect([...minutes].sort()).toEqual([10, 90]);
+    expect(idsOf(stored().plan!)).toContain("other");
+    expect(stored().plan!.top.some((item) => item.pinned)).toBe(planned === "a pinned path");
+  });
+
   it("leaves an item of Top 3 in its place for the choice today, also above the limit", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
     const start = {

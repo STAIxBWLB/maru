@@ -172,6 +172,7 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
 
   const seeds: PlanSeed[] = [];
   const placed = new Set<string>();
+  const shared = sharedTaskIds(args.tasks);
   for (const task of args.tasks) {
     const planned = plannedOf(task);
     // The plan can name the note already by a path that it had before.
@@ -181,6 +182,11 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
     // Two notes with one `taskId` are one item, which says that it is not certain.
     if (!seed || placed.has(planItemRefKey(seed.ref))) continue;
     placed.add(planItemRefKey(seed.ref));
+    if (seed.ref.kind === "task" && shared.has(seed.ref.taskId)) {
+      // The estimate of the note that comes first may be the one of the other.
+      seed.estimateMinutes =
+        planned?.estimateProvisional === false ? (planned.estimateMinutes ?? null) : null;
+    }
     seeds.push(seed);
   }
   for (const capture of args.acceptedCaptures) {
@@ -260,6 +266,18 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
   };
 }
 
+/** The `taskId`s that two or more notes have. An item with one names neither. */
+export function sharedTaskIds(tasks: TaskEntry[]): Set<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const { taskId } of tasks) {
+    if (!taskId) continue;
+    if (seen.has(taskId)) shared.add(taskId);
+    seen.add(taskId);
+  }
+  return shared;
+}
+
 function taskKey(task: TaskEntry): string {
   return task.taskId ?? task.relPath;
 }
@@ -329,7 +347,7 @@ function parseTime(value: string | null | undefined): number {
   return Number.isFinite(time) ? time : Number.MAX_SAFE_INTEGER;
 }
 
-function allPlanItems(plan: DailyPlanV1 | null): DailyPlanItem[] {
+export function allPlanItems(plan: DailyPlanV1 | null): DailyPlanItem[] {
   if (!plan) return [];
   return [...plan.top, ...plan.flexible, ...plan.overflow];
 }

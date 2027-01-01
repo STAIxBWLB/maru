@@ -9,6 +9,7 @@ import type { TaskEntry } from "../../lib/tasks";
 import type {
   CalendarCommitment,
   CaptureCandidate,
+  DailyPlanItem,
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
@@ -16,12 +17,14 @@ import type {
   TodaySnapshot,
 } from "../../lib/today";
 import {
+  allPlanItems,
   buildDeterministicPlan,
   computeCapacitySummary,
   createAutoPlanner,
   diffPlans,
   planItemRefKey,
   preserveProtected,
+  sharedTaskIds,
   type AutoPlanRunContext,
   type AutoPlanner,
 } from "../../lib/todayPlan";
@@ -164,12 +167,13 @@ export function useTodayPlanner({
         plan: existing,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
       });
+      const shared = sharedTaskIds(scanned);
       const proposed = buildDeterministicPlan({
         logicalDay: snap.logicalDay,
         inputRevision: ctx.inputRevision ?? snap.revision,
         tasks: scanned.filter(
           (task) =>
-            !couldBeItem(task, answer) ||
+            (!couldBeItem(task, answer) && !shared.has(task.taskId ?? "")) ||
             plannedPaths.has(task.relPath) ||
             (task.taskId && plannedIds.has(task.taskId)),
         ),
@@ -187,6 +191,30 @@ export function useTodayPlanner({
         (item) => item.resolution === "today" || item.resolution === "flexible",
       );
       const manualOrder = new Set(manualOrderRef.current);
+      // Two items can mean one note after a shared `taskId` was changed. One
+      // stays, and a pinned one before others.
+      const pinnedRefs = allPlanItems(existing)
+        .filter((item) => item.pinned)
+        .map((item) => item.itemRef);
+      const idOfPath = new Map<string, string>();
+      const isRepeated = (itemRef: PlanItemRef) => {
+        const path = itemRef.kind === "task" && notePath(itemRef.taskId, answer);
+        if (!path) return false;
+        if (!idOfPath.has(path)) idOfPath.set(path, itemRef.taskId);
+        return idOfPath.get(path) !== itemRef.taskId;
+      };
+      const repeated = new Set(
+        [...pinnedRefs, ...refsOf(proposed), ...existingRefs].filter(isRepeated).map(planItemRefKey),
+      );
+      const once = (plan: DailyPlanV1): DailyPlanV1 => {
+        const keep = (item: DailyPlanItem) => !repeated.has(planItemRefKey(item.itemRef));
+        return {
+          ...plan,
+          top: plan.top.filter(keep),
+          flexible: plan.flexible.filter(keep),
+          overflow: plan.overflow.filter(keep),
+        };
+      };
       for (const itemRef of [...existingRefs, ...refsOf(proposed)]) {
         if (itemRef.kind !== "task") continue;
         if (
@@ -197,7 +225,12 @@ export function useTodayPlanner({
           manualOrder.add(planItemRefKey(itemRef));
         }
       }
-      const merged = preserveProtected(existing, proposed, { manualOrder }, settings.topLaneSize);
+      const merged = preserveProtected(
+        existing && once(existing),
+        once(proposed),
+        { manualOrder },
+        settings.topLaneSize,
+      );
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) {
         return "planUnchanged";
       }

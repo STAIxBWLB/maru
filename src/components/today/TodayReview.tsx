@@ -153,14 +153,20 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
         itemNote?.state === "closed" ||
         (ref.kind === "task" &&
           deferrals.some((event) => {
-            if (event.taskId === ref.taskId) return true;
-            if (!itemNote || !("note" in itemNote) || !entry) return false;
             // Two notes can have one taskId, and a path can have another note now,
             // so the ID and the path in the event both have to be of this note.
-            const { earlierPaths } = itemNote.note;
-            if (![taskKeyOf(entry), ...earlierPaths].includes(event.taskId!)) return false;
             const { taskPath } = (event.payload ?? {}) as { taskPath?: string };
-            return !taskPath || [entry.relPath, ...earlierPaths].includes(taskPath);
+            const earlierPaths =
+              itemNote && "note" in itemNote ? itemNote.note.earlierPaths : [];
+            const samePath =
+              !taskPath ||
+              [ref.taskId, entry?.relPath, ...earlierPaths].includes(taskPath);
+            if (event.taskId === ref.taskId) {
+              // A note that is not at the path any more can have moved without an event.
+              return samePath || !tasks.some((task) => task.relPath === taskPath);
+            }
+            if (!entry) return false;
+            return samePath && [taskKeyOf(entry), ...earlierPaths].includes(event.taskId!);
           }));
       if (!decided) unresolved.push({ key, title });
     }

@@ -22,7 +22,7 @@ import type {
   PlanItemRef,
   TodayNotes,
 } from "../../lib/today";
-import { canNameTask, itemsByTask } from "../../lib/todayPlan";
+import { canNameTask, itemsByTask, sharedTaskIds } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
 import { usePointerReorder } from "../ui/usePointerReorder";
 import { planEdit, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
@@ -92,14 +92,7 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
       (id) => id,
       notePathOf,
     );
-    // A plan item for an id that two notes share would name neither of them.
-    const seen = new Set<string>();
-    const shared = new Set<string>();
-    for (const { taskId } of tasks) {
-      if (!taskId) continue;
-      if (seen.has(taskId)) shared.add(taskId);
-      seen.add(taskId);
-    }
+    const shared = sharedTaskIds(tasks);
     return tasks.filter(
       (task) =>
         task.bucket !== "archive" &&

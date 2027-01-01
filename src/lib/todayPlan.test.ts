@@ -283,6 +283,18 @@ describe("items that name a note by another key", () => {
     expect(planOf({ tasks: reused, notePathOf: () => null })).toEqual([]);
   });
 
+  it.each([true, false])("takes no estimate of a note for a taskId that two notes share (provisional: %s)", (estimateProvisional) => {
+    const built = buildDeterministicPlan({
+      logicalDay: DAY, inputRevision: "rev-1", acceptedCaptures: [], yesterday: [],
+      tasks: [90, 10].map((estimateMinutes) =>
+        task({ taskId: "same", relPath: `tasks/active/${estimateMinutes}.md`, estimateMinutes })),
+      pinned: plan({ top: [item({ key: "task:same", lane: "top", estimateMinutes: 20, estimateProvisional })] }),
+      provisionalEstimateMinutes: 30,
+    });
+    expect(built.top.map((entry) => [entry.estimateMinutes, entry.estimateProvisional]))
+      .toEqual([[estimateProvisional ? 30 : 20, estimateProvisional]]);
+  });
+
   it("keeps the item of a note that came back to another path", () => {
     // The item names the note by its first path. Another note has that path now,
     // and the present path of the note belonged to a third one.
