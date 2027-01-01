@@ -988,6 +988,25 @@ describe("TodayPrepare", () => {
     expect(rowOf(container, "경로로 적힌 일").querySelector('input[type="checkbox"]')).not.toBeNull();
   });
 
+  it("keeps a plan change that was made while the note of a decision was moved", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    let finish: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementationOnce(
+      () => new Promise((resolve) => (finish = () => resolve({} as never))),
+    );
+    const start = {
+      ...yesterdayOf(PATH),
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: PATH }, 0, 30)] },
+    };
+    const { container, mutate, show } = await renderPrepare(start);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("cancel").click());
+    const added = planItem({ kind: "task", taskId: "added-later" }, 1, 30);
+    await show({ ...start, plan: { ...start.plan, top: [...start.plan.top, added] } });
+    await act(async () => finish());
+    expect(plansOf(mutate).map(idsOf)).toEqual([["added-later"]]);
+  });
+
   it("starts no further decision of a bulk action after Prepare was left", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(
       ["y8", "y9"].map((id) => noteRow(id, { frontmatter: { taskId: id, title: id } })),

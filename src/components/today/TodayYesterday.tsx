@@ -18,14 +18,14 @@ import {
   Waves,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
 import type {
   DailyPlanItem,
   PlanItemRef,
   TodayItemNote,
+  TodayMutation,
   TodayNotes,
-  TodaySnapshot,
   YesterdayItem,
   YesterdayResolution,
 } from "../../lib/today";
@@ -119,6 +119,12 @@ export function TodayYesterday({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(false);
+  /** The newest snapshot, also between two writes of one run. A plan is stored as
+   *  a whole, so one that is built on an older snapshot undoes later changes. */
+  const newest = useRef(snapshot);
+  useLayoutEffect(() => {
+    newest.current = snapshot;
+  }, [snapshot]);
 
   useEffect(() => {
     mounted.current = true;
@@ -196,14 +202,21 @@ export function TodayYesterday({
   const isPlanned = (item: YesterdayItem) => (planItem: DailyPlanItem) =>
     planItem.itemRef.kind === "task" && sameNote(planItem.itemRef.taskId, item.taskId, notes);
 
-  /** Returns the snapshot after the write, or null when it failed. */
+  const write = async (mutation: TodayMutation): Promise<boolean> => {
+    const next = await mutate(mutation);
+    if (next) newest.current = next;
+    return next !== null;
+  };
+
+  /** Returns false when the plan was not stored. */
   const routePlan = async (
     item: YesterdayItem,
     resolution: YesterdayResolution,
-    latest: TodaySnapshot,
-  ): Promise<TodaySnapshot | null> => {
+  ): Promise<boolean> => {
+    const latest = newest.current;
+    if (!latest) return false;
     const toLane = resolution === "today" || resolution === "flexible";
-    if (!latest.plan && !toLane) return latest;
+    if (!latest.plan && !toLane) return true;
     const current = latest.plan ?? emptyPlanShell(latest);
     const isTarget = isPlanned(item);
     const existing = [...current.top, ...current.flexible, ...current.overflow].find(
@@ -231,7 +244,7 @@ export function TodayYesterday({
     } else if (resolution === "flexible") {
       flexible.push({ ...routed, lane: "flexible", order: flexible.length });
     }
-    return mutate({
+    return write({
       type: "setPlan",
       plan: {
         ...current,
@@ -250,23 +263,18 @@ export function TodayYesterday({
     });
   };
 
-  /** Carries out one decision on `latest` and returns the newest snapshot. */
-  const decide = async (
-    item: YesterdayItem,
-    resolution: YesterdayResolution,
-    latest: TodaySnapshot,
-  ): Promise<TodaySnapshot> => {
+  const decide = async (item: YesterdayItem, resolution: YesterdayResolution) => {
+    const latest = newest.current;
     const itemNote = notes?.items[item.taskId];
-    if (!canDecide(itemNote, resolution)) return latest;
+    if (!latest || !canDecide(itemNote, resolution)) return;
     if (
       resolution === "today" &&
       !latest.plan?.top.some(isPlanned(item)) &&
       (latest.plan?.top.length ?? 0) >= topLaneSize
     ) {
       setNotice(t("today.yesterday.topFull"));
-      return latest;
+      return;
     }
-    let written = latest;
     try {
       const deferDate =
         resolution === "defer" ? addDaysIso(latest.logicalDay, 1) : null;
@@ -288,22 +296,19 @@ export function TodayYesterday({
       }
       // The decision comes last: an item that has one is off the list, so a plan
       // that was not written could not be asked for again.
-      const planned = await routePlan(item, resolution, latest);
-      written = planned ?? written;
-      const next =
-        planned &&
-        (await mutate({
+      const stored =
+        (await routePlan(item, resolution)) &&
+        (await write({
           type: "applyYesterdayDecision",
           taskId: item.taskId,
           resolution,
           ...(deferDate ? { deferDate } : {}),
         }));
-      if (!next) {
+      if (!stored) {
         setNotice(t("today.yesterday.saveFailed"));
         setMenuTaskId(null);
-        return written;
+        return;
       }
-      written = next;
       setSelected((current) => {
         const nextSelected = new Set(current);
         nextSelected.delete(item.taskId);
@@ -324,21 +329,19 @@ export function TodayYesterday({
         setNotice(err instanceof Error ? err.message : String(err));
       }
     }
-    return written;
   };
 
   const run = async (items: YesterdayItem[], resolution: YesterdayResolution) => {
-    if (running.current || !snapshot) return;
+    if (running.current) return;
     running.current = true;
     setBusy(true);
     // Clear only once. A later success must not dismiss a conflict on an earlier row.
     setNotice(null);
     try {
-      let latest = snapshot;
       for (const item of items) {
         // Prepare can be open again by now, with decisions of its own.
         if (!mounted.current) break;
-        latest = await decide(item, resolution, latest);
+        await decide(item, resolution);
       }
       await refreshNotes();
     } finally {
