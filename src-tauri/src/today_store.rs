@@ -15,7 +15,7 @@ use crate::document::revision_for;
 use crate::ipc_error::{IpcError, TODAY_CONFLICT};
 use crate::tasks::{
     materialize_capture_task_in_transaction, prepare_capture_task_materialization,
-    resolve_tasks_root, CreateTaskDraft, TaskBucket,
+    resolve_tasks_root, CreateTaskDraft, TaskBucket, TaskStatus,
 };
 use crate::today::{
     logical_day, parse_day_start, parse_sleep_start, parse_timezone, validate_plan,
@@ -25,7 +25,7 @@ use crate::today::{
     UnresolvedPolicy, YesterdayItem, YesterdayResolution,
 };
 use crate::today_calendar::inserts;
-use crate::today_notes::carry_paths;
+use crate::today_notes::{carry_paths, Carry};
 use crate::vault::normalize_existing_dir;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::{DateTime, NaiveDate, Utc};
@@ -489,8 +489,12 @@ fn read_events_at(path: &Path) -> Result<Vec<TaskEvent>, String> {
     Ok(events)
 }
 
-/// All events of `day` and later, in the order in which they were written.
-pub(crate) fn read_events_since(work: &Path, day: &str) -> Result<Vec<TaskEvent>, String> {
+/// All events from the month of `day` on. An event is in the file of the month
+/// of its day, and a file has them in the order in which they were written.
+pub(crate) fn read_events_from_month(work: &Path, day: &str) -> Result<Vec<TaskEvent>, String> {
+    let first = day
+        .get(..7)
+        .ok_or_else(|| format!("Cannot read the task event log from the day \"{day}\""))?;
     let dir = today_dir(work).join("events");
     let listed = match fs::read_dir(&dir) {
         Ok(listed) => listed,
@@ -504,7 +508,7 @@ pub(crate) fn read_events_since(work: &Path, day: &str) -> Result<Vec<TaskEvent>
             .path();
         let month = path.file_stem().and_then(|stem| stem.to_str());
         if path.extension().is_some_and(|ext| ext == "jsonl")
-            && month.is_some_and(|month| validate_month(month).is_ok() && month >= &day[..7])
+            && month.is_some_and(|month| validate_month(month).is_ok() && month >= first)
         {
             files.push(path);
         }
@@ -514,7 +518,6 @@ pub(crate) fn read_events_since(work: &Path, day: &str) -> Result<Vec<TaskEvent>
     for path in files {
         events.extend(read_events_at(&path)?);
     }
-    events.retain(|event| event_day(event) >= day);
     Ok(events)
 }
 
@@ -1754,26 +1757,39 @@ fn rollover_inner(
                 project_journal(work, &work.join("tasks"), &prior)?;
                 let paths = carry_paths(work, &prior);
                 let carry = |item_ref: &PlanItemRef| {
-                    paths
-                        .get(item_ref.id())
-                        .cloned()
-                        .unwrap_or_else(|| CarryoverRef {
+                    paths.get(item_ref.id()).cloned().unwrap_or_else(|| {
+                        let carryover = CarryoverRef {
                             item_ref: item_ref.clone(),
                             carried_from: prior_day.clone(),
                             path_current: false,
-                        })
+                        };
+                        Carry {
+                            carryover,
+                            status: None,
+                            done_before: false,
+                        }
+                    })
                 };
                 let mut seeded_task_ids = HashSet::new();
                 if let Some(plan) = &prior.plan {
                     for item in plan.items() {
-                        let carried = carry(&item.item_ref);
-                        snapshot.carryovers.push(carried.clone());
+                        let Carry {
+                            carryover, status, ..
+                        } = carry(&item.item_ref);
+                        snapshot.carryovers.push(carryover.clone());
                         if let PlanItemRef::Task { task_id } = &item.item_ref {
                             seeded_task_ids.insert(task_id.clone());
+                            // Nothing is left to decide about it.
+                            if status == Some(TaskStatus::Cancelled) {
+                                continue;
+                            }
                             snapshot.yesterday.push(YesterdayItem {
-                                task_id: carried.item_ref.id().to_string(),
+                                task_id: carryover.item_ref.id().to_string(),
                                 title: item.outcome.clone().unwrap_or_default(),
-                                status: "planned".to_string(),
+                                status: match status {
+                                    Some(TaskStatus::Done) => "done".to_string(),
+                                    _ => "planned".to_string(),
+                                },
                                 progress: None,
                                 resolution: None,
                                 defer_date: None,
@@ -1789,14 +1805,24 @@ fn rollover_inner(
                     {
                         continue;
                     }
-                    let carried = carry(&PlanItemRef::Task {
+                    let Carry {
+                        carryover,
+                        status,
+                        done_before,
+                    } = carry(&PlanItemRef::Task {
                         task_id: item.task_id.clone(),
                     });
-                    snapshot.carryovers.push(carried.clone());
+                    if done_before || status == Some(TaskStatus::Cancelled) {
+                        continue;
+                    }
+                    snapshot.carryovers.push(carryover.clone());
                     snapshot.yesterday.push(YesterdayItem {
-                        task_id: carried.item_ref.id().to_string(),
+                        task_id: carryover.item_ref.id().to_string(),
                         title: item.title.clone(),
-                        status: item.status.clone(),
+                        status: match status {
+                            Some(TaskStatus::Done) => "done".to_string(),
+                            _ => item.status.clone(),
+                        },
                         progress: item.progress,
                         resolution: None,
                         defer_date: None,
@@ -1816,7 +1842,7 @@ fn rollover_inner(
                         plan.logical_day = new_day.to_string();
                         plan.input_revision = String::new();
                         for item in plan.items_mut() {
-                            item.item_ref = carry(&item.item_ref).item_ref;
+                            item.item_ref = carry(&item.item_ref).carryover.item_ref;
                             item.proposed_block = None;
                             item.calendar_sync = CalendarSyncState::none();
                         }

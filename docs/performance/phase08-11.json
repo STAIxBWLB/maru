@@ -344,7 +344,7 @@
       "disposition": "ISOLATED",
       "helperChain": [
         "src-tauri/src/today_notes.rs::read_today_notes loads the snapshot of the day, scans the task notes and follows the logged moves.",
-        "src-tauri/src/today_store.rs::read_events_since reads the month files of the event log from the first day it needs."
+        "src-tauri/src/today_store.rs::read_events_from_month reads the month files of the event log from the first day it needs."
       ],
       "workerBoundary": "src-tauri/src/today_notes.rs::ipc::read_today_notes owns its String inputs and awaits tauri::async_runtime::spawn_blocking before filesystem work.",
       "syncCallers": [
@@ -359,7 +359,7 @@
       "tests": [
         {
           "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib today_notes",
-          "passed": 16,
+          "passed": 23,
           "failed": 0,
           "ignored": 0,
           "exitCode": 0
@@ -380,7 +380,10 @@
         "behaviorCases": [
           "a_path_item_stays_with_its_note_when_another_note_takes_the_path",
           "a_move_without_an_event_makes_the_item_uncertain",
-          "an_unreadable_log_keeps_the_completed_notes_and_says_why"
+          "an_unreadable_log_keeps_the_completed_notes_and_says_why",
+          "a_completion_of_the_day_before_counts_after_the_rollover",
+          "a_logged_move_of_a_later_note_does_not_hide_the_missing_event",
+          "a_completed_row_says_what_the_note_says"
         ],
         "workerProof": "The shared wrapper test observes the worker yield on its polling task and the JoinError.",
         "platformScope": "Disposable Home and synthetic notes only; no network, provider or credential calls.",
