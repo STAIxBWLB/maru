@@ -52,10 +52,12 @@ interface TodayYesterdayProps {
 
 /** Whether a decision can be carried out. Defer and cancel change the note; the
  *  others write only the plan. An item whose note is gone can be cancelled,
- *  which is the way to take it off the list. */
+ *  which is the way to take it off the list. While the note is not certain,
+ *  the plan may have it under another key, so the item gets no place there. */
 function canDecide(item: TodayItemNote | undefined, resolution: YesterdayResolution): boolean {
   if (resolution === "cancel") return item?.state === "open" || item?.state === "missing";
-  return resolution !== "defer" || item?.state === "open";
+  if (resolution === "defer") return item?.state === "open";
+  return resolution === "keepLater" || item?.state !== "uncertain";
 }
 
 function groupOf(item: YesterdayItem, itemNote: TodayItemNote | undefined): YesterdayGroup | null {
@@ -226,19 +228,24 @@ export function TodayYesterday({
           refused = "full";
           return null;
         }
-        const routed: DailyPlanItem = existing ?? {
-          itemRef: { kind: "task", taskId: item.taskId },
-          lane: resolution === "today" ? "top" : "flexible",
-          order: 0,
-          outcome: routedTitle === t("today.task.untitled") ? null : routedTitle,
-          estimateMinutes,
-          estimateProvisional: estimateMinutes === null,
-          pinned: false,
-          proposedBlock: null,
-          calendarSync: { status: "none" },
-        };
+        const estimate = { estimateMinutes, estimateProvisional: estimateMinutes === null };
+        const routed: DailyPlanItem = existing
+          // An estimate that the person gave in the plan stays.
+          ? { ...existing, ...(existing.estimateProvisional && estimateMinutes !== null ? estimate : {}) }
+          : {
+              itemRef: { kind: "task", taskId: item.taskId },
+              lane: resolution === "today" ? "top" : "flexible",
+              order: 0,
+              outcome: routedTitle === t("today.task.untitled") ? null : routedTitle,
+              ...estimate,
+              pinned: false,
+              proposedBlock: null,
+              calendarSync: { status: "none" },
+            };
         placed = routed.itemRef;
-        const top = stays ? [...plan.top] : plan.top.filter((entry) => !isTarget(entry));
+        const top = stays
+          ? plan.top.map((entry) => (entry === existing ? routed : entry))
+          : plan.top.filter((entry) => !isTarget(entry));
         const flexible = plan.flexible.filter((entry) => !isTarget(entry));
         const overflow = plan.overflow.filter((entry) => !isTarget(entry));
         if (resolution === "today" && !stays) top.push(routed);
@@ -373,13 +380,18 @@ export function TodayYesterday({
             <button
               type="button"
               role="menuitem"
-              disabled={busy || topFull}
+              disabled={busy || topFull || !canDecide(itemNote, "today")}
               onClick={() => void run([item], "today")}
             >
               <Sun size={12} aria-hidden="true" />
               {t("today.yesterday.decision.today")}
             </button>
-            <button type="button" role="menuitem" disabled={busy} onClick={() => void run([item], "flexible")}>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={busy || !canDecide(itemNote, "flexible")}
+              onClick={() => void run([item], "flexible")}
+            >
               <Waves size={12} aria-hidden="true" />
               {t("today.yesterday.decision.flexible")}
             </button>
@@ -414,7 +426,13 @@ export function TodayYesterday({
   const selectedItems = filteredItems.filter(
     (item) => notes && selected.has(item.taskId) && needsDecision(item, notes),
   );
+  const canDecideAll = (resolution: YesterdayResolution) =>
+    selectedItems.every((item) => canDecide(notes?.items[item.taskId], resolution));
   const availableTopSlots = Math.max(0, topLaneSize - (snapshot?.plan?.top.length ?? 0));
+  // An item that is in Top 3 already needs no new place.
+  const neededTopSlots = selectedItems.filter(
+    (item) => !snapshot?.plan?.top.some(isPlanned(item)),
+  ).length;
 
   const renderRow = (group: YesterdayGroup, item: YesterdayItem) => {
     const undecided = needsDecision(item, notes);
@@ -569,12 +587,16 @@ export function TodayYesterday({
             <strong>{t("today.yesterday.selected", { count: selectedItems.length })}</strong>
             <button
               type="button"
-              disabled={busy || selectedItems.length > availableTopSlots}
+              disabled={busy || neededTopSlots > availableTopSlots || !canDecideAll("today")}
               onClick={() => void run(selectedItems, "today")}
             >
               {t("today.yesterday.decision.today")}
             </button>
-            <button type="button" disabled={busy} onClick={() => void run(selectedItems, "flexible")}>
+            <button
+              type="button"
+              disabled={busy || !canDecideAll("flexible")}
+              onClick={() => void run(selectedItems, "flexible")}
+            >
               {t("today.yesterday.decision.flexible")}
             </button>
             <button type="button" disabled={busy} onClick={() => void run(selectedItems, "keepLater")}>
@@ -582,14 +604,14 @@ export function TodayYesterday({
             </button>
             <button
               type="button"
-              disabled={busy || !selectedItems.every((item) => canDecide(notes?.items[item.taskId], "defer"))}
+              disabled={busy || !canDecideAll("defer")}
               onClick={() => void run(selectedItems, "defer")}
             >
               {t("today.yesterday.decision.defer")}
             </button>
             <button
               type="button"
-              disabled={busy || !selectedItems.every((item) => canDecide(notes?.items[item.taskId], "cancel"))}
+              disabled={busy || !canDecideAll("cancel")}
               onClick={() => void run(selectedItems, "cancel")}
             >
               {t("today.yesterday.decision.cancel")}
