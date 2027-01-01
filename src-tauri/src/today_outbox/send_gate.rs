@@ -106,7 +106,7 @@ pub(crate) fn output_detail(output: &Output) -> String {
 }
 
 /// The app that holds the item, and the note field for its ID.
-fn target(op: OutboxOp) -> (&'static str, &'static str) {
+pub(super) fn target(op: OutboxOp) -> (&'static str, &'static str) {
     if op.is_calendar() {
         ("Google Calendar", "calendarEventId")
     } else {
@@ -192,6 +192,12 @@ pub(super) fn held_reason(record: &OutboxRecord) -> String {
     } else {
         unknown_insert_text(record, error)
     }
+}
+
+/// The same, with what the last run found in the notes.
+pub(super) fn shown_reason(record: &OutboxRecord) -> String {
+    let stored = record.last_error.as_deref().unwrap_or_default();
+    format!("{}{}", held_reason(record), note_detail(stored))
 }
 
 /// The part of the text of an unknown insert that is about its notes. Every run

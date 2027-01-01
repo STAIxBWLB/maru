@@ -314,14 +314,23 @@ function WorkspaceSyncStatus() {
     if (folds.current === foldsBefore) setQuestion(next);
   };
 
+  /** The lines about requests of the apply that still cannot be read. */
+  const stillUnreadable = ({ unreadable: files }: OutboxListing) => {
+    const lines = (listProblem ?? "").split("\n").filter((line) =>
+      files.some(({ file, reason }) => line.includes(file) || line === reason),
+    );
+    return lines.join("\n") || null;
+  };
+
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
     if (!workPath || !claimSync(workPath)) return;
     const asked = folds.current;
-    const waiting = await readRequests().then(({ records }) => records.filter(isUnsent), () => null);
+    const read = await readRequests().catch(() => null);
+    const waiting = read?.records.filter(isUnsent);
     releaseSync(workPath);
-    if (waiting) updateSync(workPath, { listProblem: null });
+    if (read) updateSync(workPath, { listProblem: stillUnreadable(read) });
     if (waiting?.length) ask({ control: "refresh", records: waiting }, asked);
     else if (waiting && startSyncRun(workPath)) {
       const at = new Date().toISOString();

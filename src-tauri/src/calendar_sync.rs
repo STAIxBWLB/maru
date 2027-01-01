@@ -517,7 +517,8 @@ pub struct CalendarSyncChange {
     pub rel_path: String,
     /// `insert` | `patch` | `delete` | `adopt` | `skipForeign` | `pending`
     /// | `refused`, or `held` | `failed` | `not sent` for a calendar request of
-    /// this run that Google did not carry out
+    /// this run that is not done. `held` can also mean that Google confirmed it
+    /// and Maru could not store that; the reason then says so
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
@@ -844,24 +845,25 @@ fn sync_reporting(
             (OutboxListing::default(), false)
         }
     };
+    // An older copy of the folder can still have a request that this run ended.
+    (listing.records).retain(|r| r.status == OutboxStatus::Synced || !drain.ended.contains(&r.id));
     if !complete {
-        let read: HashSet<String> = listing.records.iter().map(|r| r.id.clone()).collect();
+        let mut read: HashSet<String> = listing.records.iter().map(|r| r.id.clone()).collect();
+        // The recovery at the start of the run may have changed what was read before it.
+        let known = std::mem::take(&mut drain.read);
         listing.records.extend(
-            records
-                .iter()
-                .filter(|r| !read.contains(&r.id) && !drain.ended.contains(&r.id))
-                .cloned()
-                .map(|mut record| {
-                    // What this run learned replaces the reason from before it.
-                    let tried = drain.unfinished.iter().find(|request| {
-                        request.id == record.id && request.state != UnfinishedState::NotSent
-                    });
-                    if let Some(request) = tried {
-                        record.last_error = Some(request.reason.clone());
-                    }
-                    record
-                }),
+            (known.into_iter().chain(records))
+                .filter(|r| !drain.ended.contains(&r.id) && read.insert(r.id.clone())),
         );
+        for record in &mut listing.records {
+            // What this run learned replaces the reason from before it.
+            let tried = drain.unfinished.iter().find(|request| {
+                request.id == record.id && request.state != UnfinishedState::NotSent
+            });
+            if let Some(request) = tried {
+                record.last_error = Some(request.reason.clone());
+            }
+        }
     }
     let guard = InsertGuard::new(&work, &listing.records);
     outcome.changes.retain_mut(|change| {
@@ -2202,10 +2204,14 @@ mod tests {
         for (answer, counts) in [
             ("echo '{}'", (1, 1, 0)),
             ("echo 'connection reset' >&2; exit 1", (1, 1, 0)),
-            // Google refused this one, so there is nothing to look for.
+            // Google refused these, so there is nothing to look for.
             (
                 "echo '{\"error\":{\"code\":400,\"message\":\"bad\"}}'; exit 1",
                 (0, 0, 1),
+            ),
+            (
+                "echo '{\"error\":{\"code\":401,\"message\":\"Invalid Credentials\"}}'; exit 1",
+                (1, 0, 0),
             ),
         ] {
             let tmp = fixture();
@@ -2221,7 +2227,80 @@ mod tests {
                 .filter_map(|change| change.reason.as_deref())
                 .any(|reason| reason.contains("Google may have created this item"));
             assert_eq!(told, counts.1 == 1, "{answer}: {outcome:?}");
+            // The answer of Google stays beside the reason of the computer.
+            let refused = answer.contains("code");
+            assert_eq!(outcome.sign_in_required, answer.contains("401"), "{answer}");
+            let reason = (outcome.changes.iter())
+                .find(|change| ["held", "failed"].contains(&change.action.as_str()))
+                .and_then(|change| change.reason.as_deref())
+                .unwrap();
+            assert_eq!(reason.contains("\"code\""), refused, "{reason}");
+            let folder = tmp.path().canonicalize().unwrap();
+            let folder = folder.join(".maru/today/outbox");
+            let advice = format!("The folder {} was moved", folder.display());
+            assert!(reason.contains(&advice), "{reason}");
+            assert!(reason.contains("Put the original folder back"), "{reason}");
+            let look = reason.contains("look for this item in Google Calendar before");
+            assert_eq!(look, !refused, "{reason}");
         }
+    }
+
+    #[test]
+    fn a_finished_event_does_not_wait_when_an_older_outbox_came_back() {
+        use crate::atomic_file::PathTransactionTestHook;
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+        let work = tmp.path().canonicalize().unwrap();
+        let today = work.join(".maru/today");
+        let gws = tmp.path().join("gws-copies-the-outbox");
+        crate::test_support::write_executable_fixture(
+            &gws,
+            "#!/bin/sh\nset -e\ncd \"$(dirname \"$0\")/.maru/today\"\ncp -R outbox older\necho '{\"id\":\"ev-1\"}'\n",
+            0o755,
+        )
+        .unwrap();
+        let swap =
+            PathTransactionTestHook::new(work, "recorded:task_integrations_drain", move || {
+                fs::rename(today.join("outbox"), today.join("newer")).unwrap();
+                fs::rename(today.join("older"), today.join("outbox")).unwrap();
+            });
+        let (outcome, _) = sync_reporting(
+            tmp.path().to_string_lossy().to_string(),
+            None,
+            Some(gws.to_string_lossy().to_string()),
+            NOW.to_string(),
+            false,
+        )
+        .unwrap();
+        drop(swap);
+        assert_eq!(
+            (outcome.sent.inserts, outcome.pending),
+            (1, 0),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_recovered_insert_keeps_its_advice_when_the_outbox_is_gone() {
+        let tmp = fixture();
+        write(&tmp.path().join("tasks/active/focus.md"), FOCUS);
+        let lost = tmp.path().join("gws-lost");
+        crate::test_support::write_executable_fixture(&lost, "#!/bin/sh\nexit 1\n", 0o755).unwrap();
+        run(&tmp, &lost, NOW);
+        // An earlier run ended while gws was sending this one.
+        let mut record = list_records(tmp.path()).unwrap().remove(0);
+        record.status = OutboxStatus::Syncing;
+        crate::today_outbox::write_record(tmp.path(), &record).unwrap();
+        write(&tmp.path().join("tasks/active/new.md"), FOCUS);
+        let outcome = run_that_loses_the_outbox(&tmp, "events insert", "echo '{\"id\":\"ev-1\"}'");
+        let recovered = (outcome.changes.iter())
+            .find(|change| change.rel_path == "tasks/active/focus.md")
+            .unwrap_or_else(|| panic!("{outcome:?}"));
+        let reason = recovered.reason.as_deref().unwrap_or_default();
+        assert!(
+            reason.contains("Google may have created this item"),
+            "{outcome:?}"
+        );
     }
 
     #[test]

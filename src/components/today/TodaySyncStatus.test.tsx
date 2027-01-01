@@ -455,6 +455,31 @@ describe("TodaySyncStatus", () => {
     },
   );
 
+  it("keeps the notice of the apply about the files that still cannot be read", async () => {
+    const container = await renderSection([], [webAction()]);
+    // One line is from the backend, and the other one from the list of this screen.
+    vi.mocked(webActionsApply).mockResolvedValue({
+      ...APPLIED,
+      outboxIds: ["ob-web", "ob-gone"],
+      listProblem: "Cannot read /w/ob-bad.json: bad JSON",
+    });
+    await act(async () => headerButton(container).click());
+    const bad = { file: "/w/ob-bad.json", reason: "bad JSON" };
+    const web = { file: "/w/ob-web.json", reason: "cut off" };
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [bad, web]));
+    await press("today.sync.web.apply");
+    const notice = (lines: string[]) =>
+      translate("ko", "today.sync.web.notListed", { reason: lines.join("\n") });
+    const both = ["Cannot read /w/ob-bad.json: bad JSON", "cut off"];
+    const gone = "The request file ob-gone.json is not in the list.";
+    expect(results(container)).toContain(notice([...both, gone]));
+    await press("today.sync.refresh");
+    expect(results(container)).toContain(notice(both));
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [bad]));
+    await press("today.sync.refresh");
+    expect(results(container)).toContain(notice(both.slice(0, 1)));
+  });
+
   it("does not ask when no applied change has a request", async () => {
     const waiting = record({ id: "ob-other", status: "ready" });
     const container = await renderSection([waiting], [webAction()]);
