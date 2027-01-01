@@ -76,12 +76,17 @@ function changedSince(record: OutboxRecord, run: SyncRun): boolean {
   return Date.parse(record.updatedAt) > Date.parse(run.at);
 }
 
+/** One error of a run can join several, one below the other (today_outbox.rs). */
+function saysAll(error: string | undefined, text: string): boolean {
+  return `\n${error ?? ""}\n`.includes(`\n${text}\n`);
+}
+
 /** The messages of a run, with the notes that share one. */
 function reasonLines(entries: UnfinishedRequest[], error: string | undefined) {
   const lines = new Map<string, string[]>();
   for (const { state, reason, relPath, signInRequired } of entries) {
     // The sign-in notice and the error line of the run say these.
-    if (!reason || signInRequired || (state === "notSent" && reason === error)) continue;
+    if (!reason || signInRequired || (state === "notSent" && saysAll(error, reason))) continue;
     lines.set(reason, [...(lines.get(reason) ?? []), relPath]);
   }
   return Array.from(lines, ([reason, notes]) => ({ reason, note: notes.join(", ") }));
@@ -177,6 +182,7 @@ function WorkspaceSyncStatus() {
   const [topTruncated, setTopTruncated] = useState(0);
   /** Files of the outbox that cannot be read. Their requests are in no list. */
   const [unreadable, setUnreadable] = useState<OutboxListing["unreadable"]>([]);
+  const [unchecked, setUnchecked] = useState<string>();
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -198,6 +204,7 @@ function WorkspaceSyncStatus() {
       if (seq === readSeq.current) {
         setRecords(current.records);
         setUnreadable(current.unreadable);
+        setUnchecked(current.unchecked);
         setListError(null);
       }
       return current.records;
@@ -379,10 +386,10 @@ function WorkspaceSyncStatus() {
   const live = [...entries.values()];
   const problems = reasonLines(live, run?.error);
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
-  // A request that names the error says it with its note.
-  const error = run?.error;
-  const errorNamed =
-    error !== undefined && problems.some((problem) => problem.reason.includes(error));
+  // A request that names an error says it with its note.
+  const errorLines = (run?.error?.split("\n") ?? []).filter(
+    (line) => !problems.some((problem) => problem.reason.includes(line)),
+  );
   const succeeded =
     run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;
 
@@ -409,10 +416,14 @@ function WorkspaceSyncStatus() {
             {t("today.sync.problemCount", { count: problemCount })}
           </span>
         ) : null}
-        {listError !== null || unreadable.length > 0 ? (
+        {listError !== null || unreadable.length > 0 || unchecked ? (
           <span className="today-sync-status-count">
             <TriangleAlert size={11} strokeWidth={1.9} aria-hidden="true" />
-            {t("today.sync.unreadable")}
+            {t(
+              listError !== null || unreadable.length > 0
+                ? "today.sync.unreadable"
+                : "today.sync.notChecked",
+            )}
           </span>
         ) : null}
         {expanded ? (
@@ -476,6 +487,11 @@ function WorkspaceSyncStatus() {
               {t("today.sync.fileUnreadable", entry)}
             </p>
           ))}
+          {unchecked && !saysAll(run?.error, unchecked) ? (
+            <p className="today-sync-web-result" role="alert">
+              {t("today.sync.unchecked", { reason: unchecked })}
+            </p>
+          ) : null}
           <div className="today-sync-status-toolbar">
             <button
               type="button"
@@ -591,10 +607,10 @@ function WorkspaceSyncStatus() {
               )}
             </p>
           ) : null}
-          {run?.error !== undefined && !errorNamed ? (
+          {run && errorLines.length > 0 ? (
             <p className="today-sync-web-result" role="alert">
               {t(run.applyFailed ? "today.sync.applyFailed" : "today.sync.failed", {
-                reason: run.error,
+                reason: errorLines.join("\n"),
               })}
             </p>
           ) : null}

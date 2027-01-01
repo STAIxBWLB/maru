@@ -9,6 +9,7 @@ mod note_places;
 #[cfg(unix)]
 mod one_note;
 mod selection;
+mod two_processes;
 mod write_back;
 
 const NOW: &str = "2026-07-21T09:00:00+09:00";

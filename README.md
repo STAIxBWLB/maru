@@ -407,7 +407,17 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     that answer for the workspace until its next run, also when you leave Today
     or change the workspace, and says so when it cannot read the requests. Only
     one run at a time goes out for a workspace.
-  - The same rule covers an event published from the day plan. Maru records it
+  - Another Maru process, such as `maru calendar-sync` beside the app, leaves a
+    request alone while it is being sent. For this, each process locks a file in
+    `~/.maru/send-locks/`, one per workspace. If Maru cannot use that file, it
+    sends nothing and leaves an interrupted request as it is, and says why.
+    Today shows that reason as well when you open it.
+    Run each process with the same home folder (`HOME` on macOS and Linux, your
+    user profile on Windows), and do not rename or move the workspace folder
+    while a request is being sent: a process with another home or folder name
+    locks another file and does not see that request.
+  - An event published from the day plan does not use this lock. It is not sent
+    again either while its result is unknown. Maru records it
     in `.maru/today/<day>.inserts.json` before the call. The plan item shows
     "Check Google Calendar" until you press "I checked, clear this". Taking the
     item out of the queue does not remove what Maru recorded. An event

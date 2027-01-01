@@ -11,7 +11,8 @@
 //   aware: complete → note done, reopen → note no longer done, delete →
 //   note gone) is marked `ready` (sync is still owed); otherwise it is
 //   dropped (the mutation never happened, so nothing to sync).
-// - `syncing`: set while a gws call is in flight. A crash leaves it behind;
+// - `syncing`: set while a gws call is in flight. A crash leaves it behind, and
+//   only a process that sees that nobody sends (`send_lock`) recovers it;
 //   legacy markerless records recover as `ready`. A provider-outcome marker
 //   recovers as `authBlocked`, requiring explicit reconciliation/retry.
 // - `retryNeeded`: retried once `nextRetryAt <= now` on the backoff schedule
@@ -26,6 +27,7 @@
 // in that chain retries as a patch instead of a second insert.
 
 mod send_gate;
+mod send_lock;
 
 use send_gate::Decision;
 pub(crate) use send_gate::{
@@ -40,8 +42,9 @@ use crate::atomic_file::{
 };
 use std::sync::{Arc, Mutex, Weak};
 
-// Only process-local ownership survives while a provider call runs. No domain or
-// path guard spans the subprocess; dead weak entries are crash/unwind recoverable.
+// Ownership inside this process while a provider call runs; `send_lock` tells the
+// other processes. No domain or path guard spans the subprocess; dead weak entries
+// are crash/unwind recoverable.
 static ACTIVE_OUTBOX: Mutex<Vec<(PathBuf, Weak<()>)>> = Mutex::new(Vec::new());
 // Persisted lastError prefixes, using existing schema fields. Plan26 must show
 // "외부 처리 결과 확인 필요" instead of an authentication label for either prefix.
@@ -513,6 +516,9 @@ fn fill_wire_fields(record: &mut OutboxRecord) {
 pub struct OutboxListing {
     pub records: Vec<OutboxRecord>,
     pub unreadable: Vec<UnreadableRequest>,
+    /// Why Maru cannot tell if the `syncing` rows are still being sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchecked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -845,7 +851,20 @@ pub(crate) fn recover_outbox_in_transaction(
     now: &str,
 ) -> Result<OutboxRecovery, String> {
     admit_recovery(workspace, lease, work)?;
-    recover_admitted(lease, work, ids, now)
+    let (recovery, unchecked) = recover_admitted(lease, work, ids, now);
+    match (recovery, unchecked) {
+        (Ok(outcome), None) => Ok(outcome),
+        (Ok(_), Some(unchecked)) => Err(unchecked),
+        (Err(error), unchecked) => Err(with_unchecked(error, unchecked)),
+    }
+}
+
+/// An error of the run hides nothing about the rows that could not be checked.
+fn with_unchecked(error: String, unchecked: Option<String>) -> String {
+    match unchecked {
+        Some(unchecked) => format!("{error}\n{unchecked}"),
+        None => error,
+    }
 }
 
 /// Every reason to refuse a recovery before it changes a row.
@@ -862,11 +881,34 @@ fn admit_recovery(
 }
 
 /// Only after `admit_recovery`. A failure can leave rows that it saved before.
+/// The text beside the result, also beside a failure, tells why `syncing` rows
+/// could not be checked; they stay as they are, and every other row is handled.
 fn recover_admitted(
     lease: &PathTransactionLease,
     work: &Path,
     ids: Option<&[String]>,
     now: &str,
+) -> (Result<OutboxRecovery, String>, Option<String>) {
+    // Taken for the first `syncing` row and freed on return, before this run sends.
+    let mut nobody_sends = None;
+    let recovery = recover_rows(lease, work, ids, now, &mut nobody_sends);
+    if recovery.is_err() && nobody_sends.is_none() {
+        // It ended before the first `syncing` row, which stays unchecked as well.
+        let in_flight = |r: &OutboxRecord| r.status == OutboxStatus::Syncing && is_chosen(ids, r);
+        if list_records(work).is_ok_and(|rows| rows.iter().any(in_flight)) {
+            nobody_sends = Some(send_lock::nobody_sends(work));
+        }
+    }
+    let unchecked = nobody_sends.and_then(Result::err);
+    (recovery, unchecked.map(send_lock::unchecked))
+}
+
+fn recover_rows(
+    lease: &PathTransactionLease,
+    work: &Path,
+    ids: Option<&[String]>,
+    now: &str,
+    nobody_sends: &mut Option<Result<Option<send_lock::SendLock>, String>>,
 ) -> Result<OutboxRecovery, String> {
     let mut outcome = OutboxRecovery {
         recovered: 0,
@@ -895,6 +937,12 @@ fn recover_admitted(
                     continue;
                 }
                 drop(active);
+                if !matches!(
+                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(work)),
+                    Ok(Some(_))
+                ) {
+                    continue;
+                }
                 if !send_gate::outcome_unknown(&record) && send_gate::insert_unconfirmed(&record) {
                     // An older version stored no mark, and `Ready` would hide that
                     // this insert was cut off during its call.
@@ -1376,6 +1424,9 @@ fn drain_record(
         originals.push(PathTransactionParent::capture(existing)?);
     }
     let owner = OutboxFlight(Arc::new(()));
+    // Lives until this function returns: before the result is saved, the row still
+    // looks interrupted to every other process.
+    let mut send_lock = None;
     let claimed = with_path_transactions(
         outbox_transaction_request(work)?.require_parent_snapshot(caller_parent)?,
         |lease| {
@@ -1384,6 +1435,7 @@ fn drain_record(
             let mut current = read_record(work, &record.id)?;
             // The same revision as the row the caller selected.
             if record_revision(&current) != record_revision(record)
+                || current.status == OutboxStatus::Syncing
                 || !(record_due(&current, now) || can_be_chosen(&current) || {
                     let guard = InsertGuard::new(work, std::slice::from_ref(&current));
                     guard.needs_no_call(&current) || guard.reason_changed(&current)
@@ -1422,6 +1474,16 @@ fn drain_record(
             let mut marked = None;
             if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
                 return Ok(Err((OutboxStatus::Ready, None)));
+            }
+            if matches!(decision, Decision::Send(..)) {
+                match send_lock::sending(work) {
+                    Ok(lock) => send_lock = Some(lock),
+                    Err(error) => {
+                        decision = Decision::Hold(format!(
+                            "Nothing was sent. {error}. Then choose Retry in Today, or leave this request to a later sync"
+                        ));
+                    }
+                }
             }
             if let Decision::Send(call, raw) = &decision {
                 if let Some(reason) = send_gate::note_changed(work, call, raw) {
@@ -1938,13 +2000,35 @@ const OTHER_SYNC: &str = "Another sync is sending this request or has just chang
 
 /// The same run, but an error that stops it is part of the outcome and every
 /// row it leaves behind has its entry. `Err` means that nothing was sent; the
-/// panel then shows every request it asked for as not sent.
+/// panel then shows every request it asked for as not sent. Both also tell when
+/// an interrupted row could not be checked, after the error of the run itself.
 pub(crate) fn drain_reporting(
     work_path: String,
     now_iso: String,
     gws_path: Option<String>,
     ids: Option<&[String]>,
     counted: impl Fn(OutboxOp) -> bool,
+) -> Result<DrainOutcome, String> {
+    let mut unchecked = None;
+    match drain_rows(work_path, now_iso, gws_path, ids, counted, &mut unchecked) {
+        Ok(mut outcome) => {
+            outcome.error = match outcome.error {
+                Some(error) => Some(with_unchecked(error, unchecked)),
+                None => unchecked,
+            };
+            Ok(outcome)
+        }
+        Err(error) => Err(with_unchecked(error, unchecked)),
+    }
+}
+
+fn drain_rows(
+    work_path: String,
+    now_iso: String,
+    gws_path: Option<String>,
+    ids: Option<&[String]>,
+    counted: impl Fn(OutboxOp) -> bool,
+    unchecked: &mut Option<String>,
 ) -> Result<DrainOutcome, String> {
     let work = normalize_existing_dir(&work_path)?;
     let now = parse_now(&now_iso)?;
@@ -1962,13 +2046,16 @@ pub(crate) fn drain_reporting(
         outbox_transaction_request(&work)?.require_parent_snapshot(&caller_parent)?,
         |lease| {
             admit_recovery(&workspace, lease, &work)?;
-            Ok(recover_admitted(lease, &work, ids, &now_iso))
+            let (recovery, left) = recover_admitted(lease, &work, ids, &now_iso);
+            *unchecked = left;
+            Ok(recovery)
         },
     )?;
     let mut due = Vec::new();
     let OutboxListing {
         records,
         unreadable,
+        ..
     } = list_all_records(&work)?;
     for id in ids.unwrap_or_default() {
         let path = record_path(&work, id);
@@ -2017,10 +2104,13 @@ pub(crate) fn drain_reporting(
         .cloned()
     {
         let chosen = outcome.chosen;
-        if !(record_due(&record, now)
-            || guard.released(&record)
-            || guard.reason_changed(&record)
-            || chosen && (can_be_chosen(&record) || guard.needs_no_call(&record)))
+        // The recovery above leaves a row `syncing` only when another sync may
+        // still have it, so not even its note may end it here.
+        if record.status == OutboxStatus::Syncing
+            || !(record_due(&record, now)
+                || guard.released(&record)
+                || guard.reason_changed(&record)
+                || chosen && (can_be_chosen(&record) || guard.needs_no_call(&record)))
         {
             // Only a row to check in Google stays behind when it was chosen, or
             // one that another sync has.
@@ -2038,7 +2128,11 @@ pub(crate) fn drain_reporting(
                 let reason = guard.held_now(&record);
                 outcome.leave(&record, UnfinishedState::Held, reason);
             } else if chosen && record.status != OutboxStatus::Synced {
-                outcome.leave(&record, UnfinishedState::NotSent, OTHER_SYNC.into());
+                let reason = unchecked
+                    .clone()
+                    .filter(|_| record.status == OutboxStatus::Syncing)
+                    .unwrap_or_else(|| OTHER_SYNC.into());
+                outcome.leave(&record, UnfinishedState::NotSent, reason);
             }
             continue;
         }
@@ -2065,9 +2159,6 @@ pub(crate) fn drain_reporting(
         outcome.leave(&record, UnfinishedState::Held, reason);
     }
     drop(workspace);
-    if due.is_empty() {
-        return Ok(outcome);
-    }
     // The rows that a note ends come first, so no other row can stop them.
     due.sort_by_key(|(answered, _)| !answered);
     let mut stopped: Option<(String, String)> = None;
@@ -2247,14 +2338,24 @@ pub(crate) fn task_integrations_retry_in_transaction(
     Ok(RetryOutcome { requeued })
 }
 
-/// All outbox records, for the frontend sync-status surface.
+/// All outbox records, for the frontend sync-status surface. Opening Today leaves
+/// a `syncing` row that it cannot check, so the list tells why.
 pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
-    list_all_records(&normalize_existing_dir(&work_path)?)
+    let work = normalize_existing_dir(&work_path)?;
+    let mut listing = list_all_records(&work)?;
+    let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
+    if listing.records.iter().any(in_flight) {
+        // Under the workspace lock, so that no recovery meets the lock of this check.
+        let checked =
+            AtaskWorkspaceLock::acquire(&work).and_then(|_workspace| send_lock::usable(&work));
+        listing.unchecked = checked.err().map(send_lock::unchecked);
+    }
+    Ok(listing)
 }
 
 #[cfg(test)]
 pub(crate) fn stored_requests(work_path: String) -> Result<Vec<OutboxRecord>, String> {
-    Ok(read_task_integrations(work_path)?.records)
+    Ok(list_all_records(&normalize_existing_dir(&work_path)?)?.records)
 }
 
 /// IPC owns its arguments; filesystem walks, admission waits and gws all run

@@ -681,10 +681,12 @@ export async function taskIntegrationsRetry(
   return todayInvoke<RetryOutcome>("task_integrations_retry", { workPath, ids: ids ?? null, nowIso });
 }
 
-/** The stored requests, and the outbox files that Maru cannot read. */
+/** The stored requests, the outbox files that Maru cannot read, and why it cannot
+ *  tell if a request that is marked as syncing is still being sent. */
 export interface OutboxListing {
   records: OutboxRecord[];
   unreadable: { file: string; reason: string }[];
+  unchecked?: string;
 }
 
 export async function readTaskIntegrations(workPath: string): Promise<OutboxListing> {
