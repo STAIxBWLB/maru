@@ -879,6 +879,139 @@ describe("TodayPrepare", () => {
     expect(rowOf(container, "검토").querySelector('input[type="checkbox"]')).toBeNull();
   });
 
+  const PATH = "tasks/active/legacy.md";
+  /** A note with a `taskId` that the day names by its path. */
+  const legacy = noteRow("legacy", { frontmatter: { taskId: "task-1", title: "경로로 적힌 일" } });
+  const plansOf = (mutate: RenderResult["mutate"]) =>
+    mutate.mock.calls.flatMap(([mutation]) => (mutation.type === "setPlan" ? [mutation.plan] : []));
+  const idsOf = (plan: DailyPlanV1) =>
+    [...plan.top, ...plan.flexible, ...plan.overflow]
+      .map((item) => (item.itemRef.kind === "task" ? item.itemRef.taskId : ""));
+  /** As the backend: a plan is stored, and so is a decision. */
+  const backend = (start: TodaySnapshot) => {
+    let stored = start;
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) => {
+      if (mutation.type === "setPlan") stored = { ...stored, plan: mutation.plan };
+      if (mutation.type === "applyYesterdayDecision") {
+        stored = {
+          ...stored,
+          yesterday: stored.yesterday.map((item) =>
+            item.taskId === mutation.taskId ? { ...item, resolution: mutation.resolution } : item),
+        };
+      }
+      return stored;
+    });
+    return { mutate, stored: () => stored };
+  };
+  const autoPlan = (container: HTMLElement) => act(async () =>
+    Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) =>
+        button.textContent?.includes(translate("ko", "today.prepare.braindump.autoPlan")))!.click());
+
+  it("plans a carryover once when its item has the path and its note a taskId", async () => {
+    vi.mocked(scanTaskNotes).mockResolvedValue([legacy]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const { mutate, stored } = backend(start);
+    const { container, show } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    await show(stored());
+    await autoPlan(container);
+    expect(idsOf(stored().plan!)).toEqual([PATH]);
+    await show(stored());
+    await act(async () => container.querySelector<HTMLButtonElement>(".today-top3-add")!.click());
+    expect(container.querySelector(".today-top3-addform")).not.toBeNull();
+    expect(Array.from(container.querySelectorAll("option"), (option) => option.textContent))
+      .not.toContain("경로로 적힌 일");
+  });
+
+  it("moves the item that the plan has under the taskId when the carryover names the path", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = {
+      ...yesterdayOf(PATH),
+      plan: { ...PLAN, top: [planItem({ kind: "task", taskId: "task-1" }, 0, 30)] },
+    };
+    const { mutate, stored } = backend(start);
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    expect(stored().plan!.top).toEqual([]);
+    expect(idsOf(stored().plan!)).toEqual(["task-1"]);
+  });
+
+  it("makes no plan before the notes can be read", async () => {
+    vi.mocked(scanTaskNotes).mockResolvedValue([legacy]);
+    vi.mocked(readTodayNotes).mockRejectedValue(new Error("folder is locked"));
+    const { container, mutate } = await renderPrepare({ ...yesterdayOf(PATH), plan: null });
+    await autoPlan(container);
+    expect(plansOf(mutate)).toEqual([]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    await autoPlan(container);
+    // The item still asks for a decision, so the planner does not place its note.
+    expect(plansOf(mutate).flatMap(idsOf)).toEqual([]);
+  });
+
+  it("keeps the lane of a choice in a new automatic plan after Prepare was opened again", async () => {
+    vi.mocked(scanTaskNotes).mockResolvedValue([
+      ...["n1", "n2", "n3"].map((id) =>
+        noteRow(id, { frontmatter: { taskId: id, title: id, status: "in-progress" } })),
+      legacy,
+    ]);
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = { ...yesterdayOf(PATH), plan: null };
+    const { mutate, stored } = backend(start);
+    const first = await renderPrepare(start, mutate);
+    const row = rowOf(first.container, "경로로 적힌 일");
+    await openMenu(row);
+    await act(async () =>
+      Array.from(row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((button) => button.textContent === translate("ko", "today.yesterday.decision.today"))!
+        .click());
+    await unmountReactRoot(roots.pop()!);
+    const again = await renderPrepare(stored(), mutate);
+    await autoPlan(again.container);
+    expect(stored().plan!.top.map((item) => item.itemRef)).toContainEqual({ kind: "task", taskId: PATH });
+    expect(stored().plan!.top).toHaveLength(3);
+  });
+
+  it("leaves a carryover undecided and says so when the plan is not saved", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([legacy]));
+    const start = yesterdayOf(PATH);
+    const mutate: RenderResult["mutate"] = vi.fn(async (mutation) =>
+      (mutation.type === "setPlan" ? null : start));
+    const { container } = await renderPrepare(start, mutate);
+    const choice = await openMenu(rowOf(container, "경로로 적힌 일"));
+    await act(async () => choice("flexible").click());
+    expect(mutate.mock.calls.map(([mutation]) => mutation.type)).toEqual(["setPlan"]);
+    expect(container.textContent).toContain(translate("ko", "today.yesterday.saveFailed"));
+    expect(rowOf(container, "경로로 적힌 일").querySelector('input[type="checkbox"]')).not.toBeNull();
+  });
+
+  it("starts no further decision of a bulk action after Prepare was left", async () => {
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(
+      ["y8", "y9"].map((id) => noteRow(id, { frontmatter: { taskId: id, title: id } })),
+    ));
+    let finishFirst: () => void = () => {};
+    vi.mocked(taskTransition).mockImplementationOnce(
+      () => new Promise((resolve) => (finishFirst = () => resolve({} as never))),
+    );
+    const { container, mutate } = await renderPrepare(yesterdayOf("y8", "y9"));
+    for (const id of ["y8", "y9"]) {
+      await act(async () => rowOf(container, id).querySelector<HTMLInputElement>("input")!.click());
+    }
+    const label = translate("ko", "today.yesterday.decision.cancel");
+    await act(async () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>(".today-yesterday-bulk button"))
+        .find((button) => button.textContent === label)!.click());
+    await unmountReactRoot(roots.pop()!);
+    await act(async () => finishFirst());
+    expect(taskTransition).toHaveBeenCalledTimes(1);
+    // The item that had begun is finished.
+    expect(mutate.mock.calls.flatMap(([mutation]) =>
+      mutation.type === "applyYesterdayDecision" ? [mutation.taskId] : [])).toEqual(["y8"]);
+  });
+
   it("asks for a decision on a reopened carryover, whatever its stored status says", async () => {
     vi.mocked(readTodayNotes).mockResolvedValue(todayNotes([
       noteRow("y8", { frontmatter: { taskId: "y8", title: "되돌린 일", status: "active" } }),

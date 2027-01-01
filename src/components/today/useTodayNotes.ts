@@ -22,8 +22,8 @@ export interface TodayNotesState {
   /** Why the last read failed. `notes` is then the answer before it. */
   error: string | null;
   /** Reads again. Resolves when the newest read has landed, also when that is
-   *  a later one than this. */
-  refresh: () => Promise<void>;
+   *  a later one than this: to its answer, or to null when it failed. */
+  refresh: () => Promise<TodayNotes | null>;
 }
 
 interface LastRead {
@@ -38,10 +38,10 @@ export function useTodayNotes(): TodayNotesState {
   const { changes } = useSyncState(workPath);
   const logicalDay = snapshot?.logicalDay ?? "";
   const [last, setLast] = useState<LastRead | null>(null);
-  const newest = useRef({ seq: 0, read: Promise.resolve() });
+  const newest = useRef({ seq: 0, read: Promise.resolve<TodayNotes | null>(null) });
 
-  const refresh = useCallback((): Promise<void> => {
-    if (!workPath || !logicalDay) return Promise.resolve();
+  const refresh = useCallback((): Promise<TodayNotes | null> => {
+    if (!workPath || !logicalDay) return Promise.resolve(null);
     const seq = newest.current.seq + 1;
     const read = (async () => {
       let notes: TodayNotes | null = null;
@@ -62,6 +62,7 @@ export function useTodayNotes(): TodayNotesState {
             : null),
         error,
       }));
+      return notes;
     })();
     newest.current = { seq, read };
     return read;
@@ -80,6 +81,23 @@ export function useTodayNotes(): TodayNotesState {
 /** The note of an item, as the rows and the sheet use it. */
 export function entryOfItem(item: TodayItemNote | undefined): TaskEntry | null {
   return item && "note" in item ? rowToTaskEntry(item.note) : null;
+}
+
+/** The key of the note that an item id means (`NoteKeyOf` of todayPlan.ts). */
+export function noteKey(id: string, notes: TodayNotes | null): string | null | undefined {
+  const item = notes?.items[id];
+  if (!item) return undefined;
+  const entry = entryOfItem(item);
+  return entry ? (entry.taskId ?? entry.relPath) : null;
+}
+
+/** Whether two item ids mean the same note. */
+export function sameNote(a: string, b: string, notes: TodayNotes | null): boolean {
+  const keyOf = (id: string) => {
+    const key = noteKey(id, notes);
+    return key === undefined ? id : key;
+  };
+  return a === b || (keyOf(a) !== null && keyOf(a) === keyOf(b));
 }
 
 export function isDoneItem(item: TodayItemNote | undefined): boolean {

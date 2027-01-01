@@ -65,6 +65,9 @@ function TaskSheetEditor({ entry, onSaved, dirty, onDirtyChange }: TaskSheetEdit
   const [loading, setLoading] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
   const [current, setCurrent] = useState(entry);
+  // The sheet stays on one task while it is open. A note without a `taskId` gets
+  // another path when it moves, which must not read as another task.
+  const [formKey] = useState(entry?.taskId ?? entry?.relPath);
   const entryRelPath = entry ? current?.relPath : null;
   const entryRevision = current?.revision;
 
@@ -131,6 +134,7 @@ function TaskSheetEditor({ entry, onSaved, dirty, onDirtyChange }: TaskSheetEdit
         {(!unavailable || dirty) && (
           <TaskFormFields
             entry={current}
+            taskKey={formKey}
             metadata={unavailable ? null : metadata}
             loading={loading}
             onSaveDetails={saveDetails}

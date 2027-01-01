@@ -514,6 +514,9 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
                       {completedAt ? (
                         <span className="today-exec-time">{formatTime(completedAt)}</span>
                       ) : null}
+                      {note ? null : (
+                        <span className="today-exec-subtitle">{t("today.execute.done.noteGone")}</span>
+                      )}
                       <SyncBadge status={note ? syncStatusFor(note) : null} />
                       <span className="today-exec-actions">
                         <button

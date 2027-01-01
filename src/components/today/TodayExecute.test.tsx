@@ -494,6 +494,9 @@ describe("TodayExecute", () => {
       }),
     );
     expect(undoButtons(container)[0].disabled).toBe(true);
+    expect(container.querySelector(".today-panel-done")!.textContent).toContain(
+      translate("ko", "today.execute.done.noteGone"),
+    );
     await act(async () => undoButtons(container)[0].click());
     expect(taskTransition).not.toHaveBeenCalled();
   });
@@ -869,6 +872,30 @@ describe("TodayExecute", () => {
       expect(updateTaskDetails).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("keeps the rejected draft of a note without a taskId when the note moves", async () => {
+    const before = taskRow(ALPHA, { title: "알파 작업", status: "active" });
+    const { container, rescan } = await renderExecute(planOf(ALPHA), [before]);
+    vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(before, "draft body"));
+    const sheet = await openSheet(container);
+    vi.mocked(updateTaskDetails).mockRejectedValueOnce(
+      new IpcError({ code: "task_conflict", message: "note moved" }),
+    );
+    const archived = doneNote();
+    answerWith([archived]);
+    vi.mocked(readTaskMetadata).mockResolvedValue(metadataFor(archived, "archived body"));
+    await editSheetTitle(sheet, "Keep this draft");
+    await act(async () => rescan());
+    const title = sheet.querySelector<HTMLInputElement>(".task-schedule-editor input")!;
+    expect(title.value).toBe("Keep this draft");
+    expect(sheet.querySelector("textarea")?.value).toBe("draft body");
+    expect(sheet.querySelector('[role="alert"]')?.textContent).toContain(translate("ko", "tasks.detail.conflict"));
+    const [reset, submit] = sheet.querySelectorAll<HTMLButtonElement>(".task-detail-save-actions button");
+    expect(submit.disabled).toBe(true);
+    await act(async () => reset.click());
+    expect(title.value).toBe(archived.frontmatter.title);
+    expect(sheet.querySelector("textarea")?.value).toBe("archived body");
+  });
 
   it("opens the task sheet from a plan row and closes it on Escape", async () => {
     const { container } = await renderExecute();

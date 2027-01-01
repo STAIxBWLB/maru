@@ -25,13 +25,14 @@ import type {
   PlanItemRef,
   TodayItemNote,
   TodayNotes,
+  TodaySnapshot,
   YesterdayItem,
   YesterdayResolution,
 } from "../../lib/today";
 import { isTaskConflict, isTaskStateConflict, taskTransition } from "../../lib/today";
 import { useToday } from "./todayContext";
 import { addDaysIso, emptyPlanShell, humanizeTaskIdentifier } from "./todayPrepareUtils";
-import { entryOfItem, isDoneItem, needsDecision, noteProblem } from "./useTodayNotes";
+import { entryOfItem, isDoneItem, needsDecision, noteProblem, sameNote } from "./useTodayNotes";
 
 const COLLAPSED_ROW_COUNT = 2;
 const PAGE_SIZE = 25;
@@ -45,7 +46,7 @@ interface TodayYesterdayProps {
    *  answer: what is done is not known then, so no item is listed. */
   notes: TodayNotes | null;
   /** Reads the notes again and waits for the answer. */
-  refreshNotes: () => Promise<void>;
+  refreshNotes: () => Promise<unknown>;
   /** Keep the lane that the person chose when auto-planning. */
   markManualOrder: (refs: PlanItemRef[]) => void;
 }
@@ -117,6 +118,14 @@ export function TodayYesterday({
   const running = useRef(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!menuTaskId) return;
@@ -183,18 +192,20 @@ export function TodayYesterday({
       : format(day, "MMM d (EEE)", { locale: dateLocale });
   }, [snapshot, locale]);
 
+  /** The plan can name the note of the item by another key. */
+  const isPlanned = (item: YesterdayItem) => (planItem: DailyPlanItem) =>
+    planItem.itemRef.kind === "task" && sameNote(planItem.itemRef.taskId, item.taskId, notes);
+
+  /** Returns the snapshot after the write, or null when it failed. */
   const routePlan = async (
     item: YesterdayItem,
     resolution: YesterdayResolution,
-    nextSnapshot: NonNullable<typeof snapshot>,
-  ) => {
+    latest: TodaySnapshot,
+  ): Promise<TodaySnapshot | null> => {
     const toLane = resolution === "today" || resolution === "flexible";
-    if (!nextSnapshot.plan && !toLane) return;
-    const current = nextSnapshot.plan ?? emptyPlanShell(nextSnapshot);
-    if (toLane) markManualOrder([{ kind: "task", taskId: item.taskId }]);
-    const isTarget = (planItem: DailyPlanItem) =>
-      planItem.itemRef.kind === "task" &&
-      planItem.itemRef.taskId === item.taskId;
+    if (!latest.plan && !toLane) return latest;
+    const current = latest.plan ?? emptyPlanShell(latest);
+    const isTarget = isPlanned(item);
     const existing = [...current.top, ...current.flexible, ...current.overflow].find(
       isTarget,
     );
@@ -214,12 +225,13 @@ export function TodayYesterday({
         proposedBlock: null,
         calendarSync: { status: "none" },
       };
+    if (toLane) markManualOrder([routed.itemRef]);
     if (resolution === "today" && top.length < topLaneSize) {
       top.push({ ...routed, lane: "top", order: top.length });
     } else if (resolution === "flexible") {
       flexible.push({ ...routed, lane: "flexible", order: flexible.length });
     }
-    await mutate({
+    return mutate({
       type: "setPlan",
       plan: {
         ...current,
@@ -238,24 +250,26 @@ export function TodayYesterday({
     });
   };
 
-  const decide = async (item: YesterdayItem, resolution: YesterdayResolution) => {
+  /** Carries out one decision on `latest` and returns the newest snapshot. */
+  const decide = async (
+    item: YesterdayItem,
+    resolution: YesterdayResolution,
+    latest: TodaySnapshot,
+  ): Promise<TodaySnapshot> => {
     const itemNote = notes?.items[item.taskId];
-    if (!snapshot || !canDecide(itemNote, resolution)) return;
-    const topContainsItem = snapshot.plan?.top.some(
-      (entry) =>
-        entry.itemRef.kind === "task" && entry.itemRef.taskId === item.taskId,
-    );
+    if (!canDecide(itemNote, resolution)) return latest;
     if (
       resolution === "today" &&
-      !topContainsItem &&
-      (snapshot.plan?.top.length ?? 0) >= topLaneSize
+      !latest.plan?.top.some(isPlanned(item)) &&
+      (latest.plan?.top.length ?? 0) >= topLaneSize
     ) {
       setNotice(t("today.yesterday.topFull"));
-      return;
+      return latest;
     }
+    let written = latest;
     try {
       const deferDate =
-        resolution === "defer" ? addDaysIso(snapshot.logicalDay, 1) : null;
+        resolution === "defer" ? addDaysIso(latest.logicalDay, 1) : null;
       if ((resolution === "defer" || resolution === "cancel") && workPath) {
         const entry = entryOfItem(itemNote);
         if (entry) {
@@ -266,20 +280,30 @@ export function TodayYesterday({
             expectedTaskHash: entry.revision,
             ...(resolution === "cancel" && { bucketTargets: entry.bucketTargets }),
             deferDate,
-            date: snapshot.logicalDay,
+            date: latest.logicalDay,
             nowIso: new Date().toISOString(),
             payload: deferDate ? { due: deferDate } : {},
           });
         }
       }
-      const next = await mutate({
-        type: "applyYesterdayDecision",
-        taskId: item.taskId,
-        resolution,
-        ...(deferDate ? { deferDate } : {}),
-      });
-      if (!next) throw new Error("today carryover decision failed");
-      await routePlan(item, resolution, next);
+      // The decision comes last: an item that has one is off the list, so a plan
+      // that was not written could not be asked for again.
+      const planned = await routePlan(item, resolution, latest);
+      written = planned ?? written;
+      const next =
+        planned &&
+        (await mutate({
+          type: "applyYesterdayDecision",
+          taskId: item.taskId,
+          resolution,
+          ...(deferDate ? { deferDate } : {}),
+        }));
+      if (!next) {
+        setNotice(t("today.yesterday.saveFailed"));
+        setMenuTaskId(null);
+        return written;
+      }
+      written = next;
       setSelected((current) => {
         const nextSelected = new Set(current);
         nextSelected.delete(item.taskId);
@@ -300,16 +324,22 @@ export function TodayYesterday({
         setNotice(err instanceof Error ? err.message : String(err));
       }
     }
+    return written;
   };
 
   const run = async (items: YesterdayItem[], resolution: YesterdayResolution) => {
-    if (running.current) return;
+    if (running.current || !snapshot) return;
     running.current = true;
     setBusy(true);
     // Clear only once. A later success must not dismiss a conflict on an earlier row.
     setNotice(null);
     try {
-      for (const item of items) await decide(item, resolution);
+      let latest = snapshot;
+      for (const item of items) {
+        // Prepare can be open again by now, with decisions of its own.
+        if (!mounted.current) break;
+        latest = await decide(item, resolution, latest);
+      }
       await refreshNotes();
     } finally {
       running.current = false;
@@ -318,10 +348,7 @@ export function TodayYesterday({
   };
 
   const decisionButtons = (item: YesterdayItem) => {
-    const topContainsItem = snapshot?.plan?.top.some(
-      (entry) =>
-        entry.itemRef.kind === "task" && entry.itemRef.taskId === item.taskId,
-    );
+    const topContainsItem = snapshot?.plan?.top.some(isPlanned(item));
     const itemNote = notes?.items[item.taskId];
     const topFull = !topContainsItem && (snapshot?.plan?.top.length ?? 0) >= topLaneSize;
     return (

@@ -56,9 +56,13 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
     loading: calendarLoading,
     error: calendarError,
   } = useCalendarCommitments();
+  const answer = useTodayNotes();
+  const { notes } = answer;
   const planner = useTodayPlanner({
     getCaptureCandidates: () => candidatesRef.current,
     commitments,
+    notes,
+    refreshNotes: answer.refresh,
   });
   plannerRef.current = planner;
   const captures = useTodayCaptures({
@@ -90,8 +94,6 @@ export function TodayPrepare({ onNavigate }: TodayPrepareProps) {
     contentRef,
   );
 
-  const answer = useTodayNotes();
-  const { notes } = answer;
   const sheetEntry = useMemo(
     () => (sheetTaskId ? entryOfItem(notes?.items[sheetTaskId]) : null),
     [sheetTaskId, notes],

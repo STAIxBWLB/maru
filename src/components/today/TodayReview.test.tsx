@@ -41,6 +41,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
 import { readDocument, saveDocument, scanTaskNotes } from "../../lib/api";
 import { todayNotes, type FixtureRow } from "../../lib/testing/todayNotes";
 import { readTaskEvents, readTodayNotes } from "../../lib/today";
+import { requestsChanged } from "../../lib/todaySyncStore";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -305,6 +306,20 @@ describe("TodayReview", () => {
     await loadLocale("ko");
     const { container } = await renderReview({ eventsError: "log is locked" });
     expect(container.querySelector(".today-notice")!.textContent).toContain("log is locked");
+  });
+
+  it.each([
+    ["is still read", () => new Promise<TaskEvent[]>(() => {})],
+    ["cannot be read", () => Promise.reject(new Error("log is locked"))],
+  ])("does not use the log of an earlier answer while the new one %s", async (_when, read) => {
+    const { container } = await renderReview();
+    const panel = (name: string) => container.querySelector(`.today-panel-${name} .today-panel-body`)!;
+    expect(panel("deferred").textContent).toContain("감마 작업");
+    vi.mocked(readTodayNotes).mockResolvedValue(todayNotes(ROWS));
+    vi.mocked(readTaskEvents).mockImplementation(read);
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(panel("deferred").textContent).toBe(translate("ko", "today.notes.unread"));
+    expect(panel("unresolved").textContent).toBe(translate("ko", "today.notes.unread"));
   });
 
   it("does not choose between two notes with the taskId of a deferral", async () => {

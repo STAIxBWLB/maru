@@ -23,10 +23,11 @@ import type {
   TodayMutation,
   TodayNotes,
 } from "../../lib/today";
+import { canNameTask, itemsByTask } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
 import { usePointerReorder } from "../ui/usePointerReorder";
 import { emptyPlanShell, resolveRefTitle, taskKeyOf } from "./todayPrepareUtils";
-import { entryOfItem, noteTitle } from "./useTodayNotes";
+import { entryOfItem, noteKey, noteTitle } from "./useTodayNotes";
 
 interface TodayTop3Props {
   /** What the picker offers. */
@@ -80,12 +81,17 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
   const pickerTasks = useMemo(() => {
     // Already-planned tasks (any lane) are excluded — adding one again would
     // duplicate its plan ref (React key collision, double-counted capacity).
+    // Only the answer says which tasks these are.
+    if (!notes) return [];
     const plan = snapshot?.plan;
-    const planned = new Set(
+    const noteKeyOf = (id: string) => noteKey(id, notes);
+    const planned = itemsByTask(
       [...(plan?.top ?? []), ...(plan?.flexible ?? []), ...(plan?.overflow ?? [])]
         .map((item) => item.itemRef)
         .filter((ref): ref is Extract<PlanItemRef, { kind: "task" }> => ref.kind === "task")
         .map((ref) => ref.taskId),
+      (id) => id,
+      noteKeyOf,
     );
     return tasks.filter(
       (task) =>
@@ -94,9 +100,10 @@ export function TodayTop3({ tasks, notes, captures, markManualOrder, onChanged, 
         task.status !== "done" &&
         task.status !== "cancelled" &&
         task.status !== "backlog" &&
-        !planned.has(taskKeyOf(task)),
+        canNameTask(task, noteKeyOf) &&
+        planned(task) === undefined,
     );
-  }, [tasks, snapshot]);
+  }, [tasks, snapshot, notes]);
 
   const applyMutation = async (mutation: TodayMutation) => {
     await mutate(mutation);

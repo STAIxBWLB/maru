@@ -114,6 +114,39 @@ export interface BuildDeterministicPlanArgs {
   provisionalEstimateMinutes?: number;
   /** Top-lane capacity; defaults to `DEFAULT_TOP_LANE_SIZE`. */
   topLaneSize?: number;
+  /** Which note each item of the plan and of yesterday means. */
+  noteKeyOf?: NoteKeyOf;
+}
+
+/** The `taskId` of the note that an item id means, or its path when it has none
+ *  (`noteKey` of useTodayNotes). Null when the item has no note, undefined when
+ *  nothing is known about the id. */
+export type NoteKeyOf = (itemId: string) => string | null | undefined;
+
+/** Finds the item of a task, also when the item names the note by another key:
+ *  an id can be the `taskId` of the note, its path or a path it had before. */
+export function itemsByTask<T>(
+  items: readonly T[],
+  idOf: (item: T) => string,
+  noteKeyOf: NoteKeyOf,
+): (task: TaskEntry) => T | undefined {
+  const byKey = new Map<string, T>();
+  for (const item of items) {
+    const key = noteKeyOf(idOf(item));
+    if (key) byKey.set(key, item);
+  }
+  for (const item of items) byKey.set(idOf(item), item);
+  return (task) =>
+    byKey.get(taskKey(task)) ??
+    (noteKeyOf(task.relPath) === undefined ? byKey.get(task.relPath) : undefined);
+}
+
+/** False for a task that has only a path when an item with that path as its id
+ *  means another note, or none: a plan item for it would name that one. */
+export function canNameTask(task: TaskEntry, noteKeyOf: NoteKeyOf): boolean {
+  if (task.taskId) return true;
+  const key = noteKeyOf(task.relPath);
+  return key === undefined || key === task.relPath;
 }
 
 /** Deterministic fallback plan used when no AI draft is available (and as the
@@ -127,11 +160,18 @@ export function buildDeterministicPlan(args: BuildDeterministicPlanArgs): DailyP
   for (const item of allPlanItems(args.pinned ?? null)) {
     existing.set(planItemRefKey(item.itemRef), item);
   }
-  const yesterdayByTaskId = new Map(args.yesterday.map((item) => [item.taskId, item]));
+  const noteKeyOf = args.noteKeyOf ?? (() => undefined);
+  const yesterdayOf = itemsByTask(args.yesterday, (item) => item.taskId, noteKeyOf);
+  const plannedOf = itemsByTask(
+    allPlanItems(args.pinned ?? null).filter((item) => item.itemRef.kind === "task"),
+    (item) => (item.itemRef.kind === "task" ? item.itemRef.taskId : ""),
+    noteKeyOf,
+  );
 
   const seeds: PlanSeed[] = [];
   for (const task of args.tasks) {
-    const seed = taskSeed(task, args.logicalDay, yesterdayByTaskId.get(taskKey(task)) ?? null, existing);
+    if (!canNameTask(task, noteKeyOf)) continue;
+    const seed = taskSeed(task, args.logicalDay, yesterdayOf(task) ?? null, plannedOf(task));
     if (seed) seeds.push(seed);
   }
   for (const capture of args.acceptedCaptures) {
@@ -219,7 +259,7 @@ function taskSeed(
   task: TaskEntry,
   logicalDay: string,
   yesterday: YesterdayItem | null,
-  existing: Map<string, DailyPlanItem>,
+  prior: DailyPlanItem | undefined,
 ): PlanSeed | null {
   if (task.bucket === "archive" || task.bucket === "backlog") return null;
   if (task.status === "done" || task.status === "cancelled" || task.status === "backlog") {
@@ -238,8 +278,7 @@ function taskSeed(
     return null;
   }
 
-  const ref: PlanItemRef = { kind: "task", taskId: taskKey(task) };
-  const prior = existing.get(planItemRefKey(ref));
+  const ref: PlanItemRef = prior?.itemRef ?? { kind: "task", taskId: taskKey(task) };
   const scheduled = task.due ?? task.calendarStart?.slice(0, 10) ?? null;
   const carryover = yesterday?.resolution === "today" || yesterday?.resolution === "flexible";
 

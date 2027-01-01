@@ -12,7 +12,7 @@ import { readDocument, saveDocument } from "../../lib/api";
 import { useTranslation } from "../../lib/i18n";
 import { IpcError } from "../../lib/ipcError";
 import type { DocumentPayload } from "../../lib/types";
-import type { TaskEvent, TodayRoute } from "../../lib/today";
+import type { TaskEvent, TodayNotes, TodayRoute } from "../../lib/today";
 import { readTaskEvents } from "../../lib/today";
 import { planItemRefKey } from "../../lib/todayPlan";
 import { TodayStageScaffold } from "./TodayStageScaffold";
@@ -41,9 +41,16 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
   const answer = useTodayNotes();
   const { notes } = answer;
 
+  const [log, setLog] = useState<{
+    notes: TodayNotes;
+    events: TaskEvent[] | null;
+    error: string | null;
+  } | null>(null);
+  // A log that was read for an earlier answer does not fit this one.
+  const currentLog = log?.notes === notes ? log : null;
   /** The log of the day. Null while it is not known. */
-  const [events, setEvents] = useState<TaskEvent[] | null>(null);
-  const [eventsError, setEventsError] = useState<string | null>(null);
+  const events = currentLog?.events ?? null;
+  const eventsError = currentLog?.error ?? null;
   const [journal, setJournal] = useState<DocumentPayload | null>(null);
   const [journalMissing, setJournalMissing] = useState(false);
   const [reflectionDraft, setReflectionDraft] = useState("");
@@ -55,20 +62,15 @@ export function TodayReview({ onNavigate }: TodayReviewProps) {
 
   // Read again with each answer, so that "Read again" reads both.
   useEffect(() => {
-    if (!workPath || !logicalDay || !notes) {
-      setEvents(null);
-      setEventsError(null);
-      return;
-    }
+    if (!workPath || !logicalDay || !notes) return;
     let cancelled = false;
     readTaskEvents(workPath, null, logicalDay)
       .then((rows) => {
-        if (cancelled) return;
-        setEvents(rows);
-        setEventsError(null);
+        if (!cancelled) setLog({ notes, events: rows, error: null });
       })
       .catch((err) => {
-        if (!cancelled) setEventsError(err instanceof Error ? err.message : String(err));
+        if (cancelled) return;
+        setLog({ notes, events: null, error: err instanceof Error ? err.message : String(err) });
       });
     return () => {
       cancelled = true;

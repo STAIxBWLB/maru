@@ -255,6 +255,35 @@ describe("buildDeterministicPlan", () => {
   });
 });
 
+describe("items that name a note by another key", () => {
+  const PATH = "tasks/active/a.md";
+  const planOf = (args: Partial<Parameters<typeof buildDeterministicPlan>[0]>) => {
+    const built = buildDeterministicPlan({
+      logicalDay: DAY, inputRevision: "rev-1", tasks: [], acceptedCaptures: [], yesterday: [], ...args,
+    });
+    return [...built.top, ...built.flexible, ...built.overflow].map((entry) => entry.itemRef);
+  };
+  const tasks = [task({ taskId: "t1", relPath: PATH })];
+  const noteKeyOf = (id: string) => (id === PATH ? "t1" : undefined);
+
+  it("keeps the reference that the plan has", () => {
+    const pinned = plan({ top: [item({ key: `task:${PATH}` })] });
+    expect(planOf({ tasks, pinned, noteKeyOf })).toEqual([{ kind: "task", taskId: PATH }]);
+  });
+
+  it("does not place the note of an item that asks for a decision", () => {
+    const yesterday: YesterdayItem[] = [{ taskId: PATH, title: "a", status: "todo", resolution: null }];
+    expect(planOf({ tasks, yesterday, noteKeyOf })).toEqual([]);
+  });
+
+  it("does not place a note whose path names another note", () => {
+    const reused = [task({ relPath: PATH })];
+    expect(planOf({ tasks: reused })).toEqual([{ kind: "task", taskId: PATH }]);
+    expect(planOf({ tasks: reused, noteKeyOf: () => "tasks/archive/a.md" })).toEqual([]);
+    expect(planOf({ tasks: reused, noteKeyOf: () => null })).toEqual([]);
+  });
+});
+
 describe("capacity math", () => {
   const busy = (entries: Array<[string, string]>): CalendarCommitment[] =>
     entries.map(([startIso, endIso]) => ({ title: "busy", startIso, endIso, source: "test" }));

@@ -12,6 +12,7 @@ import type {
   DailyPlanV1,
   PlanItemRef,
   TodayMutation,
+  TodayNotes,
   TodaySnapshot,
 } from "../../lib/today";
 import {
@@ -25,6 +26,7 @@ import {
   type AutoPlanner,
 } from "../../lib/todayPlan";
 import { useToday } from "./todayContext";
+import { noteKey, sameNote } from "./useTodayNotes";
 import { useTodayTasks } from "./useTodayTasks";
 
 export interface TodayPlanner {
@@ -49,11 +51,19 @@ interface UseTodayPlannerArgs {
   /** The logical day's busy intervals (calendar commitments); feeds the
    *  capacity budget that bounds the flexible lane. */
   commitments?: CalendarCommitment[];
+  /** Which note each item means. */
+  notes: TodayNotes | null;
+  refreshNotes: () => Promise<TodayNotes | null>;
 }
 
 const DIFF_SUMMARY_MS = 6000;
 
-export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayPlannerArgs): TodayPlanner {
+export function useTodayPlanner({
+  getCaptureCandidates,
+  commitments,
+  notes,
+  refreshNotes,
+}: UseTodayPlannerArgs): TodayPlanner {
   const { workPath, settings, snapshot, mutate } = useToday();
   const { tasks, refresh: refreshTasks } = useTodayTasks();
   const [planning, setPlanning] = useState(false);
@@ -63,6 +73,8 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
   snapshotRef.current = snapshot;
   const commitmentsRef = useRef<CalendarCommitment[]>(commitments ?? []);
   commitmentsRef.current = commitments ?? [];
+  const notesRef = useRef<TodayNotes | null>(notes);
+  notesRef.current = notes;
   const manualOrderRef = useRef<Set<string>>(new Set());
   const diffTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -89,7 +101,13 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
     async (ctx: AutoPlanRunContext): Promise<DailyPlanV1 | null> => {
       const snap = snapshotRef.current;
       if (!snap) return null;
-      const scanned = await refreshTasks();
+      const [scanned, firstAnswer] = await Promise.all([
+        refreshTasks(),
+        notesRef.current ? null : refreshNotes(),
+      ]);
+      // Without an answer a task could get a second item under another key.
+      const answer = notesRef.current ?? firstAnswer;
+      if (!answer) return null;
       const existing = snap.plan ?? null;
       const plannedCaptureIds = new Set(
         [...(existing?.top ?? []), ...(existing?.flexible ?? []), ...(existing?.overflow ?? [])]
@@ -120,17 +138,28 @@ export function useTodayPlanner({ getCaptureCandidates, commitments }: UseTodayP
         capacityMinutes: capacity.focusCapMinutes,
         provisionalEstimateMinutes: settings.provisionalEstimateMinutes,
         topLaneSize: settings.topLaneSize,
+        noteKeyOf: (id) => noteKey(id, answer),
       });
-      const merged = preserveProtected(existing, proposed, {
-        manualOrder: manualOrderRef.current,
-      }, settings.topLaneSize);
+      // The stored decisions say which carried-over items the person placed, so
+      // their lane stays also after Prepare was left and opened again.
+      const placed = snap.yesterday.filter(
+        (item) => item.resolution === "today" || item.resolution === "flexible",
+      );
+      const manualOrder = new Set(manualOrderRef.current);
+      for (const { itemRef } of [...proposed.top, ...proposed.flexible, ...proposed.overflow]) {
+        if (itemRef.kind !== "task") continue;
+        if (placed.some((item) => sameNote(item.taskId, itemRef.taskId, answer))) {
+          manualOrder.add(planItemRefKey(itemRef));
+        }
+      }
+      const merged = preserveProtected(existing, proposed, { manualOrder }, settings.topLaneSize);
       if (!existing && merged.top.length === 0 && merged.flexible.length === 0) return null;
       const diff = diffPlans(existing, merged);
       const changed =
         diff.added.length + diff.removed.length + diff.moved.length + diff.changed.length;
       return changed > 0 ? merged : null;
     },
-    [refreshTasks, getCaptureCandidates, settings],
+    [refreshTasks, refreshNotes, getCaptureCandidates, settings],
   );
 
   const invokePlanRef = useRef(invokePlan);
