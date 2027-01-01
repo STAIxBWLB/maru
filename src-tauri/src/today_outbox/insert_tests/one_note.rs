@@ -409,27 +409,44 @@ fn a_deleted_event_is_not_forgotten_while_a_one_line_header_keeps_its_link() {
 }
 
 #[test]
-fn a_run_without_gws_reads_the_outbox_once_for_all_requests() {
+fn a_run_without_gws_reads_the_outbox_and_the_notes_once_for_all_requests() {
     let reads = |requests: usize, damaged: bool| {
         let fx = Fixture::new();
         if damaged {
             fs::create_dir_all(outbox_dir_for(fx.work())).unwrap();
             fs::write(record_path(fx.work(), "damaged"), "{").unwrap();
         }
-        for number in 0..requests {
+        let queue = |number| {
             let rel = format!("tasks/active/n-{number}.md");
             fx.note(&rel, &task("active", "Ship it", ""));
-            fx.queue(OutboxOp::Upsert, &rel, "");
-        }
-        let count = || send_gate::OUTBOX_READS.with(std::cell::Cell::get);
-        let before = count();
+            fx.queue(OutboxOp::Upsert, &rel, "")
+        };
+        let queued: Vec<_> = (0..requests).map(queue).collect();
         let missing = fx.work().join("no-gws").display().to_string();
-        let _ = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(missing));
-        count() - before
+        send_gate::OUTBOX_READS.with(|reads| reads.set(0));
+        send_gate::NOTE_READS.with(|reads| reads.set(0));
+        let run = drain_reporting(fx.work_path(), NOW.to_string(), Some(missing), None, |_| {
+            true
+        });
+        let counts = (
+            send_gate::OUTBOX_READS.with(std::cell::Cell::take),
+            send_gate::NOTE_READS.with(std::cell::Cell::take),
+        );
+        assert!(run.is_ok());
+        for record in queued {
+            let row = fx.record(&record.id);
+            if damaged {
+                assert_eq!(row.status, OutboxStatus::RetryNeeded);
+                assert!(row.last_error.unwrap().contains("damaged.json"));
+            } else {
+                assert_eq!((row.status, row.attempts), (OutboxStatus::Ready, 0));
+            }
+        }
+        counts
     };
     for damaged in [false, true] {
         let one = reads(1, damaged);
-        assert!(one > 0);
+        assert!(one.0 > 0 && one.1 > 0);
         assert_eq!(reads(5, damaged), one, "damaged: {damaged}");
     }
 }

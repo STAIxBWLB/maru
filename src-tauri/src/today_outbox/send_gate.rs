@@ -19,6 +19,8 @@ pub(super) use note_check::Decision;
 #[derive(Debug)]
 pub(crate) struct CallError {
     pub started: bool,
+    /// gws did not start because this one request is too large for the system.
+    pub too_large: bool,
     pub text: String,
 }
 
@@ -31,14 +33,22 @@ pub(crate) fn run_gws(command: &mut Command) -> Result<Output, CallError> {
         .spawn()
         .map_err(|err| CallError {
             started: false,
+            too_large: too_large(&err),
             text: format!("gws_spawn_failed: {err}"),
         })?;
     collect(child)
 }
 
+/// Windows reports a command line that is too long as `ERROR_FILENAME_EXCED_RANGE`.
+pub(super) fn too_large(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::ArgumentListTooLong
+        || cfg!(windows) && err.raw_os_error() == Some(206)
+}
+
 pub(super) fn collect(child: Child) -> Result<Output, CallError> {
     child.wait_with_output().map_err(|err| CallError {
         started: true,
+        too_large: false,
         text: format!("gws_result_lost: Maru started gws but could not read its result: {err}"),
     })
 }
@@ -200,10 +210,12 @@ pub(super) fn shown_reason(record: &OutboxRecord) -> String {
     format!("{}{}", held_reason(record), note_detail(stored))
 }
 
-/// The part of the text of an unknown insert that is about its notes. Every run
-/// finds it again.
+/// The part of the text of an unknown insert that says what stands in the way of
+/// its note. Every run finds it again.
 fn note_detail(error: &str) -> &str {
-    error.find("\nnote_").map_or("", |at| &error[at..])
+    let starts = ["\nnote_", "\ninsert_waits"].map(|lead| error.find(lead));
+    let first = starts.into_iter().flatten().min();
+    first.map_or("", |at| &error[at..])
 }
 
 /// An insert that an older version stored without the mark for its result. It
@@ -251,12 +263,11 @@ pub(super) fn link_pending(record: &OutboxRecord) -> bool {
 /// send. None while that may be a copy, because another note, also a deleted one,
 /// has the line of the request or may have it, or while a note without a match
 /// cannot be read.
-pub(super) fn owes_id(work: &Path, record: &OutboxRecord) -> Option<bool> {
+pub(super) fn owes_id(guard: &InsertGuard, record: &OutboxRecord) -> Option<bool> {
     let owes = link_pending(record);
     if record.link_pending.is_some() || !owes {
         return Some(owes);
     }
-    let guard = InsertGuard::new(work, std::slice::from_ref(record));
     if !guard.with_id(record).ok()?.is_empty() {
         // The same question holds the record below, so its old error stays with it.
         return guard.carrier(record, "").is_ok().then_some(false);
@@ -532,6 +543,12 @@ impl Notes {
     /// scan reads the roots with `true`.
     fn read(work: &Path, roots: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
         let roots: Vec<_> = roots.into_iter().collect();
+        // Another entry may name the same folder without the scan.
+        let scanned_roots: std::collections::HashSet<_> = roots
+            .iter()
+            .filter(|(_, scan)| *scan)
+            .map(|(root, _)| root)
+            .collect();
         let mut notes = Self::default();
         let mut seen = std::collections::HashMap::new();
         let mut walked = std::collections::HashSet::new();
@@ -549,8 +566,7 @@ impl Notes {
         let trash = own.join("trash");
         let deleted = trash.canonicalize().ok();
         for (root, _) in &roots {
-            // Another entry may name the same folder without the scan.
-            let scanned = roots.contains(&(root.clone(), true));
+            let scanned = scanned_roots.contains(root);
             let deleted = deleted.as_ref().filter(|_| !root.starts_with(&trash));
             if !walked.insert(root.clone()) {
                 continue;
@@ -945,29 +961,24 @@ fn all_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 
 /// Decide one record. Call it under the workspace lock, right before the claim.
 /// ponytail: each row reads the notes again; share one reading per run if large
-/// workspaces make a sync slow. `run` is the guard of a run that sends nothing;
-/// its check of the outbox files counts here too.
-pub(super) fn decide(work: &Path, record: &OutboxRecord, run: Option<&InsertGuard>) -> Decision {
+/// workspaces make a sync slow. Without gws, `hold_record` does.
+pub(super) fn decide(work: &Path, record: &OutboxRecord) -> Decision {
     // One reading gives the records and says whether it is complete: an insert that
     // only a second one finds would not count as an earlier one.
-    let outbox = match run {
-        Some(run) => run.outbox.clone(),
-        None => OnceCell::from(all_records(work)),
-    };
-    // The one of a run is older than the rows that the run has ended since.
-    let records = match outbox.get() {
-        Some(Ok(records)) if run.is_none() => records.clone(),
-        _ => list_records(work).unwrap_or_default(),
+    let outbox = all_records(work);
+    let records = match &outbox {
+        Ok(records) => records.clone(),
+        Err(_) => list_records(work).unwrap_or_default(),
     };
     let mut guard = InsertGuard::new(work, &records);
-    guard.outbox = outbox;
+    guard.outbox = OnceCell::from(outbox);
     guard.decide(record)
 }
 
 /// The note that this request would be sent for now, and its text. The error is
 /// why nothing would be sent.
 pub(crate) fn note_to_send(work: &Path, record: &OutboxRecord) -> Result<(String, String), String> {
-    match decide(work, record, None) {
+    match decide(work, record) {
         Decision::Send(call, raw) => Ok((call.task_path, raw)),
         Decision::Hold(reason) => Err(reason),
         Decision::Settle | Decision::WriteBack => {
@@ -1087,10 +1098,9 @@ pub(super) fn answer_in(error: &str) -> &str {
 
 /// Why this record is held now. While the line of a refused insert may still be
 /// in a note, the answer of Google stays in front of the newest reason.
-pub(super) fn held_text(work: &Path, record: &OutboxRecord, reason: String) -> String {
+pub(super) fn held_text(guard: &InsertGuard, record: &OutboxRecord, reason: String) -> String {
     let stored = record.last_error.as_deref().unwrap_or_default();
     let answer = answer_in(stored);
-    let guard = InsertGuard::new(work, std::slice::from_ref(record));
     if answer.len() == stored.len() || matches!(guard.carrier(record, ""), Ok(None)) {
         return reason;
     }
