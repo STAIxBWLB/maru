@@ -17,6 +17,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
     ...original,
     todayOpen: vi.fn(),
     todayMutate: vi.fn(),
+    todayFinalizeSetup: vi.fn(),
     todayCalendarPublish: vi.fn(),
   };
 });
@@ -24,6 +25,7 @@ vi.mock("../../lib/today", async (importOriginal) => {
 const syncPanel = vi.hoisted(() => ({
   reload: null as null | (() => Promise<unknown>),
   mutate: null as null | TodayContextValue["mutate"],
+  finalizeSetup: null as null | TodayContextValue["finalizeSetup"],
 }));
 vi.mock("./TodaySyncStatus", async () => {
   const { useToday } = await import("./todayContext");
@@ -32,12 +34,13 @@ vi.mock("./TodaySyncStatus", async () => {
       const today = useToday();
       syncPanel.reload = today.reload;
       syncPanel.mutate = today.mutate;
+      syncPanel.finalizeSetup = today.finalizeSetup;
       return null;
     },
   };
 });
 
-import { todayCalendarPublish, todayMutate, todayOpen } from "../../lib/today";
+import { todayCalendarPublish, todayFinalizeSetup, todayMutate, todayOpen } from "../../lib/today";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -421,15 +424,23 @@ describe("TodayPane", () => {
     expect(seen).toEqual(["rev-20"]);
   });
 
-  it("does not bring the day before back when its save ends after the rollover", async () => {
+  it.each(["save", "finished setup"])("does not bring the day before back when its %s ends after the rollover", async (what) => {
     const day = openExecute();
     const { root } = await day.pane;
     let answer: () => void = () => {};
-    vi.mocked(todayMutate).mockImplementationOnce(
-      () => new Promise((resolve) => (answer = () => resolve({ ...SNAPSHOT, revision: "late" }))),
+    const late: TodaySnapshot = { ...SNAPSHOT, revision: "late" };
+    const held = new Promise<void>((resolve) => (answer = resolve));
+    if (what === "save") vi.mocked(todayMutate).mockImplementationOnce(() => held.then(() => late));
+    vi.mocked(todayFinalizeSetup).mockImplementation(() =>
+      held.then(() => ({ snapshot: late, materialized: [], replayed: false })),
     );
-    let edit: Promise<TodaySnapshot | null> = Promise.resolve(null);
-    await act(async () => void (edit = syncPanel.mutate!(addWarning("a"))));
+    let edit: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      edit =
+        what === "save"
+          ? syncPanel.mutate!(addWarning("a"))
+          : syncPanel.finalizeSetup!({} as Parameters<typeof todayFinalizeSetup>[1]);
+    });
     day.change({ logicalDay: "2026-07-22", revision: "rev-20" });
     await act(async () => {
       root.render(
@@ -450,7 +461,7 @@ describe("TodayPane", () => {
     const seen: string[] = [];
     await act(async () => {
       answer();
-      expect((await edit)?.revision).toBe("late");
+      await edit;
       await syncPanel.mutate!((current) => {
         seen.push(current.logicalDay);
         return null;
