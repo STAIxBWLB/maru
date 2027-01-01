@@ -58,6 +58,8 @@ interface TodayExecuteProps {
 /** One row in the Done Today list (optimistic, event-sourced, or scan-based). */
 interface DoneRow {
   taskId: string;
+  /** The key of its completion event: the taskId, or the path before the move. */
+  eventKey: string;
   title: string;
   completedAt: string | null;
   /** Current note path (null when the task vanished from the scan). */
@@ -222,6 +224,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           title:
             entry?.title ||
             payload.displayTitle ||
+            tasks.find((task) => taskKeyOf(task) === event.taskId)?.title ||
             humanizeTaskIdentifier(
               payload.taskPath ?? event.taskId,
               t("today.task.untitled"),
@@ -661,7 +664,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
                           aria-label={t("today.execute.done.undo")}
                           title={t("today.execute.done.undo")}
                           onClick={() => reopenRow(row)}
-                          disabled={!row.relPath}
+                          disabled={!doneNoteOf(tasks, row.taskId, row.relPath)}
                         >
                           <Undo2 size={14} strokeWidth={1.9} aria-hidden="true" />
                         </button>

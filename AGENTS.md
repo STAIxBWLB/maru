@@ -55,9 +55,9 @@ make test-e2e      # Playwright Chromium with its own web server on 5307
 
 - **Google IDs in notes**: read with `tasks::string_field`; YAML makes unquoted digits a number.
 - **Task completion guards (2026-11-14)**: reuse Tasks status, bucket and Markdown helpers with the configured/recorded root. Check creation, promotion, planned status-writer moves and format exits before effects; do not let a suffix change detach policy. Restrict completion approval grants to native main webview/window labels too. Preserve UI-only policy and reject backend-evidence aliases; retain boundary, scope, restart and one-effect regressions.
-- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads, not only in a final deadline check. Preserve malformed-input, deadline and byte-accounting regressions.
+- **Repository scan bounds (2026-11-14)**: when changing `scan.rs`, keep path checks portable and enforce budgets inside parsers, matchers, import resolution and reads, not only at the end. Preserve malformed-input, deadline and byte-accounting regressions.
 
-- **Today requests (2027-01-01)**: when a change leaves a Google request waiting, test that Sync status can send it as the first row, and that a list-read error stays visible after the question is answered.
+- **Today requests (2027-01-01)**: when a change leaves a request waiting, test that Sync status can send it as first row and a list-read error outlasts the question. Test completed rows by taskId, by path and with a reused old path.
 
 - **Document staging privacy (2026-11-15)**: use `src-tauri/src/hwped.rs::private_temp_dir` for temporary document staging. For fixed job directories, preserve the named path and lifecycle with Unix 0700 `DirBuilder` creation. Preserve the child-process umask-022 tests; do not change process-global umask in parallel tests.
 

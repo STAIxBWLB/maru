@@ -502,6 +502,7 @@ describe("TodayExecute", () => {
     const { container } = await renderExecute(
       planOf(ALPHA), [reused], [completedAt(ALPHA, ARCHIVED)],
     );
+    expect(undoButtons(container)[0].disabled).toBe(true);
     await act(async () => undoButtons(container)[0].click());
     expect(taskTransition).not.toHaveBeenCalled();
   });
