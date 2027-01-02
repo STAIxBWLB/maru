@@ -11,13 +11,13 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 
 ## v1.1.41 - Right Note (2027-01-02)
 
-- Task requests to Google are sent only when you choose it. The calendar sync sends calendar requests only, and Apply web changes lists what it will send and asks first (#815).
+- Task requests to Google are sent only when you choose it. The calendar sync sends calendar requests only, and Apply web changes lists what it will send and asks first. The output of `maru calendar-sync --json` no longer has the keys `taskFailed` and `taskBlocked` (#815).
 - Today shows which note each plan item, yesterday item and completed row means. An item whose note is missing or not certain says why, and its button is off (#818, #819, #823, #824).
 - Google requests from Today and Tasks:
   - The answer of Google decides whether a failed request waits, ends or asks for a sign-in. A refused task list can be repaired again after a later refusal (#810, #827).
-  - A note that has a Google property twice, or an item and a note that do not fit each other, is not sent. The message names the cause and the next step (#809, #817).
-  - An undo while a completion is being sent reopens the task at Google (#825).
-  - Only one Maru process at a time sends the requests of a workspace (#813, #829).
+  - A request whose note has a Google property twice waits and names the note. A completion or an undo is refused when the state of the note does not fit, with the cause and the next step (#809, #817).
+  - An undo while a completion is being sent now queues a reopen. Send it with Refresh all in Sync status; before, the task stayed completed at Google (#825).
+  - A second Maru process on the same workspace leaves a request alone while the first one sends it, and no longer takes it for interrupted (#813, #829).
   - Sync status lists request files that cannot be read, keeps what Google confirmed when a run stops, and says why a request waits (#812, #826, #828).
 - Plans: work that ends late does not change the workspace or day on the screen, a carried-over item is placed once, and a manual plan says how it ended (#820, #822).
 - Inbox:
