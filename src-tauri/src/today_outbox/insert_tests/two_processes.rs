@@ -8,6 +8,16 @@ impl Fixture {
         send_lock::path(self.work()).unwrap()
     }
 
+    fn sending(&self) -> Result<send_lock::SendLock, String> {
+        let request = outbox_transaction_request(self.work())?;
+        with_path_transactions(request, |lease| send_lock::sending(lease, self.work()))
+    }
+
+    fn nobody_sends(&self) -> Result<Option<send_lock::SendLock>, String> {
+        let request = outbox_transaction_request(self.work())?;
+        with_path_transactions(request, |lease| send_lock::nobody_sends(lease, self.work()))
+    }
+
     pub(super) fn other_process(&self) -> fs::File {
         fs::create_dir_all(self.lock_file().parent().unwrap()).unwrap();
         fs::File::options()
@@ -86,22 +96,22 @@ fn the_lock_is_held_during_the_call_and_free_after_it() {
         while !started.exists() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let busy = send_lock::nobody_sends(fx.work()).map(|lock| lock.is_none());
+        let busy = fx.nobody_sends().map(|lock| lock.is_none());
         fs::write(&go, "").unwrap();
         assert_eq!(run.join().unwrap().drained, 1);
         assert_eq!(busy, Ok(true));
     });
     assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
-    assert!(send_lock::nobody_sends(fx.work()).unwrap().is_some());
+    assert!(fx.nobody_sends().unwrap().is_some());
 }
 
 #[test]
 fn a_child_process_that_starts_does_not_keep_the_lock() {
     let fx = Fixture::new();
-    let lock = send_lock::sending(fx.work()).unwrap();
+    let lock = fx.sending().unwrap();
     let copy = lock.copy();
     drop(lock);
-    assert!(send_lock::nobody_sends(fx.work()).unwrap().is_some());
+    assert!(fx.nobody_sends().unwrap().is_some());
     drop(copy);
 }
 
@@ -376,7 +386,7 @@ fn a_lock_that_works_again_ends_the_reason_when_a_request_is_sent() {
     recover_outbox(fx.work()).unwrap_err();
     fs::remove_dir(fx.lock_file()).unwrap();
 
-    let lock = send_lock::sending(fx.work()).unwrap();
+    let lock = fx.sending().unwrap();
     let listing = read_task_integrations(fx.work_path()).unwrap();
     assert_eq!(listing.records[0].status, row.status);
     assert_eq!(listing.unchecked, None);
@@ -440,4 +450,28 @@ fn a_lock_that_cannot_be_announced_stops_only_requests_that_need_it() {
     let reason = fx.record(&ready.id).last_error.unwrap();
     assert!(reason.contains("Cannot use the send lock"), "{reason}");
     assert_eq!(fx.calls(""), 0);
+}
+
+/// The path can be named again after the transaction was admitted without it.
+#[cfg(unix)]
+#[test]
+fn a_lock_file_that_was_not_announced_is_not_created() {
+    let fx = Fixture::new();
+    let lock = fx.lock_file();
+    fs::create_dir_all(lock.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&lock, &lock).unwrap();
+    let request = outbox_transaction_request(fx.work()).unwrap();
+    with_path_transactions(request, |lease| {
+        fs::remove_file(&lock).unwrap();
+        for error in [
+            send_lock::sending(lease, fx.work()).unwrap_err(),
+            send_lock::nobody_sends(lease, fx.work()).unwrap_err(),
+        ] {
+            assert!(error.contains("its path changed meanwhile"), "{error}");
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(!lock.exists());
+    assert!(fx.sending().is_ok());
 }

@@ -6,7 +6,7 @@
 //! A sender holds it while it waits for the workspace lock, so nothing here waits:
 //! a recovery that did would block both. Take it only under the workspace lock.
 
-use crate::atomic_file::PathTransactionRequest;
+use crate::atomic_file::{PathTransactionLease, PathTransactionRequest};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
@@ -97,6 +97,7 @@ pub(super) fn path(work: &Path) -> Result<PathBuf, String> {
 
 /// `None` when another process holds the lock in the other way.
 fn lock(
+    lease: &PathTransactionLease,
     work: &Path,
     try_lock: fn(&File) -> Result<(), TryLockError>,
 ) -> Result<Option<SendLock>, String> {
@@ -110,17 +111,26 @@ fn lock(
             .write(true)
             .open(&path)
     };
-    let locked = open().and_then(|file| match try_lock(&file) {
-        Ok(()) => Ok(Some(SendLock { file })),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(err)) => Err(err),
-    });
+    // A path that could not be announced can be a usable one by now. Creating the
+    // file then would not be ordered with the other transactions.
+    let locked = lease
+        .ensure_covered([path.clone()])
+        .map_err(|err| match announced(work) {
+            Some(_) => "its path changed meanwhile".to_string(),
+            None => err,
+        })
+        .and_then(|()| open().map_err(|err| err.to_string()))
+        .and_then(|file| match try_lock(&file) {
+            Ok(()) => Ok(Some(SendLock { file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(err)) => Err(err.to_string()),
+        });
     let locked = locked.map_err(|err| unusable(&path, err));
     remember(&path, locked.as_ref().err());
     locked
 }
 
-fn unusable(path: &Path, err: std::io::Error) -> String {
+fn unusable(path: &Path, err: String) -> String {
     format!(
         "Cannot use the send lock {}: {err}. Check that this is a file you can write, on a disk that supports file locks",
         path.display()
@@ -128,15 +138,18 @@ fn unusable(path: &Path, err: std::io::Error) -> String {
 }
 
 /// Held from before the note is marked until the row is no longer `syncing`.
-pub(super) fn sending(work: &Path) -> Result<SendLock, String> {
-    lock(work, File::try_lock_shared)?.ok_or_else(|| {
+pub(super) fn sending(lease: &PathTransactionLease, work: &Path) -> Result<SendLock, String> {
+    lock(lease, work, File::try_lock_shared)?.ok_or_else(|| {
         "Another Maru process is checking the interrupted requests of this workspace".into()
     })
 }
 
 /// `None` while any process, also this one, is sending.
-pub(super) fn nobody_sends(work: &Path) -> Result<Option<SendLock>, String> {
-    lock(work, File::try_lock)
+pub(super) fn nobody_sends(
+    lease: &PathTransactionLease,
+    work: &Path,
+) -> Result<Option<SendLock>, String> {
+    lock(lease, work, File::try_lock)
 }
 
 /// What a person reads when the `syncing` rows could not be checked.

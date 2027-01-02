@@ -893,7 +893,7 @@ fn recover_admitted(
         // It ended before the first `syncing` row, which stays unchecked as well.
         let in_flight = |r: &OutboxRecord| r.status == OutboxStatus::Syncing && is_chosen(ids, r);
         if list_records(work).is_ok_and(|rows| rows.iter().any(in_flight)) {
-            nobody_sends = Some(send_lock::nobody_sends(work));
+            nobody_sends = Some(send_lock::nobody_sends(lease, work));
         }
     }
     let unchecked = nobody_sends.and_then(Result::err);
@@ -938,7 +938,7 @@ fn recover_rows(
                 }
                 drop(active);
                 if !matches!(
-                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(work)),
+                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(lease, work)),
                     Ok(Some(_))
                 ) {
                     continue;
@@ -1608,7 +1608,7 @@ fn drain_record(
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
             if matches!(decision, Decision::Send(..)) {
-                match send_lock::sending(work) {
+                match send_lock::sending(lease, work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
                         let later = if sync_takes(&current) {
