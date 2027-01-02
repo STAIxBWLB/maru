@@ -12,7 +12,7 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 ## v1.1.41 - Right Note (2027-01-02)
 
 - Task requests to Google are sent only when you choose it. The calendar sync sends calendar requests only, and Apply web changes lists what it will send and asks first. The output of `maru calendar-sync --json` no longer has the keys `taskFailed` and `taskBlocked` (#815).
-- Today shows which note each plan item, yesterday item and completed row means. An item whose note is missing or not certain says why, and its button is off (#818, #819, #823, #824).
+- Today shows which note each plan item, yesterday item and completed row means. An item whose note is missing or not certain says why, and Complete and Undo are off for it. In the yesterday list you can still choose Keep for later (#818, #819, #823, #824).
 - Google requests from Today and Tasks:
   - The answer of Google decides whether a failed request waits, ends or asks for a sign-in. A refused task list can be repaired again after a later refusal (#810, #827).
   - A request whose note has a Google property twice waits and names the note. A completion or an undo is refused when the state of the note does not fit, with the cause and the next step (#809, #817).
