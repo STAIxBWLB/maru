@@ -72,6 +72,9 @@ pub struct InboxDecisionOutcome {
     pub file_name: Option<String>,
     pub ok: bool,
     pub error: Option<String>,
+    /// The item moved, and something after the move went wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -794,9 +797,8 @@ fn apply_inbox_decisions_in_transaction(
             }
             // A failed move must not leave a pending item stamped as done.
             let _ = set_manifest_status(lease, &target.join(&config.naming.manifest_file), "done");
-            // The item has moved, so a sync that fails changes nothing about the result.
-            let _ = filing_lock::sync(&target);
-            append_inbox_receipt(
+            let saved = filing_lock::sync(&target);
+            let receipt = append_inbox_receipt(
                 lease,
                 root,
                 config,
@@ -810,6 +812,7 @@ fn apply_inbox_decisions_in_transaction(
                 "accepted",
                 &item_dir,
                 Some(&target),
+                unsaved_warning(saved, receipt),
             ))
         }
         "reject" => {
@@ -821,9 +824,8 @@ fn apply_inbox_decisions_in_transaction(
                 .map_err(|err| format!("Cannot create rejected directory: {err}"))?;
             let target = unique_path(rejected_dir.join(&dir_name));
             move_source(&item_dir, &target, FileQueueSourceKind::Directory)?;
-            // The item has moved, so a sync that fails changes nothing about the result.
-            let _ = filing_lock::sync(&target);
-            append_inbox_receipt(
+            let saved = filing_lock::sync(&target);
+            let receipt = append_inbox_receipt(
                 lease,
                 root,
                 config,
@@ -837,6 +839,7 @@ fn apply_inbox_decisions_in_transaction(
                 "rejected",
                 &item_dir,
                 Some(&target),
+                unsaved_warning(saved, receipt),
             ))
         }
         other => Err(format!("inbox_unsupported_decision: {other}")),
@@ -986,6 +989,7 @@ fn decision_outcome(
     decision: &str,
     source: &Path,
     target: Option<&Path>,
+    warning: Option<String>,
 ) -> InboxDecisionOutcome {
     InboxDecisionOutcome {
         id: id.to_string(),
@@ -998,11 +1002,27 @@ fn decision_outcome(
             .map(str::to_string),
         ok: true,
         error: None,
+        warning,
     }
 }
 
+/// The item has moved and stays there. Say what may be lost when the disk fails.
+fn unsaved_warning(saved: std::io::Result<()>, receipt: Result<(), String>) -> Option<String> {
+    let saved = saved.map_err(|err| format!("the moved files may not be saved on the disk: {err}"));
+    let problems: Vec<String> = [saved, receipt]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    (!problems.is_empty()).then(|| {
+        format!(
+            "The item was moved, but {}. Do not move it again. Check the disk and the moved item",
+            problems.join("; ")
+        )
+    })
+}
+
 /// Append a single JSON receipt line to the configured `_state/index.jsonl`.
-/// Best-effort: a receipt failure must not roll back a successful move.
+/// A failure must not roll back a successful move, so the caller only reports it.
 fn append_inbox_receipt(
     lease: &PathTransactionLease,
     root: &Path,
@@ -1011,14 +1031,8 @@ fn append_inbox_receipt(
     decision: &InboxApplyDecision,
     item_id: &str,
     dest: Option<&Path>,
-) {
+) -> Result<(), String> {
     let receipts_path = inbox_settings::lexical_normalize_path(&root.join(&config.paths.receipts));
-    if lease.ensure_covered(vec![receipts_path.clone()]).is_err() {
-        return;
-    }
-    if let Some(parent) = receipts_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let record = serde_json::json!({
         "schema": "inbox-receipt/v1",
         "event": event,
@@ -1029,17 +1043,33 @@ fn append_inbox_receipt(
         "dest": dest.map(|path| path.to_string_lossy().to_string()),
         "created_at": Utc::now().to_rfc3339(),
     });
-    if let Ok(line) = serde_json::to_string(&record) {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&receipts_path)
-        {
-            let _ = file.write_all(format!("{line}\n").as_bytes());
-            let _ = file.sync_all();
-        }
+    lease
+        .ensure_covered(vec![receipts_path.clone()])
+        .and_then(|()| append_line(&receipts_path, &record.to_string()).map_err(|e| e.to_string()))
+        .map_err(|err| {
+            format!(
+                "its receipt may be missing in {}: {err}",
+                receipts_path.display()
+            )
+        })
+}
+
+/// Another program may have left the last row without its line end.
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
     }
+    let mut options = fs::OpenOptions::new();
+    let mut file = options.create(true).read(true).append(true).open(path)?;
+    let mut last = *b"\n";
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    file.write_all(format!("{start}{line}\n").as_bytes())?;
+    file.sync_all()
 }
 
 fn scan_inbox_with_settings(
@@ -1987,6 +2017,7 @@ where
     F: FnMut(&Path) -> Result<(), String>,
 {
     let mut wait = filing_lock::WAIT;
+    let layout = inbox_settings::load_runtime_config(work);
     targets
         .into_iter()
         .map(|target| {
@@ -2011,6 +2042,11 @@ where
                             )?;
                             let _filing =
                                 filing_lock::take(lease, work, lock.as_deref(), &mut wait)?;
+                            if inbox_settings::load_runtime_config(work) != layout {
+                                return Err(
+                                    "Inbox configuration changed; retry the operation".into()
+                                );
+                            }
                             let current = resolve_inbox_trash_target(work, config, &target)?;
                             lease.ensure_covered(vec![current.clone()])?;
                             lease.before_effect()?;
@@ -2066,6 +2102,7 @@ fn resolve_inbox_trash_target(
             if !path.is_file() {
                 return Err("inbox_trash_drop_file_not_file".to_string());
             }
+            filing_lock::refuse(&path)?;
             if !is_configured_drop_file(work, config, &path)? {
                 return Err("inbox_trash_drop_file_outside_configured_roots".to_string());
             }
@@ -2669,6 +2706,10 @@ fn is_inbox_noise(path: &Path, channel_root: Option<&Path>) -> bool {
     if name.starts_with("~$") {
         return true;
     }
+    // A drop folder can hold the state folder. An attachment may have any name.
+    if channel_root.is_some() && filing_lock::refuse(path).is_err() {
+        return true;
+    }
     name == "_index.json" && channel_root.is_some_and(|root| path.parent() == Some(root))
 }
 
@@ -2952,6 +2993,7 @@ fn resolve_inbox_source(
     if !source_path.is_file() {
         return Err("inbox_item_not_file".to_string());
     }
+    filing_lock::refuse(&source_path)?;
     let normalized_source = lexical_normalize(&source_path);
     if !normalized_source.starts_with(&inbox_root) {
         return Err("inbox_item_outside_root".to_string());
@@ -3002,7 +3044,7 @@ fn move_inbox_file(
         .to_string();
     let target_path = unique_path(target_dir.join(&file_name));
     move_source(&source_path, &target_path, FileQueueSourceKind::File)?;
-    let _ = filing_lock::sync(&target_path);
+    let warning = unsaved_warning(filing_lock::sync(&target_path), Ok(()));
     Ok(InboxDecisionOutcome {
         id,
         decision: decision.to_string(),
@@ -3014,6 +3056,7 @@ fn move_inbox_file(
             .map(str::to_string),
         ok: true,
         error: None,
+        warning,
     })
 }
 
@@ -3026,6 +3069,7 @@ fn error_outcome(id: String, decision: &str, error: String) -> InboxDecisionOutc
         file_name: None,
         ok: false,
         error: Some(error),
+        warning: None,
     }
 }
 

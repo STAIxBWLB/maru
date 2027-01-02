@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { classifyInboxCompletion } from "./api";
 import { activeLocale, t } from "./i18n";
 import "./i18n/testing";
 
@@ -116,6 +117,22 @@ describe("runProcessingOperation ownership", () => {
       expect(notice.message).not.toContain("inbox_busy");
     }
     expect(mocks.notice).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks for a look at an item that moved without a saved receipt", async () => {
+    const row = { id: "a", fileName: "a", sourcePath: "pending/a", targetPath: "done/a", error: null };
+    const moved = { ...row, decision: "accepted" as const, ok: true, warning: "its receipt may be missing" };
+    const left = { ...row, decision: "accepted" as const, ok: false, error: "disk full" };
+    for (const [rows, status] of [[[moved], "manual"], [[moved, left], "partial-success"]] as const) {
+      mocks.notice.mockReset();
+      const completion = classifyInboxCompletion([...rows]);
+      expect(completion.status).toBe(status);
+      const task = setup<string>(() => completion);
+      const promise = runProcessingOperation(task.context, task.run, task.classifyResult);
+      task.resolve("payload");
+      await promise;
+      expect(mocks.notice.mock.calls[0][0].message).toContain("a: its receipt may be missing");
+    }
   });
 
   it("rejection publishes one error notice and rethrows the original error", async () => {

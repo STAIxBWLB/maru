@@ -17,7 +17,7 @@ import {
   type InboxItemDecision,
 } from "../../lib/inboxReview";
 import { logLinePhase, logLineSeverity, parseMeetingsLogLine } from "../../lib/meetingsLog";
-import type { MissionRecord } from "../../lib/types";
+import type { InboxDecisionOutcome, MissionRecord } from "../../lib/types";
 import { InboxReviewPanel, type InboxApplyResult, type InboxReviewBundle } from "./InboxReviewPanel";
 
 // Rust `apply_inbox_decisions` accepts this kind (or `inbox.bulk`).
@@ -59,6 +59,8 @@ export function InboxRunsPanel({
   const [expandedLogs, setExpandedLogs] = useState<Set<string>>(() => new Set());
   const reviewPanelRef = useRef<HTMLDivElement | null>(null);
   const pendingReviewScrollRunId = useRef<string | null>(null);
+  /** Items that each run has moved. The output of a run still lists them. */
+  const movedItems = useRef(new Map<string, Map<string, InboxDecisionOutcome["decision"]>>());
 
   const decisionsComplete = bundle ? inboxReviewDecisionsComplete(bundle.decisions) : false;
   const appliedCurrentRun = Boolean(bundle && appliedRunIds.has(bundle.runId));
@@ -83,6 +85,7 @@ export function InboxRunsPanel({
       const events = await agentReadRunEvents(workPath, mission.id);
       const raw = extractProviderOutput(events, logLines[mission.id] ?? []);
       const review = parseInboxReviewArtifact(raw) ?? emptyInboxReviewArtifact(t("inbox.review.noReview"));
+      const moved = appliedRunIds.has(mission.id) ? undefined : movedItems.current.get(mission.id);
       pendingReviewScrollRunId.current = mission.id;
       setExpandedLogs((current) => {
         if (!current.has(mission.id)) return current;
@@ -95,7 +98,7 @@ export function InboxRunsPanel({
         mission,
         rawOutput: raw,
         review,
-        decisions: createInboxItemDecisions(review),
+        decisions: createInboxItemDecisions(review).filter((item) => !moved?.has(item.itemDir)),
       });
       setApplyResult(null);
     } catch (err) {
@@ -111,15 +114,19 @@ export function InboxRunsPanel({
     const accepted = decisions.filter((decision) => decision.decision === "accept");
     const rejected = decisions.filter((decision) => decision.decision === "reject");
     const deferred = bundle.decisions.filter((decision) => decision.status === "deferred").length;
-    if (decisions.length === 0) {
+    const finish = () => {
+      const moved = [...(movedItems.current.get(bundle.runId)?.values() ?? [])];
       setApplyResult({
         runId: bundle.runId,
-        accepted: 0,
-        rejected: 0,
+        accepted: moved.filter((decision) => decision === "accepted").length,
+        rejected: moved.filter((decision) => decision === "rejected").length,
         deferred,
         appliedAt: new Date().toISOString(),
       });
       setAppliedRunIds((current) => new Set([...current, bundle.runId]));
+    };
+    if (decisions.length === 0) {
+      finish();
       setError(t("inbox.review.deferSuccess", { count: deferred }));
       return;
     }
@@ -154,27 +161,23 @@ export function InboxRunsPanel({
     setError(null);
     try {
       const outcomes = await applyInboxDecisions(workPath, decisions, approvalId);
-      const done = new Set(outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.id));
-      if (done.size > 0) onApplied();
+      const moved = movedItems.current.get(bundle.runId) ?? new Map();
+      for (const outcome of outcomes) if (outcome.ok) moved.set(outcome.id, outcome.decision);
+      movedItems.current.set(bundle.runId, moved);
+      if (outcomes.some((outcome) => outcome.ok)) onApplied();
       if (outcomes.some((outcome) => !outcome.ok)) {
         // The api.ts wrapper says what failed. Keep those items, so Apply can try them again.
         setBundle((current) =>
           current?.runId === bundle.runId
-            ? { ...current, decisions: current.decisions.filter((item) => !done.has(item.itemDir)) }
+            ? { ...current, decisions: current.decisions.filter((item) => !moved.has(item.itemDir)) }
             : current,
         );
         return;
       }
-      setApplyResult({
-        runId: bundle.runId,
-        accepted: accepted.length,
-        rejected: rejected.length,
-        deferred,
-        appliedAt: new Date().toISOString(),
-      });
-      setAppliedRunIds((current) => new Set([...current, bundle.runId]));
+      finish();
       onRefreshMissions();
-      setError(t("inbox.review.applySuccess"));
+      // The notice of the api.ts wrapper names an item that needs a look.
+      if (!outcomes.some((outcome) => outcome.warning)) setError(t("inbox.review.applySuccess"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

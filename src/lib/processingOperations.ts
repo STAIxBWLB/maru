@@ -17,6 +17,8 @@ export interface ProcessingCompletion {
   status: ProcessingCompletionStatus;
   succeeded: readonly string[];
   failed: readonly ProcessingFailure[];
+  /** Succeeded items that still need a look. */
+  warnings?: readonly ProcessingFailure[];
   detail?: string;
 }
 
@@ -89,7 +91,7 @@ function formatNoticeMessage(
   const locale = activeLocale();
   const reason =
     completion.detail?.trim() ||
-    completion.failed
+    [...completion.failed, ...(completion.warnings ?? [])]
       .map((failure) => `${failure.label}: ${failureReason(locale, failure.reason)}`)
       .join("; ");
   return t(locale, noticeKey(completion.status), {

@@ -5,6 +5,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LocaleContext, t as translate } from "../../lib/i18n";
 import "../../lib/i18n/testing";
+import { setError } from "../../lib/errorStore";
 import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
 import type { InboxApplyDecision, MissionRecord } from "../../lib/types";
 
@@ -54,6 +55,14 @@ const click = (node: Element | undefined) =>
   act(async () => {
     (node as HTMLButtonElement).click();
   });
+function getError(): string | null {
+  let seen: string | null = null;
+  setError((current) => {
+    seen = current;
+    return current;
+  });
+  return seen;
+}
 const sent = (call: number) =>
   (api.applyInboxDecisions.mock.calls[call][1] as InboxApplyDecision[]).map((row) => row.itemDir);
 
@@ -86,6 +95,11 @@ beforeEach(async () => {
       </LocaleContext.Provider>,
     );
   });
+  await openReview();
+});
+
+/** Opens the review of the run and accepts every item in it. */
+async function openReview(): Promise<void> {
   await click(button("inbox.review.result"));
   for (const accept of host.querySelectorAll(".inbox-decision-actions")) {
     const node = [...accept.querySelectorAll("button")].find(
@@ -93,7 +107,7 @@ beforeEach(async () => {
     );
     await click(node);
   }
-});
+}
 
 afterEach(async () => {
   await unmountReactRoot(root);
@@ -115,6 +129,36 @@ it("keeps the items that a busy inbox left and applies only those again", async 
   await click(button("inbox.review.apply"));
   expect(sent(1)).toEqual(["inbox/items/pending/b"]);
   expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+  expect(host.querySelector(".inbox-apply-result")?.textContent).toContain("Routed 2");
+});
+
+it("does not offer an item that has moved when the review is opened again", async () => {
+  busy.add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+  await openReview();
+  expect(titles()).toEqual(["Item b"]);
+  await click(button("inbox.review.apply"));
+  expect(sent(1)).toEqual(["inbox/items/pending/b"]);
+});
+
+it("counts the items that have moved when the rest is deferred", async () => {
+  busy.add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+  await click(button("inbox.review.status.deferred"));
+  await click(button("inbox.review.apply"));
+  const result = host.querySelector(".inbox-apply-result")?.textContent;
+  expect(result).toContain("Routed 1");
+  expect(result).toContain("deferred 1");
+});
+
+it("leaves the word to the notice when an item has moved without a saved receipt", async () => {
+  api.applyInboxDecisions.mockImplementation(async (_work: string, rows: InboxApplyDecision[]) =>
+    rows.map(({ itemDir }) => ({ id: itemDir, decision: "accepted", ok: true, warning: "no receipt" })),
+  );
+  setError(null);
+  await click(button("inbox.review.apply"));
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+  expect(getError()).toBeNull();
 });
 
 it("shows nothing as applied when the inbox was busy for every item", async () => {

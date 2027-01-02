@@ -7,6 +7,7 @@
 
 use crate::atomic_file::PathTransactionLease;
 use crate::inbox_settings;
+use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -19,6 +20,7 @@ pub(super) const WAIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
+const NAME: &str = "achan.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
@@ -40,6 +42,17 @@ impl FilingLock {
     }
 }
 
+/// The lock is no item, also when the state folder is inside a drop folder.
+pub(super) fn refuse(item: &Path) -> Result<(), String> {
+    match item.file_name() {
+        Some(name) if name.eq_ignore_ascii_case(NAME) => Err(format!(
+            "{} is the lock of the inbox and not an item. Nothing was changed. Leave it in place, because programs that change the inbox use it",
+            item.display()
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `None` without an `inbox` section: the contract cannot name a lock there.
 pub(super) fn path(work: &Path) -> Result<Option<PathBuf>, String> {
     let Some(config) = inbox_settings::load_runtime_config(work)? else {
@@ -47,7 +60,7 @@ pub(super) fn path(work: &Path) -> Result<Option<PathBuf>, String> {
     };
     let root = inbox_settings::resolve_runtime_root(work, &config)?;
     let state = inbox_settings::lexical_normalize_path(&root.join(&config.paths.state));
-    Ok(Some(state.join("achan.lock")))
+    Ok(Some(state.join(NAME)))
 }
 
 /// `wait` is what is left of [`WAIT`]. With nothing left this still tries once.
@@ -67,7 +80,11 @@ pub(super) fn take(
     };
     lease.ensure_covered([path.to_path_buf()])?;
     lease.before_effect()?;
-    let file = open(path).map_err(|err| unusable(path, &err))?;
+    let create = !path.exists();
+    if create {
+        assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Create)?;
+    }
+    let file = open(path, create).map_err(|err| unusable(path, &err))?;
     let started = Instant::now();
     let lock = loop {
         match file.try_lock() {
@@ -90,8 +107,10 @@ pub(super) fn take(
 }
 
 /// Never replaces or empties the file, and never follows a link in its place.
-fn open(path: &Path) -> io::Result<File> {
-    fs::create_dir_all(path.parent().unwrap_or(path))?;
+fn open(path: &Path, create: bool) -> io::Result<File> {
+    if create {
+        fs::create_dir_all(path.parent().unwrap_or(path))?;
+    }
     let not_a_file = || io::Error::new(ErrorKind::InvalidInput, "it is not a regular file");
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => return Err(not_a_file()),
@@ -99,7 +118,11 @@ fn open(path: &Path) -> io::Result<File> {
         _ => {}
     }
     let mut options = File::options();
-    options.read(true).write(true).create(true).truncate(false);
+    options
+        .read(true)
+        .write(true)
+        .create(create)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -128,8 +151,10 @@ fn unusable(path: &Path, err: &io::Error) -> String {
 pub(super) fn sync(path: &Path) -> io::Result<()> {
     for entry in WalkDir::new(path) {
         let entry = entry.map_err(io::Error::from)?;
-        if !entry.file_type().is_symlink() {
-            sync_one(entry.path(), entry.file_type().is_dir())?;
+        // Opening a pipe would wait for its writer.
+        let kind = entry.file_type();
+        if kind.is_file() || kind.is_dir() {
+            sync_one(entry.path(), kind.is_dir())?;
         }
     }
     path.parent().map_or(Ok(()), |dir| sync_one(dir, true))

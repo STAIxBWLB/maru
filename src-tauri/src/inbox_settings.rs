@@ -44,6 +44,7 @@ pub struct InboxSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct InboxPathConfig {
     pub drop: String,
     pub items: String,
@@ -71,6 +72,7 @@ impl Default for InboxPathConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct InboxNamingConfig {
     pub item_id_template: String,
     pub raw_dir: String,
@@ -94,6 +96,7 @@ impl Default for InboxNamingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct InboxFileDropConfig {
     pub channel: String,
     pub drop_path: String,
@@ -462,10 +465,11 @@ fn validate_relative_fragment(value: &str) -> Result<(), String> {
         return Err("inbox_path_required".to_string());
     }
     let path = Path::new(trimmed);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
+    // On Windows `\state` and `C:state` are not absolute and still leave the root.
+    use std::path::Component::{ParentDir, Prefix, RootDir};
+    if path
+        .components()
+        .any(|component| matches!(component, ParentDir | Prefix(_) | RootDir))
     {
         return Err(format!("inbox_path_outside_root: {trimmed}"));
     }
@@ -493,6 +497,11 @@ pub fn load_runtime_config(work: &Path) -> Result<Option<InboxRuntimeConfig>, St
     };
     let mut config: InboxRuntimeConfig = serde_yaml::from_value(inbox_value.clone())
         .map_err(|err| format!("Cannot parse inbox config: {err}"))?;
+    let paths = inbox_value.get("paths");
+    if paths.and_then(|paths| paths.get("receipts")).is_none() {
+        let state = config.paths.state.trim_end_matches('/');
+        config.paths.receipts = format!("{state}/index.jsonl");
+    }
     merge_runtime_defaults(&mut config);
     validate_inbox_runtime_config(work, &config)?;
     Ok(Some(config))

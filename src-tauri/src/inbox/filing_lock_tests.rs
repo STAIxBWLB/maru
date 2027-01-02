@@ -434,3 +434,141 @@ fn a_read_only_workspace_gets_no_lock_file() {
     }
     assert_eq!(fx.tree(), before);
 }
+
+/// A drop folder may hold the state folder (#831).
+#[test]
+fn the_lock_is_no_item_in_a_drop_folder() {
+    let fx = Fixture::new("  paths:\n    state: downloads/gmail/state\n");
+    let lock = "inbox/downloads/gmail/state/achan.lock";
+    accept_inbox_item_at(&fx.root, LOOSE.into(), Some("projects/rise".into())).unwrap();
+    assert!(fx.root.join(lock).is_file());
+
+    let filter = ScanFilter::default();
+    let found = scan_inbox_with_settings(&fx.root, &inbox_settings::load(&fx.root), &filter);
+    let names: Vec<_> = found.unwrap().into_iter().map(|item| item.id).collect();
+    assert!(
+        !names.iter().any(|id| id.ends_with("achan.lock")),
+        "{names:?}"
+    );
+
+    let never = |_: &Path| panic!("the lock went to the trash");
+    for error in [
+        accept_inbox_item_at(&fx.root, lock.into(), Some("projects/rise".into())).unwrap_err(),
+        reject_inbox_item_at(&fx.root, lock.into()).unwrap_err(),
+        fx.trash("dropFile", lock, never).unwrap_err(),
+    ] {
+        assert!(error.contains("is the lock of the inbox"), "{error}");
+    }
+    assert!(fx.root.join(lock).is_file());
+}
+
+#[test]
+fn a_missing_lock_file_needs_the_right_to_create() {
+    let fx = Fixture::new("");
+    let registry = crate::vault_list::workspace_registry_path().unwrap();
+    fs::create_dir_all(registry.parent().unwrap()).unwrap();
+    let rights = serde_json::json!({"canRead": true, "canCreate": false, "canModify": false, "canDelete": true, "canRenameMove": true, "canShare": false, "canManageMembers": false});
+    let row = serde_json::json!({"label": "No create", "path": fx.root, "visibility": "private", "provider": "nextcloud", "writePolicy": "direct", "permissionSummary": {"role": "9", "source": "manual", "capabilities": rights}});
+    fs::write(
+        registry,
+        serde_json::json!({"workspaces": [row]}).to_string(),
+    )
+    .unwrap();
+
+    let before = fx.tree();
+    for (name, result) in fx.every_operation() {
+        assert!(result.is_err(), "{name}");
+    }
+    assert_eq!(fx.tree(), before);
+
+    drop(fx.handle(LOCK));
+    fx.trash("dropFile", "inbox/drop/kakao/drop.txt", |path| {
+        fs::remove_file(path).map_err(|err| err.to_string())
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_row_starts_on_a_line_of_its_own() {
+    for (before, rows) in [("{\"item_id\":\"earlier\"}", 2), ("", 1)] {
+        let fx = Fixture::new("");
+        fx.write(LEDGER, before);
+        fx.decide("a", "accept").unwrap();
+        let text = fx.read(LEDGER);
+        assert_eq!(text.lines().count(), rows, "{text}");
+        for line in text.lines() {
+            serde_json::from_str::<serde_json::Value>(line).unwrap();
+        }
+    }
+}
+
+#[test]
+fn the_state_folder_and_the_ledger_can_be_set_apart() {
+    for (paths, state, ledger) in [
+        (
+            "state: machine",
+            "inbox/machine",
+            "inbox/machine/index.jsonl",
+        ),
+        ("receipts: rows.jsonl", "inbox/_state", "inbox/rows.jsonl"),
+    ] {
+        let fx = Fixture::new(&format!("  paths:\n    {paths}\n"));
+        fs::remove_file(fx.root.join(LEDGER)).unwrap();
+        fx.decide("a", "accept").unwrap();
+        assert!(fx.root.join(state).join("achan.lock").is_file(), "{paths}");
+        assert_eq!(fx.read(ledger).lines().count(), 1, "{paths}");
+    }
+}
+
+#[test]
+fn a_moved_item_without_a_saved_receipt_says_so() {
+    for decision in ["accept", "reject"] {
+        let fx = Fixture::new("");
+        fs::remove_file(fx.root.join(LEDGER)).unwrap();
+        fs::create_dir(fx.root.join(LEDGER)).unwrap();
+        let outcome = fx.decide("a", decision).unwrap();
+        assert!(outcome.ok && Path::new(&outcome.target_path.unwrap()).is_dir());
+        let warning = outcome.warning.unwrap();
+        assert!(warning.contains("its receipt may be missing"), "{warning}");
+        assert!(warning.contains("Do not move it again"), "{warning}");
+    }
+    assert_eq!(
+        Fixture::new("").decide("a", "accept").unwrap().warning,
+        None
+    );
+}
+
+#[test]
+fn a_batch_stops_when_the_layout_changes_between_two_items() {
+    let fx = Fixture::new("");
+    let config = inbox_settings::load_runtime_config_or_legacy(&fx.root).unwrap();
+    let target = |id: &str| InboxTrashTarget {
+        id: id.into(),
+        kind: "pendingItem".into(),
+        path: format!("inbox/items/pending/{id}"),
+    };
+    let rows = trash_inbox_items_with(&fx.root, &config, vec![target("a"), target("b")], |path| {
+        let moved = format!("inbox:\n  root: other\n{CHANNELS}");
+        fx.write("workspace.config.yaml", &moved);
+        fs::remove_dir_all(path).map_err(|err| err.to_string())
+    });
+    assert!(rows[0].ok);
+    let error = rows[1].error.clone().unwrap();
+    assert!(error.contains("configuration changed"), "{error}");
+    assert!(fx.root.join("inbox/items/pending/b").is_dir());
+}
+
+/// Opening a pipe waits for its writer, and the lock would stay taken.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_an_item_does_not_stop_the_sync() {
+    let fx = Fixture::new("");
+    let pipe = fx.root.join("inbox/items/pending/a/pipe");
+    let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+    // SAFETY: `name` is a valid C string for the whole call.
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+    let (done, wait) = std::sync::mpsc::channel();
+    let item = fx.root.join("inbox/items/pending/a");
+    std::thread::spawn(move || done.send(filing_lock::sync(&item).is_ok()));
+    assert_eq!(wait.recv_timeout(Duration::from_secs(5)), Ok(true));
+}

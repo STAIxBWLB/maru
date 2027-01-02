@@ -1575,9 +1575,15 @@ export function classifyInboxCompletion(
         outcome.id,
       reason: outcome.error?.trim() || "operation failed",
     }));
-  if (failed.length === 0) return { status: "all-success", succeeded, failed };
+  const warnings = outcomes.flatMap((outcome) =>
+    "warning" in outcome && outcome.warning
+      ? [{ label: outcome.fileName ?? outcome.id, reason: outcome.warning }]
+      : [],
+  );
   if (succeeded.length === 0) return { status: "all-failed", succeeded, failed };
-  return { status: "partial-success", succeeded, failed };
+  if (failed.length > 0) return { status: "partial-success", succeeded, failed, warnings };
+  if (warnings.length > 0) return { status: "manual", succeeded, failed, warnings };
+  return { status: "all-success", succeeded, failed };
 }
 
 export function classifyShareOutboxCompletion(
