@@ -19,19 +19,29 @@ pub use yaml::{format_yaml_field, FrontmatterValue};
 
 /// A header that `split_yaml` does not see, and what the person can do about it.
 /// Without this check a write would put a second header above it.
-pub(crate) fn unread_header(content: &str) -> Option<(&str, &'static str)> {
+pub(crate) fn unread_header(content: &str) -> Option<(&str, String)> {
     let text = content.trim_start_matches('\u{feff}');
     let (first, rest) = text.split_once('\n')?;
     if content.starts_with("---\n") || first.trim_end() != "---" {
         return None;
     }
-    let cause = if text.len() != content.len() {
-        "it starts with a byte order mark; save it as UTF-8 without one"
-    } else if first == "---\r" {
-        "it has CRLF line endings; save it with LF line endings"
-    } else {
-        "its first line has a space behind \"---\"; remove it and save it"
-    };
+    let line = first.trim_end_matches('\r');
+    let causes = [
+        (
+            text.len() != content.len(),
+            "it starts with a byte order mark; save it as UTF-8 without one",
+        ),
+        (
+            line.len() != first.len(),
+            "it has CRLF line endings; save it with LF line endings",
+        ),
+        (
+            line != "---",
+            "its first line has a space behind \"---\"; remove it and save it",
+        ),
+    ];
+    let named = causes.iter().filter(|cause| cause.0).map(|cause| cause.1);
+    let cause = named.collect::<Vec<_>>().join(". Also, ");
     Some((split_fence(rest).map_or(rest, |(header, _)| header), cause))
 }
 

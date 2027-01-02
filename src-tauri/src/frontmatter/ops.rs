@@ -6,6 +6,7 @@
 use super::yaml::{format_yaml_field, format_yaml_key, FrontmatterValue};
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor};
 use serde_yaml::Value;
+use std::collections::HashSet;
 use std::marker::PhantomData;
 
 /// Neither blank nor a comment.
@@ -48,8 +49,15 @@ impl<'de, K: Deserialize<'de>> Visitor<'de> for Properties<K> {
 /// and its text look the same but are two keys.
 type Property = (String, Value, Value);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static HEADER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// None when YAML cannot read the header.
 fn properties(header: &str) -> Option<Vec<Property>> {
+    #[cfg(test)]
+    HEADER_READS.with(|reads| reads.set(reads.get() + 1));
     if !header.lines().any(has_text) {
         return Some(Vec::new());
     }
@@ -95,37 +103,41 @@ fn continues_value(lines: &[FrontmatterLine<'_>], at: usize, indent: &str) -> bo
                 .is_some_and(|line| is_value_continuation(*line, indent))
 }
 
-/// The comment on a line: from the first `#` behind which one more letter changes
-/// nothing. In a block scalar or a quoted text a `#` is part of the value.
-fn comment<'a>(lines: &[FrontmatterLine<'a>], at: usize) -> Option<&'a str> {
-    let line = lines[at].0;
-    let starts: Vec<usize> = line
-        .match_indices('#')
-        .map(|(start, _)| start)
-        .filter(|start| *start == 0 || line[..*start].ends_with([' ', '\t']))
-        .collect();
-    let last = *starts.last()?;
-    let header = |letter: Option<usize>| {
-        let mut header = String::new();
-        for (i, other) in lines.iter().enumerate() {
-            match letter {
-                Some(start) if i == at => {
-                    header.extend([&line[..=start], "x", &line[start + 1..]]);
-                }
-                _ => header.push_str(other.0),
-            }
-            header.push('\n');
+/// The comment on each line: from its first `#` that is not part of a name or a value.
+/// In a block scalar or a quoted text it is. None when YAML does not tell.
+fn comments<'a>(lines: &[FrontmatterLine<'a>]) -> Option<Vec<Option<&'a str>>> {
+    let header: Vec<&str> = lines.iter().map(|line| line.0).collect();
+    let header = header.join("\n") + "\n";
+    // A number behind each `#`, so that one read answers for all of them. The letter in
+    // front of it is neither in the header nor in what YAML makes of it: a quoted text
+    // can spell a letter as an escape.
+    let plain = format!("{:?}", properties(&header)?);
+    let mark = ('가'..='힣').find(|mark| !header.contains(*mark) && !plain.contains(*mark))?;
+    let mut marked = String::new();
+    for (i, part) in header.split('#').enumerate() {
+        if i > 0 {
+            marked += &format!("#{mark}{i}_");
         }
-        properties(&header)
-    };
-    let before = header(None);
-    let is_comment = |start: usize| header(Some(start)) == before;
-    if !is_comment(last) {
-        return None;
+        marked += part;
     }
-    // Behind the first one that starts a comment, all others are part of it.
-    let first = starts.partition_point(|start| !is_comment(*start));
-    Some(&line[starts[first]..])
+    let read = format!("{:?}", properties(&marked)?);
+    let in_text: HashSet<&str> = read
+        .split(mark)
+        .skip(1)
+        .filter_map(|text| text.split('_').next())
+        .collect();
+    let mut i = 0;
+    let of_line = lines.iter().map(|line| {
+        let mut comment = None;
+        for (start, _) in line.0.match_indices('#') {
+            i += 1;
+            if comment.is_none() && !in_text.contains(i.to_string().as_str()) {
+                comment = Some(&line.0[start..]);
+            }
+        }
+        comment
+    });
+    Some(of_line.collect())
 }
 
 #[derive(Clone, Copy)]
@@ -212,46 +224,61 @@ impl<'a> FieldUpdate<'a> {
         format!("---\n{}\n---\n{}", field_lines.join("\n"), content.0)
     }
 
-    /// The new lines, and whether the key was found. A key that the lines do not
-    /// have is added at the end.
-    fn apply_to_lines(self, lines: &[FrontmatterLine<'_>], known: bool) -> (Vec<String>, bool) {
+    /// The new header, and whether the key was found. A key that the lines do not
+    /// have is added at the end. Other lines keep the line ending of `raw`.
+    fn apply_to_lines(
+        self,
+        lines: &[FrontmatterLine<'_>],
+        raw: &[&str],
+        comments: Option<&[Option<&str>]>,
+    ) -> (String, bool) {
         let indent = root_indent(lines);
         let mut new_lines: Vec<String> = Vec::new();
         let mut found_key = false;
         let mut i = 0;
 
         while i < lines.len() {
-            if !known || !self.matches_line(lines[i], indent) {
-                new_lines.push(lines[i].0.to_string());
+            let Some(comments) = comments.filter(|_| self.matches_line(lines[i], indent)) else {
+                new_lines.push(raw[i].to_string());
                 i += 1;
                 continue;
-            }
+            };
 
             found_key = true;
-            let mut behind = comment(lines, i);
+            // A comment that stays keeps the line ending of its line.
+            let kept_from = |at: usize| {
+                let ending = if raw[at].ends_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                comments[at].map(|text| (text, ending))
+            };
+            let mut behind = kept_from(i);
             i += 1;
             let mut below = Vec::new();
             while i < lines.len() && continues_value(lines, i, indent) {
-                below.extend(comment(lines, i));
+                below.extend(kept_from(i));
                 i += 1;
             }
             if let Some(v) = self.value {
                 let mut field = self.lines_at(indent, v);
-                if let Some(text) = behind.take() {
+                if let Some((text, _)) = behind.take() {
                     field[0] = format!("{} {text}", field[0].trim_end());
                 }
-                new_lines.extend(field);
+                new_lines.extend(field.iter().map(|line| format!("{line}\n")));
             }
             // Any deeper, a comment could become text of the value above it.
-            let comments = behind.into_iter().chain(below);
-            new_lines.extend(comments.map(|text| format!("{indent}{text}")));
+            let kept = behind.into_iter().chain(below);
+            new_lines.extend(kept.map(|(text, ending)| format!("{indent}{text}{ending}")));
         }
 
         if let (false, Some(v)) = (found_key, self.value) {
-            new_lines.extend(self.lines_at(indent, v));
+            let field = self.lines_at(indent, v);
+            new_lines.extend(field.iter().map(|line| format!("{line}\n")));
         }
 
-        (new_lines, found_key)
+        (new_lines.concat(), found_key)
     }
 
     fn apply_to_content(self, content: DocumentText<'_>) -> Result<String, String> {
@@ -291,11 +318,14 @@ impl<'a> FieldUpdate<'a> {
         if !known && self.value.is_none() {
             return Ok(content.0.to_string());
         }
-        let (new_lines, found) = self.apply_to_lines(&lines, known);
-        let new_fm: String = new_lines.iter().map(|line| format!("{line}\n")).collect();
-        let safe = properties(&new_fm).is_some_and(|mut after| {
-            take(&mut after, key).is_empty() == self.value.is_none() && after == before
-        });
+        let raw: Vec<&str> = fm_content.split_inclusive('\n').collect();
+        let comments = known.then(|| comments(&lines));
+        let unclear = comments == Some(None);
+        let (new_fm, found) = self.apply_to_lines(&lines, &raw, comments.flatten().as_deref());
+        let safe = !unclear
+            && properties(&new_fm).is_some_and(|mut after| {
+                take(&mut after, key).is_empty() == self.value.is_none() && after == before
+            });
         if !safe || found != known {
             return Err(format!("header_unsafe: Maru cannot change \"{key}\" in the header of this note without damage to another property, so nothing was saved. Write the header with one \"key: value\" on each line, then try again"));
         }
