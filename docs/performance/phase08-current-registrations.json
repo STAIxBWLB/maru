@@ -2542,7 +2542,7 @@
     },
     {
       "path": "src-tauri/src/web_actions.rs",
-      "sha256": "53d3f56ce82b6b6f5183ed20ecb620252cc8a3ff79535df323cb844e1efc44e9"
+      "sha256": "cb0aa49ddd6d58437192f92685ace636b8c74c56d9326134edad28bb70a87b3e"
     },
     {
       "path": "src-tauri/src/workspace.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "1c3dc4ec46322eac600531eb7582877abc42466e"
+  "sourceCommit": "18e5477aee81a67363ba42c5adccc507b98e4ea7"
 }
