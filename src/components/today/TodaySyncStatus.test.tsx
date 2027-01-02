@@ -103,6 +103,7 @@ async function renderSection(
   topPending = false,
   topTruncated = 0,
   taskListFromWorkspace = false,
+  defaultTaskList: string | null = "list-default",
 ): Promise<HTMLElement> {
   vi.mocked(readTaskIntegrations).mockResolvedValue(listing(records));
   vi.mocked(webActionsScan).mockResolvedValue(pending);
@@ -115,7 +116,7 @@ async function renderSection(
   document.body.appendChild(container);
   const root = createRoot(container);
   roots.push(root);
-  await renderWorkspace(root, "/tmp/work", taskListFromWorkspace);
+  await renderWorkspace(root, "/tmp/work", taskListFromWorkspace, defaultTaskList);
   return container;
 }
 
@@ -123,13 +124,14 @@ async function renderWorkspace(
   root: Root,
   workPath: string,
   taskListFromWorkspace = false,
+  defaultTaskList: string | null = "list-default",
 ): Promise<void> {
   const contextValue: TodayContextValue = {
     workPath,
     settings: { ...DEFAULT_MARU_SETTINGS.tasks.today, autoPlan: false },
     timezone: "Asia/Seoul",
     gwsBinary: "/opt/gws",
-    defaultTaskList: "list-default",
+    defaultTaskList,
     taskListFromWorkspace,
     snapshot: { logicalDay: "2026-08-16" } as TodaySnapshot,
     loading: false,
@@ -811,6 +813,20 @@ describe("TodaySyncStatus", () => {
     expect(taskIntegrationsDrain).toHaveBeenCalledWith("/tmp/work", expect.any(String), "/opt/gws", [
       "ob-1",
     ]);
+  });
+
+  it("says to retry a request of an older version also without a default list", async () => {
+    const older = record({
+      op: "upsert",
+      status: "retryNeeded",
+      googleTaskId: "",
+      webActionId: "wa-1",
+      taskListRefused: true,
+    });
+    const container = await renderSection([older], [], false, 0, false, null);
+    await act(async () => headerButton(container).click());
+    expect(container.textContent).toContain(translate("ko", "today.sync.retryTaskListHint"));
+    expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskListHint"));
   });
 
   it.each([

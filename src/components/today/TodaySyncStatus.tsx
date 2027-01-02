@@ -551,14 +551,15 @@ function WorkspaceSyncStatus() {
               // control may send it again.
               const unconfirmed = [shown, record].find(ordinaryRetryBlocked);
               const defaultList = defaultTaskList?.trim();
-              const badList = !unconfirmed && Boolean(defaultList) && hasUnusableTaskList(record);
+              const refusedList = !unconfirmed && hasUnusableTaskList(record);
+              const badList = refusedList && Boolean(defaultList);
               // The request keeps the list of its last call, so the default can
               // be the one that Google refused.
               const sameList = badList && record.googleTaskListId?.trim() === defaultList;
               // After a repair the refusal is about the list before it. A record of
               // an older version does not say if that happened.
               const repairable = badList && !sameList && record.listRepaired === false;
-              const retryFirst = badList && record.listRepaired == null;
+              const retryFirst = refusedList && record.listRepaired == null;
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;

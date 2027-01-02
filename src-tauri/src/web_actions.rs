@@ -383,6 +383,23 @@ pub struct WebActionLinkageRepairOutcome {
     pub changed: bool,
 }
 
+/// Everything that a repair can touch. A workspace key alone cannot cover a
+/// nested alias's physical endpoint.
+fn repair_paths(work: &Path) -> Result<Vec<PathBuf>, String> {
+    let roots = ["tasks", ".maru", "shared"].map(|root| work.join(root));
+    let mut paths = vec![work.to_path_buf()];
+    paths.extend(roots.clone());
+    for root in roots.iter().filter(|root| root.is_dir()) {
+        for entry in walkdir::WalkDir::new(root).follow_links(true) {
+            let entry = entry.map_err(|err| format!("Cannot read a folder of the workspace: {err}. Check that Maru can read this folder, then repair the task list again"))?;
+            if entry.file_type().is_dir() || entry.path_is_symlink() {
+                paths.push(entry.into_path());
+            }
+        }
+    }
+    Ok(paths)
+}
+
 /// Repair the task-list linkage for one failed web-originated first upsert.
 ///
 /// This is deliberately not an outbox editor. It never resolves a provider,
@@ -408,26 +425,8 @@ pub fn web_action_repair_task_list_linkage(
             .map_err(|err| format!("Cannot resolve web-action cwd: {err}"))?
             .join(&work_path)
     };
-    let mut paths = vec![
-        work.clone(),
-        lexical_work,
-        work.join("tasks"),
-        work.join(".maru"),
-        work.join("shared"),
-    ];
-    // Dynamic allocation and rename/rollback stay inside these domains. A
-    // workspace key alone cannot cover a nested alias's physical endpoint.
-    for root in [work.join("tasks"), work.join(".maru"), work.join("shared")] {
-        if root.is_dir() {
-            for entry in walkdir::WalkDir::new(&root).follow_links(true) {
-                let entry = entry
-                    .map_err(|err| format!("Cannot inspect web-action transaction paths: {err}"))?;
-                if entry.file_type().is_dir() || entry.path_is_symlink() {
-                    paths.push(entry.into_path());
-                }
-            }
-        }
-    }
+    let mut paths = repair_paths(&work)?;
+    paths.push(lexical_work);
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
@@ -459,24 +458,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
-    let mut paths = vec![
-        work.clone(),
-        work.join("tasks"),
-        work.join(".maru"),
-        work.join("shared"),
-    ];
-    for root in [work.join("tasks"), work.join(".maru"), work.join("shared")] {
-        if root.is_dir() {
-            for entry in walkdir::WalkDir::new(&root).follow_links(true) {
-                let entry = entry
-                    .map_err(|err| format!("Cannot inspect web-action transaction paths: {err}"))?;
-                if entry.file_type().is_dir() || entry.path_is_symlink() {
-                    paths.push(entry.into_path());
-                }
-            }
-        }
-    }
-    lease.ensure_covered(paths)?;
+    lease.ensure_covered(repair_paths(&work)?)?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
@@ -586,9 +568,9 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     }
     if let Some(note_list_id) = note_list_id.as_deref().filter(|value| !value.is_empty()) {
         if note_list_id != default_task_list_id && Some(note_list_id) != current_list_id {
-            return Err(repair_conflict(
-                "The task note names another task list. Choose Retry to send the request to that list.",
-            ));
+            return Err(repair_conflict(format!(
+                "{rel} names another task list. Choose Retry to send the request to that list."
+            )));
         }
     }
 
@@ -2719,14 +2701,9 @@ mod tests {
         let original = blocked_web_upsert(&tmp);
         let folder = tmp.path().join("tasks/active");
         let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o555);
-        // A run as root ignores the mode.
-        let writable = fs::write(folder.join("probe"), "").is_ok();
+        mode(0o500);
         let result = repair(&tmp, &original, "current-list");
         mode(0o755);
-        if writable {
-            return;
-        }
         let message = result.unwrap_err().message;
         for part in [
             "Cannot write the new list into tasks/active/task.md",
@@ -2737,6 +2714,48 @@ mod tests {
         }
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
         assert!(repair(&tmp, &original, "current-list").unwrap().changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_names_a_receipt_folder_that_it_cannot_read_and_the_next_step() {
+        use crate::atomic_file::phase08_06::Home;
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let folder = tmp.path().join(APPLIED_ROOT).join("2026-08");
+        assert!(folder.is_dir());
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let result = repair(&tmp, &original, "current-list");
+        mode(0o755);
+        let message = result.unwrap_err().message;
+        for part in [
+            "applied/2026-08",
+            "can read this folder",
+            "repair the task list again",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(repair(&tmp, &original, "current-list").unwrap().changed);
+    }
+
+    #[test]
+    fn repair_names_the_note_that_has_another_list() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let note = tmp.path().join("tasks/active/task.md");
+        fs::write(&note, raw.replace("invalid-list", "third-list")).unwrap();
+        let message = repair(&tmp, &original, "current-list").unwrap_err().message;
+        assert!(
+            message.contains("tasks/active/task.md names another task list"),
+            "{message}"
+        );
     }
 
     /// Only the outbox file cannot be written. A note that kept the new list
