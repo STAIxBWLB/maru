@@ -2465,6 +2465,8 @@ export const ko: Record<string, string> = {
   "studio.nav.next": "다음",
   "studio.error.title": "제목을 입력하세요.",
   "studio.error.noDocument": "스튜디오에 연결된 문서가 없습니다.",
+  "studio.olderDraft.check": "이전 버전에서 저장한 초안입니다. 안에 있는 --- 줄이 문서 머리말의 일부일 수 있어, 확인하기 전에는 다른 단계를 쓸 수 없습니다. 아래 초안을 살펴보고 머리말이 있으면 지운 다음 확인하세요. 그러면 단계가 다시 나타납니다.",
+  "studio.olderDraft.confirm": "본문만 있음",
   "studio.category.label": "템플릿 범주",
   "studio.category.all": "전체",
   "studio.category.formalReport": "정형보고",

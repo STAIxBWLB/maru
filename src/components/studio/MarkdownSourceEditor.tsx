@@ -118,10 +118,12 @@ export function MarkdownSourceEditor({
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const current = view.state.doc.toString();
-    if (value === current) return;
+    // The editor holds lines. Other line endings are no change, which would be reported
+    // as an edit and rewrite the draft.
+    const { doc } = view.state;
+    if (view.state.toText(value).eq(doc)) return;
     view.dispatch({
-      changes: { from: 0, to: current.length, insert: value },
+      changes: { from: 0, to: doc.length, insert: value },
     });
   }, [value]);
 

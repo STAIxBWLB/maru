@@ -44,8 +44,8 @@ and M4 export subsystems. Shipped in Phase 4 W11–W12.
 6. **Export** — wraps `export_plan` + the M4 dispatch pipeline (docx / hwpx / pdf
    with a sha256 manifest; see below).
 7. **Package** — applies the local body and freezes a version snapshot.
-   `studio_apply_body` replaces only the markdown body and preserves the
-   frontmatter bytes exactly.
+   `studio_apply_body` replaces only the text and keeps every byte above it
+   (see "Header and text").
 
 ## State
 
@@ -54,6 +54,36 @@ Per-document Studio state persists at
 `studio_state_list`, `studio_state_read`, `studio_state_save`,
 `studio_state_delete`, `studio_apply_body`. This directory is disposable runtime
 data (gitignored) — canonical content stays in the source markdown.
+
+### Header and text
+
+The draft (`bodyDraft`) is the text of the note without its header. Opening and
+Apply use one boundary, and no comparison of text: the first line is `---` (a
+byte order mark before it and white space behind it are allowed), the header
+ends at the next line that is `---` and nothing else, and the blank lines below
+it belong to the header. `studioText` in `src/lib/studio.ts` takes the draft
+from it, `text_start` in `studio/mod.rs` keeps what is above it, and
+`src-tauri/testdata/studio-text.json` holds both to the same answers. The body
+of the vault reader is not used, because it takes some headers for text. A
+draft that starts with lines that would become a header is not written into a
+note without one: the error says how to keep them as text. Rich mode shows the
+whole draft (`textOnly`).
+
+`bodyIsText: true` in the state says that the draft is only text. A state of an
+older version has no such field and its draft can hold the header, or a part of
+it that ends with the closing `---` line. When it is read, `settle_older_draft`
+takes an untouched draft from the note again, and marks a draft without a `---`
+line as text. Any other draft stays as it is with `bodyIsText: false`, and
+locks Studio: whatever step was saved, it shows only a banner that asks the
+person to check the draft, the draft in Source mode and the button that
+confirms it. Save, Reset and opening another draft still work. `patchState` in
+`StudioMode.tsx` changes no draft that waits; only `patchWaiting` does, for its
+text and for that button, which sets the field to `true` and nothing else.
+
+Limit: Rich mode of v1.1.41 could turn the `---` lines of a header into a
+heading or another kind of line. That needs a note that starts with a byte order
+mark, or a property name that starts with `---`. Such a draft has no `---` line
+and counts as text, so look at the start of it before you apply it.
 
 Frontend: `src/components/studio/StudioMode.tsx` +
 `src/components/studio/MarkdownSourceEditor.tsx`.

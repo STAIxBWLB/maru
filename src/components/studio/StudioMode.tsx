@@ -56,6 +56,7 @@ import {
   studioStateList,
   studioStateRead,
   studioStateSave,
+  studioText,
   hwpCliTemplateFields,
   hwpCliTemplateFill,
   hwpBlankRequiredLabels,
@@ -426,10 +427,29 @@ export function StudioMode({
 
   const patchState = useCallback((updater: (prev: StudioState) => StudioState) => {
     setState((prev) => {
-      if (!prev) return prev;
+      // A draft that waits changes only through `patchWaiting`.
+      if (!prev?.bodyIsText) return prev;
       return { ...updater(prev), updatedAt: new Date().toISOString() };
     });
   }, []);
+
+  /** An older version saved this draft, and it can still hold the header of its note. Until
+   *  the person confirms it, its text and that answer are all that can change. */
+  function patchWaiting(patch: Pick<StudioState, "bodyDraft"> | { bodyIsText: true }): void {
+    setState((prev) =>
+      prev && !prev.bodyIsText ? { ...prev, ...patch, updatedAt: new Date().toISOString() } : prev,
+    );
+  }
+
+  /** For a result that comes later: another draft can be open by then. Two documents can
+   *  have one docId, so the path counts too. */
+  function patchDraft(of: StudioState, updater: (prev: StudioState) => StudioState): void {
+    patchState((prev) =>
+      prev.docId === of.docId && prev.source.documentPath === of.source.documentPath
+        ? updater(prev)
+        : prev,
+    );
+  }
 
   async function saveNow(): Promise<void> {
     if (!workspaceRoot || !state) return;
@@ -446,6 +466,8 @@ export function StudioMode({
     setLoading(true);
     loadingRef.current = true;
     try {
+      // The saver keeps one value, and the next draft would take its place.
+      if (saver) await settleTeardownSave(saver, describeStudioSave, t);
       const stored = await studioStateRead(workspaceRoot, docId);
       if (stored) setState(stored);
     } catch (err) {
@@ -491,7 +513,6 @@ export function StudioMode({
       if (created) {
         setState({
           ...createInitialStudioState(created),
-          bodyDraft: created.body,
           currentStep: "template",
           updatedAt: new Date().toISOString(),
         });
@@ -513,12 +534,12 @@ export function StudioMode({
   }
 
   async function applyTemplate(template: TemplateSummary): Promise<void> {
-    if (!workspaceRoot) return;
+    if (!workspaceRoot || !state) return;
     setBusyAction(`template:${template.id}`);
     setLibraryError(null);
     try {
       const full = await fetchTemplate(template.slug, { workspaceRoot });
-      patchState((prev) => ({
+      patchDraft(state, (prev) => ({
         ...prev,
         currentStep: "guidelines",
         template: {
@@ -882,9 +903,11 @@ export function StudioMode({
         state.source.title || t("studio.package.defaultTitle"),
       );
       if (!result) return;
-      patchState((prev) => ({
+      const text = studioText(result.document.content);
+      patchDraft(state, (prev) => ({
         ...prev,
-        bodyDraft: result.document.body,
+        // The person can have typed since.
+        bodyDraft: prev.bodyDraft === state.bodyDraft ? text : prev.bodyDraft,
         package: {
           frozen: true,
           frozenAt: new Date().toISOString(),
@@ -923,6 +946,8 @@ export function StudioMode({
     );
   }
 
+  const releaseOpen = releaseStatusOpen && state.bodyIsText;
+
   return (
     <main className="studio-pane">
       <ModeHeader
@@ -932,8 +957,8 @@ export function StudioMode({
         subtitle={t("studio.subtitle")}
         actions={(
           <div className="studio-header-actions">
-          <Button variant="ghost" size="sm" aria-pressed={releaseStatusOpen}
-            disabled={!workspaceRoot} onClick={() => setReleaseStatusOpen((open) => !open)}>
+          <Button variant="ghost" size="sm" aria-pressed={releaseOpen}
+            disabled={!workspaceRoot || !state.bodyIsText} onClick={() => setReleaseStatusOpen((open) => !open)}>
             {t("studio.release.title")}
           </Button>
           <Button
@@ -971,6 +996,7 @@ export function StudioMode({
               ]
                 .filter(Boolean)
                 .join(" ")}
+              disabled={!state.bodyIsText}
               onClick={() => goTo(step)}
             >
               <span className="studio-step-index">{index + 1}</span>
@@ -978,7 +1004,7 @@ export function StudioMode({
             </button>
           ))}
 
-          {releaseStatusOpen && workspaceRoot && summaries.length > 0 ? (
+          {releaseOpen && workspaceRoot && summaries.length > 0 ? (
             <UnfinishedReleases key={workspaceRoot} workspaceRoot={workspaceRoot} summaries={summaries} revision={releaseRevision}
               onSelect={(docId) => void loadState(docId)} />
           ) : summaries.length > 0 ? (
@@ -1000,7 +1026,23 @@ export function StudioMode({
           ) : null}
         </aside>
 
-        {releaseStatusOpen && workspaceRoot ? (
+        {!state.bodyIsText ? (
+          <section className="studio-workbench">
+            <StatusBanner tone="warning">
+              <span>{t("studio.olderDraft.check")}</span>
+              <Button size="sm" onClick={() => patchWaiting({ bodyIsText: true })}>
+                {t("studio.olderDraft.confirm")}
+              </Button>
+            </StatusBanner>
+            <div className="studio-step-panel studio-sections-panel">
+              {/* Rich mode would rewrite a header that is still in the draft. */}
+              <MarkdownSourceEditor
+                value={state.bodyDraft}
+                onChange={(bodyDraft) => patchWaiting({ bodyDraft })}
+              />
+            </div>
+          </section>
+        ) : releaseOpen && workspaceRoot ? (
           <ReleaseStatusPanel key={`${workspaceRoot}:${state.docId}`} workPath={workspaceRoot} docId={state.docId}
             onEvidenceChange={() => setReleaseRevision((value) => value + 1)}
             onOpenDocument={onOpenDocument} onOpenOutbox={onOpenOutbox}
@@ -1416,6 +1458,7 @@ function SectionsStep({
       {editorMode === "rich" ? (
         <div className="studio-rich-editor">
           <RichMarkdownEditor
+            textOnly
             value={value}
             onChange={onChange}
             readOnly={!canModifyDocument}

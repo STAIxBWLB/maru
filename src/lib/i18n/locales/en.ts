@@ -2467,6 +2467,8 @@ export const en: Record<string, string> = {
   "studio.nav.next": "Next",
   "studio.error.title": "Title is required.",
   "studio.error.noDocument": "No document is connected to Studio.",
+  "studio.olderDraft.check": "An older version saved this draft, and a --- line in it can belong to the header of the note. Studio waits until you have checked it. Look at the draft below, take the header out if it is there, then confirm. The steps are back after that.",
+  "studio.olderDraft.confirm": "The draft is only text",
   "studio.category.label": "Template category",
   "studio.category.all": "All",
   "studio.category.formalReport": "Formal report",
