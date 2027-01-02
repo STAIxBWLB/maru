@@ -44,7 +44,6 @@ pub struct InboxSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
 pub struct InboxPathConfig {
     pub drop: String,
     pub items: String,
@@ -72,7 +71,6 @@ impl Default for InboxPathConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
 pub struct InboxNamingConfig {
     pub item_id_template: String,
     pub raw_dir: String,
@@ -96,7 +94,6 @@ impl Default for InboxNamingConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(default)]
 pub struct InboxFileDropConfig {
     pub channel: String,
     pub drop_path: String,
@@ -497,11 +494,6 @@ pub fn load_runtime_config(work: &Path) -> Result<Option<InboxRuntimeConfig>, St
     };
     let mut config: InboxRuntimeConfig = serde_yaml::from_value(inbox_value.clone())
         .map_err(|err| format!("Cannot parse inbox config: {err}"))?;
-    let paths = inbox_value.get("paths");
-    if paths.and_then(|paths| paths.get("receipts")).is_none() {
-        let state = config.paths.state.trim_end_matches('/');
-        config.paths.receipts = format!("{state}/index.jsonl");
-    }
     merge_runtime_defaults(&mut config);
     validate_inbox_runtime_config(work, &config)?;
     Ok(Some(config))

@@ -286,10 +286,11 @@ fn the_lock_is_held_until_the_last_write_and_free_after_it() {
 fn a_child_process_that_starts_does_not_keep_the_lock() {
     let fx = Fixture::new("");
     let path = fx.root.join(LOCK);
-    let request = PathTransactionRequest::new([path.clone()]).unwrap();
+    let files = filing_lock::files(&fx.root).unwrap();
+    let request = PathTransactionRequest::new([path]).unwrap();
     with_path_transactions(request, |lease| {
         let wait = &mut Duration::ZERO;
-        let lock = filing_lock::take(lease, &fx.root, Some(&path), wait)?.unwrap();
+        let lock = filing_lock::take(lease, &fx.root, files.as_ref(), wait)?.unwrap();
         let copy = lock.copy();
         drop(lock);
         fx.handle(LOCK).try_lock().unwrap();
@@ -354,7 +355,8 @@ fn the_lock_follows_the_state_folder_and_not_the_ledger() {
     let paths = "  paths:\n    drop: drop\n    items: items\n    pending: items/pending\n    done: items/done\n    failed: items/failed\n    duplicate: items/duplicate\n    state: machine/state\n    receipts: logs/rows.jsonl\n";
     let fx = Fixture::new(paths);
     let lock = "inbox/machine/state/achan.lock";
-    assert_eq!(filing_lock::path(&fx.root), Ok(Some(fx.root.join(lock))));
+    let files = filing_lock::files(&fx.root).unwrap().unwrap();
+    assert_eq!(files.lock, fx.root.join(lock));
 
     let elsewhere = [fx.handle(LOCK), fx.handle("inbox/logs/achan.lock")];
     elsewhere.iter().for_each(|file| file.lock().unwrap());
@@ -413,7 +415,7 @@ fn a_workspace_without_an_inbox_section_gets_no_lock_file() {
     fx.write("workspace.config.yaml", "name: plain\n");
     fx.write(".maru/inbox.json", "{\"inboxRoot\":\"inbox/downloads\"}");
     fs::remove_dir_all(fx.root.join("inbox/_state")).unwrap();
-    assert_eq!(filing_lock::path(&fx.root), Ok(None));
+    assert_eq!(filing_lock::files(&fx.root), Ok(None));
     accept_inbox_item_at(&fx.root, LOOSE.into(), Some("projects/rise".into())).unwrap();
     assert_eq!(fx.read("projects/rise/note.md"), "loose");
     assert!(!fx.root.join("_state").exists());
@@ -435,31 +437,54 @@ fn a_read_only_workspace_gets_no_lock_file() {
     assert_eq!(fx.tree(), before);
 }
 
+const PATHS: &str = "  paths:\n    drop: drop\n    items: items\n    pending: items/pending\n    done: items/done\n    failed: items/failed\n    duplicate: items/duplicate\n";
+
 /// A drop folder may hold the state folder (#831).
 #[test]
-fn the_lock_is_no_item_in_a_drop_folder() {
-    let fx = Fixture::new("  paths:\n    state: downloads/gmail/state\n");
-    let lock = "inbox/downloads/gmail/state/achan.lock";
-    accept_inbox_item_at(&fx.root, LOOSE.into(), Some("projects/rise".into())).unwrap();
-    assert!(fx.root.join(lock).is_file());
+fn the_state_of_the_inbox_is_no_item_in_a_drop_folder() {
+    let state = "downloads/gmail/state";
+    let fx = Fixture::new(&format!(
+        "{PATHS}    state: {state}\n    receipts: {state}/index.jsonl\n"
+    ));
+    fx.decide("a", "accept").unwrap();
+    fx.write(&format!("inbox/{state}/sync-cursors.jsonl"), "{}\n");
 
-    let filter = ScanFilter::default();
-    let found = scan_inbox_with_settings(&fx.root, &inbox_settings::load(&fx.root), &filter);
-    let names: Vec<_> = found.unwrap().into_iter().map(|item| item.id).collect();
-    assert!(
-        !names.iter().any(|id| id.ends_with("achan.lock")),
-        "{names:?}"
-    );
+    let (filter, settings) = (ScanFilter::default(), inbox_settings::load(&fx.root));
+    let found = scan_inbox_with_settings(&fx.root, &settings, &filter).unwrap();
+    let names: Vec<_> = found.into_iter().map(|item| item.id).collect();
+    assert_eq!(names, [LOOSE]);
 
-    let never = |_: &Path| panic!("the lock went to the trash");
-    for error in [
-        accept_inbox_item_at(&fx.root, lock.into(), Some("projects/rise".into())).unwrap_err(),
-        reject_inbox_item_at(&fx.root, lock.into()).unwrap_err(),
-        fx.trash("dropFile", lock, never).unwrap_err(),
-    ] {
-        assert!(error.contains("is the lock of the inbox"), "{error}");
+    let never = |_: &Path| panic!("the state of the inbox went to the trash");
+    let target = Some("projects/rise".to_string());
+    for name in ["achan.lock", "index.jsonl", "sync-cursors.jsonl"] {
+        let file = format!("inbox/{state}/{name}");
+        for error in [
+            accept_inbox_item_at(&fx.root, file.clone(), target.clone()).unwrap_err(),
+            reject_inbox_item_at(&fx.root, file.clone()).unwrap_err(),
+            fx.trash("dropFile", &file, never).unwrap_err(),
+        ] {
+            assert!(error.contains("state of the inbox"), "{error}");
+        }
+        assert!(fx.root.join(file).is_file());
     }
-    assert!(fx.root.join(lock).is_file());
+}
+
+/// The configured drop folders have their own list, and may be inside the state folder.
+#[test]
+fn a_drop_folder_inside_the_state_folder_keeps_its_items() {
+    let fx = Fixture::new(&format!(
+        "{PATHS}    state: drop\n    receipts: drop/kakao/rows.jsonl\n"
+    ));
+    fx.decide("a", "accept").unwrap();
+    let root = fx.root.to_string_lossy().to_string();
+    let entries = scan_inbox_entries(root, None, None).unwrap();
+    let drops = entries.iter().filter(|entry| entry.kind == "dropFile");
+    let names: Vec<_> = drops.map(|entry| entry.rel_path.as_str()).collect();
+    assert_eq!(names, ["inbox/drop/kakao/drop.txt"]);
+    let error = fx.trash("dropFile", "inbox/drop/kakao/rows.jsonl", |_| Ok(()));
+    assert!(error.unwrap_err().contains("state of the inbox"));
+    fx.trash("dropFile", "inbox/drop/kakao/drop.txt", |_| Ok(()))
+        .unwrap();
 }
 
 #[test]
@@ -502,22 +527,69 @@ fn a_row_starts_on_a_line_of_its_own() {
     }
 }
 
+/// The lock needs only what the contract names, also where Maru asks for more.
 #[test]
-fn the_state_folder_and_the_ledger_can_be_set_apart() {
-    for (paths, state, ledger) in [
-        (
-            "state: machine",
-            "inbox/machine",
-            "inbox/machine/index.jsonl",
-        ),
-        ("receipts: rows.jsonl", "inbox/_state", "inbox/rows.jsonl"),
+fn a_section_that_only_achan_can_use_still_has_its_lock() {
+    let channel = "  channels:\n    kakao:\n      provider: local\n      kind: file\n      drop_paths: [drop/kakao]\n";
+    for (paths, state) in [
+        ("", "inbox/_state"),
+        ("  paths:\n    state: machine\n", "inbox/machine"),
+        ("  paths:\n    receipts: rows.jsonl\n", "inbox/_state"),
     ] {
-        let fx = Fixture::new(&format!("  paths:\n    {paths}\n"));
-        fs::remove_file(fx.root.join(LEDGER)).unwrap();
-        fx.decide("a", "accept").unwrap();
+        let fx = Fixture::new("");
+        let config = format!("inbox:\n  root: inbox\n{paths}{channel}");
+        fx.write("workspace.config.yaml", &config);
+        reject_inbox_item_at(&fx.root, LOOSE.into()).unwrap();
         assert!(fx.root.join(state).join("achan.lock").is_file(), "{paths}");
-        assert_eq!(fx.read(ledger).lines().count(), 1, "{paths}");
     }
+}
+
+#[test]
+fn a_section_that_names_no_usable_lock_stops_the_operation() {
+    for (root, paths) in [
+        ("inbox", "receipts: _state/achan.lock"),
+        ("inbox", "state: ../elsewhere"),
+        ("../inbox", "state: _state"),
+    ] {
+        let fx = Fixture::new("");
+        let config = format!("inbox:\n  root: {root}\n  paths:\n    {paths}\n");
+        fx.write("workspace.config.yaml", &config);
+        let before = fx.tree();
+        let error = reject_inbox_item_at(&fx.root, LOOSE.into()).unwrap_err();
+        assert!(error.starts_with("Cannot find the inbox lock"), "{error}");
+        assert_eq!(fx.tree(), before);
+    }
+}
+
+/// A program that syncs the folder may replace the file while Maru waits for it.
+#[test]
+fn a_lock_that_was_replaced_during_the_wait_is_not_used() {
+    let fx = Fixture::new("");
+    let other = Arc::new(fx.handle(LOCK));
+    other.lock().unwrap();
+    let (root, held) = (fx.root.clone(), other.clone());
+    let _hook = PathTransactionTestHook::new(fx.root.join(LOCK), "filing-lock-busy", move || {
+        let next = root.join("inbox/_state/next");
+        fs::write(&next, "").unwrap();
+        fs::rename(next, root.join(LOCK)).unwrap();
+        held.unlock().unwrap();
+    });
+    let error = fx.decide("a", "accept").unwrap_err();
+    assert!(error.contains("was replaced"), "{error}");
+    assert!(fx.root.join("inbox/items/pending/a").is_dir());
+}
+
+/// The list of processed items goes by the status in the file.
+#[test]
+fn a_moved_item_without_its_new_status_says_so() {
+    let fx = Fixture::new("");
+    let manifest = fx.root.join("inbox/items/pending/a/manifest.yaml");
+    fs::write(&manifest, "- not\n- a\n- mapping: [\n").unwrap();
+    let warning = fx.decide("a", "accept").unwrap().warning.unwrap();
+    assert!(
+        warning.contains("its status may not be done yet"),
+        "{warning}"
+    );
 }
 
 #[test]
@@ -556,6 +628,13 @@ fn a_batch_stops_when_the_layout_changes_between_two_items() {
     let error = rows[1].error.clone().unwrap();
     assert!(error.contains("configuration changed"), "{error}");
     assert!(fx.root.join("inbox/items/pending/b").is_dir());
+
+    // The change came before the first item.
+    let parent = PathTransactionParent::capture(&fx.root).unwrap();
+    let never = |_: &Path| panic!("an item of the old layout went to the trash");
+    let (layout, left) = (Ok(Some(config.clone())), vec![target("b")]);
+    let rows = trash_inbox_items_blocking(&fx.root, &parent, &layout, &config, left, never);
+    assert!(!rows[0].ok);
 }
 
 /// Opening a pipe waits for its writer, and the lock would stay taken.

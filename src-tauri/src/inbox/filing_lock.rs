@@ -1,13 +1,15 @@
 //! The lock that every program takes before it changes an inbox item or a receipt
 //! row (#814). The contract is `docs/filing-lock.md` in agent-channels.
 //!
-//! Take it inside the path transaction that reserves [`path`]. Two operations of
+//! Take it inside the path transaction that reserves [`Files::lock`]. Two operations of
 //! Maru then wait for each other at admission, and nothing that holds the lock waits
 //! for a transaction. Read again under the lock what a decision uses.
 
 use crate::atomic_file::PathTransactionLease;
-use crate::inbox_settings;
+use crate::inbox_settings::{self, InboxRuntimeConfig};
+use crate::jobs::receipts::verify_lock_identity;
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
+use serde::Deserialize;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -20,7 +22,6 @@ pub(super) const WAIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
-const NAME: &str = "achan.lock";
 const POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug)]
@@ -42,40 +43,100 @@ impl FilingLock {
     }
 }
 
-/// The lock is no item, also when the state folder is inside a drop folder.
-pub(super) fn refuse(item: &Path) -> Result<(), String> {
-    match item.file_name() {
-        Some(name) if name.eq_ignore_ascii_case(NAME) => Err(format!(
-            "{} is the lock of the inbox and not an item. Nothing was changed. Leave it in place, because programs that change the inbox use it",
-            item.display()
-        )),
-        _ => Ok(()),
+/// The files of the inbox that are no items.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Files {
+    state: PathBuf,
+    pub(super) lock: PathBuf,
+    ledger: PathBuf,
+}
+
+/// `None` without an `inbox` section: the contract cannot name a lock there. This reads
+/// only what the contract names, so a section that Maru cannot use still has its lock.
+pub(super) fn files(work: &Path) -> Result<Option<Files>, String> {
+    #[derive(Deserialize)]
+    struct Workspace {
+        inbox: Option<Inbox>,
+    }
+    #[derive(Deserialize)]
+    struct Inbox {
+        root: Option<String>,
+        paths: Option<Paths>,
+    }
+    #[derive(Default, Deserialize)]
+    struct Paths {
+        state: Option<String>,
+        receipts: Option<String>,
+    }
+    let unusable = |err: String| {
+        format!("Cannot find the inbox lock in workspace.config.yaml: {err}. Nothing was changed. Correct `root`, `paths.state` and `paths.receipts` of `inbox`, then try again")
+    };
+    let raw = match fs::read_to_string(inbox_settings::workspace_config_path(work)) {
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        raw => raw.map_err(|err| unusable(err.to_string()))?,
+    };
+    let workspace: Option<Workspace> =
+        serde_yaml::from_str(&raw).map_err(|err| unusable(err.to_string()))?;
+    let Some(inbox) = workspace.and_then(|workspace| workspace.inbox) else {
+        return Ok(None);
+    };
+    let paths = inbox.paths.unwrap_or_default();
+    let mut config = InboxRuntimeConfig::default();
+    config.root = inbox
+        .root
+        .filter(|root| !root.trim().is_empty())
+        .unwrap_or(config.root);
+    config.paths.state = paths.state.unwrap_or(config.paths.state);
+    let ledger = format!("{}/index.jsonl", config.paths.state.trim_end_matches('/'));
+    config.paths.receipts = paths.receipts.unwrap_or(ledger);
+    inbox_settings::validate_inbox_runtime_config(work, &config).map_err(unusable)?;
+    let root = inbox_settings::resolve_runtime_root(work, &config).map_err(unusable)?;
+    let state = inbox_settings::lexical_normalize_path(&root.join(&config.paths.state));
+    let files = Files {
+        lock: state.join("achan.lock"),
+        ledger: inbox_settings::lexical_normalize_path(&root.join(&config.paths.receipts)),
+        state,
+    };
+    if files.ledger == files.lock {
+        return Err(unusable("the receipts would go into the lock file".into()));
+    }
+    Ok(Some(files))
+}
+
+impl Files {
+    /// A drop folder may hold the state folder. In a drop folder that is inside the
+    /// state folder, only the lock and the ledger are no items.
+    pub(super) fn own(&self, path: &Path, drop_root: &Path) -> bool {
+        path == self.lock
+            || path == self.ledger
+            || (path.starts_with(&self.state) && !drop_root.starts_with(&self.state))
     }
 }
 
-/// `None` without an `inbox` section: the contract cannot name a lock there.
-pub(super) fn path(work: &Path) -> Result<Option<PathBuf>, String> {
-    let Some(config) = inbox_settings::load_runtime_config(work)? else {
-        return Ok(None);
-    };
-    let root = inbox_settings::resolve_runtime_root(work, &config)?;
-    let state = inbox_settings::lexical_normalize_path(&root.join(&config.paths.state));
-    Ok(Some(state.join(NAME)))
+/// Stops a decision about a file that [`Files::own`] names.
+pub(super) fn refuse(work: &Path, path: &Path, drop_root: &Path) -> Result<(), String> {
+    match files(work)? {
+        Some(files) if files.own(path, drop_root) => Err(format!(
+            "{} belongs to the state of the inbox and is not an item. Nothing was changed. Leave it in place, because programs that change the inbox use it",
+            path.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// `wait` is what is left of [`WAIT`]. With nothing left this still tries once.
 pub(super) fn take(
     lease: &PathTransactionLease,
     work: &Path,
-    reserved: Option<&Path>,
+    reserved: Option<&Files>,
     wait: &mut Duration,
 ) -> Result<Option<FilingLock>, String> {
-    let unchanged = || match path(work)?.as_deref() == reserved {
+    let unchanged = || match files(work)?.as_ref() == reserved {
         true => Ok(()),
         false => Err("Inbox configuration changed; retry the operation".to_string()),
     };
     unchanged()?;
-    let Some(path) = reserved else {
+    let Some(Files { lock: path, .. }) = reserved else {
         return Ok(None);
     };
     lease.ensure_covered([path.to_path_buf()])?;
@@ -103,6 +164,9 @@ pub(super) fn take(
     };
     *wait = wait.saturating_sub(started.elapsed());
     unchanged()?;
+    verify_lock_identity(&lock.0, path).map_err(|_| {
+        "The inbox lock was replaced, so nothing was changed here. Try again".to_string()
+    })?;
     Ok(Some(lock))
 }
 
