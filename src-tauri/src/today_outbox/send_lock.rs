@@ -6,6 +6,7 @@
 //! A sender holds it while it waits for the workspace lock, so nothing here waits:
 //! a recovery that did would block both. Take it only under the workspace lock.
 
+use super::{OutboxRecord, OutboxStatus};
 use crate::atomic_file::{PathTransactionLease, PathTransactionRequest};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -58,23 +59,38 @@ fn lock_dir() -> Result<PathBuf, String> {
     Ok(DIR.join("send-locks"))
 }
 
-/// Why this process could not use the lock of a workspace the last time it tried.
-/// Named by the workspace, because the path of the lock can be the problem.
-static PROBLEMS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
+/// The interrupted rows that the last recovery of this process could not check, by
+/// workspace: what it said, and each row as it was.
+static UNCHECKED: LazyLock<Mutex<HashMap<PathBuf, (String, Vec<Row>)>>> =
+    LazyLock::new(Mutex::default);
+type Row = (String, String);
 
-/// The problem of the last use of the lock in this process. Reading it takes no
-/// lock and creates no file.
-pub(super) fn last_problem(work: &Path) -> Option<String> {
-    let problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
-    problems.get(&real_path(work)).cloned()
+fn in_flight(records: &[OutboxRecord]) -> impl Iterator<Item = Row> + '_ {
+    records
+        .iter()
+        .filter(|row| row.status == OutboxStatus::Syncing)
+        .map(|row| (row.id.clone(), row.updated_at.clone()))
 }
 
-fn remember(work: &Path, problem: Option<&String>) {
-    let mut problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
-    match problem {
-        Some(problem) => problems.insert(real_path(work), problem.clone()),
-        None => problems.remove(&real_path(work)),
-    };
+pub(super) fn remember(work: &Path, text: &str, records: &[OutboxRecord]) {
+    let found = (text.to_string(), in_flight(records).collect());
+    let mut all = UNCHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+    all.insert(real_path(work), found);
+}
+
+/// The lock works, so the next recovery can check.
+pub(super) fn forget(work: &Path) {
+    let mut all = UNCHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+    all.remove(&real_path(work));
+}
+
+/// What that recovery said, while one of its rows is still as it was. Another row
+/// that is being sent was not its subject. This takes no lock and creates no file.
+pub(super) fn left_unchecked(work: &Path, records: &[OutboxRecord]) -> Option<String> {
+    let all = UNCHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+    let (text, rows) = all.get(&real_path(work))?;
+    let still = in_flight(records).any(|row| rows.contains(&row));
+    still.then(|| text.clone())
 }
 
 fn real_path(work: &Path) -> PathBuf {
@@ -101,16 +117,6 @@ pub(super) fn path(work: &Path) -> Result<PathBuf, String> {
 
 /// `None` when another process holds the lock in the other way.
 fn lock(
-    lease: &PathTransactionLease,
-    work: &Path,
-    try_lock: fn(&File) -> Result<(), TryLockError>,
-) -> Result<Option<SendLock>, String> {
-    let locked = lock_file(lease, work, try_lock);
-    remember(work, locked.as_ref().err());
-    locked
-}
-
-fn lock_file(
     lease: &PathTransactionLease,
     work: &Path,
     try_lock: fn(&File) -> Result<(), TryLockError>,
@@ -151,7 +157,9 @@ fn unusable(path: &Path, err: String) -> String {
 
 /// Held from before the note is marked until the row is no longer `syncing`.
 pub(super) fn sending(lease: &PathTransactionLease, work: &Path) -> Result<SendLock, String> {
-    lock(lease, work, File::try_lock_shared)?.ok_or_else(|| {
+    let lock = lock(lease, work, File::try_lock_shared)?;
+    forget(work);
+    lock.ok_or_else(|| {
         "Another Maru process is checking the interrupted requests of this workspace".into()
     })
 }

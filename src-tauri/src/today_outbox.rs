@@ -245,6 +245,10 @@ pub struct DrainOutcome {
     /// What stopped the run after it had started on its requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why this run could not use the send lock. The reason of each request that it
+    /// held for that contains this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_problem: Option<String>,
     /// The person chose the rows of this run, so a hold writes none of them.
     #[serde(skip)]
     chosen: bool,
@@ -292,6 +296,12 @@ pub struct UnfinishedRequest {
     /// Another sync had the request, so its row says more about it than this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub other_sync: bool,
+    /// The row as the run left it, if it could be read. The run's own later writes
+    /// carry its start time. A row that differs was changed by something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 impl DrainOutcome {
@@ -303,6 +313,8 @@ impl DrainOutcome {
             other_sync: reason == OTHER_SYNC,
             reason,
             sign_in_required: false,
+            updated_at: Some(record.updated_at.clone()),
+            attempts: record.attempts,
         });
     }
 
@@ -510,10 +522,6 @@ pub struct OutboxListing {
     /// Why Maru cannot tell if the `syncing` rows are still being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<String>,
-    /// What was wrong with the send lock. `unchecked` and the reason of each held
-    /// request can name it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unchecked_cause: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -901,11 +909,19 @@ fn recover_admitted(
             nobody_sends = Some(send_lock::nobody_sends(lease, work));
         }
     }
-    let unchecked = nobody_sends.and_then(Result::err);
-    (
-        recovery,
-        unchecked.map(|error| send_lock::unchecked(&error)),
-    )
+    let unchecked = match nobody_sends {
+        None => None,
+        Some(Ok(_)) => {
+            send_lock::forget(work);
+            None
+        }
+        Some(Err(error)) => {
+            let text = send_lock::unchecked(&error);
+            send_lock::remember(work, &text, &list_records(work).unwrap_or_default());
+            Some(text)
+        }
+    };
+    (recovery, unchecked)
 }
 
 fn recover_rows(
@@ -1616,6 +1632,7 @@ fn drain_record(
                 match send_lock::sending(lease, work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
+                        run.lock_problem = Some(error.clone());
                         let later = if sync_takes(&current) {
                             ", or leave this request to a later sync"
                         } else {
@@ -2248,6 +2265,8 @@ fn drain_rows(
                 ),
                 sign_in_required: false,
                 other_sync: false,
+                updated_at: None,
+                attempts: 0,
             });
         }
     }
@@ -2410,6 +2429,8 @@ fn drain_rows(
                         reason: error.clone(),
                         sign_in_required: true,
                         other_sync: false,
+                        updated_at: Some(record.updated_at.clone()),
+                        attempts: record.attempts,
                     });
                 } else {
                     outcome.failed += 1;
@@ -2463,6 +2484,8 @@ fn drain_rows(
                 reason: stored.last_error.clone().unwrap_or_default(),
                 sign_in_required,
                 other_sync: false,
+                updated_at: Some(stored.updated_at.clone()),
+                attempts: stored.attempts,
             });
         }
         match status {
@@ -2568,11 +2591,7 @@ pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String
             record.last_error = Some(send_gate::shown_reason(record));
         }
     }
-    listing.unchecked_cause = send_lock::last_problem(&work);
-    let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
-    if listing.records.iter().any(in_flight) {
-        listing.unchecked = listing.unchecked_cause.as_deref().map(send_lock::unchecked);
-    }
+    listing.unchecked = send_lock::left_unchecked(&work, &listing.records);
     Ok(listing)
 }
 

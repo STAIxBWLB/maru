@@ -534,9 +534,16 @@ export interface UnfinishedRequest {
   signInRequired: boolean;
   /** Another sync had the request, so its row says more about it than this. */
   otherSync?: boolean;
+  /** The row as the run left it, if it could be read. The run's own later writes
+   *  carry its start time. */
+  updatedAt?: string;
+  attempts?: number;
 }
 
 export interface DrainOutcome {
+  /** Why the run could not use the send lock. The reason of each request that it
+   *  held for that contains this text. */
+  lockProblem?: string;
   drained: number;
   failed: number;
   blocked: number;
@@ -743,9 +750,6 @@ export interface OutboxListing {
   records: OutboxRecord[];
   unreadable: { file: string; reason: string }[];
   unchecked?: string;
-  /** What was wrong with the send lock. `unchecked` and the reason of each held
-   *  request can name it. */
-  uncheckedCause?: string;
 }
 
 export async function readTaskIntegrations(workPath: string): Promise<OutboxListing> {

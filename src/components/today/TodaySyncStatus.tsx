@@ -48,6 +48,7 @@ import {
   claimSync,
   finishSyncRun,
   followRequests,
+  nextRead,
   releaseSync,
   startSyncRun,
   type SyncRun,
@@ -174,7 +175,6 @@ function WorkspaceSyncStatus() {
   /** Files of the outbox that cannot be read. Their requests are in no list. */
   const [unreadable, setUnreadable] = useState<OutboxListing["unreadable"]>([]);
   const [unchecked, setUnchecked] = useState<string>();
-  const [uncheckedCause, setUncheckedCause] = useState<string>();
   /** The last read of the requests failed: what is on screen can be old, or missing. */
   const [listError, setListError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
@@ -193,15 +193,15 @@ function WorkspaceSyncStatus() {
   const readRequests = useCallback(async (): Promise<OutboxListing> => {
     if (!workPath) return { records: [], unreadable: [] };
     const seq = ++readSeq.current;
+    const read = nextRead();
     try {
       const current = await readTaskIntegrations(workPath);
       if (seq === readSeq.current) {
         setRecords(current.records);
         setUnreadable(current.unreadable);
         setUnchecked(current.unchecked);
-        setUncheckedCause(current.uncheckedCause);
         setListError(null);
-        followRequests(workPath, current);
+        followRequests(workPath, current, read);
       }
       return current;
     } catch (reason) {
@@ -240,7 +240,7 @@ function WorkspaceSyncStatus() {
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
-    const live = run?.unfinished.filter(({ id }) => run.later?.[id] !== "ended") ?? [];
+    const live = run?.unfinished.filter(({ id }) => run.later?.[id] !== null) ?? [];
     return new Map(live.map((entry) => [entry.id, entry]));
   }, [run]);
 
@@ -251,6 +251,12 @@ function WorkspaceSyncStatus() {
     [records, entries],
   );
 
+  /** How the list has a request, for a run that was rejected and says nothing. */
+  const rowState = (id: string): Pick<UnfinishedRequest, "updatedAt" | "attempts"> => {
+    const row = records.find((record) => record.id === id);
+    return { updatedAt: row?.updatedAt, attempts: row?.attempts };
+  };
+
   /** Send these requests and no other. */
   const send = async (control: SyncRun["control"], ids: string[]): Promise<SyncRun> => {
     const at = new Date().toISOString();
@@ -260,6 +266,7 @@ function WorkspaceSyncStatus() {
       return {
         ...nothing,
         error: outcome.error,
+        lockProblem: outcome.lockProblem,
         refused: outcome.refused ?? [],
         drained: outcome.drained,
         unfinished: outcome.unfinished ?? [],
@@ -268,6 +275,7 @@ function WorkspaceSyncStatus() {
       // Maru rejects the call only when it sent nothing.
       const error = ipcErrorMessage(reason);
       const unfinished = ids.map((id) => ({
+        ...rowState(id),
         id,
         relPath: "",
         state: "notSent" as const,
@@ -405,19 +413,22 @@ function WorkspaceSyncStatus() {
 
   const live = [...entries.values()];
   const reasons = reasonLines(live, run?.error);
-  // Several lines can share one cause: the line about the interrupted request names
-  // it, or else the first of these.
-  const shared = uncheckedCause ? `${uncheckedCause}. ` : null;
-  const naming = unchecked ? null : reasons.find(({ reason }) => shared && reason.includes(shared));
-  const problems = reasons.map((line) =>
-    shared && line !== naming && !(unchecked && line.reason.includes(unchecked))
-      ? { ...line, reason: line.reason.replace(shared, "") }
-      : line,
-  );
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
   // A request that names an error says it with its note.
   const errorLines = (run?.error?.split("\n") ?? []).filter(
     (line) => !reasons.some(({ reason }) => reason.includes(line)),
+  );
+  // Several lines can share one cause: the line about the interrupted request names
+  // it, or else the first of these.
+  const cause = run?.lockProblem;
+  const names = (text?: string) => Boolean(cause && text?.includes(cause));
+  const naming = [unchecked, ...errorLines].some(names)
+    ? null
+    : reasons.find(({ reason }) => names(reason));
+  const problems = reasons.map((line) =>
+    line === naming || !names(line.reason)
+      ? line
+      : { ...line, reason: line.reason.replace(`${cause}. `, "") },
   );
   const succeeded =
     run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;

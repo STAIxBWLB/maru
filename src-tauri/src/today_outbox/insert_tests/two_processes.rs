@@ -332,22 +332,25 @@ fn the_list_tells_why_an_interrupted_request_could_not_be_checked() {
     let unchecked = || read_task_integrations(fx.work_path()).unwrap().unchecked;
     assert_eq!(unchecked(), None);
 
-    // Held requests share the cause, also without an interrupted one.
-    fx.run(&fx.gws("gws", CREATED), NOW);
-    let listing = read_task_integrations(fx.work_path()).unwrap();
-    let cause = listing.unchecked_cause.unwrap();
-    assert!(listing.records[0]
-        .last_error
-        .as_ref()
-        .unwrap()
-        .contains(&format!("{cause}. ")));
-    assert_eq!(listing.unchecked, None);
+    // A run that cannot send finds the same problem, but leaves no interrupted row.
+    let outcome = fx.run(&fx.gws("gws", CREATED), NOW);
+    let problem = outcome.lock_problem.unwrap();
+    let held = list_records(fx.work()).unwrap().remove(0);
+    assert!(held.last_error.unwrap().contains(&format!("{problem}. ")));
+    let sent = fx.interrupted("tasks/active/sent.md");
+    assert_eq!(unchecked(), None);
+    fs::remove_file(record_path(fx.work(), &sent.id)).unwrap();
 
     let row = fx.interrupted("tasks/active/task.md");
     let before = fs::read(record_path(fx.work(), &row.id)).unwrap();
     let error = recover_outbox(fx.work()).unwrap_err();
     assert_eq!(unchecked(), Some(error));
     assert_eq!(fs::read(record_path(fx.work(), &row.id)).unwrap(), before);
+
+    // Another process finishes it and sends it again, which nobody has to check.
+    fx.stored(row.clone(), |row| row.updated_at = LATER.into());
+    assert_eq!(unchecked(), None);
+    write_record(fx.work(), &row).unwrap();
 
     // Mended: the next recovery finds out, also while another process sends.
     fs::remove_dir(fx.lock_file()).unwrap();
