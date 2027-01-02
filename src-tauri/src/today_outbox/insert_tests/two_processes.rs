@@ -349,6 +349,24 @@ fn reading_the_list_creates_no_lock_file() {
     assert_eq!((fx.lock_file().exists(), atask.exists()), (false, false));
 }
 
+/// A process of its own, because the folder goes when the process of the tests ends.
+#[cfg(unix)]
+#[test]
+fn a_test_run_leaves_no_lock_folder_behind() {
+    let tmp = tempfile::tempdir().unwrap();
+    let test = concat!(module_path!(), "::reading_the_list_creates_no_lock_file");
+    let test = test.split_once("::").unwrap().1;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test])
+        .env("TMPDIR", tmp.path())
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(text.contains("1 passed"), "{text}");
+    let left: Vec<_> = fs::read_dir(tmp.path()).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// The own request is no interrupted one that this process could not check.
 #[test]
 fn a_lock_that_works_again_ends_the_reason_when_a_request_is_sent() {
