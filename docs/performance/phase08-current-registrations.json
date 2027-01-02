@@ -2338,7 +2338,7 @@
     },
     {
       "path": "src-tauri/src/inbox.rs",
-      "sha256": "566af02f52f23b9c3a1bbb0ce0d745324225fd6535ae44672cb02062104a43ab"
+      "sha256": "5900f930ee615e7b87c8b84aa4218b5f1792bf382c6e308838c7a93a384a5aeb"
     },
     {
       "path": "src-tauri/src/inbox_classifier.rs",
@@ -2346,7 +2346,7 @@
     },
     {
       "path": "src-tauri/src/inbox_settings.rs",
-      "sha256": "f871d653e35ebb768b5d7479356befda26b6dda96e80e09d3f54d0b267bedf71"
+      "sha256": "e26d35958a42458604bd1e47b68d36d9720f79c57d11331f302f8d6885a5c927"
     },
     {
       "path": "src-tauri/src/inbox_watcher.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "d71a9dc21b271618ce51bf2926d6b3e5dc549329"
+  "sourceCommit": "9a3d5f16f5d0b29a54d1162e9ab5765dbacbe5a7"
 }
