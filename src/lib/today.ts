@@ -503,6 +503,8 @@ export interface WebActionsOutcome {
   /** Requests of the accepted actions that have not been sent, for the drain
    *  that follows. */
   outboxIds: string[];
+  /** Every request of this apply, also one that `outboxIds` misses. */
+  queuedIds?: string[];
   /** Why `outboxIds` may miss some of them. The actions are applied. */
   listProblem?: string | null;
 }
@@ -523,8 +525,9 @@ export interface RefusedInsert {
 export interface UnfinishedRequest {
   id: string;
   relPath: string;
-  /** `held`: Maru did not send it, or Google confirmed it and Maru could not save
-   *  that. `failed`: the send did not succeed.
+  /** `held`: Maru did not send it, or it was sent and Maru could not save the
+   *  answer or does not know it; `reason` says which. `failed`: the send did not
+   *  succeed.
    *  `notSent`: the run did not get to it. */
   state: "held" | "failed" | "notSent";
   reason: string;

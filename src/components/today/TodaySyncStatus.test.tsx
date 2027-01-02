@@ -461,6 +461,7 @@ describe("TodaySyncStatus", () => {
     vi.mocked(webActionsApply).mockResolvedValue({
       ...APPLIED,
       outboxIds: ["ob-web", "ob-gone"],
+      queuedIds: ["ob-bad", "ob-web", "ob-gone"],
       listProblem: "Cannot read /w/ob-bad.json: bad JSON",
     });
     await act(async () => headerButton(container).click());
@@ -475,13 +476,32 @@ describe("TodaySyncStatus", () => {
     expect(results(container)).toContain(notice([...both, gone]));
     await press("today.sync.refresh");
     expect(results(container)).toContain(notice(both));
-    // The file counts, not its error: one file changes its error, and another file
-    // has the error that the repaired one had.
+    // The ID counts: one file changes its error, and two other files have the error
+    // of the repaired one and a part of its name.
     const denied = { file: "/w/ob-bad.json", reason: "denied" };
-    const other = { file: "/w/ob-other.json", reason: "cut off" };
-    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [denied, other]));
+    const others = ["/w/ob-other.json", "/w/web.json"].map((file) => ({ file, reason: "cut off" }));
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [denied, ...others]));
     await press("today.sync.refresh");
     expect(results(container)).toContain(notice(["Cannot read /w/ob-bad.json: denied"]));
+  });
+
+  it("names an unreadable request of the apply when the folder can be read again", async () => {
+    const container = await renderSection([], [webAction()]);
+    vi.mocked(webActionsApply).mockResolvedValue({ ...APPLIED, outboxIds: ["ob-web", "ob-bad"] });
+    await act(async () => headerButton(container).click());
+    vi.mocked(readTaskIntegrations).mockRejectedValue("Cannot list the folder");
+    await press("today.sync.web.apply");
+    expect(results(container).join()).toContain("Cannot list the folder");
+    vi.mocked(readTaskIntegrations).mockResolvedValue(
+      listing(
+        [record({ id: "ob-web", status: "ready" })],
+        [{ file: "/w/ob-bad.json", reason: "bad JSON" }],
+      ),
+    );
+    await press("today.sync.refresh");
+    const question = document.querySelector('[role="dialog"] [role="alert"]');
+    expect(question?.textContent).toContain("Cannot read /w/ob-bad.json: bad JSON");
+    expect(dialogRows()).toHaveLength(1);
   });
 
   it("does not ask when no applied change has a request", async () => {
