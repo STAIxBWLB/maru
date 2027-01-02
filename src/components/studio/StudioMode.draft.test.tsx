@@ -121,6 +121,22 @@ describe("the Studio draft and the header of its note", () => {
     expect([state.bodyDraft, state.bodyIsText]).toEqual(["Old\r\n", true]);
   });
 
+  it("takes a header that Apply gave the note out of the draft", async () => {
+    const draft = "---\ntitle: B\n---\nMine";
+    apply.mockResolvedValue({ ...note, content: `${draft}\n` });
+    await open({ currentStep: "sections", bodyDraft: draft });
+    await press("studio.sections.apply");
+    expect((await saved()).bodyDraft).toBe("Mine\n");
+
+    // The note had a header: the same lines are text.
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    apply.mockResolvedValue({ ...note, content: `---\ntitle: A\n---\n${draft}\n` });
+    await open({ currentStep: "sections", bodyDraft: draft });
+    await press("studio.sections.apply");
+    expect((await saved()).bodyDraft).toBe(draft);
+  });
+
   it("takes the draft from the text of the note after Package and after Create source", async () => {
     freeze.mockResolvedValue({ document: note, snapshotPath: "/s.md", snapshotRelPath: "s.md" });
     await open({ currentStep: "package", bodyDraft: "Mine" });

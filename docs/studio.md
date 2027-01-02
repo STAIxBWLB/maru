@@ -64,7 +64,9 @@ ends at the next line that is `---` and nothing else, and the blank lines below
 it belong to the header. `studioText` in `src/lib/studio.ts` takes the draft
 from it, `text_start` in `studio/mod.rs` keeps what is above it, and
 `src-tauri/testdata/studio-text.json` holds both to the same answers. The body
-of the vault reader is not used, because it takes some headers for text.
+of the vault reader is not used, because it takes some headers for text. A
+header written in the draft of a note without one leaves the draft on Apply,
+because the note has it then.
 
 `bodyIsText: true` in the state says that the draft is only text. A state of an
 older version has no such field and its draft can hold the header. When it is

@@ -596,7 +596,15 @@ export function StudioMode({
     }
     setBusyAction("apply");
     try {
-      return await onApplyBody(state.source.documentPath, state.bodyDraft);
+      const applied = state.bodyDraft;
+      const document = await onApplyBody(state.source.documentPath, applied);
+      const text = document ? studioText(document.content) : applied;
+      // A header that was written in the draft of a note without one is the header of the
+      // note now. Left in the draft, the next Apply would write it again.
+      if (text.trimEnd() !== applied.trimEnd()) {
+        patchState((prev) => (prev.bodyDraft === applied ? { ...prev, bodyDraft: text } : prev));
+      }
+      return document;
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       return null;
