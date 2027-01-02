@@ -289,6 +289,9 @@ pub struct UnfinishedRequest {
     pub state: UnfinishedState,
     pub reason: String,
     pub sign_in_required: bool,
+    /// Another sync had the request, so its row says more about it than this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_sync: bool,
 }
 
 impl DrainOutcome {
@@ -297,6 +300,7 @@ impl DrainOutcome {
             id: record.id.clone(),
             rel_path: record.task_path.clone(),
             state,
+            other_sync: reason == OTHER_SYNC,
             reason,
             sign_in_required: false,
         });
@@ -506,7 +510,8 @@ pub struct OutboxListing {
     /// Why Maru cannot tell if the `syncing` rows are still being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<String>,
-    /// The part of `unchecked` that the reason of a held request can name as well.
+    /// What was wrong with the send lock. `unchecked` and the reason of each held
+    /// request can name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked_cause: Option<String>,
 }
@@ -2242,6 +2247,7 @@ fn drain_rows(
                     entry.reason
                 ),
                 sign_in_required: false,
+                other_sync: false,
             });
         }
     }
@@ -2403,6 +2409,7 @@ fn drain_rows(
                         },
                         reason: error.clone(),
                         sign_in_required: true,
+                        other_sync: false,
                     });
                 } else {
                     outcome.failed += 1;
@@ -2455,6 +2462,7 @@ fn drain_rows(
                 },
                 reason: stored.last_error.clone().unwrap_or_default(),
                 sign_in_required,
+                other_sync: false,
             });
         }
         match status {
@@ -2560,9 +2568,9 @@ pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String
             record.last_error = Some(send_gate::shown_reason(record));
         }
     }
+    listing.unchecked_cause = send_lock::last_problem(&work);
     let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
     if listing.records.iter().any(in_flight) {
-        listing.unchecked_cause = send_lock::last_problem(&work);
         listing.unchecked = listing.unchecked_cause.as_deref().map(send_lock::unchecked);
     }
     Ok(listing)

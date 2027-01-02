@@ -218,7 +218,10 @@ fn a_chosen_request_that_another_process_has_is_not_ended_from_its_note() {
         let outcome = chosen();
         assert_eq!((outcome.drained, outcome.unfinished.len()), (0, 1));
         let left = &outcome.unfinished[0];
-        assert_eq!(left.state, UnfinishedState::NotSent);
+        assert_eq!(
+            (left.state, left.other_sync),
+            (UnfinishedState::NotSent, usable)
+        );
         let why = if usable { "Another sync" } else { "send lock" };
         assert!(left.reason.contains(why), "{}", left.reason);
         let after = files.each_ref().map(|file| fs::read(file).unwrap());
@@ -329,6 +332,17 @@ fn the_list_tells_why_an_interrupted_request_could_not_be_checked() {
     let unchecked = || read_task_integrations(fx.work_path()).unwrap().unchecked;
     assert_eq!(unchecked(), None);
 
+    // Held requests share the cause, also without an interrupted one.
+    fx.run(&fx.gws("gws", CREATED), NOW);
+    let listing = read_task_integrations(fx.work_path()).unwrap();
+    let cause = listing.unchecked_cause.unwrap();
+    assert!(listing.records[0]
+        .last_error
+        .as_ref()
+        .unwrap()
+        .contains(&format!("{cause}. ")));
+    assert_eq!(listing.unchecked, None);
+
     let row = fx.interrupted("tasks/active/task.md");
     let before = fs::read(record_path(fx.work(), &row.id)).unwrap();
     let error = recover_outbox(fx.work()).unwrap_err();
@@ -359,20 +373,24 @@ fn reading_the_list_creates_no_lock_file() {
     assert_eq!((fx.lock_file().exists(), atask.exists()), (false, false));
 }
 
-/// A process of its own, because the folder goes when the process of the tests ends.
+/// Run one test in a process of its own, which has its own lock folder.
+#[cfg(unix)]
+fn alone(test: &str, tmp: &Path) {
+    let module = module_path!().split_once("::").unwrap().1;
+    let run = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{test}"), "--include-ignored"])
+        .env("TMPDIR", tmp)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success() && text.contains("1 passed"), "{text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_test_run_leaves_no_lock_folder_behind() {
     let tmp = tempfile::tempdir().unwrap();
-    let test = concat!(module_path!(), "::reading_the_list_creates_no_lock_file");
-    let test = test.split_once("::").unwrap().1;
-    let run = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", test])
-        .env("TMPDIR", tmp.path())
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&run.stdout);
-    assert!(text.contains("1 passed"), "{text}");
+    alone("reading_the_list_creates_no_lock_file", tmp.path());
     let left: Vec<_> = fs::read_dir(tmp.path()).unwrap().flatten().collect();
     assert!(left.is_empty(), "{left:?}");
 }
@@ -474,4 +492,46 @@ fn a_lock_file_that_was_not_announced_is_not_created() {
     .unwrap();
     assert!(!lock.exists());
     assert!(fx.sending().is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_lock_folder_that_cannot_be_read_stops_the_requests_that_need_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    alone("with_a_lock_folder_that_cannot_be_read", tmp.path());
+}
+
+/// Files can be made in the folder, but no transaction can name them. All tests of a
+/// process share the folder.
+#[cfg(unix)]
+#[test]
+#[ignore = "changes the lock folder; the test above runs it in a process of its own"]
+fn with_a_lock_folder_that_cannot_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    fx.note("tasks/active/ready.md", NOTE);
+    let ready = fx.insert("tasks/active/ready.md");
+    let interrupted = fx.interrupted("tasks/active/task.md");
+    // The task is open again, so its note ends the completion without a call.
+    let linked = fx.row("tasks/active/linked.md", OutboxStatus::Ready, None);
+    fx.set(&linked.task_path, "googleTaskId", Some("g-9"));
+    let linked = fx.stored(linked, |record| {
+        record.op = OutboxOp::Complete;
+        record.google_task_id = "g-9".into();
+    });
+    let lock = fx.lock_file();
+    let folder = lock.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o300)).unwrap();
+
+    let outcome = fx.run(&fx.gws("gws", CREATED), NOW);
+    fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!lock.exists());
+    assert_eq!(fx.calls(""), 0);
+    assert_eq!(fx.record(&linked.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.record(&interrupted.id).status, OutboxStatus::Syncing);
+    let reason = fx.record(&ready.id).last_error.unwrap();
+    for text in [reason, outcome.error.unwrap()] {
+        assert!(text.contains("Permission denied"), "{text}");
+    }
 }

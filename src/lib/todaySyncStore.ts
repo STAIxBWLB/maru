@@ -3,7 +3,12 @@
 // a run did, and that it still runs, is kept here and not in the component.
 
 import { useCallback, useSyncExternalStore } from "react";
-import type { RefusedInsert, UnfinishedRequest, WebActionsOutcome } from "./today";
+import type {
+  OutboxListing,
+  RefusedInsert,
+  UnfinishedRequest,
+  WebActionsOutcome,
+} from "./today";
 
 /** What the last run did. */
 export interface SyncRun {
@@ -20,6 +25,10 @@ export interface SyncRun {
   drained: number;
   /** Every chosen request the run did not finish. */
   unfinished: UnfinishedRequest[];
+  /** What became of an unfinished request since. `sending`: another process sends
+   *  it, and the answer of this run stays. `ended`: that answer is out of date, also
+   *  when the request is sent once more. */
+  later?: Record<string, "sending" | "ended">;
 }
 
 export interface SyncResult {
@@ -81,6 +90,33 @@ export function releaseSync(workPath: string): void {
 export function finishSyncRun(workPath: string, result: Partial<SyncResult> = {}): void {
   updateSync(workPath, { ...result, busy: false });
   requestsChanged(workPath);
+}
+
+/** Compare the last run with a later list of the requests. The run's own writes
+ *  carry its start time. */
+export function followRequests(workPath: string, listing: OutboxListing): void {
+  const { run } = stateOf(workPath);
+  if (!run) return;
+  const later = { ...run.later };
+  for (const { id, otherSync } of run.unfinished) {
+    if (later[id] === "ended") continue;
+    const record = listing.records.find((row) => row.id === id);
+    if (!record) {
+      // A sent request can lose its file. One that cannot be read is no such case.
+      const unread = listing.unreadable.some(({ file }) => file.endsWith(`${id}.json`));
+      if (later[id] && !unread) later[id] = "ended";
+      continue;
+    }
+    const age = Date.parse(record.updatedAt) - Date.parse(run.at);
+    if (record.status !== "syncing") {
+      if (later[id] || age > 0 || record.status === "synced") later[id] = "ended";
+    } else if (age > 0 || otherSync || (age < 0 && !listing.unchecked)) {
+      later[id] = "sending";
+    }
+  }
+  if (run.unfinished.some(({ id }) => later[id] !== run.later?.[id])) {
+    updateSync(workPath, { run: { ...run, later } });
+  }
 }
 
 /** Call this after anything that can queue, send or end a request. */

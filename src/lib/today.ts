@@ -532,6 +532,8 @@ export interface UnfinishedRequest {
   state: "held" | "failed" | "notSent";
   reason: string;
   signInRequired: boolean;
+  /** Another sync had the request, so its row says more about it than this. */
+  otherSync?: boolean;
 }
 
 export interface DrainOutcome {
@@ -741,7 +743,8 @@ export interface OutboxListing {
   records: OutboxRecord[];
   unreadable: { file: string; reason: string }[];
   unchecked?: string;
-  /** The part of `unchecked` that the reason of a held request can name as well. */
+  /** What was wrong with the send lock. `unchecked` and the reason of each held
+   *  request can name it. */
   uncheckedCause?: string;
 }
 

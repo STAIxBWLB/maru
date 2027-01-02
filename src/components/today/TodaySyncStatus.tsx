@@ -47,6 +47,7 @@ import {
 import {
   claimSync,
   finishSyncRun,
+  followRequests,
   releaseSync,
   startSyncRun,
   type SyncRun,
@@ -70,18 +71,6 @@ function insertNames(record: OutboxRecord): { line: string; field: string } {
   return record.op === "calendarUpsert"
     ? { line: `calendarEventInsert: ${record.id}`, field: "calendarEventId" }
     : { line: `googleTaskInsert: ${record.id}`, field: "googleTaskId" };
-}
-
-/** A later sync has changed the row, so the answer of the run is out of date.
- *  The run's own writes carry its start time. */
-function changedSince(record: OutboxRecord, run: SyncRun): boolean {
-  return Date.parse(record.updatedAt) > Date.parse(run.at);
-}
-
-/** Another Maru process took the request after the run: its answer stays, and the
- *  row shows what happens now. */
-function sentSince(record: OutboxRecord, run: SyncRun | null): boolean {
-  return record.status === "syncing" && run !== null && changedSince(record, run);
 }
 
 /** One error of a run can join several, one below the other (today_outbox.rs). */
@@ -212,6 +201,7 @@ function WorkspaceSyncStatus() {
         setUnchecked(current.unchecked);
         setUncheckedCause(current.uncheckedCause);
         setListError(null);
+        followRequests(workPath, current);
       }
       return current;
     } catch (reason) {
@@ -250,13 +240,9 @@ function WorkspaceSyncStatus() {
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
-    const byId = new Map(run?.unfinished.map((entry) => [entry.id, entry]));
-    for (const record of records) {
-      if (!run || sentSince(record, run)) continue;
-      if (record.status === "synced" || changedSince(record, run)) byId.delete(record.id);
-    }
-    return byId;
-  }, [records, run]);
+    const live = run?.unfinished.filter(({ id }) => run.later?.[id] !== "ended") ?? [];
+    return new Map(live.map((entry) => [entry.id, entry]));
+  }, [run]);
 
   const problemCount = useMemo(
     () =>
@@ -418,19 +404,20 @@ function WorkspaceSyncStatus() {
   }
 
   const live = [...entries.values()];
-  // The line about the interrupted request names the cause that both share.
-  const withoutCause = (reason: string) =>
-    unchecked && uncheckedCause && !reason.includes(unchecked)
-      ? reason.replace(`${uncheckedCause}. `, "")
-      : reason;
-  const problems = reasonLines(
-    live.map((entry) => ({ ...entry, reason: withoutCause(entry.reason) })),
-    run?.error,
+  const reasons = reasonLines(live, run?.error);
+  // Several lines can share one cause: the line about the interrupted request names
+  // it, or else the first of these.
+  const shared = uncheckedCause ? `${uncheckedCause}. ` : null;
+  const naming = unchecked ? null : reasons.find(({ reason }) => shared && reason.includes(shared));
+  const problems = reasons.map((line) =>
+    shared && line !== naming && !(unchecked && line.reason.includes(unchecked))
+      ? { ...line, reason: line.reason.replace(shared, "") }
+      : line,
   );
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
   // A request that names an error says it with its note.
   const errorLines = (run?.error?.split("\n") ?? []).filter(
-    (line) => !problems.some((problem) => problem.reason.includes(line)),
+    (line) => !reasons.some(({ reason }) => reason.includes(line)),
   );
   const succeeded =
     run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;
@@ -556,7 +543,9 @@ function WorkspaceSyncStatus() {
           </div>
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
-              const entry = sentSince(record, run) ? undefined : entries.get(record.id);
+              // What another process does with the request now, the row says itself.
+              const said = entries.get(record.id);
+              const entry = said?.otherSync || run?.later?.[record.id] ? undefined : said;
               const problem = PROBLEM_STATUSES.has(record.status);
               // The last run says what the row is; its stored status and text may
               // be older.

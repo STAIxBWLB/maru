@@ -59,22 +59,26 @@ fn lock_dir() -> Result<PathBuf, String> {
 }
 
 /// Why this process could not use the lock of a workspace the last time it tried.
+/// Named by the workspace, because the path of the lock can be the problem.
 static PROBLEMS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Mutex::default);
 
 /// The problem of the last use of the lock in this process. Reading it takes no
 /// lock and creates no file.
 pub(super) fn last_problem(work: &Path) -> Option<String> {
-    let path = path(work).ok()?;
     let problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
-    problems.get(&path).cloned()
+    problems.get(&real_path(work)).cloned()
 }
 
-fn remember(path: &Path, problem: Option<&String>) {
+fn remember(work: &Path, problem: Option<&String>) {
     let mut problems = PROBLEMS.lock().unwrap_or_else(PoisonError::into_inner);
     match problem {
-        Some(problem) => problems.insert(path.to_path_buf(), problem.clone()),
-        None => problems.remove(path),
+        Some(problem) => problems.insert(real_path(work), problem.clone()),
+        None => problems.remove(&real_path(work)),
     };
+}
+
+fn real_path(work: &Path) -> PathBuf {
+    work.canonicalize().unwrap_or_else(|_| work.to_path_buf())
 }
 
 /// The lock file for the path set of a transaction that can take the lock. `None`
@@ -101,6 +105,16 @@ fn lock(
     work: &Path,
     try_lock: fn(&File) -> Result<(), TryLockError>,
 ) -> Result<Option<SendLock>, String> {
+    let locked = lock_file(lease, work, try_lock);
+    remember(work, locked.as_ref().err());
+    locked
+}
+
+fn lock_file(
+    lease: &PathTransactionLease,
+    work: &Path,
+    try_lock: fn(&File) -> Result<(), TryLockError>,
+) -> Result<Option<SendLock>, String> {
     let path = path(work)?;
     let open = || {
         fs::create_dir_all(path.parent().unwrap_or(&path))?;
@@ -111,28 +125,26 @@ fn lock(
             .write(true)
             .open(&path)
     };
-    // A path that could not be announced can be a usable one by now. Creating the
+    // A path that could not be announced can still be one that opens. Creating the
     // file then would not be ordered with the other transactions.
-    let locked = lease
+    lease
         .ensure_covered([path.clone()])
-        .map_err(|err| match announced(work) {
-            Some(_) => "its path changed meanwhile".to_string(),
-            None => err,
+        .map_err(|_| match PathTransactionRequest::new([path.clone()]) {
+            Ok(_) => "its path changed meanwhile".to_string(),
+            Err(err) => err,
         })
         .and_then(|()| open().map_err(|err| err.to_string()))
         .and_then(|file| match try_lock(&file) {
             Ok(()) => Ok(Some(SendLock { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(err)) => Err(err.to_string()),
-        });
-    let locked = locked.map_err(|err| unusable(&path, err));
-    remember(&path, locked.as_ref().err());
-    locked
+        })
+        .map_err(|err| unusable(&path, err))
 }
 
 fn unusable(path: &Path, err: String) -> String {
     format!(
-        "Cannot use the send lock {}: {err}. Check that this is a file you can write, on a disk that supports file locks",
+        "Cannot use the send lock {}: {err}. Check that you can read and write this file and its folder, on a disk that supports file locks",
         path.display()
     )
 }
