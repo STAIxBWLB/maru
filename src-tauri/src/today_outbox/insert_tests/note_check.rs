@@ -450,6 +450,12 @@ fn a_note_whose_header_has_no_end_is_held_and_keeps_its_text() {
     );
 }
 
+#[test]
+fn a_note_whose_first_line_opens_no_header_is_held_with_advice_for_that_line() {
+    let raw = format!("-{}", task("active", "Ship it", ""));
+    held_untouched(&raw, "opens no header");
+}
+
 fn held_untouched(raw: &str, cause: &str) {
     let fx = Fixture::new();
     fx.note(PATH, raw);

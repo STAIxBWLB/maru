@@ -8,6 +8,13 @@ export function splitFrontmatter(content: string): [string, string] {
   return [frontmatter, content.slice(frontmatter.length)];
 }
 
+/** The reverse of `splitFrontmatter`. A header may end the file without a line break;
+ *  a body right behind its `---` would undo the end of the header. */
+export function joinFrontmatter(frontmatter: string, body: string): string {
+  const open = frontmatter !== "" && body !== "" && !frontmatter.endsWith("\n");
+  return `${frontmatter}${open ? "\n" : ""}${body}`;
+}
+
 /** Extract all outgoing wikilink targets from content. Finds [[target]] and
  *  [[target|display]] patterns, returning just the target part. Returns a
  *  sorted, deduplicated array. */

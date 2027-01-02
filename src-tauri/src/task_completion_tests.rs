@@ -1150,7 +1150,11 @@ fn completion_guard_r1_ordinary_suffix_exit_keeps_non_utf8_and_large_body_bytes(
     large.extend(std::iter::repeat_n(255, 4 * 1024 * 1024 + 1));
     let mut below_empty = b"---\n---\nmaruCompletionRequired: true is body prose\n".to_vec();
     below_empty.extend(std::iter::repeat_n(255, 4 * 1024 * 1024 + 1));
-    for bytes in [vec![255, 0, 1], large, below_empty] {
+    let mut padded = "---\ntitle: a\n---\u{3000}\nmaruCompletionRequired: true is body prose\n"
+        .as_bytes()
+        .to_vec();
+    padded.extend(std::iter::repeat_n(255, 4 * 1024 * 1024 + 1));
+    for bytes in [vec![255, 0, 1], large, below_empty, padded] {
         let fixture = Fixture::new(&home, None);
         fs::write(fixture.work.join(TASK_PATH), &bytes).unwrap();
         crate::workspace_files::rename_workspace_entry(
@@ -1166,6 +1170,30 @@ fn completion_guard_r1_ordinary_suffix_exit_keeps_non_utf8_and_large_body_bytes(
         assert!(!fixture.work.join(TASK_PATH).exists());
         assert!(!fixture.work.join(".maru/task-completion").exists());
         assert!(!fixture.work.join(".maru/task-execution").exists());
+    }
+}
+
+#[test]
+fn completion_guard_a_line_cut_by_the_size_limit_does_not_end_the_header() {
+    let home = Home::new();
+    let limit = 4 * 1024 * 1024;
+    let filler = "a".repeat(limit - "---\n# \n---".len());
+    for (rest, refused) in [
+        (" # metadata\nmaruCompletionRequired: true\n---\n", true),
+        ("\nbody\n", false),
+    ] {
+        let fixture = Fixture::new(&home, None);
+        let content = format!("---\n# {filler}\n---{rest}");
+        fs::write(fixture.work.join(TASK_PATH), content).unwrap();
+        let moved = crate::workspace_files::rename_workspace_entry(
+            fixture.work_path(),
+            TASK_PATH.into(),
+            "task.html".into(),
+        );
+        assert_eq!(moved.is_err(), refused, "{rest}: {moved:?}");
+        if let Err(error) = moved {
+            assert!(format!("{error:?}").contains("4 MiB"), "{error:?}");
+        }
     }
 }
 

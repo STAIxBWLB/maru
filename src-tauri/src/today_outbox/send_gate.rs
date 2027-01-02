@@ -347,8 +347,9 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
         return Ok(json!({}));
     }
     let invalid = "its header is not valid YAML";
-    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|_| {
-        "no line ends its header; put a line with only \"---\" below its last property and save it"
+    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|cause| match cause {
+        "frontmatter_unclosed" => "no line ends its header; put a line with only \"---\" below its last property and save it",
+        _ => "its first line starts with \"---\" but opens no header; put only \"---\" on that line if a header follows, or an empty line above it if none does, and save it",
     })?;
     let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
     if crate::frontmatter::repeats_google_id(yaml) {

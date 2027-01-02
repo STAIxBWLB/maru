@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractOutgoingLinks, splitFrontmatter } from "./wikilinks";
+import { extractOutgoingLinks, joinFrontmatter, splitFrontmatter } from "./wikilinks";
 
 describe("splitFrontmatter", () => {
   it("returns the YAML block and body without mutating bytes", () => {
@@ -28,6 +28,22 @@ describe("splitFrontmatter", () => {
     const content = "---\ntitle: missing close\n# Body\n";
 
     expect(splitFrontmatter(content)).toEqual(["", content]);
+  });
+});
+
+describe("joinFrontmatter", () => {
+  it("keeps the header through two edits of a note that ends with it", () => {
+    const edit = (content: string, body: string) => joinFrontmatter(splitFrontmatter(content)[0], body);
+    const note = "---\ntitle: a\n---";
+
+    expect(edit(edit(note, "A"), "AB")).toBe("---\ntitle: a\n---\nAB");
+    expect(edit(note, "")).toBe(note);
+  });
+
+  it("is the reverse of splitFrontmatter", () => {
+    for (const content of ["", "Body\n", "---\na: b\n---\nBody\n", "---\na: b\n---\n\nBody\n"]) {
+      expect(joinFrontmatter(...splitFrontmatter(content))).toBe(content);
+    }
   });
 });
 

@@ -11,7 +11,7 @@ import {
 } from "../lib/kgRefs";
 import type { KgRefMatchKind } from "../lib/types";
 import type { GaejosikLintIssue } from "../lib/studio";
-import { splitFrontmatter } from "../lib/wikilinks";
+import { joinFrontmatter, splitFrontmatter } from "../lib/wikilinks";
 
 interface RichMarkdownEditorProps {
   value: string;
@@ -104,10 +104,6 @@ const richEditorSchema = BlockNoteSchema.create({
     kgRef: kgRefStyle,
   },
 });
-
-function mergeFrontmatter(frontmatter: string, body: string): string {
-  return `${frontmatter}${body}`;
-}
 
 export function RichMarkdownEditor({
   value,
@@ -207,7 +203,7 @@ export function RichMarkdownEditor({
     try {
       const [frontmatter] = splitFrontmatter(latestValueRef.current);
       const body = await editor.blocksToMarkdownLossy(editor.document);
-      const next = mergeFrontmatter(frontmatter, body);
+      const next = joinFrontmatter(frontmatter, body);
       lastEmittedValueRef.current = next;
       onChange(next);
     } catch (err) {

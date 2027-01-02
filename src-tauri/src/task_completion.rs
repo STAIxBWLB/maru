@@ -840,9 +840,12 @@ fn move_policy_header(source: &Path) -> Result<Option<Vec<u8>>, IpcError> {
         let read = reader
             .read_until(b'\n', &mut header)
             .map_err(|e| io_error("Cannot read Markdown policy header", e))?;
-        // The rule of `split_fence`. Do not parse or retain body bytes.
+        // The rule of `split_fence`. Do not parse or retain body bytes. The limit can cut
+        // a line, so a line that reaches over it counts only with its line break.
         let end = start + 3;
-        if header[start..].trim_ascii_end() == b"---" && end as u64 <= MAX_TASK_BYTES {
+        let whole = header.len() as u64 <= MAX_TASK_BYTES || header.ends_with(b"\n");
+        let closes = std::str::from_utf8(&header[start..]).is_ok_and(|v| v.trim_end() == "---");
+        if whole && closes && end as u64 <= MAX_TASK_BYTES {
             header.truncate(end);
             return Ok(Some(header));
         }
