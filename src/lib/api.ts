@@ -1580,7 +1580,10 @@ export function classifyInboxCompletion(
       ? [{ label: outcome.fileName ?? outcome.id, reason: outcome.warning }]
       : [],
   );
-  if (succeeded.length === 0) return { status: "all-failed", succeeded, failed };
+  if (succeeded.length === 0) {
+    const gone = failed.every((failure) => failure.reason === "inbox_item_missing");
+    return { status: gone ? "empty" : "all-failed", succeeded, failed };
+  }
   if (failed.length > 0) return { status: "partial-success", succeeded, failed, warnings };
   if (warnings.length > 0) return { status: "manual", succeeded, failed, warnings };
   return { status: "all-success", succeeded, failed };

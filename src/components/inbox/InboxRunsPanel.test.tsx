@@ -253,6 +253,22 @@ it("counts the items that have moved when the rest is deferred", async () => {
   expect(getError()).toBe(text("inbox.review.applySuccess"));
 });
 
+it("lets the person decide a deferred item when the review is opened again", async () => {
+  await click([...host.querySelectorAll(".inbox-decision-actions button")].find(
+    (node) => node.textContent === text("inbox.review.status.deferred"),
+  ));
+  await click(button("inbox.review.apply"));
+  expect(sent(0)).toEqual(["inbox/items/pending/b"]);
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+
+  await click(button("inbox.review.result"));
+  expect(titles()).toEqual(["Item a"]);
+  await click(button("inbox.review.status.accepted"));
+  await click(button("inbox.review.apply"));
+  expect(sent(1)).toEqual(["inbox/items/pending/a"]);
+  expect(host.querySelector(".inbox-apply-result")?.textContent).toContain("Routed 2");
+});
+
 it("leaves the word to the notice when an item has moved without a saved receipt", async () => {
   api.applyInboxDecisions.mockImplementation(async (_work: string, rows: InboxApplyDecision[]) =>
     rows.map(({ itemDir }) => ({ id: itemDir, decision: "accepted", ok: true, warning: "no receipt" })),

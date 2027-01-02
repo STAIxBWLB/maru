@@ -105,13 +105,13 @@ export function InboxRunsPanel({
         next.delete(mission.id);
         return next;
       });
-      setBundle({
-        runId: mission.id,
-        mission,
-        rawOutput: raw,
-        review,
-        decisions: createInboxItemDecisions(review),
-      });
+      const decisions = createInboxItemDecisions(review);
+      // A deferred item can still be decided when the review is opened again.
+      const { finished, gone } = getInboxRunResult(mission.id);
+      if (finished && decisions.some((decision) => !gone.has(decision.itemDir))) {
+        updateInboxRunResult(mission.id, { finished: false });
+      }
+      setBundle({ runId: mission.id, mission, rawOutput: raw, review, decisions });
       setApplyResult(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

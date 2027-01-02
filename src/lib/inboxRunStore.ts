@@ -34,7 +34,8 @@ export function updateInboxRunResult(
   for (const subscriber of subscribers) subscriber();
 }
 
-/** The items of a review as the person left them. A finished run shows all of them. */
+/** The items of a review as the person left them. A finished run shows all of them
+ *  until its review is opened again with items left. */
 export function inboxRunDecisions(
   result: InboxRunResult,
   proposals: readonly InboxItemDecision[],
