@@ -846,6 +846,8 @@ fn a_request_that_is_too_large_for_gws_does_not_stop_the_others() {
     let held = fx.record(&large.id);
     assert_eq!(held.status, OutboxStatus::RetryNeeded);
     assert!(!send_gate::insert_unconfirmed(&held));
+    // gws never started, so nothing was tried and no later time is set.
+    assert_eq!((held.attempts, &held.next_retry_at), (0, &None));
     let reason = held.last_error.unwrap();
     assert!(reason.contains(rel) && reason.contains("Shorten the title"));
     assert!(reason.len() < 1000, "{}", reason.len());
@@ -887,6 +889,15 @@ fn a_gws_that_does_not_start_is_no_attempt_when_the_line_stays_in_the_note() {
     assert!(fs::read_to_string(fx.work().join(&row.task_path))
         .unwrap()
         .contains(&row.id));
+    // The line can hold a later request for this note, so the reason names it.
+    let reason = outcome.reason_of(&row.id).unwrap();
+    for part in [
+        "cli_missing: ",
+        "Maru cannot remove the line",
+        &row.task_path,
+    ] {
+        assert!(reason.contains(part), "{reason}");
+    }
     assert!(outcome.error.unwrap().starts_with("cli_missing: "));
     let after = fx.record(&row.id);
     assert_eq!(

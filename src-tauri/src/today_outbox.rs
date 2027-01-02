@@ -530,6 +530,8 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// `list_records` for a caller that must not take a folder it cannot list for a
 /// shorter list. It also names the files that hold a request but cannot be read.
 pub(crate) fn list_all_records(work: &Path) -> Result<OutboxListing, String> {
+    #[cfg(test)]
+    send_gate::OUTBOX_READS.with(|reads| reads.set(reads.get() + 1));
     let dir = outbox_dir_for(work);
     match fs::read_dir(&dir).and_then(all_listed) {
         Ok(entries) => Ok(records_in(
@@ -1982,13 +1984,23 @@ fn drain_record(
                             "request_too_large: this request for {} is too large for gws, so nothing was sent. Shorten the title of the note; the next sync then tries again",
                             call.task_path
                         );
-                        back_off(&mut record, error)?;
+                        // No call was made, so this is no attempt and sets no new time.
+                        record.last_error = Some(error.clone());
+                        record.last_error = Some(name_control(&record, error));
+                        set_record_status_in_transaction(
+                            lease,
+                            work,
+                            &mut record,
+                            OutboxStatus::RetryNeeded,
+                            now_iso,
+                        )?;
                         return Ok(OutboxStatus::RetryNeeded);
                     }
+                    let mut error = gws_not_started(gws_bin, &err.text);
                     if let Some((before, now)) = &marked {
                         // A note that changed since then loses only the line. A line
                         // that stays names a request that still waits for this note.
-                        let _ = send_gate::replace_note(
+                        let restored = send_gate::replace_note(
                             &workspace,
                             work,
                             call.op,
@@ -1997,8 +2009,11 @@ fn drain_record(
                             before,
                         )
                         .or_else(|_| send_gate::unmark_refused(&workspace, lease, work, &call));
+                        if let Err(line) = restored {
+                            error = format!("{error}\n{line}");
+                        }
                     }
-                    run.error = Some(gws_not_started(gws_bin, &err.text));
+                    run.error = Some(error);
                     write_record_in_transaction(lease, work, before)?;
                     return Ok(OutboxStatus::Ready);
                 }
