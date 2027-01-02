@@ -524,8 +524,11 @@ fn test_a_first_property_that_starts_with_the_fence_is_not_an_empty_header() {
 fn test_only_a_line_of_its_own_ends_a_header() {
     for close in ["---", "--- ", "---\r"] {
         let content = format!("---\ntitle: a\n{close}\n# Test\n");
-        let (yaml, _) = crate::frontmatter::split_yaml(&content).unwrap();
-        assert_eq!(yaml, "title: a\n", "{close:?}");
+        let split = crate::frontmatter::split_yaml(&content);
+        assert_eq!(split, Ok(("title: a\n", "\n# Test\n")), "{close:?}");
+        let value = Some(FrontmatterValue::String("b".to_string()));
+        let updated = update_frontmatter_content(&content, "title", value).unwrap();
+        assert_eq!(updated, format!("---\ntitle: b\n{close}\n# Test\n"));
     }
     assert!(crate::frontmatter::split_yaml("---\ntitle: a\n---").is_ok());
     for line in ["----", "---x", "--- x", " ---"] {

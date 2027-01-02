@@ -19,7 +19,8 @@
 // The vault stamp hashes the note *identities* in the vault scan cache
 // (.maru/cache/workspace-index-v4.json) — rel_path + title + aliases, sorted —
 // so it changes only when a note is added, removed, renamed, retitled or
-// re-aliased. Identical identity sets stamp equal, so no-change rescans do NOT
+// re-aliased, or when Maru reads notes in another way (VAULT_CACHE_VERSION).
+// Identical identity sets stamp equal, so no-change rescans do NOT
 // invalidate this cache, and neither does editing the body of an unrelated
 // note (which cannot change what this document matches). Known gap: a vault
 // change that no scan_vault call has picked up yet (watcher debounce window)
@@ -37,7 +38,7 @@ use crate::atomic_file::{
 };
 use crate::vault::{
     normalize_existing_dir, read_vault_cache_in_transaction, resolve_inside_vault,
-    scan_vault_in_transaction, vault_cache_path, VaultEntry,
+    scan_vault_in_transaction, vault_cache_path, VaultEntry, VAULT_CACHE_VERSION,
 };
 use chrono::Utc;
 use regex::Regex;
@@ -302,6 +303,8 @@ fn vault_stamp(lease: &PathTransactionLease, work: &Path) -> String {
         })
         .collect();
     ids.sort();
+    // A map that was made with another way to read a note is not used.
+    ids.insert(0, VAULT_CACHE_VERSION.to_string());
     sha256_hex(ids.join("\n").as_bytes())
 }
 
@@ -1024,6 +1027,23 @@ mod tests {
             recomputed.computed_at, "sentinel",
             "vault change must recompute"
         );
+    }
+
+    #[test]
+    fn a_map_from_another_way_to_read_notes_is_made_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (temp, work) = workspace();
+        write_file(temp.path(), "Alpha.md", "# Alpha\n");
+        write_file(temp.path(), "doc.md", "# Doc\n\nSee [[Alpha]].\n");
+        let mut map = kg_document_refs(work.clone(), "doc.md".to_string()).unwrap();
+        // The stamp of a version that did not write down how it reads a note.
+        map.vault_stamp = sha256_hex(b"Alpha.md\x01Alpha\x01\ndoc.md\x01Doc\x01");
+        map.refs.clear();
+        let file = cache_file_path(temp.path(), "doc.md");
+        fs::write(&file, serde_json::to_string(&map).unwrap()).unwrap();
+
+        let again = kg_document_refs(work, "doc.md".to_string()).unwrap();
+        assert!(refs_for(&again, "Alpha.md", KgRefMatchKind::Wikilink).is_some());
     }
 
     #[test]

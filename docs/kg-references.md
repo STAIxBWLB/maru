@@ -44,7 +44,9 @@ Results are cached on disk at
    aliases, which is exactly what wikilink resolution and entity matching key
    on. Bodies, fingerprints and timestamps are deliberately excluded, so editing
    an unrelated note cannot invalidate this document's map. Entries are sorted
-   before hashing, so repeated no-change rescans stamp equal.
+   before hashing, so repeated no-change rescans stamp equal. The version of the
+   scan cache is part of the stamp, so a map made with another way to read a note
+   is computed again.
 
    The stamp used to be the sha256 of the whole scan-cache file, which meant any
    write anywhere in the workspace invalidated every document's map and made the

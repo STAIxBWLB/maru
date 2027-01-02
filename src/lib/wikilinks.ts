@@ -1,6 +1,7 @@
 /** Only a line of its own opens or ends a header: `---custom: keep` is a property.
- *  The same rule as `split_fence` in Rust. */
-const FRONTMATTER_RE = /^---[^\S\n]*\n(?:[\s\S]*?\n)??---[^\S\n]*(?:\n|$)/;
+ *  The same rule as `split_fence` in Rust, with the white space of its `trim_end`. */
+const FRONTMATTER_RE =
+  /^---(?:(?!\n)\p{White_Space})*\n(?:[\s\S]*?\n)??---(?:(?!\n)\p{White_Space})*(?:\n|$)/u;
 
 /** Strip YAML frontmatter from markdown, returning [frontmatter, body]. */
 export function splitFrontmatter(content: string): [string, string] {

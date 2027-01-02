@@ -572,36 +572,11 @@ fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> S
 }
 
 fn frontmatter_prefix_len(content: &str) -> Option<usize> {
-    let (first, mut cursor) = next_line(content, 0)?;
-    if line_without_newline(first) != "---" {
-        return None;
-    }
-    while cursor < content.len() {
-        let (line, next) = next_line(content, cursor)?;
-        if line_without_newline(line) == "---" {
-            return Some(next);
-        }
-        cursor = next;
-    }
-    None
-}
-
-fn next_line(content: &str, start: usize) -> Option<(&str, usize)> {
-    if start >= content.len() {
-        return None;
-    }
-    let rest = &content[start..];
-    match rest.find('\n') {
-        Some(offset) => {
-            let end = start + offset + 1;
-            Some((&content[start..end], end))
-        }
-        None => Some((&content[start..], content.len())),
-    }
-}
-
-fn line_without_newline(line: &str) -> &str {
-    line.trim_end_matches(['\r', '\n'])
+    let below = content
+        .strip_prefix("---\n")
+        .or_else(|| content.strip_prefix("---\r\n"))?;
+    let (_, rest) = crate::frontmatter::split_fence(below)?;
+    Some(content.len() - rest.strip_prefix('\n').unwrap_or(rest).len())
 }
 
 #[cfg(test)]
@@ -793,6 +768,23 @@ mod tests {
             raw,
             "---\n# keep this comment\ntype: report\nstatus: draft\n---\n# New\n\nUpdated\n"
         );
+    }
+
+    #[test]
+    fn apply_body_keeps_the_header_that_the_reader_sees() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let doc = dir.path().join("report.md");
+        for header in [
+            "---\n# mine\n---custom: keep\ntitle: Report\n--- \n",
+            "---\ntitle: Report\n---\u{3000}\n",
+            "---\r\ntitle: Report\r\n---\r\n",
+        ] {
+            fs::write(&doc, format!("{header}# Old\n")).unwrap();
+            studio_apply_body(root.clone(), "report.md".to_string(), "# New".to_string()).unwrap();
+            let raw = fs::read_to_string(&doc).unwrap();
+            assert_eq!(raw, format!("{header}# New\n"));
+        }
     }
 
     #[test]
