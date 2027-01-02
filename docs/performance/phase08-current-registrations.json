@@ -2338,7 +2338,7 @@
     },
     {
       "path": "src-tauri/src/inbox.rs",
-      "sha256": "fec1c843aab57afbcf51aa9ec60e827bb5a742b780b59d33b9a87271816eb4fc"
+      "sha256": "566af02f52f23b9c3a1bbb0ce0d745324225fd6535ae44672cb02062104a43ab"
     },
     {
       "path": "src-tauri/src/inbox_classifier.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "6b86ab9116fb444ab892a78afc9faff51f97e320"
+  "sourceCommit": "d71a9dc21b271618ce51bf2926d6b3e5dc549329"
 }
