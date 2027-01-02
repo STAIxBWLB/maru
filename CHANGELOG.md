@@ -9,6 +9,23 @@ Dates are the release-tag dates. Only `feat`/`fix`-level changes are listed;
 `chore(release)` version bumps and merge commits are omitted.
 
 
+## v1.1.41 - Right Note (2027-01-02)
+
+- Task requests to Google are sent only when you choose it. The calendar sync sends calendar requests only, and Apply web changes lists what it will send and asks first. The output of `maru calendar-sync --json` no longer has the keys `taskFailed` and `taskBlocked` (#815).
+- Today shows which note each plan item, yesterday item and completed row means. An item whose note is missing or not certain says why, and Complete and Undo are off for it. In the yesterday list you can still choose Keep for later (#818, #819, #823, #824).
+- Google requests from Today and Tasks:
+  - The answer of Google decides whether a failed request waits, ends or asks for a sign-in. A refused task list can be repaired again after a later refusal (#810, #827).
+  - A request whose note has a Google property twice waits and names the note. A completion or an undo is refused when the state of the note does not fit, with the cause and the next step (#809, #817).
+  - An undo while a completion is being sent now queues a reopen. Send it with Refresh all in Sync status; before, the task stayed completed at Google (#825).
+  - A second Maru process on the same workspace leaves a request alone while the first one sends it, and no longer takes it for interrupted (#813, #829).
+  - Sync status lists request files that cannot be read, keeps what Google confirmed when a run stops, and says why a request waits (#812, #826, #828).
+- Plans: work that ends late does not change the workspace or day on the screen, a carried-over item is placed once, and a manual plan says how it ended (#820, #822).
+- Inbox:
+  - Accept, reject and trash take the lock that `achan` and the workspace scripts use, so they do not change the same items at the same time. Items that were not applied stay in the review with your decisions (#814, #831).
+  - A folder of items that overlaps the state folder or the receipt ledger of the inbox is not listed (#831).
+  - A failed Gmail call names a missing permission by the answer of Google, and no unread mail is not an error (#830).
+- An edit of a note whose header Maru cannot read is refused with advice instead of writing a second header above it (#811).
+
 ## v1.1.40 - Sure Send (2026-12-31)
 
 - Google requests from Today and Tasks follow the note and say what happened to them:

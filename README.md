@@ -4,7 +4,7 @@ Maru is a local-first desktop workspace for Korean knowledge and document
 operations. It combines a React 19 and TypeScript interface with a Tauri 2 Rust
 core, and treats the filesystem as the source of truth.
 
-The current product release is **v1.1.40, Sure Send**. Releases
+The current product release is **v1.1.41, Right Note**. Releases
 before v0.3.0 shipped under the name Anchor; v0.3.0 completed the application
 identifier and on-disk migration to Maru.
 
@@ -12,7 +12,7 @@ identifier and on-disk migration to Maru.
 
 | Area | State | Evidence |
 |------|-------|----------|
-| Product release | v1.1.40 | Signed desktop bundles for macOS, Windows, and Linux; the standalone CLI ships for macOS only |
+| Product release | v1.1.41 | Signed desktop bundles for macOS, Windows, and Linux; the standalone CLI ships for macOS only |
 | Planning milestone | v1.1 Felt Quality and Native Proof, closed | Closed 2026-09-27: phases 6-11 (56 plans), audit `tech_debt` with the debt accepted |
 | Application shell | Complete | 16 production modes; 19 lazy mode adapters including supporting and flag-gated surfaces; `MainApp` held to 15 `useState` and 24 `useEffect` calls |
 | Verification | Passing | Typecheck, ESLint, unit tests, Rust fmt/clippy, E2E, build, and bundle budgets |
@@ -149,7 +149,7 @@ brew upgrade maru-cli
   ISOLATED commands run on awaited `spawn_blocking` workers and
   native-window commands stay UI-bound, and every filesystem mutation passes
   shared path-transaction admission before taking domain locks. The
-  362-command inventory, worker-boundary, and admission evidence are gated by
+  363-command inventory, worker-boundary, and admission evidence are gated by
   `check-command-isolation` in `make verify`.
 - Diagram's File > Renders keeps immutable engine HTML plus receipts in the
   workspace, verifies artifact hashes before exact-file grants, and uses an
@@ -755,8 +755,8 @@ make clippy
 # Complete hermetic verification
 make verify
 
-# Phase 08 evidence closure gate alone (362 production commands, PERF-01/PERF-02)
-node scripts/check-command-isolation.mjs --all --expected-count 362
+# Phase 08 evidence closure gate alone (363 production commands, PERF-01/PERF-02)
+node scripts/check-command-isolation.mjs --all --expected-count 363
 
 # Full verify plus release-only CLI and debug Tauri checks
 make release-checks
@@ -816,9 +816,9 @@ a skip for the release binary. The independent child-process tests still run.
   ship-isolation scan of the produced bundle (D-10)
 - the Phase 08 evidence closure gate (`check-command-isolation`): every
   registered production command carries final justified worker-boundary,
-  mutation-admission and processing-caller evidence against the 362-command
-  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 362`).
-  The current source manifest records 354 app handlers
+  mutation-admission and processing-caller evidence against the 363-command
+  inventory (`node scripts/check-command-isolation.mjs --all --expected-count 363`).
+  The current source manifest records 355 app handlers
   plus eight production plugin commands. Historical Phase 08 behavior evidence
   remains archival for retired entries; plugin invocation and compiled-capability
   MockRuntime results are recorded separately and do not certify native WebView transport.
