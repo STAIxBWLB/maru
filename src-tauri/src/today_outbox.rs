@@ -1417,6 +1417,13 @@ fn hold(
     OutboxStatus::RetryNeeded
 }
 
+/// Whether the stored record says all of this already. It is not written again
+/// then, so its next try is not put off either.
+fn says_the_same(stored: &OutboxRecord, record: &OutboxRecord, status: OutboxStatus) -> bool {
+    (stored.status, &stored.last_error, stored.link_pending)
+        == (status, &record.last_error, record.link_pending)
+}
+
 /// Save a record that is not sent. Its reason is not lost when that fails.
 fn store_held(
     lease: &PathTransactionLease,
@@ -1479,9 +1486,7 @@ fn hold_record(
             return Ok(Some((OutboxStatus::AuthBlocked, None)));
         }
         let status = hold(guard, &mut current, reason, now);
-        if (status, &current.last_error, current.link_pending)
-            == (before.status, &before.last_error, before.link_pending)
-        {
+        if says_the_same(&before, &current, status) {
             return Ok(Some((status, Some(before))));
         }
         store_held(lease, work, &mut current, status, now_iso)?;
@@ -1658,6 +1663,9 @@ fn drain_record(
                 }
             };
             if let Some(status) = held {
+                if says_the_same(record, &current, status) {
+                    return Ok(Err((status, Some(record.clone()))));
+                }
                 store_held(lease, work, &mut current, status, now_iso)?;
                 return Ok(Err((status, Some(current))));
             }
@@ -1987,14 +1995,9 @@ fn drain_record(
                         // No call was made, so this is no attempt and sets no new time.
                         record.last_error = Some(error.clone());
                         record.last_error = Some(name_control(&record, error));
-                        set_record_status_in_transaction(
-                            lease,
-                            work,
-                            &mut record,
-                            OutboxStatus::RetryNeeded,
-                            now_iso,
-                        )?;
-                        return Ok(OutboxStatus::RetryNeeded);
+                        let status = OutboxStatus::RetryNeeded;
+                        store_held(lease, work, &mut record, status, now_iso)?;
+                        return Ok(status);
                     }
                     let mut error = gws_not_started(gws_bin, &err.text);
                     if let Some((before, now)) = &marked {
@@ -2010,7 +2013,7 @@ fn drain_record(
                         )
                         .or_else(|_| send_gate::unmark_refused(&workspace, lease, work, &call));
                         if let Err(line) = restored {
-                            error = format!("{error}\n{line}");
+                            error = format!("{error}\n{}", name_control(&call, line));
                         }
                     }
                     run.error = Some(error);
@@ -2909,6 +2912,8 @@ pub(crate) mod tests {
     /// What happens to a request that is no insert, by the answer of Google.
     #[test]
     fn the_code_of_google_decides_whether_a_request_waits_ends_or_is_held() {
+        // A run reads the workspace registry, which other tests move under this lock.
+        let _home = crate::skill_host::fs::test_maru_home_lock();
         let retry = Some((OutboxStatus::RetryNeeded, None));
         let held = Some((OutboxStatus::AuthBlocked, Some(true)));
         for (code, message, left) in [

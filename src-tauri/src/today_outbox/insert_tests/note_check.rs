@@ -396,6 +396,17 @@ fn a_web_request_without_its_receipt_does_not_show_a_new_title() {
     let receipt = newer.web_action_id.as_deref().unwrap();
     let parts = [PATH, "another title", receipt, "apply it again"];
     held((fx.drained(&older), fx.log()), &parts);
+
+    // A list of receipts that cannot be read says nothing about this one.
+    let ledger = crate::today_store::today_dir(fx.work()).join("web-actions/applied.jsonl");
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    fs::write(&ledger, "{\n").unwrap();
+    let older = fx.stored(fx.record(&older.id), |record| record.next_retry_at = None);
+    let parts = [receipt, "cannot check its receipt", "applied.jsonl line 1"];
+    let row = fx.drained(&older);
+    let reason = row.last_error.clone().unwrap();
+    assert!(!reason.contains("apply it again"), "{reason}");
+    held((row, fx.log()), &parts);
 }
 
 #[test]

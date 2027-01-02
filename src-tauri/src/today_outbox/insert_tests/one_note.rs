@@ -1932,6 +1932,13 @@ fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
     let row = fx.drained(&record);
     held((row, fx.log()), &[PATH, COPY, "googleTaskListId: list-7"]);
     assert_eq!((fx.read(PATH), fx.read(COPY)), (raw.clone(), raw));
+    // The same answer again is not written, so it puts off no later try.
+    let stored = fx.bytes(&record.id);
+    let missing = fx.work().join("no-gws").display().to_string();
+    for gws in [missing, fx.gws("gws", CREATED)] {
+        fx.run(&gws, NEXT_DAY);
+        assert_eq!(fx.bytes(&record.id), stored);
+    }
 
     fs::remove_file(fx.work().join(COPY)).unwrap();
     let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);

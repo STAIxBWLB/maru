@@ -47,7 +47,7 @@ impl Fixture {
     }
 
     /// The answer to a run with every due request, also when an error ended it.
-    fn run(&self, gws: &str, now: &str) -> DrainOutcome {
+    pub(super) fn run(&self, gws: &str, now: &str) -> DrainOutcome {
         let gws = Some(gws.to_string());
         drain_reporting(self.work_path(), now.to_string(), gws, None, |_| true).unwrap()
     }
@@ -78,7 +78,7 @@ impl Fixture {
         )
     }
 
-    fn bytes(&self, id: &str) -> Vec<u8> {
+    pub(super) fn bytes(&self, id: &str) -> Vec<u8> {
         fs::read(record_path(self.work(), id)).unwrap()
     }
 }
@@ -778,9 +778,12 @@ fn a_held_request_is_not_written_again_for_the_same_reason() {
     let held = fx.bytes(&row.id);
     let reason = fx.record(&row.id).last_error.unwrap();
     assert!(reason.contains("damaged.json"), "{reason}");
-    let outcome = fx.run(&missing, NEXT_DAY);
-    assert_eq!(fx.bytes(&row.id), held);
-    assert_eq!(outcome.reason_of(&row.id), Some(&reason));
+    for gws in [missing, fx.gws("gws", CREATED)] {
+        let outcome = fx.run(&gws, NEXT_DAY);
+        assert_eq!(fx.bytes(&row.id), held);
+        assert_eq!(outcome.reason_of(&row.id), Some(&reason));
+    }
+    assert_eq!(fx.calls("insert"), 0);
 }
 
 /// The first row writes its ID into the note, which answers the second one.
@@ -865,6 +868,41 @@ fn a_request_that_is_too_large_for_gws_does_not_stop_the_others() {
 
 #[cfg(unix)]
 #[test]
+fn a_request_that_is_too_large_keeps_its_reason_when_the_outbox_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let rel = "tasks/active/large.md";
+    let mut large = fx.row(rel, OutboxStatus::Ready, None);
+    let title = "x".repeat(2 << 20);
+    large.payload.as_mut().unwrap().title = title.clone();
+    placed(&fx, &mut large, true);
+    fx.note(rel, &NOTE.replace("Ship it", &title));
+    let outbox = outbox_dir_for(fx.work());
+    let set = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let outcome = {
+        let outbox = outbox.clone();
+        let _hook = crate::atomic_file::PathTransactionTestHook::new(
+            fx.work().canonicalize().unwrap(),
+            "provider-return:task_integrations_drain",
+            move || set(&outbox, 0o500),
+        );
+        fx.run(&fx.gws("gws", CREATED_EACH), NOW)
+    };
+    set(&outbox, 0o700);
+    let reason = outcome.reason_of(&large.id).unwrap();
+    for part in [
+        "nothing was sent",
+        "Shorten the title",
+        "could not save this state",
+    ] {
+        assert!(reason.contains(part), "{reason:.900}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_gws_that_does_not_start_is_no_attempt_when_the_line_stays_in_the_note() {
     use std::os::unix::fs::PermissionsExt;
     let fx = Fixture::new();
@@ -894,6 +932,7 @@ fn a_gws_that_does_not_start_is_no_attempt_when_the_line_stays_in_the_note() {
     for part in [
         "cli_missing: ",
         "Maru cannot remove the line",
+        "the next Retry then",
         &row.task_path,
     ] {
         assert!(reason.contains(part), "{reason}");
