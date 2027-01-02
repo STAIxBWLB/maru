@@ -17,6 +17,8 @@ interface RichMarkdownEditorProps {
   value: string;
   onChange: (content: string) => void;
   readOnly?: boolean;
+  /** `value` is text without a header, so lines that look like one are shown too. */
+  textOnly?: boolean;
   lintIssues?: GaejosikLintIssue[];
   /** KG reference spans (raw source char offsets) to highlight in the rich
    *  surface; mapped onto BlockNote text by search, like the preview. */
@@ -109,6 +111,7 @@ export function RichMarkdownEditor({
   value,
   onChange,
   readOnly = false,
+  textOnly = false,
   lintIssues = [],
   kgSpans = null,
   kgTitleFor,
@@ -153,7 +156,7 @@ export function RichMarkdownEditor({
     let cancelled = false;
 
     async function loadMarkdown() {
-      const [, body] = splitFrontmatter(value);
+      const body = textOnly ? value : splitFrontmatter(value)[1];
       suppressChangeRef.current = true;
       try {
         const blocks = await editor.tryParseMarkdownToBlocks(body);
@@ -181,7 +184,7 @@ export function RichMarkdownEditor({
     return () => {
       cancelled = true;
     };
-  }, [editor, value]);
+  }, [editor, textOnly, value]);
 
   useEffect(() => {
     applyRichLintMarks(editor, lintIssuesRef.current, suppressChangeRef);
@@ -201,7 +204,7 @@ export function RichMarkdownEditor({
     if (readOnly) return;
     if (suppressChangeRef.current) return;
     try {
-      const [frontmatter] = splitFrontmatter(latestValueRef.current);
+      const frontmatter = textOnly ? "" : splitFrontmatter(latestValueRef.current)[0];
       const body = await editor.blocksToMarkdownLossy(editor.document);
       const next = joinFrontmatter(frontmatter, body);
       lastEmittedValueRef.current = next;

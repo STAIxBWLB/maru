@@ -596,15 +596,7 @@ export function StudioMode({
     }
     setBusyAction("apply");
     try {
-      const applied = state.bodyDraft;
-      const document = await onApplyBody(state.source.documentPath, applied);
-      const text = document ? studioText(document.content) : applied;
-      // A header that was written in the draft of a note without one is the header of the
-      // note now. Left in the draft, the next Apply would write it again.
-      if (text.trimEnd() !== applied.trimEnd()) {
-        patchState((prev) => (prev.bodyDraft === applied ? { ...prev, bodyDraft: text } : prev));
-      }
-      return document;
+      return await onApplyBody(state.source.documentPath, state.bodyDraft);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       return null;
@@ -903,16 +895,21 @@ export function StudioMode({
         state.source.title || t("studio.package.defaultTitle"),
       );
       if (!result) return;
-      patchState((prev) => ({
-        ...prev,
-        bodyDraft: studioText(result.document.content),
-        bodyIsText: true,
-        package: {
-          frozen: true,
-          frozenAt: new Date().toISOString(),
-          snapshotPath: result.snapshotRelPath,
-        },
-      }));
+      const text = studioText(result.document.content);
+      // Another draft can be open by now, or this one can have new text.
+      patchState((prev) =>
+        prev.docId !== state.docId
+          ? prev
+          : {
+              ...prev,
+              bodyDraft: prev.bodyDraft === state.bodyDraft ? text : prev.bodyDraft,
+              package: {
+                frozen: true,
+                frozenAt: new Date().toISOString(),
+                snapshotPath: result.snapshotRelPath,
+              },
+            },
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1028,6 +1025,14 @@ export function StudioMode({
             onOpenDocument={onOpenDocument} onOpenOutbox={onOpenOutbox}
             onOpenStep={(step) => { setReleaseStatusOpen(false); goTo(step); }} />
         ) : <section className="studio-workbench">
+          {state.bodyIsText ? null : (
+            <StatusBanner tone="warning">
+              <span>{t("studio.olderDraft.check")}</span>
+              <Button size="sm" onClick={() => patchState((prev) => ({ ...prev, bodyIsText: true }))}>
+                {t("studio.olderDraft.confirm")}
+              </Button>
+            </StatusBanner>
+          )}
           {state.currentStep === "source" ? (
             <SourceStep
               state={state}
@@ -1066,7 +1071,8 @@ export function StudioMode({
           {state.currentStep === "sections" ? (
             <SectionsStep
               value={state.bodyDraft}
-              editorMode={editorMode}
+              // Rich mode would rewrite a header that is still in the draft.
+              editorMode={state.bodyIsText ? editorMode : "source"}
               lintIssues={lintIssues}
               lintLoading={lintLoading}
               canModifyDocument={canModifyDocument}
@@ -1438,6 +1444,7 @@ function SectionsStep({
       {editorMode === "rich" ? (
         <div className="studio-rich-editor">
           <RichMarkdownEditor
+            textOnly
             value={value}
             onChange={onChange}
             readOnly={!canModifyDocument}

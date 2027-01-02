@@ -27,9 +27,13 @@ vi.mock("../../lib/errorStore", async (original) => ({
   ...(await original<typeof import("../../lib/errorStore")>()),
   setError: vi.fn(),
 }));
-// It needs a real browser; these tests are about the draft.
-vi.mock("./MarkdownSourceEditor", () => ({ MarkdownSourceEditor: () => null }));
-vi.mock("../RichMarkdownEditor", () => ({ RichMarkdownEditor: () => null }));
+// They need a real browser; these tests are about the draft they get.
+const { rich, source } = vi.hoisted(() => ({
+  rich: vi.fn((_props: { value: string; textOnly?: boolean }) => null),
+  source: vi.fn((_props: { value: string }) => null),
+}));
+vi.mock("./MarkdownSourceEditor", () => ({ MarkdownSourceEditor: source }));
+vi.mock("../RichMarkdownEditor", () => ({ RichMarkdownEditor: rich }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -114,27 +118,37 @@ describe("the Studio draft and the header of its note", () => {
     expect([state.bodyDraft, state.bodyIsText]).toEqual([`Mine\n\n${content}`, undefined]);
   });
 
-  it("gives a draft of the text alone after the advice was followed", async () => {
-    await open({ currentStep: "source", bodyDraft: `Mine\n\n${content}`, bodyIsText: undefined });
-    await press("studio.source.useActive");
-    const state = await saved();
-    expect([state.bodyDraft, state.bodyIsText]).toEqual(["Old\r\n", true]);
+  it("writes an older draft once the person says that it is only text, and keeps the rest", async () => {
+    const hwpFields = { ...createInitialStudioState(note).hwpFields, values: { name: "Kim" } };
+    const older = { bodyDraft: "Mine\n\n---\n\nmore", bodyIsText: undefined, hwpFields, guidelineIds: ["g"] };
+    await open({ currentStep: "sections", ...older });
+    expect(host.textContent).toContain(t("en", "studio.olderDraft.check"));
+    expect([rich.mock.lastCall, source.mock.lastCall?.[0].value]).toEqual([undefined, older.bodyDraft]);
+
+    await press("studio.olderDraft.confirm");
+    expect(host.textContent).not.toContain(t("en", "studio.olderDraft.check"));
+    expect(rich.mock.lastCall?.[0]).toMatchObject({ value: older.bodyDraft, textOnly: true });
+    await press("studio.sections.apply");
+    expect(apply).toHaveBeenCalledWith("/work/a.md", older.bodyDraft);
+    expect(await saved()).toMatchObject({ ...older, bodyIsText: true });
   });
 
-  it("takes a header that Apply gave the note out of the draft", async () => {
-    const draft = "---\ntitle: B\n---\nMine";
-    apply.mockResolvedValue({ ...note, content: `${draft}\n` });
-    await open({ currentStep: "sections", bodyDraft: draft });
-    await press("studio.sections.apply");
-    expect((await saved()).bodyDraft).toBe("Mine\n");
-
-    // The note had a header: the same lines are text.
-    await act(async () => root.unmount());
-    root = createRoot(host);
-    apply.mockResolvedValue({ ...note, content: `---\ntitle: A\n---\n${draft}\n` });
-    await open({ currentStep: "sections", bodyDraft: draft });
-    await press("studio.sections.apply");
-    expect((await saved()).bodyDraft).toBe(draft);
+  it("keeps the draft that was opened while Package was running", async () => {
+    let finish = (_result: unknown) => {};
+    freeze.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    const other = { ...createInitialStudioState(note), docId: "b", bodyDraft: `Mine\n\n${content}`, bodyIsText: undefined };
+    vi.mocked(studioStateList).mockResolvedValue([
+      { docId: "b", title: "Other draft", currentStep: "source", updatedAt: "", sourcePath: null },
+    ] as unknown as Awaited<ReturnType<typeof studioStateList>>);
+    await open({ currentStep: "package", bodyDraft: "Mine" });
+    await press("studio.package.freeze");
+    vi.mocked(studioStateRead).mockResolvedValue(other);
+    const row = Array.from(host.querySelectorAll("button")).find((button) => button.title === "Other draft");
+    await act(async () => row!.click());
+    await act(async () => finish({ document: note, snapshotPath: "/s.md", snapshotRelPath: "s.md" }));
+    await press("studio.olderDraft.confirm");
+    const state = await saved();
+    expect([state.docId, state.bodyDraft, state.package.frozen]).toEqual(["b", other.bodyDraft, false]);
   });
 
   it("takes the draft from the text of the note after Package and after Create source", async () => {

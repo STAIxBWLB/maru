@@ -104,5 +104,10 @@
     "name": "Korean",
     "content": "---\ntitle: 보고서\n---\n\n# 개요\n",
     "text": "# 개요\n"
+  },
+  {
+    "name": "white space that ends the file without a line break",
+    "content": "---\ntitle: Report\n---\n\n   ",
+    "text": ""
   }
 ]

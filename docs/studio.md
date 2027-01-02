@@ -65,15 +65,18 @@ it belong to the header. `studioText` in `src/lib/studio.ts` takes the draft
 from it, `text_start` in `studio/mod.rs` keeps what is above it, and
 `src-tauri/testdata/studio-text.json` holds both to the same answers. The body
 of the vault reader is not used, because it takes some headers for text. A
-header written in the draft of a note without one leaves the draft on Apply,
-because the note has it then.
+draft that starts with lines that would become a header is not written into a
+note without one: the error says how to keep them as text. Rich mode shows the
+whole draft (`textOnly`).
 
 `bodyIsText: true` in the state says that the draft is only text. A state of an
-older version has no such field and its draft can hold the header. When it is
-read, `settle_older_draft` takes an untouched draft from the note again, and
-marks a draft that cannot hold a header. Any other draft stays as it is without
-the field; Apply, Package and Create source then write nothing and say what to
-do.
+older version has no such field and its draft can hold the header, or a part of
+it that ends with the closing `---` line. When it is read, `settle_older_draft`
+takes an untouched draft from the note again, and marks a draft without a `---`
+line. Any other draft stays as it is without the field, and is shown in Source
+mode; Apply, Package and Create source then write nothing. The banner above the
+steps asks the person to check the draft, and its button sets the field and
+changes nothing else.
 
 Frontend: `src/components/studio/StudioMode.tsx` +
 `src/components/studio/MarkdownSourceEditor.tsx`.

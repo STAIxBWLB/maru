@@ -209,33 +209,24 @@ pub fn studio_state_read(
 }
 
 /// A draft of an older version can have the header of its note, or a part of it, in the
-/// text. Where that is certain either way the state says so from now on. Otherwise it
-/// stays as it is, and the screen does not write it.
+/// text. Every part ends with the closing `---` line, so a draft without such a line is
+/// only text. Any other one stays as it is until the person has looked at it.
 fn settle_older_draft(work_path: &str, state: &mut StudioState) {
     if state.body_is_text.is_some() {
         return;
     }
-    let Some(document) = state.source.document_path.as_deref() else {
-        state.body_is_text = Some(true);
-        return;
-    };
-    let Some(content) = resolve_inside_vault(work_path, document)
-        .ok()
+    let content = state
+        .source
+        .document_path
+        .as_deref()
+        .and_then(|path| resolve_inside_vault(work_path, path).ok())
         .and_then(|path| fs::read_to_string(path).ok())
-    else {
-        return;
-    };
-    let text = &content[text_start(&content)..];
-    let current = parse_frontmatter(&content).body;
-    let older = [body_of_v1_1_41(&content), current.as_str()];
-    if older.contains(&state.body_draft.as_str()) {
-        state.body_draft = text.to_string();
+        .unwrap_or_default();
+    let draft = state.body_draft.as_str();
+    if draft == body_of_v1_1_41(&content) || draft == parse_frontmatter(&content).body {
+        state.body_draft = content[text_start(&content)..].to_string();
         state.body_is_text = Some(true);
-    } else if older
-        .iter()
-        .all(|body| body.trim_start() == text.trim_start())
-        && !may_hold_header(&state.body_draft)
-    {
+    } else if !draft.lines().any(|line| line.trim_end() == "---") {
         state.body_is_text = Some(true);
     }
 }
@@ -257,24 +248,6 @@ fn body_of_v1_1_41(content: &str) -> &str {
         return content;
     };
     rest[end + 3..].trim_start_matches('\n')
-}
-
-/// The note can have been saved with other line endings since the draft was made, so the
-/// draft is looked at too: a header in front, or a `---` next to a property.
-fn may_hold_header(draft: &str) -> bool {
-    let is_property = |line: &str| {
-        line.split_once(':').is_some_and(|(key, value)| {
-            !key.is_empty()
-                && !key.contains(char::is_whitespace)
-                && (value.is_empty() || value.starts_with(char::is_whitespace))
-        })
-    };
-    let lines: Vec<&str> = draft.lines().collect();
-    text_start(draft) > 0
-        || lines.windows(2).any(|pair| {
-            (pair[0].trim_end() == "---" && is_property(pair[1]))
-                || (is_property(pair[0]) && pair[1].trim_end() == "---")
-        })
 }
 
 fn studio_release_artifacts(
@@ -445,7 +418,7 @@ fn studio_apply_body_in_transaction(
     }
     let original =
         fs::read_to_string(&path).map_err(|err| format!("Cannot read document: {err}"))?;
-    let updated = replace_body_preserving_frontmatter(&original, &body_markdown);
+    let updated = replace_body_preserving_frontmatter(&original, &body_markdown)?;
     crate::vault_guard::validate_managed_write(&work_path, &document_path, &updated)?;
     fs::write(&path, updated).map_err(|err| format!("Cannot save document: {err}"))?;
     read_document(work_path, path.to_string_lossy().to_string())
@@ -634,13 +607,21 @@ fn ensure_within(parent: &Path, child: &Path) -> Result<(), String> {
 
 /// Puts the draft behind everything that stands above the text of the note. Blank lines
 /// below the header belong to what stays, so those of the draft are not added to them.
-fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> String {
+fn replace_body_preserving_frontmatter(
+    original: &str,
+    body_markdown: &str,
+) -> Result<String, String> {
     let prefix = &original[..text_start(original)];
     let mut body = body_markdown.trim_end_matches(['\r', '\n']);
-    if !prefix.is_empty() {
+    if prefix.is_empty() {
+        // The next Apply would keep these lines as the header and write them again.
+        if text_start(body_markdown) > 0 {
+            return Err("This note has no header, and the draft starts with lines that would become one, from its first \"---\" to the next. Nothing was written. To keep them as text, put a blank line above them in Source mode. For properties, take them out of the draft and add them in the properties panel".to_string());
+        }
+    } else {
         body = below_blank_lines(body);
-        if body.trim().is_empty() {
-            return prefix.to_string();
+        if body.is_empty() {
+            return Ok(prefix.to_string());
         }
     }
     let line_break = if prefix.is_empty() || prefix.ends_with('\n') {
@@ -648,7 +629,7 @@ fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> S
     } else {
         "\n"
     };
-    format!("{prefix}{line_break}{body}\n")
+    Ok(format!("{prefix}{line_break}{body}\n"))
 }
 
 /// Where the text of a note starts: below the header and the blank lines behind it, or at
@@ -666,6 +647,9 @@ fn text_start(content: &str) -> usize {
 
 fn below_blank_lines(text: &str) -> &str {
     let blank = &text[..text.len() - text.trim_start().len()];
+    if blank.len() == text.len() {
+        return "";
+    }
     &text[blank.rfind('\n').map_or(0, |at| at + 1)..]
 }
 
@@ -964,21 +948,19 @@ mod tests {
     }
 
     #[test]
-    fn an_edited_older_draft_that_may_hold_a_header_is_kept_and_not_called_text() {
-        let lf = "---\ntitle: Report\nstatus: draft\n---\n# Old\n";
+    fn an_edited_older_draft_with_a_closing_line_waits_for_the_person() {
+        let lf = "---\n# report\ntags:\n- review\n---\n# Old\n";
         let crlf = lf.replace('\n', "\r\n");
         let custom = "---\ntitle: Report\n---custom: keep\nstatus: draft\n---\n# Old\n";
-        let list = "---\ntags:\n- a\n---\n# Old\n";
         for (note, draft) in [
             (crlf.as_str(), format!("Put in front.\r\n\r\n{crlf}")),
             (custom, body_of_v1_1_41(custom).replace("Old", "New")),
             // The note was saved again with LF since.
-            (lf, crlf.replace("Old", "New")),
-            (lf, lf.replace("Old", "New")),
+            (lf, format!("Put in front.\r\n\r\n{crlf}")),
             (lf, format!("Put in front.\n\n{lf}")),
-            (list, format!("Put in front.\n\n{list}")),
-            // The property with the dashes was taken out since.
-            (lf, body_of_v1_1_41(custom).replace("Old", "New")),
+            (lf, crlf.replace("Old", "New")),
+            // Only text, but nothing in it says so.
+            (lf, "# New\n\n--- \n\nmore\n".to_string()),
         ] {
             let state = older_draft(note, &draft);
             assert_eq!(state.body_is_text, None, "{draft:?}");
@@ -987,28 +969,51 @@ mod tests {
     }
 
     #[test]
-    fn an_older_draft_that_is_only_text_needs_no_question() {
-        let note = "---\ntitle: Report\n---\n\n# Old\n";
-        for draft in ["# New\n", "", "# New\n\n---\n\nmore: text\n\n---\n\nend\n"] {
-            let state = older_draft(note, draft);
-            assert_eq!(state.body_is_text, Some(true), "{draft:?}");
-            assert_eq!(state.body_draft, draft);
+    fn an_older_draft_without_a_closing_line_needs_no_question() {
+        let lf = "---\ntitle: Report\n---\n\n# Old\n";
+        for note in [lf, &lf.replace('\n', "\r\n"), "# Old\n"] {
+            for draft in ["# New\n", "", "# New\n\n----\n\n***\n"] {
+                let state = older_draft(note, draft);
+                assert_eq!(state.body_is_text, Some(true), "{draft:?}");
+                assert_eq!(state.body_draft, draft);
+            }
         }
-        // White space behind the closing line: the older readers left it in the text.
-        let padded = older_draft("---\ntitle: Report\n--- \n# Old\n", " \n# New\n");
-        assert_eq!(padded.body_is_text, Some(true));
     }
 
     #[test]
-    fn an_older_draft_without_a_note_is_text_and_one_with_a_lost_note_waits() {
+    fn an_older_draft_of_a_lost_note_is_judged_by_its_own_lines() {
         let dir = tempdir().unwrap();
         let root = dir.path().to_string_lossy().to_string();
-        for (path, expected) in [(None, Some(true)), (Some("docs/gone.md".to_string()), None)] {
-            let mut state = sample_state("older");
-            state.body_is_text = None;
-            state.source.document_path = path;
-            settle_older_draft(&root, &mut state);
-            assert_eq!(state.body_is_text, expected);
+        for path in [None, Some("docs/gone.md".to_string())] {
+            for (draft, expected) in [("# New\n", Some(true)), ("a\n---\nb\n", None)] {
+                let mut state = sample_state("older");
+                state.body_is_text = None;
+                state.source.document_path = path.clone();
+                state.body_draft = draft.to_string();
+                settle_older_draft(&root, &mut state);
+                assert_eq!(state.body_is_text, expected, "{draft:?}");
+                assert_eq!(state.body_draft, draft);
+            }
+        }
+    }
+
+    #[test]
+    fn apply_does_not_turn_text_into_a_header() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let path = dir.path().join("note.md");
+        fs::write(&path, "# Old\n").unwrap();
+        for opener in ["---", "--- "] {
+            let draft = format!("{opener}\ntitle: a\n---\n# New\n");
+            let error =
+                studio_apply_body(root.clone(), "note.md".to_string(), draft.clone()).unwrap_err();
+            assert!(error.contains("put a blank line above them"), "{error}");
+            assert!(error.contains("properties panel"), "{error}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), "# Old\n");
+            assert_eq!(
+                applied("# Old\n", &format!("\n{draft}")),
+                format!("\n{draft}")
+            );
         }
     }
 

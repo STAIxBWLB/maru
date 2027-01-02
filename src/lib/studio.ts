@@ -125,8 +125,8 @@ export interface StudioState {
   template: StudioTemplateState | null;
   guidelineIds: string[];
   bodyDraft: string;
-  /** The draft is text without a header. Missing in a draft of an older version that
-   *  may still hold one; such a draft is not written. */
+  /** The draft is text without a header. Missing in a draft of an older version that may
+   *  still hold one: it is not written until the person has looked at it. */
   bodyIsText?: boolean;
   lintDismissals: string[];
   hwpFields: StudioHwpFieldsState;
@@ -276,7 +276,7 @@ export function studioDocIdFromDocument(document: DocumentPayload | null): strin
  *  `text_start` in `src-tauri/src/studio/mod.rs`, which keeps everything above it. */
 export function studioText(content: string): string {
   const [header, below] = splitFrontmatter(content.replace(/^\u{feff}/u, ""));
-  return header ? below.replace(/^\p{White_Space}*\n/u, "") : content;
+  return header ? below.replace(/^\p{White_Space}*(?:\n|$)/u, "") : content;
 }
 
 export function createInitialStudioState(document: DocumentPayload | null): StudioState {
