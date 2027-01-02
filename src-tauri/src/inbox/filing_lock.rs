@@ -43,7 +43,7 @@ impl FilingLock {
     }
 }
 
-/// The files of the inbox that are no items.
+/// Where the inbox keeps its state.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Files {
     state: PathBuf,
@@ -97,31 +97,37 @@ pub(super) fn files(work: &Path) -> Result<Option<Files>, String> {
         ledger: inbox_settings::lexical_normalize_path(&root.join(&config.paths.receipts)),
         state,
     };
-    if files.ledger == files.lock {
+    if overlaps(&files.ledger, &files.lock) {
         return Err(unusable("the receipts would go into the lock file".into()));
     }
     Ok(Some(files))
 }
 
-impl Files {
-    /// A drop folder may hold the state folder. In a drop folder that is inside the
-    /// state folder, only the lock and the ledger are no items.
-    pub(super) fn own(&self, path: &Path, drop_root: &Path) -> bool {
-        path == self.lock
-            || path == self.ledger
-            || (path.starts_with(&self.state) && !drop_root.starts_with(&self.state))
+/// Stops when items and the state of the inbox share a folder, as achan does for its drop
+/// paths. Ask for every folder that items are listed in or moved between.
+pub(super) fn apart(work: &Path, folder: &Path) -> Result<(), String> {
+    let Some(files) = files(work)? else {
+        return Ok(());
+    };
+    for own in [&files.state, &files.ledger] {
+        if overlaps(own, folder) {
+            return Err(format!(
+                "The folder {} holds inbox items and overlaps {}, where the inbox keeps its state. Nothing was listed or changed there. Give the items a folder of their own in workspace.config.yaml (`inboxRoot` in .maru/inbox.json for the older inbox folder), then try again",
+                folder.display(),
+                own.display()
+            ));
+        }
     }
+    Ok(())
 }
 
-/// Stops a decision about a file that [`Files::own`] names.
-pub(super) fn refuse(work: &Path, path: &Path, drop_root: &Path) -> Result<(), String> {
-    match files(work)? {
-        Some(files) if files.own(path, drop_root) => Err(format!(
-            "{} belongs to the state of the inbox and is not an item. Nothing was changed. Leave it in place, because programs that change the inbox use it",
-            path.display()
-        )),
-        _ => Ok(()),
-    }
+/// One is the other or holds it. Names that differ only in case count as the same,
+/// because they are the same on the disk of a Mac.
+fn overlaps(left: &Path, right: &Path) -> bool {
+    let name = |part: std::path::Component| part.as_os_str().to_string_lossy().to_lowercase();
+    left.components()
+        .zip(right.components())
+        .all(|(a, b)| name(a) == name(b))
 }
 
 /// `wait` is what is left of [`WAIT`]. With nothing left this still tries once.

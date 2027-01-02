@@ -439,52 +439,111 @@ fn a_read_only_workspace_gets_no_lock_file() {
 
 const PATHS: &str = "  paths:\n    drop: drop\n    items: items\n    pending: items/pending\n    done: items/done\n    failed: items/failed\n    duplicate: items/duplicate\n";
 
-/// A drop folder may hold the state folder (#831).
+/// The older inbox folder and the configured drop folders have lists of their own.
+/// The first row is a folder on the disk as `gmail` and in the section as `Gmail`.
 #[test]
-fn the_state_of_the_inbox_is_no_item_in_a_drop_folder() {
-    let state = "downloads/gmail/state";
-    let fx = Fixture::new(&format!(
-        "{PATHS}    state: {state}\n    receipts: {state}/index.jsonl\n"
-    ));
-    fx.decide("a", "accept").unwrap();
-    fx.write(&format!("inbox/{state}/sync-cursors.jsonl"), "{}\n");
+fn items_in_a_folder_that_the_state_shares_stay_where_they_are() {
+    for (state, ledger, drops) in [
+        (
+            "downloads/Gmail/state",
+            "downloads/Gmail/state/rows.jsonl",
+            "drop/kakao",
+        ),
+        (
+            "downloads/gmail/state",
+            "_state/index.jsonl",
+            "downloads/gmail/state/incoming",
+        ),
+        ("_state", "Downloads/gmail/rows.jsonl", "drop/kakao"),
+        ("drop", "_state/index.jsonl", "drop/kakao"),
+        ("_state", "drop/kakao/rows.jsonl", "drop/kakao"),
+    ] {
+        let fx = Fixture::new(&format!(
+            "{PATHS}    state: {state}\n    receipts: {ledger}\n"
+        ));
+        let config = fx.read("workspace.config.yaml");
+        let config = config.replace("[drop/kakao]", &format!("[{drops}]"));
+        fx.write("workspace.config.yaml", &config);
+        let items = [
+            "downloads/gmail/state/incoming/note.txt",
+            "drop/kakao/drop.txt",
+        ];
+        fx.write(&format!("inbox/{}", items[0]), "note");
+        let (older, kakao) = (
+            state.contains("ownloads") || ledger.contains("ownloads"),
+            drops,
+        );
+        let before = fx.tree();
 
-    let (filter, settings) = (ScanFilter::default(), inbox_settings::load(&fx.root));
-    let found = scan_inbox_with_settings(&fx.root, &settings, &filter).unwrap();
-    let names: Vec<_> = found.into_iter().map(|item| item.id).collect();
-    assert_eq!(names, [LOOSE]);
-
-    let never = |_: &Path| panic!("the state of the inbox went to the trash");
-    let target = Some("projects/rise".to_string());
-    for name in ["achan.lock", "index.jsonl", "sync-cursors.jsonl"] {
-        let file = format!("inbox/{state}/{name}");
-        for error in [
-            accept_inbox_item_at(&fx.root, file.clone(), target.clone()).unwrap_err(),
-            reject_inbox_item_at(&fx.root, file.clone()).unwrap_err(),
-            fx.trash("dropFile", &file, never).unwrap_err(),
-        ] {
-            assert!(error.contains("state of the inbox"), "{error}");
+        let (filter, settings) = (ScanFilter::default(), inbox_settings::load(&fx.root));
+        let list = scan_inbox_with_settings(&fx.root, &settings, &filter);
+        let shared = |result: Result<(), String>| {
+            let error = result.unwrap_err();
+            assert!(error.contains("a folder of their own"), "{state}: {error}");
+        };
+        let never = |_: &Path| panic!("an item beside the state went to the trash");
+        if older {
+            shared(list.map(drop));
+            shared(
+                accept_inbox_item_at(&fx.root, LOOSE.into(), Some("projects/rise".into()))
+                    .map(drop),
+            );
+            shared(reject_inbox_item_at(&fx.root, LOOSE.into()).map(drop));
+            shared(fx.trash("dropFile", LOOSE, never));
+        } else {
+            assert_eq!(list.unwrap().len(), 2);
         }
-        assert!(fx.root.join(file).is_file());
+        let root = fx.root.to_string_lossy().to_string();
+        let entries = scan_inbox_entries(root, None, None);
+        if !older || kakao != "drop/kakao" {
+            let item = if older { items[0] } else { items[1] };
+            shared(entries.map(drop));
+            shared(fx.trash("dropFile", &format!("inbox/{item}"), never));
+        } else {
+            assert!(entries
+                .unwrap()
+                .iter()
+                .any(|entry| entry.kind == "dropFile"));
+        }
+        // Waiting for the lock may leave its empty file.
+        let mut after = fx.tree();
+        after.retain(|path, _| before.contains_key(path));
+        assert_eq!(after, before);
     }
 }
 
-/// The configured drop folders have their own list, and may be inside the state folder.
 #[test]
-fn a_drop_folder_inside_the_state_folder_keeps_its_items() {
-    let fx = Fixture::new(&format!(
-        "{PATHS}    state: drop\n    receipts: drop/kakao/rows.jsonl\n"
-    ));
-    fx.decide("a", "accept").unwrap();
-    let root = fx.root.to_string_lossy().to_string();
-    let entries = scan_inbox_entries(root, None, None).unwrap();
-    let drops = entries.iter().filter(|entry| entry.kind == "dropFile");
-    let names: Vec<_> = drops.map(|entry| entry.rel_path.as_str()).collect();
-    assert_eq!(names, ["inbox/drop/kakao/drop.txt"]);
-    let error = fx.trash("dropFile", "inbox/drop/kakao/rows.jsonl", |_| Ok(()));
-    assert!(error.unwrap_err().contains("state of the inbox"));
-    fx.trash("dropFile", "inbox/drop/kakao/drop.txt", |_| Ok(()))
-        .unwrap();
+fn reviewed_and_processed_items_beside_the_state_stay_where_they_are() {
+    for (ledger, pending) in [
+        ("items/pending/rows.jsonl", true),
+        ("items/done/logs/index.jsonl", false),
+    ] {
+        let fx = Fixture::new(&format!(
+            "{PATHS}    state: _state\n    receipts: {ledger}\n"
+        ));
+        fx.write(&format!("inbox/{ledger}"), "");
+        let never = |_: &Path| panic!("the ledger went to the trash");
+        let root = fx.root.to_string_lossy().to_string();
+        let config = inbox_settings::load_runtime_config_or_legacy(&fx.root).unwrap();
+        let processed =
+            scan_processed_items_with_config(&fx.root, &config, None, None, None, None).map(drop);
+        let mut results = vec![fx.decide("a", "accept").map(drop)];
+        if pending {
+            results.push(fx.decide("a", "reject").map(drop));
+            results.push(fx.trash("pendingItem", "inbox/items/pending/a", never));
+            results.push(scan_inbox_entries(root, None, None).map(drop));
+        } else {
+            results.push(processed);
+            results.push(fx.trash("processedItem", "inbox/items/done/logs", never));
+        }
+        for result in results {
+            let error = result.unwrap_err();
+            assert!(error.contains("a folder of their own"), "{error}");
+        }
+        assert!(fx.root.join("inbox/items/pending/a/raw/chat.txt").is_file());
+        assert!(!fx.root.join("projects/rise").exists());
+        assert!(fx.root.join("inbox").join(ledger).is_file());
+    }
 }
 
 #[test]
@@ -548,6 +607,7 @@ fn a_section_that_only_achan_can_use_still_has_its_lock() {
 fn a_section_that_names_no_usable_lock_stops_the_operation() {
     for (root, paths) in [
         ("inbox", "receipts: _state/achan.lock"),
+        ("inbox", "receipts: _state/ACHAN.LOCK"),
         ("inbox", "state: ../elsewhere"),
         ("../inbox", "state: _state"),
     ] {

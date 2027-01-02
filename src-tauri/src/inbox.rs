@@ -767,6 +767,7 @@ fn apply_inbox_decisions_in_transaction(
     match decision.decision.as_str() {
         "accept" => {
             let done_root = processed_status_dir(root, config, "done")?;
+            filing_lock::apart(work, &done_root)?;
             lease.ensure_covered(vec![done_root.clone()])?;
             lease.before_effect()?;
             // Validate/create the final item's parent before copying raw outputs.
@@ -1094,8 +1095,7 @@ fn scan_inbox_with_settings(
         ));
     }
 
-    // A list needs no lock, so it does not stop at a section that names none.
-    let own = filing_lock::files(vault).unwrap_or_default();
+    filing_lock::apart(vault, &inbox_root)?;
     let ignore_patterns = load_maruignore(vault);
     let allow_all_sources = settings.sources.is_empty();
 
@@ -1130,8 +1130,7 @@ fn scan_inbox_with_settings(
         if !allow_all_sources && !settings.sources.iter().any(|s| s == &source) {
             continue;
         }
-        let owned = own.as_ref().is_some_and(|own| own.own(&path, &inbox_root));
-        if owned || is_inbox_noise(&path, Some(&inbox_root.join(&source))) {
+        if is_inbox_noise(&path, Some(&inbox_root.join(&source))) {
             continue;
         }
         let title = path
@@ -1169,7 +1168,6 @@ fn scan_inbox_entries_with_config(
     scan_filter: &ScanFilter,
 ) -> Result<Vec<InboxEntry>, String> {
     let root = inbox_settings::resolve_runtime_root(work, config)?;
-    let own = filing_lock::files(work).unwrap_or_default();
     let ignore_patterns = load_maruignore(work);
     let mut entries = Vec::new();
 
@@ -1185,6 +1183,7 @@ fn scan_inbox_entries_with_config(
                     drop_root.display()
                 ));
             }
+            filing_lock::apart(work, &drop_root)?;
             for entry in WalkDir::new(&drop_root)
                 .into_iter()
                 .filter_entry(|entry| {
@@ -1201,8 +1200,7 @@ fn scan_inbox_entries_with_config(
                     continue;
                 }
                 let path = inbox_settings::lexical_normalize_path(entry.path());
-                let owned = own.as_ref().is_some_and(|own| own.own(&path, &drop_root));
-                if owned || is_inbox_noise(&path, Some(&drop_root)) {
+                if is_inbox_noise(&path, Some(&drop_root)) {
                     continue;
                 }
                 let metadata = fs::metadata(&path)
@@ -1246,6 +1244,7 @@ fn scan_inbox_entries_with_config(
 
     let pending_root = inbox_settings::lexical_normalize_path(&root.join(&config.paths.pending));
     if pending_root.is_dir() {
+        filing_lock::apart(work, &pending_root)?;
         let manifest_file = config.naming.manifest_file.as_str();
         for entry in WalkDir::new(&pending_root)
             .min_depth(1)
@@ -1359,7 +1358,7 @@ fn scan_processed_items_with_config(
 ) -> Result<Vec<InboxProcessedItem>, String> {
     let root = inbox_settings::resolve_runtime_root(work, config)?;
     let statuses = normalize_processed_statuses(statuses)?;
-    let (candidates, _) = collect_processed_candidates(&root, config, &statuses)?;
+    let (candidates, _) = collect_processed_candidates(work, &root, config, &statuses)?;
     Ok(process_processed_candidates(
         work,
         &root,
@@ -1388,7 +1387,7 @@ fn scan_processed_snapshot_with_config(
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let (candidates, counts) = collect_processed_candidates(&root, config, &all_statuses)?;
+    let (candidates, counts) = collect_processed_candidates(work, &root, config, &all_statuses)?;
     let items = process_processed_candidates(
         work,
         &root,
@@ -1469,6 +1468,7 @@ impl ProcessedCandidate {
 }
 
 fn collect_processed_candidates(
+    work: &Path,
     root: &Path,
     config: &InboxRuntimeConfig,
     statuses: &[String],
@@ -1492,6 +1492,7 @@ fn collect_processed_candidates(
                 status_dir.display()
             ));
         }
+        filing_lock::apart(work, &status_dir)?;
         let read_dir = fs::read_dir(&status_dir)
             .map_err(|err| format!("Cannot scan inbox processed items: {err}"))?;
         for entry in read_dir {
@@ -2114,9 +2115,9 @@ fn resolve_inbox_trash_target(
             if !path.is_file() {
                 return Err("inbox_trash_drop_file_not_file".to_string());
             }
-            let root = drop_root_of(work, config, &path)?
-                .ok_or("inbox_trash_drop_file_outside_configured_roots")?;
-            filing_lock::refuse(work, &path, &root)?;
+            if !is_configured_drop_file(work, config, &path)? {
+                return Err("inbox_trash_drop_file_outside_configured_roots".to_string());
+            }
         }
         "pendingItem" => {
             if !path.is_dir() {
@@ -2149,19 +2150,15 @@ fn reject_symlink_trash_target(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn drop_root_of(
+fn is_configured_drop_file(
     work: &Path,
     config: &InboxRuntimeConfig,
     path: &Path,
-) -> Result<Option<PathBuf>, String> {
+) -> Result<bool, String> {
     let settings = inbox_settings::load(work);
     let legacy_root = resolve_inside_vault(&work.to_string_lossy(), settings.inbox_root.as_str())?;
-    if path.starts_with(&legacy_root) {
-        return Ok(Some(legacy_root));
-    }
-
     let runtime_root = inbox_settings::resolve_runtime_root(work, config)?;
-    let mut drop_roots = Vec::new();
+    let mut drop_roots = vec![legacy_root];
     for channel in config.channels.values() {
         for drop_path in &channel.drop_paths {
             drop_roots.push(runtime_drop_root(&runtime_root, drop_path)?);
@@ -2171,7 +2168,11 @@ fn drop_root_of(
         &runtime_root,
         &config.file_drop.drop_path,
     )?);
-    Ok(drop_roots.into_iter().find(|root| path.starts_with(root)))
+    drop_roots.retain(|root| path.starts_with(root));
+    for root in &drop_roots {
+        filing_lock::apart(work, root)?;
+    }
+    Ok(!drop_roots.is_empty())
 }
 
 fn runtime_drop_root(runtime_root: &Path, drop_path: &str) -> Result<PathBuf, String> {
@@ -2192,6 +2193,7 @@ fn is_pending_item_dir(
     if path == pending_root || !path.starts_with(&pending_root) {
         return Ok(false);
     }
+    filing_lock::apart(work, &pending_root)?;
     Ok(path.join(&config.naming.manifest_file).is_file())
 }
 
@@ -2204,6 +2206,7 @@ fn is_processed_item_dir(
     for status in ["done", "failed", "duplicate"] {
         let status_dir = processed_status_dir(&root, config, status)?;
         if path.parent() == Some(status_dir.as_path()) {
+            filing_lock::apart(work, &status_dir)?;
             return Ok(true);
         }
     }
@@ -3009,10 +3012,10 @@ fn resolve_inbox_source(
         return Err("inbox_item_not_file".to_string());
     }
     let normalized_source = lexical_normalize(&source_path);
-    filing_lock::refuse(vault, &normalized_source, &inbox_root)?;
     if !normalized_source.starts_with(&inbox_root) {
         return Err("inbox_item_outside_root".to_string());
     }
+    filing_lock::apart(vault, &inbox_root)?;
     let source = normalized_source
         .parent()
         .and_then(|parent| parent.strip_prefix(&inbox_root).ok())

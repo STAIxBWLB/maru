@@ -27,10 +27,10 @@ const MISSION = {
   exitCode: 0,
   outputLogPath: null,
 } as MissionRecord;
-const REVIEW = JSON.stringify({
+const review = (ids: string[]) => JSON.stringify({
   schemaVersion: "maru_inbox_review_v1",
-  summary: "Two items",
-  items: ["a", "b"].map((id) => ({
+  summary: "Some items",
+  items: ids.map((id) => ({
     itemId: id,
     itemDir: `inbox/items/pending/${id}`,
     title: `Item ${id}`,
@@ -86,7 +86,7 @@ beforeEach(async () => {
   await openReview();
 });
 
-async function show(): Promise<void> {
+async function show(ids = ["a", "b"]): Promise<void> {
   root = createRoot(host);
   const mission = { ...MISSION, id: `run-${run}` };
   await act(async () => {
@@ -95,7 +95,7 @@ async function show(): Promise<void> {
         <InboxRunsPanel
           workPath="/work"
           missions={[mission]}
-          logLines={{ [mission.id]: [REVIEW] }}
+          logLines={{ [mission.id]: [review(ids)] }}
           onStopMission={() => {}}
           onRefreshMissions={() => {}}
           onConfirmApproval={async () => "approval-1"}
@@ -164,6 +164,46 @@ it("remembers the items that have moved when the person comes back from another 
   await show();
   await openReview();
   expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+});
+
+it("keeps what the person decided for the items that are left", async () => {
+  const ids = ["a", "b", "c"];
+  const decide = async (title: string, status: string) => {
+    const card = [...host.querySelectorAll(".inbox-decision-card")].find((node) =>
+      node.textContent?.includes(title),
+    );
+    await click(
+      [...card!.querySelectorAll(".inbox-decision-actions button")].find(
+        (node) => node.textContent === text(`inbox.review.status.${status}`),
+      ),
+    );
+  };
+  const reopen = () => click(button("inbox.review.result"));
+  await unmountReactRoot(root);
+  run += 1;
+  await show(ids);
+  await reopen();
+  await decide("Item a", "accepted");
+  await decide("Item b", "rejected");
+  await decide("Item c", "deferred");
+  busy.add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+  expect(sent(0)).toEqual(["inbox/items/pending/a", "inbox/items/pending/b"]);
+
+  await reopen();
+  expect(titles()).toEqual(["Item b", "Item c"]);
+  await click(button("inbox.review.apply"));
+  await unmountReactRoot(root);
+  await show(ids);
+  await reopen();
+  expect(titles()).toEqual(["Item b", "Item c"]);
+  busy.clear();
+  await click(button("inbox.review.apply"));
+  for (const call of [1, 2]) {
+    expect(api.applyInboxDecisions.mock.calls[call][1]).toMatchObject([
+      { itemDir: "inbox/items/pending/b", decision: "reject" },
+    ]);
+  }
 });
 
 it("does not apply a second time while the first is under way in a closed panel", async () => {

@@ -81,7 +81,9 @@ function noticeKey(status: ProcessingCompletionStatus): string {
 
 /** A failure that the backend names by a code and the person reads in their language. */
 function failureReason(locale: ReturnType<typeof activeLocale>, reason: string): string {
-  return reason.startsWith("inbox_busy:") ? t(locale, "processing.error.inboxBusy") : reason;
+  if (reason.startsWith("inbox_busy:")) return t(locale, "processing.error.inboxBusy");
+  if (reason === "inbox_item_missing") return t(locale, "processing.error.inboxItemMissing");
+  return reason;
 }
 
 function formatNoticeMessage(

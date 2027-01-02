@@ -3092,6 +3092,7 @@ export const en: Record<string, string> = {
   "processing.operation.partial": "{workspace} / {label}: Some items failed. {succeeded} succeeded, {failed} failed. {reason} Successful items are kept.",
   "processing.operation.failed": "{workspace} / {label}: Processing failed. {reason} Fix the cause and retry manually.",
   "processing.error.inboxBusy": "Another program is changing the inbox, so nothing was changed here. Wait a moment, then try again.",
+  "processing.error.inboxItemMissing": "It has already left this place in the inbox. Another program may have moved it, so there is nothing to try again.",
   "processing.operation.manual": "{workspace} / {label}: Manual follow-up needed. {reason}",
   "processing.operation.empty": "{workspace} / {label}: Nothing to process. {reason}",
   "processing.label.applyFileQueue": "Apply files",

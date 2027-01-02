@@ -19,7 +19,9 @@ import {
 import { logLinePhase, logLineSeverity, parseMeetingsLogLine } from "../../lib/meetingsLog";
 import {
   addInboxRunOutcomes,
+  editInboxRunDecisions,
   getInboxRunResult,
+  inboxRunDecisions,
   updateInboxRunResult,
   useInboxRunResults,
 } from "../../lib/inboxRunStore";
@@ -70,9 +72,7 @@ export function InboxRunsPanel({
   const applyBusy = result?.applying ?? false;
   const bundle = useMemo(
     () =>
-      loaded && result && !result.finished
-        ? { ...loaded, decisions: loaded.decisions.filter((item) => !result.gone.has(item.itemDir)) }
-        : loaded,
+      loaded && result ? { ...loaded, decisions: inboxRunDecisions(result, loaded.decisions) } : null,
     [loaded, result],
   );
 
@@ -193,29 +193,10 @@ export function InboxRunsPanel({
     }
   };
 
-  const updateDecision = (id: string, patch: Partial<InboxItemDecision>) =>
-    setBundle((current) =>
-      current
-        ? {
-            ...current,
-            decisions: current.decisions.map((decision) =>
-              decision.id === id ? { ...decision, ...patch } : decision,
-            ),
-          }
-        : current,
-    );
   const updateDecisions = (ids: string[], patch: Partial<InboxItemDecision>) => {
-    const idSet = new Set(ids);
-    setBundle((current) =>
-      current
-        ? {
-            ...current,
-            decisions: current.decisions.map((decision) =>
-              idSet.has(decision.id) ? { ...decision, ...patch } : decision,
-            ),
-          }
-        : current,
-    );
+    if (!bundle) return;
+    const items = bundle.decisions.filter((decision) => ids.includes(decision.id));
+    editInboxRunDecisions(bundle.runId, items, patch);
   };
 
   return (
@@ -373,7 +354,7 @@ export function InboxRunsPanel({
                     applyResult={applyResult?.runId === mission.id ? applyResult : null}
                     onApply={() => void applyReview()}
                     onDismissApplyResult={() => setApplyResult(null)}
-                    onUpdateDecision={updateDecision}
+                    onUpdateDecision={(id, patch) => updateDecisions([id], patch)}
                     onUpdateDecisions={updateDecisions}
                   />
                 </div>
