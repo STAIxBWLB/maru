@@ -422,7 +422,7 @@ describe("TodaySyncStatus", () => {
       );
       await press("today.sync.web.apply");
       expect(results(container)).toContain(
-        translate("ko", "today.sync.web.notListed", { reason: "bad JSON" }),
+        translate("ko", "today.sync.web.notListed", { reason: `Cannot read ${file}: bad JSON` }),
       );
       // The one that could be read is still asked for.
       expect(dialogRows()).toHaveLength(1);
@@ -470,14 +470,18 @@ describe("TodaySyncStatus", () => {
     await press("today.sync.web.apply");
     const notice = (lines: string[]) =>
       translate("ko", "today.sync.web.notListed", { reason: lines.join("\n") });
-    const both = ["Cannot read /w/ob-bad.json: bad JSON", "cut off"];
+    const both = ["Cannot read /w/ob-bad.json: bad JSON", "Cannot read /w/ob-web.json: cut off"];
     const gone = "The request file ob-gone.json is not in the list.";
     expect(results(container)).toContain(notice([...both, gone]));
     await press("today.sync.refresh");
     expect(results(container)).toContain(notice(both));
-    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [bad]));
+    // The file counts, not its error: one file changes its error, and another file
+    // has the error that the repaired one had.
+    const denied = { file: "/w/ob-bad.json", reason: "denied" };
+    const other = { file: "/w/ob-other.json", reason: "cut off" };
+    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [denied, other]));
     await press("today.sync.refresh");
-    expect(results(container)).toContain(notice(both.slice(0, 1)));
+    expect(results(container)).toContain(notice(["Cannot read /w/ob-bad.json: denied"]));
   });
 
   it("does not ask when no applied change has a request", async () => {

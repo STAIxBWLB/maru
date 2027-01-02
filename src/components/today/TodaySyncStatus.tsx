@@ -169,6 +169,10 @@ export function TodaySyncStatus() {
   return <WorkspaceSyncStatus key={workPath ?? ""} />;
 }
 
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
+const unreadLine = ({ file, reason }: OutboxListing["unreadable"][number]) =>
+  `Cannot read ${file}: ${reason}`;
+
 function WorkspaceSyncStatus() {
   const { t } = useTranslation();
   const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings, refreshEpoch } =
@@ -314,13 +318,11 @@ function WorkspaceSyncStatus() {
     if (folds.current === foldsBefore) setQuestion(next);
   };
 
-  /** The lines about requests of the apply that still cannot be read. */
-  const stillUnreadable = ({ unreadable: files }: OutboxListing) => {
-    const lines = (listProblem ?? "").split("\n").filter((line) =>
-      files.some(({ file, reason }) => line.includes(file) || line === reason),
-    );
-    return lines.join("\n") || null;
-  };
+  /** The files that the notice of the apply names and that still cannot be read,
+   *  with the reason of now. */
+  const stillUnreadable = ({ unreadable: files }: OutboxListing) =>
+    files.filter(({ file }) => listProblem?.includes(fileName(file))).map(unreadLine).join("\n") ||
+    null;
 
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
@@ -390,9 +392,9 @@ function WorkspaceSyncStatus() {
         listed = current.filter((record) => queued.includes(record.id) && isUnsent(record));
         const missing = queued.filter((id) => !current.some((record) => record.id === id));
         for (const id of missing) {
+          const unread = files.find(({ file }) => fileName(file) === `${id}.json`);
           notListed.add(
-            files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`)?.reason ??
-              `The request file ${id}.json is not in the list.`,
+            unread ? unreadLine(unread) : `The request file ${id}.json is not in the list.`,
           );
         }
       }
