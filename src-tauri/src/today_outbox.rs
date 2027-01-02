@@ -1248,21 +1248,37 @@ fn write_back_provider_ids(
     };
     call.task_path = rel_path;
     lease.ensure_covered([work.join(&call.task_path)])?;
-    if call.op.is_calendar() {
-        crate::calendar_sync::write_back_event_id(workspace, lease, work, call, &raw)?;
-    } else {
-        write_back_task_id(workspace, lease, work, call, &raw)?;
-    }
+    write_back_ids(workspace, lease, work, call, &raw)?;
     send_gate::unmark_answered(workspace, lease, work, call)
 }
 
-fn write_back_task_id(
+fn write_back_ids(
     workspace: &AtaskWorkspaceLock,
     lease: &PathTransactionLease,
     work: &Path,
-    record: &OutboxRecord,
+    call: &OutboxRecord,
     raw: &str,
 ) -> Result<(), String> {
+    let updated = with_provider_ids(call, raw)?;
+    if updated == raw {
+        return Ok(());
+    }
+    send_gate::replace_note(
+        workspace,
+        lease,
+        work,
+        call.op,
+        &call.task_path,
+        raw,
+        &updated,
+    )
+}
+
+/// The note with what it still has to get from the answer to this call.
+fn with_provider_ids(record: &OutboxRecord, raw: &str) -> Result<String, String> {
+    if record.op.is_calendar() {
+        return crate::calendar_sync::with_event_ids(record, raw);
+    }
     let (note_task_id, note_list) = send_gate::link_of(record.op, raw);
     let mut updated = without_request(raw, record)?;
     if note_task_id.is_none() {
@@ -1283,18 +1299,7 @@ fn write_back_task_id(
             list.map(FrontmatterValue::String),
         )?;
     }
-    if updated == raw {
-        return Ok(());
-    }
-    send_gate::replace_note(
-        workspace,
-        lease,
-        work,
-        record.op,
-        &record.task_path,
-        raw,
-        &updated,
-    )
+    Ok(updated)
 }
 
 /// An update of an item that has an ID. It still has to land when Google does not
@@ -1665,6 +1670,8 @@ fn drain_record(
                         Ok(written) => marked = written.map(|now| (raw.clone(), now)),
                         Err(reason) => decision = Decision::Hold(reason),
                     }
+                } else if let Err(reason) = send_gate::check_answer_writes(&workspace, work, call) {
+                    decision = Decision::Hold(reason);
                 }
             } else if matches!(decision, Decision::Settle | Decision::WriteBack) {
                 if let Err(reason) =

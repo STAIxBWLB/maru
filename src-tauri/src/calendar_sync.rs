@@ -233,16 +233,10 @@ fn link_value(frontmatter: &JsonValue, keys: [&str; 2]) -> Option<String> {
         .find_map(|key| crate::tasks::string_field(frontmatter, key))
 }
 
-/// After a successful insert/patch: put `calendarEventId`/`calendarId` on the
-/// note. The caller found the note by the ID or by the line of the insert in
-/// `raw`, so only what is missing is filled.
-pub(crate) fn write_back_event_id(
-    workspace: &AtaskWorkspaceLock,
-    lease: &PathTransactionLease,
-    work: &Path,
-    record: &OutboxRecord,
-    raw: &str,
-) -> Result<(), String> {
+/// The note after a successful insert/patch, with `calendarEventId`/`calendarId`. The
+/// caller found the note by the ID or by the line of the insert in `raw`, so only what
+/// is missing is filled.
+pub(crate) fn with_event_ids(record: &OutboxRecord, raw: &str) -> Result<String, String> {
     let frontmatter = note_frontmatter(raw);
     let missing = |keys| link_value(&frontmatter, keys).is_none();
     let mut updated = crate::today_outbox::without_request(raw, record)?;
@@ -266,18 +260,7 @@ pub(crate) fn write_back_event_id(
             calendar.map(FrontmatterValue::String),
         )?;
     }
-    if updated == raw {
-        return Ok(());
-    }
-    crate::today_outbox::replace_note(
-        workspace,
-        lease,
-        work,
-        record.op,
-        &record.task_path,
-        raw,
-        &updated,
-    )
+    Ok(updated)
 }
 
 /// A write conflict tells the person to refresh Tasks, which does not help with
@@ -316,6 +299,13 @@ pub(crate) fn forget_event(
     rel_path: &str,
     raw: &str,
 ) -> Result<(), String> {
+    let updated = without_event(rel_path, raw)?;
+    let op = crate::today_outbox::OutboxOp::CalendarDelete;
+    crate::today_outbox::replace_note(workspace, lease, work, op, rel_path, raw, &updated)
+}
+
+/// The note without its link to an event.
+pub(crate) fn without_event(rel_path: &str, raw: &str) -> Result<String, String> {
     let mut updated = raw.to_string();
     for key in [
         "calendarEventId",
@@ -326,8 +316,7 @@ pub(crate) fn forget_event(
         updated = update_frontmatter_content(&updated, key, None)
             .map_err(|err| format!("{err} ({rel_path})"))?;
     }
-    let op = crate::today_outbox::OutboxOp::CalendarDelete;
-    crate::today_outbox::replace_note(workspace, lease, work, op, rel_path, raw, &updated)
+    Ok(updated)
 }
 
 pub(crate) fn forget_ledger_event(work: &Path, event_id: &str) -> Result<(), String> {

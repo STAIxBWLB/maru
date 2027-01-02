@@ -116,12 +116,8 @@ fn policy(content: &str) -> Result<Policy, IpcError> {
     Ok(Policy {
         required,
         revision,
-        // As Tasks and execution claims read it: a block text ends in a line break.
-        task_id: parts
-            .meta
-            .get("taskId")
-            .and_then(YamlValue::as_str)
-            .map(|id| id.trim().to_owned()),
+        // As Tasks and execution claims read it.
+        task_id: crate::tasks::string_field(&crate::tasks::yaml_to_json(&parts.meta), "taskId"),
         raw_required,
         raw_revision,
     })

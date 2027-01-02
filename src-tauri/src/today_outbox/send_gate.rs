@@ -7,7 +7,7 @@
 //! site: the rule broke each time a place had its own check.
 
 use super::*;
-use crate::document::write_version_snapshot_in_transaction;
+use crate::document::{revision_for, write_version_snapshot_in_transaction};
 use crate::vault_guard::{managed_note, validate_managed_write};
 use serde_json::Value as JsonValue;
 use std::cell::OnceCell;
@@ -996,17 +996,17 @@ pub(crate) fn note_to_send(work: &Path, record: &OutboxRecord) -> Result<(String
     }
 }
 
-/// Every write into a note goes through here, so that a conflict names what to do
-/// next for this kind of request.
-pub(crate) fn replace_note(
+/// Why Maru may not put `updated` in the place of `raw`. Otherwise the real path of
+/// the note and, for a managed one, its workspace and its path there. Asked before a
+/// call for a write that its answer brings, and by every write before it leaves a trace.
+fn check_write(
     workspace: &AtaskWorkspaceLock,
-    lease: &PathTransactionLease,
     work: &Path,
     op: OutboxOp,
     rel_path: &str,
     raw: &str,
     updated: &str,
-) -> Result<(), String> {
+) -> Result<(PathBuf, Option<(String, String)>), String> {
     if let (Ok(_), Err(cause)) = (strict_header(raw), strict_header(updated)) {
         return Err(format!("Maru cannot change the header of {rel_path} without damage ({cause}). Write the header with one \"key: value\" on each line"));
     }
@@ -1017,23 +1017,81 @@ pub(crate) fn replace_note(
             .canonicalize()
             .map_err(|err| format!("Cannot follow the link {rel_path}: {err}"))?;
     }
-    if let Some((vault, note)) = managed_note(&path)? {
+    let current = workspace.check_revision(&path, &revision_for(raw));
+    current.map_err(|err| name_conflict(op, rel_path, err))?;
+    let managed = managed_note(&path)?;
+    if let Some((vault, note)) = &managed {
         // The same as for an edit of its header in the app.
-        validate_managed_write(&vault, &note, updated).map_err(|err| {
+        validate_managed_write(vault, note, updated).map_err(|err| {
             format!("{rel_path} is the managed note {note} of the workspace {vault}, and it does not have the properties that this workspace asks for ({err}). Correct them in that note")
         })?;
+    }
+    Ok((path, managed))
+}
+
+/// A conflict names what to do next for this kind of request.
+fn name_conflict(op: OutboxOp, rel_path: &str, err: String) -> String {
+    if op.is_calendar() {
+        crate::calendar_sync::name_note(err, rel_path)
+    } else {
+        err
+    }
+}
+
+/// Every write into a note goes through here.
+pub(crate) fn replace_note(
+    workspace: &AtaskWorkspaceLock,
+    lease: &PathTransactionLease,
+    work: &Path,
+    op: OutboxOp,
+    rel_path: &str,
+    raw: &str,
+    updated: &str,
+) -> Result<(), String> {
+    let (path, managed) = check_write(workspace, work, op, rel_path, raw, updated)?;
+    if let Some((vault, note)) = managed {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let summary = "managed-write auto snapshot";
-        write_version_snapshot_in_transaction(lease, &vault, &note, &stem, raw, summary)?;
+        write_version_snapshot_in_transaction(lease, &vault, &note, &stem, raw, summary).map_err(
+            |err| format!("Maru cannot store a version of the managed note {note} in {vault}/.maru/versions ({err}). Check that Maru can write into that folder"),
+        )?;
     }
     let written = workspace.replace(&path, raw, updated);
-    written.map_err(|err| {
-        if op.is_calendar() {
-            crate::calendar_sync::name_note(err, rel_path)
-        } else {
-            err
+    written.map_err(|err| name_conflict(op, rel_path, err))
+}
+
+/// Why the answer of Google to a change of an item could not be written into its
+/// note, so that nothing is sent. What else could stop that write, `decide` judges.
+pub(super) fn check_answer_writes(
+    workspace: &AtaskWorkspaceLock,
+    work: &Path,
+    call: &OutboxRecord,
+) -> Result<(), String> {
+    let check = |rel: &str, raw: &str, updated: Result<String, String>| {
+        let checked = updated.and_then(|updated| {
+            if updated != raw {
+                check_write(workspace, work, call.op, rel, raw, &updated)?;
+            }
+            Ok(())
+        });
+        checked.map_err(|err| {
+            format!("note_unwritable: Maru cannot write the answer of Google into {rel} ({err}), so nothing was sent. Correct that note; the next sync then tries again")
+        })
+    };
+    if call.op == OutboxOp::CalendarDelete {
+        let guard = InsertGuard::new(work, std::slice::from_ref(call));
+        for note in guard.naming(call.op, &call.google_task_id) {
+            if let Ok(Some(_)) = link_to_item(work, call, &note.raw) {
+                let updated = crate::calendar_sync::without_event(&note.rel, &note.raw);
+                check(&note.rel, &note.raw, updated)?;
+            }
         }
-    })
+    } else if call.op.creates_remote() {
+        if let Ok(Some((rel, raw))) = note_to_link(work, call) {
+            check(&rel, &raw, with_provider_ids(call, &raw))?;
+        }
+    }
+    Ok(())
 }
 
 /// Write the line of an insert into its note, before the call. Returns the new text
@@ -1048,6 +1106,8 @@ pub(super) fn mark_note(
     with_request(raw, record)
         .and_then(|marked| {
             if marked == raw {
+                // The ID is written later, also into a note that has the line.
+                check_write(workspace, work, record.op, &record.task_path, raw, raw)?;
                 return Ok(None);
             }
             replace_note(workspace, lease, work, record.op, &record.task_path, raw, &marked)?;

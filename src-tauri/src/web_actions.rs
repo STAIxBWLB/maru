@@ -2846,16 +2846,18 @@ mod tests {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
         const MOVED: &str = "tasks/done/moved.md";
+        // A managed workspace whose note could be written there.
         let outside = tempfile::tempdir().unwrap();
+        crate::scratchpad::phase08_08::registry(outside.path(), "managed");
         for target in ["notes/task.md", "tasks/done/task.md", ""] {
-            let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+            let raw = "---\nstatus: active\ndescription: Task\ntype: insight\ndomain: operations\ntopics: [\"[[ops]]\"]\ngoogleTaskListId: invalid-list\n---\n# Task\n";
             let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
             let mut record = blocked_web_upsert(&tmp);
             record.sent_from = Some(MOVED.to_string());
             write_record(tmp.path(), &record).unwrap();
             let record = read_record(tmp.path(), &record.id).unwrap();
             let file = if target.is_empty() {
-                outside.path().join("task.md")
+                outside.path().join("notes/task.md")
             } else {
                 tmp.path().join(target)
             };
@@ -2876,6 +2878,7 @@ mod tests {
                 // Maru does not write outside the workspace.
                 assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
                 assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
+                assert!(!outside.path().join(".maru").exists());
                 raw
             } else {
                 assert!(outcome.unwrap().changed);

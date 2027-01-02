@@ -207,13 +207,19 @@ pub(crate) fn legacy_vault_list_path() -> Result<PathBuf, String> {
 }
 
 fn load_registry_at(path: &Path, legacy_path: &Path) -> Result<WorkspaceRegistry, String> {
-    if path.exists() {
-        let content =
-            fs::read_to_string(path).map_err(|e| format!("Failed to read workspace list: {e}"))?;
-        let mut registry: WorkspaceRegistry = serde_json::from_str(&content)
-            .map_err(|e| format!("Failed to parse workspace list: {e}"))?;
-        normalize_registry(&mut registry);
-        return Ok(registry);
+    match fs::read_to_string(path) {
+        Ok(content) => {
+            let mut registry: WorkspaceRegistry = serde_json::from_str(&content)
+                .map_err(|e| format!("Failed to parse workspace list: {e}"))?;
+            normalize_registry(&mut registry);
+            return Ok(registry);
+        }
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) => {}
+        Err(error) => return Err(format!("Failed to read workspace list: {error}")),
     }
 
     let legacy = load_legacy_at(legacy_path)?;

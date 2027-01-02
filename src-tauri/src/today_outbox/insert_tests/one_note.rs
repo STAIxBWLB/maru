@@ -145,14 +145,16 @@ fn maru_writes_only_into_the_text_it_judged() {
         with_path_transactions(request, |lease| {
             send_gate::mark_note(&lock, lease, fx.work(), &call, &judged).unwrap_err();
             call.google_task_id = "g-9".to_string();
+            // A note that has its link already gets nothing.
+            let judged = if op.is_calendar() {
+                event("Meet", "")
+            } else {
+                judged
+            };
+            write_back_ids(&lock, lease, fx.work(), &call, &judged).unwrap_err();
             if op.is_calendar() {
-                let judged = event("Meet", "");
-                crate::calendar_sync::write_back_event_id(&lock, lease, fx.work(), &call, &judged)
-                    .unwrap_err();
                 crate::calendar_sync::forget_event(&lock, lease, fx.work(), PATH, &text("Meet"))
                     .unwrap_err();
-            } else {
-                write_back_task_id(&lock, lease, fx.work(), &call, &judged).unwrap_err();
             }
             Ok(())
         })
@@ -641,47 +643,158 @@ fn a_note_file_that_is_a_link_stays_a_link() {
     assert!(fx.read(target).contains("googleTaskId: g-1"));
 }
 
-#[test]
-fn a_link_to_a_managed_note_is_written_like_an_edit_of_that_note() {
-    const TARGET: &str = "vault/notes/ship.md";
-    let schema =
-        "description: Ship it\ntype: insight\ndomain: operations\ntopics:\n  - \"[[ops]]\"\n";
-    for (extra, valid) in [(schema, true), ("description: Ship it\n", false)] {
+/// A workspace with a managed one in it, and the path that leads to a note there.
+struct Managed {
+    fx: Fixture,
+    path: &'static str,
+    vault: PathBuf,
+    _home: crate::atomic_file::phase08_06::Home,
+}
+
+const TARGET: &str = "vault/notes/ship.md";
+
+impl Managed {
+    fn new(op: OutboxOp) -> Self {
         let home = crate::atomic_file::phase08_06::Home::new();
         let fx = Fixture::new();
         fx.config();
-        let raw = task("active", "Ship it", extra);
-        fx.note(TARGET, &raw);
         fs::create_dir_all(fx.work().join("tasks/active")).unwrap();
-        symlink(fx.work().join(TARGET), fx.work().join(PATH)).unwrap();
+        // The calendar reads a folder that is a link, but no file that is one.
+        let (link, target, path) = if op.is_calendar() {
+            ("calendar", "vault/notes", "calendar/ship.md")
+        } else {
+            (PATH, TARGET, PATH)
+        };
+        symlink(fx.work().join(target), fx.work().join(link)).unwrap();
         // As registered: not the real path on macOS.
         let vault = fx.work().join("vault");
         crate::scratchpad::phase08_08::registry(&vault, "managed");
-        let record = fx.queue(OutboxOp::Upsert, PATH, "");
-        let drained = fx.drained(&record);
-        let versions = || fs::read_dir(vault.join(".maru/versions")).map_or(0, |dir| dir.count());
-        if valid {
-            sent((drained, fx.log()), &["tasks insert"]);
-            assert!(fx.read(TARGET).contains("googleTaskId: g-1"));
-            // The line of the request and the ID are two writes.
-            assert_eq!(versions(), 2);
-        } else {
-            let reason = drained.last_error.unwrap_or_default();
-            for part in [
-                PATH,
-                "managed note notes/ship.md",
-                "Correct them in that note",
-            ] {
-                assert!(reason.contains(part), "{reason}");
-            }
-            assert_eq!(
-                (fx.log(), fx.read(TARGET), versions()),
-                (String::new(), raw, 0)
-            );
+        Self {
+            fx,
+            path,
+            vault,
+            _home: home,
         }
-        assert!(fx.work().join(PATH).is_symlink());
-        drop(home);
     }
+
+    fn versions(&self) -> usize {
+        fs::read_dir(self.vault.join(".maru/versions")).map_or(0, |dir| dir.count())
+    }
+
+    #[track_caller]
+    fn nothing_happened(&self, row: &OutboxRecord, raw: &str) {
+        let reason = row.last_error.as_deref().unwrap_or_default();
+        for part in [
+            self.path,
+            "nothing was sent",
+            "managed note notes/ship.md",
+            "Correct them in that note",
+        ] {
+            assert!(reason.contains(part), "{reason}");
+        }
+        assert_eq!(
+            (self.fx.log(), self.fx.read(TARGET), self.versions()),
+            (String::new(), raw.to_string(), 0)
+        );
+    }
+}
+
+/// What a managed workspace asks for, and a header without most of it.
+const SCHEMA: &str =
+    "description: Ship it\ntype: insight\ndomain: operations\ntopics:\n  - \"[[ops]]\"\n";
+const NO_SCHEMA: &str = "description: Ship it\n";
+
+#[test]
+fn a_link_to_a_managed_note_is_written_like_an_edit_of_that_note() {
+    for valid in [true, false] {
+        // The line of a request that Google refused can be in the note already.
+        for has_line in [false, true] {
+            let managed = Managed::new(OutboxOp::Upsert);
+            let fx = &managed.fx;
+            let record = fx.queue(OutboxOp::Upsert, PATH, "");
+            let mut extra = if valid { SCHEMA } else { NO_SCHEMA }.to_string();
+            if has_line {
+                extra += &format!("googleTaskInsert: {}\n", record.id);
+            }
+            let raw = task("active", "Ship it", &extra);
+            fx.note(TARGET, &raw);
+            let drained = fx.drained(&record);
+            if valid {
+                sent((drained, fx.log()), &["tasks insert"]);
+                assert!(fx.read(TARGET).contains("googleTaskId: g-1"));
+                // The line of the request and the ID are two writes.
+                assert_eq!(managed.versions(), if has_line { 1 } else { 2 });
+            } else {
+                managed.nothing_happened(&drained, &raw);
+            }
+            assert!(fx.work().join(PATH).is_symlink());
+        }
+    }
+}
+
+#[test]
+fn a_change_of_an_item_is_sent_only_when_its_managed_note_can_take_the_answer() {
+    let task = |extra: &str| task("active", "Ship it", extra);
+    let event = |extra: &str| event("Meet", extra);
+    let cancelled = format!("status: cancelled\n{LINKED}");
+    type Text<'a> = &'a dyn Fn(&str) -> String;
+    let cases: [(OutboxOp, Text, &str, bool, &str); 5] = [
+        (
+            OutboxOp::Upsert,
+            &task,
+            "googleTaskId: g-1\n",
+            true,
+            "patch",
+        ),
+        (
+            OutboxOp::CalendarUpsert,
+            &event,
+            "calendarEventId: g-1\n",
+            true,
+            "patch",
+        ),
+        (OutboxOp::CalendarDelete, &event, &cancelled, true, "delete"),
+        // The answer brings nothing that the note does not have.
+        (
+            OutboxOp::Upsert,
+            &task,
+            "googleTaskId: g-1\ngoogleTaskListId: list-7\n",
+            false,
+            "patch",
+        ),
+        (OutboxOp::CalendarUpsert, &event, LINKED, false, "patch"),
+    ];
+    for (op, text, link, writes, call) in cases {
+        for schema in [SCHEMA, NO_SCHEMA] {
+            let managed = Managed::new(op);
+            let fx = &managed.fx;
+            let raw = text(&format!("{schema}{link}"));
+            fx.note(TARGET, &raw);
+            let drained = fx.drained(&fx.queue(op, managed.path, "g-1"));
+            if writes && schema == NO_SCHEMA {
+                managed.nothing_happened(&drained, &raw);
+                continue;
+            }
+            assert!(fx.log().contains(call), "{op:?} {link}: {drained:?}");
+            sent((drained, fx.log()), &[call, "g-1"]);
+            assert_eq!(fx.read(TARGET) != raw, writes, "{op:?}");
+            assert_eq!(managed.versions(), usize::from(writes), "{op:?}");
+        }
+    }
+}
+
+#[test]
+fn an_error_of_the_version_folder_names_it() {
+    let managed = Managed::new(OutboxOp::Upsert);
+    let fx = &managed.fx;
+    fx.note(TARGET, &task("active", "Ship it", SCHEMA));
+    // A file is where the folder has to be.
+    fx.note("vault/.maru/versions", "");
+    let drained = fx.drained(&fx.queue(OutboxOp::Upsert, PATH, ""));
+    held(
+        (drained, fx.log()),
+        &["vault/.maru/versions", "write into that folder"],
+    );
 }
 
 #[test]
