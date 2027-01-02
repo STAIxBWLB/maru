@@ -616,3 +616,40 @@ fn test_every_reason_why_a_header_cannot_be_read_is_named() {
         }
     }
 }
+
+#[test]
+fn test_a_comment_stays_whatever_the_other_values_spell() {
+    // A line break or a letter as an escape: YAML reads a text that the header does not show.
+    for project in [
+        "\"ma\\\n  ru1_notes\"",
+        "\"maru1_notes\"",
+        "\"\\uac001_notes\"",
+        "\"가1_notes\"",
+        "가나다 #1",
+    ] {
+        let content = format!("---\nproject: {project}\ntags: [a, b] # keep\n---\n# Test\n");
+        let value = Some(FrontmatterValue::List(vec!["a".to_string()]));
+        let updated = update_frontmatter_content(&content, "tags", value).unwrap();
+        assert!(updated.contains("# keep\n"), "{updated}");
+        assert!(
+            updated.starts_with(&format!("---\nproject: {project}\ntags:")),
+            "{updated}"
+        );
+    }
+}
+
+#[test]
+fn test_a_comment_that_stays_in_a_list_keeps_its_line_ending() {
+    let content = "---\ntags:\n  - \"a\"\n# why\r\n  - \"b\"\nstatus: draft\n---\n# Test\n";
+    for value in [
+        Some(FrontmatterValue::List(vec!["a".to_string()])),
+        Some(FrontmatterValue::String("a".to_string())),
+        None,
+    ] {
+        let updated = update_frontmatter_content(content, "tags", value).unwrap();
+        assert!(
+            updated.ends_with("# why\r\nstatus: draft\n---\n# Test\n"),
+            "{updated:?}"
+        );
+    }
+}

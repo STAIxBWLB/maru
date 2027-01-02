@@ -108,11 +108,11 @@ fn continues_value(lines: &[FrontmatterLine<'_>], at: usize, indent: &str) -> bo
 fn comments<'a>(lines: &[FrontmatterLine<'a>]) -> Option<Vec<Option<&'a str>>> {
     let header: Vec<&str> = lines.iter().map(|line| line.0).collect();
     let header = header.join("\n") + "\n";
-    // A number behind each `#`, so that one read answers for all of them.
-    let mut mark = "maru".to_string();
-    while header.contains(&mark) {
-        mark += "maru";
-    }
+    // A number behind each `#`, so that one read answers for all of them. The letter in
+    // front of it is neither in the header nor in what YAML makes of it: a quoted text
+    // can spell a letter as an escape.
+    let plain = format!("{:?}", properties(&header)?);
+    let mark = ('가'..='힣').find(|mark| !header.contains(*mark) && !plain.contains(*mark))?;
     let mut marked = String::new();
     for (i, part) in header.split('#').enumerate() {
         if i > 0 {
@@ -122,7 +122,7 @@ fn comments<'a>(lines: &[FrontmatterLine<'a>]) -> Option<Vec<Option<&'a str>>> {
     }
     let read = format!("{:?}", properties(&marked)?);
     let in_text: HashSet<&str> = read
-        .split(&mark)
+        .split(mark)
         .skip(1)
         .filter_map(|text| text.split('_').next())
         .collect();
@@ -245,23 +245,32 @@ impl<'a> FieldUpdate<'a> {
             };
 
             found_key = true;
-            let mut behind = comments[i];
+            // A comment that stays keeps the line ending of its line.
+            let kept_from = |at: usize| {
+                let ending = if raw[at].ends_with("\r\n") {
+                    "\r\n"
+                } else {
+                    "\n"
+                };
+                comments[at].map(|text| (text, ending))
+            };
+            let mut behind = kept_from(i);
             i += 1;
             let mut below = Vec::new();
             while i < lines.len() && continues_value(lines, i, indent) {
-                below.extend(comments[i]);
+                below.extend(kept_from(i));
                 i += 1;
             }
             if let Some(v) = self.value {
                 let mut field = self.lines_at(indent, v);
-                if let Some(text) = behind.take() {
+                if let Some((text, _)) = behind.take() {
                     field[0] = format!("{} {text}", field[0].trim_end());
                 }
                 new_lines.extend(field.iter().map(|line| format!("{line}\n")));
             }
             // Any deeper, a comment could become text of the value above it.
             let kept = behind.into_iter().chain(below);
-            new_lines.extend(kept.map(|text| format!("{indent}{text}\n")));
+            new_lines.extend(kept.map(|(text, ending)| format!("{indent}{text}{ending}")));
         }
 
         if let (false, Some(v)) = (found_key, self.value) {
