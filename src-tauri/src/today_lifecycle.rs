@@ -26,7 +26,7 @@ use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::ipc_error::IpcError;
 #[cfg(test)]
 use crate::ipc_error::TASK_CONFLICT;
-use crate::ipc_error::{TASK_STATE_CONFLICT, TASK_WEB_CHANGE_WAITING};
+use crate::ipc_error::{TASK_STATE_CONFLICT, TASK_WEB_CHANGE_UNREADABLE, TASK_WEB_CHANGE_WAITING};
 use crate::tasks::{
     bucket_from_task_path, normalize_task_frontmatter_aliases, resolve_tasks_root, string_field,
     target_path_for_bucket, task_status_from_content, yaml_to_json, TaskBucket, TaskStatus,
@@ -147,20 +147,33 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
              Refresh Tasks; to complete it again, undo the completion or set its status \
              to active first"
         }
-        (TaskTransitionKind::Complete, TaskStatus::Done)
-            if crate::web_actions::completion_waits(
+        (TaskTransitionKind::Complete, TaskStatus::Done) => {
+            let (code, message) = match crate::web_actions::completion_waits(
                 &ctx.work,
                 &ctx.rel_path,
                 &ctx.path,
                 &ctx.raw,
-            ) =>
-        {
+            ) {
+                Ok(false) => return Ok(()),
+                Ok(true) => (
+                    TASK_WEB_CHANGE_WAITING,
+                    "The task was completed on the web and that change is not applied yet, \
+                     so it was not completed again. Choose Apply web changes in Today > \
+                     Sync status"
+                        .to_string(),
+                ),
+                Err(unread) => (
+                    TASK_WEB_CHANGE_UNREADABLE,
+                    format!(
+                        "A change from the web cannot be read and may have completed this task, \
+                         so it was not completed again. Repair or remove what is named here, \
+                         then complete the task again ({unread})"
+                    ),
+                ),
+            };
             return Err(IpcError {
-                code: TASK_WEB_CHANGE_WAITING.to_string(),
-                message: "The task was completed on the web and that change is not applied yet, \
-                          so it was not completed again. Choose Apply web changes in Today > \
-                          Sync status"
-                    .to_string(),
+                code: code.to_string(),
+                message,
             });
         }
         // Outside the archive, a cancel stopped before the move.
@@ -1803,6 +1816,87 @@ mod tests {
         assert_eq!(applied.applied, 1, "{applied:?}");
         let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
         assert!(raw.contains(tapped), "{raw}");
+    }
+
+    /// `tasks/calendar` is a link to `tasks/active`, so the plan can name the note
+    /// by another path than the web does.
+    #[cfg(unix)]
+    #[test]
+    fn a_waiting_web_completion_is_found_through_a_linked_bucket() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let done = format!("status: done\ndone: {DAY}\n");
+        let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+        let linked = tmp.path().join("tasks/calendar");
+        let _ = fs::remove_dir(&linked);
+        std::os::unix::fs::symlink(tmp.path().join("tasks/active"), &linked).unwrap();
+        web_completion(&tmp, ACTIVE);
+        let before = files(&tmp);
+        let rel = ACTIVE.replace("active", "calendar");
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(&rel)).unwrap());
+        let again = request(TaskTransitionKind::Complete, &hash, &rel);
+        let err = task_transition(work(&tmp), again).unwrap_err();
+        assert_eq!(err.code, TASK_WEB_CHANGE_WAITING, "{err}");
+        assert_eq!(files(&tmp), before);
+
+        // A copy of the note is another note.
+        fs::remove_file(&linked).unwrap();
+        fs::create_dir(&linked).unwrap();
+        fs::copy(tmp.path().join(ACTIVE), tmp.path().join(&rel)).unwrap();
+        let raw = fs::read_to_string(tmp.path().join(&rel)).unwrap();
+        let waits =
+            crate::web_actions::completion_waits(tmp.path(), &rel, &tmp.path().join(&rel), &raw);
+        assert_eq!(waits, Ok(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_web_change_that_cannot_be_read_stops_a_second_completion() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        // A link to itself fails for every user, also for one who may ignore modes.
+        let unreadable = |path: &Path, kept: &Path| {
+            fs::rename(path, kept).unwrap();
+            std::os::unix::fs::symlink(path, path).unwrap();
+        };
+        for (what, refused) in [
+            ("file", true),
+            ("month", true),
+            ("root", true),
+            ("damaged", true),
+            ("other version", true),
+            ("other note", false),
+        ] {
+            let done = format!("status: done\ndone: {DAY}\n");
+            let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+            let receipt = web_completion(&tmp, ACTIVE);
+            let body = fs::read_to_string(&receipt).unwrap();
+            let version = body.replace("action.v1", "action.v2");
+            let month = receipt.parent().unwrap();
+            let kept = tmp.path().join("kept");
+            match what {
+                "file" => unreadable(&receipt, &kept),
+                "month" => unreadable(month, &kept),
+                "root" => unreadable(month.parent().unwrap(), &kept),
+                "damaged" => fs::write(&receipt, "taskPath: [").unwrap(),
+                "other version" => fs::write(&receipt, version).unwrap(),
+                _ => fs::write(&receipt, version.replace(ACTIVE, "tasks/active/b.md")).unwrap(),
+            }
+            let note = tmp.path().join(ACTIVE);
+            let raw = fs::read_to_string(&note).unwrap();
+            let again = request(TaskTransitionKind::Complete, &revision_for(&raw), ACTIVE);
+            let answer = task_transition(work(&tmp), again);
+            if refused {
+                let err = answer.unwrap_err();
+                assert_eq!(err.code, TASK_WEB_CHANGE_UNREADABLE, "{what}: {err}");
+                assert!(
+                    err.message.contains("shared/web/task-actions/pending"),
+                    "{err}"
+                );
+                assert_eq!(fs::read_to_string(&note).unwrap(), raw, "{what}");
+                assert!(list_records(tmp.path()).unwrap().is_empty(), "{what}");
+            } else {
+                answer.unwrap();
+            }
+        }
     }
 
     /// Such a receipt can no longer be applied, so it must not stop the retry.

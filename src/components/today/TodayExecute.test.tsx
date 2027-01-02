@@ -793,6 +793,18 @@ describe("TodayExecute", () => {
     expect(container.querySelector(".today-notice")?.textContent).toContain(
       translate("ko", "today.execute.webWaiting"),
     );
+    await act(async () => requestsChanged("/tmp/work")); // as "Apply web changes" does
+    expect(container.querySelector(".today-notice")).toBeNull();
+
+    vi.mocked(taskTransition).mockRejectedValue(
+      new IpcError({ code: "task_web_change_unreadable", message: "a web change is damaged" }),
+    );
+    await act(async () => {
+      again.click();
+    });
+    expect(container.querySelector(".today-notice")?.textContent).toContain(
+      translate("ko", "today.execute.webUnreadable"),
+    );
   });
 
   it("offers no completion of a done note in the archive", async () => {

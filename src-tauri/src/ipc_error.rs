@@ -31,6 +31,9 @@ pub const TASK_STATE_CONFLICT: &str = "task_state_conflict";
 /// `task_transition` refused to complete a note whose completion from the web
 /// waits to be applied. Nothing was written.
 pub const TASK_WEB_CHANGE_WAITING: &str = "task_web_change_waiting";
+/// `task_transition` refused to complete a note because a change from the web
+/// that may belong to it cannot be read. Nothing was written.
+pub const TASK_WEB_CHANGE_UNREADABLE: &str = "task_web_change_unreadable";
 /// Optimistic-concurrency conflict from `save_document`.
 pub const DOCUMENT_CONFLICT: &str = "document_conflict";
 /// Optimistic-concurrency conflict from `evidence_binder_mutate`.
@@ -229,6 +232,7 @@ mod tests {
         assert_eq!(TASK_CONFLICT, "task_conflict");
         assert_eq!(TASK_STATE_CONFLICT, "task_state_conflict");
         assert_eq!(TASK_WEB_CHANGE_WAITING, "task_web_change_waiting");
+        assert_eq!(TASK_WEB_CHANGE_UNREADABLE, "task_web_change_unreadable");
         assert_eq!(DOCUMENT_CONFLICT, "document_conflict");
         assert_eq!(
             EVIDENCE_BINDER_REVISION_CONFLICT,

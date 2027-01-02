@@ -34,6 +34,7 @@ import {
   isCalendarUnconfirmed,
   isTaskConflict,
   isTaskStateConflict,
+  isTaskWebChangeUnreadable,
   isTaskWebChangeWaiting,
   readTaskIntegrations,
   taskTransition,
@@ -101,7 +102,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   /** Paths of the notes that a command or the read after it is changing. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [taskNotice, setTaskNotice] = useState<
-    "conflict" | "alreadyDone" | "webWaiting" | "notDone" | "error" | null
+    "conflict" | "alreadyDone" | "webWaiting" | "webUnreadable" | "notDone" | "error" | null
   >(null);
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
@@ -122,6 +123,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       cancelled = true;
     };
   }, [workPath, logicalDay, refreshEpoch, changes]);
+
+  // Apply web changes may have done what this notice asks for.
+  useEffect(() => {
+    setTaskNotice((shown) => (shown === "webWaiting" ? null : shown));
+  }, [changes]);
 
   const steps = useMemo(
     () => [
@@ -205,6 +211,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         setTaskNotice(kind === "complete" ? "alreadyDone" : "notDone");
       } else if (isTaskWebChangeWaiting(err)) {
         setTaskNotice("webWaiting");
+      } else if (isTaskWebChangeUnreadable(err)) {
+        setTaskNotice("webUnreadable");
       } else {
         setTaskNotice("error");
       }

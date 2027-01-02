@@ -984,3 +984,9 @@ export function isTaskStateConflict(err: unknown): boolean {
 export function isTaskWebChangeWaiting(err: unknown): boolean {
   return err instanceof IpcError && err.code === "task_web_change_waiting";
 }
+
+/** `task_transition` refused to complete a note because a change from the web
+ *  that may belong to it cannot be read. Nothing was written. */
+export function isTaskWebChangeUnreadable(err: unknown): boolean {
+  return err instanceof IpcError && err.code === "task_web_change_unreadable";
+}
