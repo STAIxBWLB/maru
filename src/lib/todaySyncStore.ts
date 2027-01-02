@@ -35,8 +35,6 @@ export interface SyncState extends SyncResult {
    *  result: another run does not read them, so it stays until the next apply
    *  or until "Refresh all" has read the list. */
   listProblem: string | null;
-  /** The requests that `listProblem` is about. */
-  queuedIds: string[];
   /** One run at a time, also after the panel was closed and opened again. */
   busy: boolean;
   /** Counts what may have changed the requests, as a finished run or a queued
@@ -50,7 +48,7 @@ const NO_RESULT: SyncResult = {
   topProblem: null,
   repairResult: null,
 };
-const IDLE: SyncState = { ...NO_RESULT, listProblem: null, queuedIds: [], busy: false, changes: 0 };
+const IDLE: SyncState = { ...NO_RESULT, listProblem: null, busy: false, changes: 0 };
 
 const states = new Map<string, SyncState>();
 const listeners = new Set<() => void>();

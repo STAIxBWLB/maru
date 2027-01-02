@@ -503,8 +503,6 @@ export interface WebActionsOutcome {
   /** Requests of the accepted actions that have not been sent, for the drain
    *  that follows. */
   outboxIds: string[];
-  /** Every request of this apply, also one that `outboxIds` misses. */
-  queuedIds?: string[];
   /** Why `outboxIds` may miss some of them. The actions are applied. */
   listProblem?: string | null;
 }

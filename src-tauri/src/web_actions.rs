@@ -122,9 +122,6 @@ pub struct WebActionsOutcome {
     /// action that was applied before names none.
     #[serde(default)]
     pub outbox_ids: Vec<String>,
-    /// Every request of this run, also one that `outbox_ids` misses.
-    #[serde(default)]
-    pub queued_ids: Vec<String>,
     /// Why `outbox_ids` may miss some of them. The actions are applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_problem: Option<String>,
@@ -1609,7 +1606,6 @@ pub(crate) fn web_actions_apply_in_transaction(
     if accepted.is_empty() {
         return Ok(outcome);
     }
-    outcome.queued_ids.clone_from(&queued);
     #[cfg(test)]
     PathTransactionLease::test_stage(std::slice::from_ref(&work), "web-action:before-listing");
     // The actions are applied; an unreadable listing only leaves their requests

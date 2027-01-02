@@ -422,7 +422,7 @@ describe("TodaySyncStatus", () => {
       );
       await press("today.sync.web.apply");
       expect(results(container)).toContain(
-        translate("ko", "today.sync.web.notListed", { reason: `Cannot read ${file}: bad JSON` }),
+        translate("ko", "today.sync.web.notListed", { reason: "bad JSON" }),
       );
       // The one that could be read is still asked for.
       expect(dialogRows()).toHaveLength(1);
@@ -454,55 +454,6 @@ describe("TodaySyncStatus", () => {
       expect(results(container)).not.toContain(notListed);
     },
   );
-
-  it("keeps the notice of the apply about the files that still cannot be read", async () => {
-    const container = await renderSection([], [webAction()]);
-    // One line is from the backend, and the other one from the list of this screen.
-    vi.mocked(webActionsApply).mockResolvedValue({
-      ...APPLIED,
-      outboxIds: ["ob-web", "ob-gone"],
-      queuedIds: ["ob-bad", "ob-web", "ob-gone"],
-      listProblem: "Cannot read /w/ob-bad.json: bad JSON",
-    });
-    await act(async () => headerButton(container).click());
-    const bad = { file: "/w/ob-bad.json", reason: "bad JSON" };
-    const web = { file: "/w/ob-web.json", reason: "cut off" };
-    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [bad, web]));
-    await press("today.sync.web.apply");
-    const notice = (lines: string[]) =>
-      translate("ko", "today.sync.web.notListed", { reason: lines.join("\n") });
-    const both = ["Cannot read /w/ob-bad.json: bad JSON", "Cannot read /w/ob-web.json: cut off"];
-    const gone = "The request file ob-gone.json is not in the list.";
-    expect(results(container)).toContain(notice([...both, gone]));
-    await press("today.sync.refresh");
-    expect(results(container)).toContain(notice(both));
-    // The ID counts: one file changes its error, and two other files have the error
-    // of the repaired one and a part of its name.
-    const denied = { file: "/w/ob-bad.json", reason: "denied" };
-    const others = ["/w/ob-other.json", "/w/web.json"].map((file) => ({ file, reason: "cut off" }));
-    vi.mocked(readTaskIntegrations).mockResolvedValue(listing([], [denied, ...others]));
-    await press("today.sync.refresh");
-    expect(results(container)).toContain(notice(["Cannot read /w/ob-bad.json: denied"]));
-  });
-
-  it("names an unreadable request of the apply when the folder can be read again", async () => {
-    const container = await renderSection([], [webAction()]);
-    vi.mocked(webActionsApply).mockResolvedValue({ ...APPLIED, outboxIds: ["ob-web", "ob-bad"] });
-    await act(async () => headerButton(container).click());
-    vi.mocked(readTaskIntegrations).mockRejectedValue("Cannot list the folder");
-    await press("today.sync.web.apply");
-    expect(results(container).join()).toContain("Cannot list the folder");
-    vi.mocked(readTaskIntegrations).mockResolvedValue(
-      listing(
-        [record({ id: "ob-web", status: "ready" })],
-        [{ file: "/w/ob-bad.json", reason: "bad JSON" }],
-      ),
-    );
-    await press("today.sync.refresh");
-    const question = document.querySelector('[role="dialog"] [role="alert"]');
-    expect(question?.textContent).toContain("Cannot read /w/ob-bad.json: bad JSON");
-    expect(dialogRows()).toHaveLength(1);
-  });
 
   it("does not ask when no applied change has a request", async () => {
     const waiting = record({ id: "ob-other", status: "ready" });

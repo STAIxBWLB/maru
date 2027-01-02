@@ -837,7 +837,6 @@ fn apply_names_only_the_requests_of_the_accepted_actions() {
     let rows = list_records(work).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(outcome.outbox_ids, vec![rows[0].id.clone()]);
-    assert_eq!(outcome.queued_ids, outcome.outbox_ids);
     assert_eq!(outcome.list_problem, None);
     assert_eq!(fs::read_to_string(work.join(stale_note)).unwrap(), changed);
     assert!(stale.exists());
@@ -890,7 +889,6 @@ fn apply_says_when_it_cannot_read_its_requests() {
         // The actions stay applied, and the answer says that requests are missing.
         assert_eq!((outcome.applied, outcome.stale), (2, 0), "{outcome:?}");
         assert_eq!(outcome.outbox_ids.len(), named, "{outcome:?}");
-        assert_eq!(outcome.queued_ids.len(), 2, "{outcome:?}");
         let problem = outcome.list_problem.expect("names the problem");
         let broken = broken.lock().unwrap();
         assert!(problem.contains(&*broken.to_string_lossy()), "{problem}");

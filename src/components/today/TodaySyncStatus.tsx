@@ -169,11 +169,6 @@ export function TodaySyncStatus() {
   return <WorkspaceSyncStatus key={workPath ?? ""} />;
 }
 
-const unreadLine = (id: string, files: OutboxListing["unreadable"]) => {
-  const unread = files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`);
-  return unread && `Cannot read ${unread.file}: ${unread.reason}`;
-};
-
 function WorkspaceSyncStatus() {
   const { t } = useTranslation();
   const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings, refreshEpoch } =
@@ -196,7 +191,7 @@ function WorkspaceSyncStatus() {
   const [expanded, setExpanded] = useState(false);
   /** The open question, with the requests it lists. */
   const [question, setQuestion] = useState<SendQuestion | null>(null);
-  const { busy, changes, run, webOutcome, topProblem, repairResult, listProblem, queuedIds } =
+  const { busy, changes, run, webOutcome, topProblem, repairResult, listProblem } =
     useSyncState(workPath);
 
   // A read that was overtaken by a later one must not replace its answer.
@@ -319,21 +314,14 @@ function WorkspaceSyncStatus() {
     if (folds.current === foldsBefore) setQuestion(next);
   };
 
-  /** The notice of the apply, for those of its requests that still cannot be read.
-   *  The ID decides: the notice can have been about the whole folder. */
-  const stillUnreadable = ({ unreadable: files }: OutboxListing) =>
-    (listProblem !== null &&
-      queuedIds.flatMap((id) => unreadLine(id, files) ?? []).join("\n")) || null;
-
   /** List what waits and ask. Nothing is written or sent before the answer, and
    *  the last result stays until a new one replaces it. */
   const askRefresh = async () => {
     if (!workPath || !claimSync(workPath)) return;
     const asked = folds.current;
-    const read = await readRequests().catch(() => null);
-    const waiting = read?.records.filter(isUnsent);
+    const waiting = await readRequests().then(({ records }) => records.filter(isUnsent), () => null);
     releaseSync(workPath);
-    if (read) updateSync(workPath, { listProblem: stillUnreadable(read) });
+    if (waiting) updateSync(workPath, { listProblem: null });
     if (waiting?.length) ask({ control: "refresh", records: waiting }, asked);
     else if (waiting && startSyncRun(workPath)) {
       const at = new Date().toISOString();
@@ -362,14 +350,12 @@ function WorkspaceSyncStatus() {
     const at = new Date().toISOString();
     const asked = folds.current;
     let failed: SyncRun | null = null;
-    updateSync(workPath, { listProblem: null, queuedIds: [] });
+    updateSync(workPath, { listProblem: null });
     let queued: string[] = [];
     const notListed = new Set<string>();
     try {
       const outcome = await webActionsApply(workPath, at, defaultTaskList);
-      updateSync(workPath, {
-        webOutcome: outcome, queuedIds: outcome.queuedIds ?? outcome.outboxIds,
-      });
+      updateSync(workPath, { webOutcome: outcome });
       queued = outcome.outboxIds;
       if (outcome.listProblem) notListed.add(outcome.listProblem);
     } catch (reason) {
@@ -396,7 +382,8 @@ function WorkspaceSyncStatus() {
         const missing = queued.filter((id) => !current.some((record) => record.id === id));
         for (const id of missing) {
           notListed.add(
-            unreadLine(id, files) ?? `The request file ${id}.json is not in the list.`,
+            files.find(({ file }) => file.split(/[\\/]/).pop() === `${id}.json`)?.reason ??
+              `The request file ${id}.json is not in the list.`,
           );
         }
       }
