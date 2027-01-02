@@ -608,6 +608,8 @@ export interface InboxDecisionOutcome {
   fileName: string | null;
   ok: boolean;
   error: string | null;
+  /** The item moved, and something after the move went wrong. */
+  warning?: string;
 }
 
 export type InboxDecisionValue = "pending" | "accepted" | "rejected";

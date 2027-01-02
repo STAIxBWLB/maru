@@ -29,7 +29,6 @@ import {
   X,
 } from "lucide-react";
 import { ActivityRail, WorkspaceHost } from "./components/shell/WorkspaceHost";
-import { AddWorkspaceDialog } from "./components/AddWorkspaceDialog";
 import maruSealMicroUrl from "./assets/brand/maru-seal-micro.svg";
 import { CommandPalette } from "./components/CommandPalette";
 import { CommitDialog } from "./components/CommitDialog";
@@ -567,6 +566,7 @@ const MAX_DOCUMENTS_PANE_WIDTH = 560;
 const MIN_OUTLINE_PANE_WIDTH = 240;
 const MAX_OUTLINE_PANE_WIDTH = 520;
 
+const LazyAddWorkspaceDialog = lazy(() => import("./components/AddWorkspaceDialog").then((module) => ({ default: module.AddWorkspaceDialog })));
 const LazySettingsSurface = lazy(() => import("./components/settings/SettingsSurface"));
 const BinaryViewerPane = lazy(() => import("./components/BinaryViewerPane").then((module) => ({ default: module.BinaryViewerPane })));
 
@@ -8937,15 +8937,19 @@ export function MainApp() {
           }}
           onCreate={createNew}
         />
-        <AddWorkspaceDialog
-          open={addWorkspaceDialog !== null}
-          defaultVisibility={addWorkspaceDialog?.defaultVisibility ?? "private"}
-          onOpenChange={(open) => {
-            if (!open) closeAddWorkspaceDialog();
-          }}
-          onAdd={handleAddWorkspace}
-          onRegisterWorkspace={handleRegisterWorkspace}
-        />
+        {addWorkspaceDialog ? (
+          <Suspense fallback={null}>
+            <LazyAddWorkspaceDialog
+              open
+              defaultVisibility={addWorkspaceDialog.defaultVisibility}
+              onOpenChange={(open) => {
+                if (!open) closeAddWorkspaceDialog();
+              }}
+              onAdd={handleAddWorkspace}
+              onRegisterWorkspace={handleRegisterWorkspace}
+            />
+          </Suspense>
+        ) : null}
         {approvalGate.dialog}
         {textPromptDialog}
         {documentDeleteDialog}

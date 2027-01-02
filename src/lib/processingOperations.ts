@@ -17,6 +17,8 @@ export interface ProcessingCompletion {
   status: ProcessingCompletionStatus;
   succeeded: readonly string[];
   failed: readonly ProcessingFailure[];
+  /** Succeeded items that still need a look. */
+  warnings?: readonly ProcessingFailure[];
   detail?: string;
 }
 
@@ -77,6 +79,13 @@ function noticeKey(status: ProcessingCompletionStatus): string {
   return "processing.operation.empty";
 }
 
+/** A failure that the backend names by a code and the person reads in their language. */
+function failureReason(locale: ReturnType<typeof activeLocale>, reason: string): string {
+  if (reason.startsWith("inbox_busy:")) return t(locale, "processing.error.inboxBusy");
+  if (reason === "inbox_item_missing") return t(locale, "processing.error.inboxItemMissing");
+  return reason;
+}
+
 function formatNoticeMessage(
   context: ProcessingOperationContext,
   completion: ProcessingCompletion,
@@ -84,7 +93,9 @@ function formatNoticeMessage(
   const locale = activeLocale();
   const reason =
     completion.detail?.trim() ||
-    completion.failed.map((failure) => `${failure.label}: ${failure.reason}`).join("; ");
+    [...completion.failed, ...(completion.warnings ?? [])]
+      .map((failure) => `${failure.label}: ${failureReason(locale, failure.reason)}`)
+      .join("; ");
   return t(locale, noticeKey(completion.status), {
     workspace: context.workspace,
     label: t(locale, context.labelKey),

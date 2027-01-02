@@ -455,6 +455,15 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
     whose item left the plan is listed with the same button. If that file is
     unreadable, publishing stops and names it. Check Google Calendar before
     you delete it.
+- Maru shares the **achan filing lock** for inbox items and receipt rows
+  (`docs/filing-lock.md` in agent-channels). Accept, reject and trash take
+  `achan.lock` in the state directory of the inbox with `inbox/filing_lock.rs`:
+  inside the path transaction that reserves it, before the first read that a
+  decision uses, until the last write is synced. A busy lock changes nothing and
+  returns `inbox_busy`. The Files pane and the document editor do not take it.
+  A folder of items that overlaps the state directory or the ledger is refused
+  (`filing_lock::apart`): call it for every folder that items are listed in or
+  moved between, and never sort single state files out of a list.
 - Web actions are applied explicitly on one desktop per workspace. Each receipt
   ID is bound to its contents, excluding the local retry marker. Before changing
   a note or queuing an operation, Maru writes the expected note revisions,

@@ -107,3 +107,21 @@ test("switches tabs by keyboard and keeps mode shortcuts and right workbench rou
   await expect(workspaceTab(page, "comms")).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".workbench-primary-surface .comms-pane")).toBeVisible();
 });
+
+test("the dialog for a new workspace loads when it opens and starts empty each time", async ({ page }) => {
+  await page.goto("/");
+  const dialog = page.getByRole("dialog");
+  const path = dialog.getByPlaceholder("/Users/.../workspace");
+  const open = async (name: string, visibility: string) => {
+    await page.locator(".workspace-switcher").click();
+    await page.locator(".workspace-menu").getByLabel(name, { exact: true }).click();
+    await expect(path).toHaveValue("");
+    await expect(dialog.locator(".chip.active", { hasText: visibility })).toBeVisible();
+  };
+
+  await open("Workspace 추가", "Private");
+  await path.fill("/tmp/not-saved");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await open("Public workspace 추가", "Public");
+});

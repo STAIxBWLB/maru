@@ -17,8 +17,13 @@ use serde_yaml::Value as YamlValue;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use walkdir::WalkDir;
+
+mod filing_lock;
+#[cfg(test)]
+mod filing_lock_tests;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,6 +72,9 @@ pub struct InboxDecisionOutcome {
     pub file_name: Option<String>,
     pub ok: bool,
     pub error: Option<String>,
+    /// The item moved, and something after the move went wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -437,10 +445,13 @@ pub fn trash_inbox_items(
     crate::approval::require_approval(&approvals, approval_id, INBOX_FILE_TRASH_KIND)?;
     let parent = PathTransactionParent::capture(Path::new(&work_path))?;
     let work = normalize_existing_dir(&work_path)?;
+    // Read before `config`, so each item sees a change after this line.
+    let layout = inbox_settings::load_runtime_config(&work);
     let config = inbox_settings::load_runtime_config_or_legacy(&work)?;
     Ok(trash_inbox_items_blocking(
         &work,
         &parent,
+        &layout,
         &config,
         targets,
         move_path_to_system_trash,
@@ -516,7 +527,9 @@ pub fn accept_inbox_item<R: tauri::Runtime>(
     crate::approval::require_approval(&approvals, approval_id, INBOX_FILE_ACCEPT_KIND)?;
     let parent = PathTransactionParent::capture(Path::new(&vault_path))?;
     let vault = normalize_existing_dir(&vault_path)?;
-    let outcome = accept_inbox_item_blocking(&vault, &parent, id, target_folder)?;
+    let outcome = accept_inbox_item_blocking(&vault, &parent, id, target_folder, &mut {
+        filing_lock::WAIT
+    })?;
     emit_decision(&app, "inbox://accepted", &outcome);
     Ok(outcome)
 }
@@ -536,8 +549,15 @@ pub fn accept_inbox_items<R: tauri::Runtime>(
     let parent = PathTransactionParent::capture(Path::new(&vault_path))?;
     let vault = normalize_existing_dir(&vault_path)?;
     let mut outcomes = Vec::new();
+    let mut wait = filing_lock::WAIT;
     for item in items {
-        match accept_inbox_item_blocking(&vault, &parent, item.id.clone(), item.target_folder) {
+        match accept_inbox_item_blocking(
+            &vault,
+            &parent,
+            item.id.clone(),
+            item.target_folder,
+            &mut wait,
+        ) {
             Ok(outcome) => {
                 emit_decision(&app, "inbox://accepted", &outcome);
                 outcomes.push(outcome);
@@ -558,7 +578,7 @@ pub fn reject_inbox_item<R: tauri::Runtime>(
     crate::approval::require_approval(&approvals, approval_id, INBOX_FILE_REJECT_KIND)?;
     let parent = PathTransactionParent::capture(Path::new(&vault_path))?;
     let vault = normalize_existing_dir(&vault_path)?;
-    let outcome = reject_inbox_item_blocking(&vault, &parent, id)?;
+    let outcome = reject_inbox_item_blocking(&vault, &parent, id, &mut { filing_lock::WAIT })?;
     emit_decision(&app, "inbox://rejected", &outcome);
     Ok(outcome)
 }
@@ -578,8 +598,9 @@ pub fn reject_inbox_items<R: tauri::Runtime>(
     let parent = PathTransactionParent::capture(Path::new(&vault_path))?;
     let vault = normalize_existing_dir(&vault_path)?;
     let mut outcomes = Vec::new();
+    let mut wait = filing_lock::WAIT;
     for id in ids {
-        match reject_inbox_item_blocking(&vault, &parent, id.clone()) {
+        match reject_inbox_item_blocking(&vault, &parent, id.clone(), &mut wait) {
             Ok(outcome) => {
                 emit_decision(&app, "inbox://rejected", &outcome);
                 outcomes.push(outcome);
@@ -611,6 +632,7 @@ pub fn apply_inbox_decisions<R: tauri::Runtime>(
     let config = inbox_settings::load_runtime_config_or_legacy(&work)?;
     let root = inbox_settings::resolve_runtime_root(&work, &config)?;
     let mut outcomes = Vec::new();
+    let mut wait = filing_lock::WAIT;
     for decision in decisions {
         let event = if decision.decision == "reject" {
             "inbox://rejected"
@@ -618,7 +640,7 @@ pub fn apply_inbox_decisions<R: tauri::Runtime>(
             "inbox://accepted"
         };
         let fallback_decision = apply_inbox_error_decision_label(&decision.decision);
-        match apply_inbox_decisions_blocking(&work, &parent, &config, &root, &decision) {
+        match apply_inbox_decisions_blocking(&work, &parent, &config, &root, &decision, &mut wait) {
             Ok(outcome) => {
                 emit_decision(&app, event, &outcome);
                 outcomes.push(outcome);
@@ -645,7 +667,9 @@ fn apply_inbox_decision_at(
     decision: &InboxApplyDecision,
 ) -> Result<InboxDecisionOutcome, String> {
     let parent = PathTransactionParent::capture(work)?;
-    apply_inbox_decisions_blocking(work, &parent, config, root, decision)
+    apply_inbox_decisions_blocking(work, &parent, config, root, decision, &mut {
+        filing_lock::WAIT
+    })
 }
 
 fn apply_inbox_decisions_blocking(
@@ -654,6 +678,7 @@ fn apply_inbox_decisions_blocking(
     config: &InboxRuntimeConfig,
     root: &Path,
     decision: &InboxApplyDecision,
+    wait: &mut Duration,
 ) -> Result<InboxDecisionOutcome, String> {
     let raw = PathBuf::from(&decision.item_dir);
     let item_dir = if raw.is_absolute() {
@@ -672,6 +697,8 @@ fn apply_inbox_decisions_blocking(
         receipts,
         processed_status_dir(root, config, "done")?,
     ];
+    let own = filing_lock::files(work)?;
+    paths.extend(own.iter().map(|own| own.lock.clone()));
     let channel = read_manifest_channel(&item_dir.join(&config.naming.manifest_file));
     paths.push(rejected_item_target_dir(work, root, channel.as_deref())?);
     if let Some(dest) = decision
@@ -686,6 +713,10 @@ fn apply_inbox_decisions_blocking(
         .require_parent_snapshot(parent)?
         .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
+        lease.ensure_workspace_registry()?;
+        lease.before_effect()?;
+        assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::RenameMove)?;
+        let _filing = filing_lock::take(lease, work, own.as_ref(), wait)?;
         apply_inbox_decisions_in_transaction(lease, work, config, root, decision)
     })
 }
@@ -703,12 +734,9 @@ fn apply_inbox_decisions_in_transaction(
     } else {
         resolve_inside_vault(&work.to_string_lossy(), &decision.item_dir)?
     };
-    lease.ensure_workspace_registry()?;
     if inbox_settings::load_runtime_config_or_legacy(work)? != *config {
         return Err("Inbox configuration changed; retry the operation".into());
     }
-    lease.before_effect()?;
-    assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::RenameMove)?;
     lease.ensure_covered(vec![
         item_dir.clone(),
         inbox_settings::lexical_normalize_path(&root.join(&config.paths.receipts)),
@@ -739,6 +767,7 @@ fn apply_inbox_decisions_in_transaction(
     match decision.decision.as_str() {
         "accept" => {
             let done_root = processed_status_dir(root, config, "done")?;
+            filing_lock::apart(work, &done_root)?;
             lease.ensure_covered(vec![done_root.clone()])?;
             lease.before_effect()?;
             // Validate/create the final item's parent before copying raw outputs.
@@ -771,8 +800,11 @@ fn apply_inbox_decisions_in_transaction(
                 return Err(error);
             }
             // A failed move must not leave a pending item stamped as done.
-            let _ = set_manifest_status(lease, &target.join(&config.naming.manifest_file), "done");
-            append_inbox_receipt(
+            let manifest = target.join(&config.naming.manifest_file);
+            let status = set_manifest_status(lease, &manifest, "done")
+                .map_err(|err| format!("its status may not be done yet: {err}"));
+            let saved = sync_moved(&target);
+            let receipt = append_inbox_receipt(
                 lease,
                 root,
                 config,
@@ -786,6 +818,7 @@ fn apply_inbox_decisions_in_transaction(
                 "accepted",
                 &item_dir,
                 Some(&target),
+                unsaved_warning([status, saved, receipt]),
             ))
         }
         "reject" => {
@@ -797,7 +830,8 @@ fn apply_inbox_decisions_in_transaction(
                 .map_err(|err| format!("Cannot create rejected directory: {err}"))?;
             let target = unique_path(rejected_dir.join(&dir_name));
             move_source(&item_dir, &target, FileQueueSourceKind::Directory)?;
-            append_inbox_receipt(
+            let saved = sync_moved(&target);
+            let receipt = append_inbox_receipt(
                 lease,
                 root,
                 config,
@@ -811,6 +845,7 @@ fn apply_inbox_decisions_in_transaction(
                 "rejected",
                 &item_dir,
                 Some(&target),
+                unsaved_warning([saved, receipt]),
             ))
         }
         other => Err(format!("inbox_unsupported_decision: {other}")),
@@ -885,7 +920,15 @@ fn file_raw_originals(
         };
         let target = unique_path(dest_dir.join(name));
         copies.push(target.clone());
-        if let Err(error) = copy_source(&path, &target, kind) {
+        let copied = copy_source(&path, &target, kind).and_then(|()| {
+            filing_lock::sync(&target).map_err(|err| {
+                format!(
+                    "Cannot save {}: {err}. Check the disk, then try again",
+                    target.display()
+                )
+            })
+        });
+        if let Err(error) = copied {
             for copy in &copies {
                 if copy.is_dir() {
                     let _ = fs::remove_dir_all(copy);
@@ -918,8 +961,7 @@ fn set_manifest_status(
     }
     let serialized =
         serde_yaml::to_string(&value).map_err(|err| format!("Cannot serialize manifest: {err}"))?;
-    fs::write(manifest_path, serialized).map_err(|err| format!("Cannot write manifest: {err}"))?;
-    Ok(())
+    fs::write(manifest_path, serialized).map_err(|err| format!("Cannot write manifest: {err}"))
 }
 
 fn read_manifest_channel(manifest_path: &Path) -> Option<String> {
@@ -953,6 +995,7 @@ fn decision_outcome(
     decision: &str,
     source: &Path,
     target: Option<&Path>,
+    warning: Option<String>,
 ) -> InboxDecisionOutcome {
     InboxDecisionOutcome {
         id: id.to_string(),
@@ -965,11 +1008,28 @@ fn decision_outcome(
             .map(str::to_string),
         ok: true,
         error: None,
+        warning,
     }
 }
 
+fn sync_moved(target: &Path) -> Result<(), String> {
+    filing_lock::sync(target)
+        .map_err(|err| format!("the moved files may not be saved on the disk: {err}"))
+}
+
+/// The item has moved and stays there. Say what may be lost when the disk fails.
+fn unsaved_warning(steps: impl IntoIterator<Item = Result<(), String>>) -> Option<String> {
+    let problems: Vec<String> = steps.into_iter().filter_map(Result::err).collect();
+    (!problems.is_empty()).then(|| {
+        format!(
+            "The item was moved, but {}. Do not move it again. Check the disk and the moved item",
+            problems.join("; ")
+        )
+    })
+}
+
 /// Append a single JSON receipt line to the configured `_state/index.jsonl`.
-/// Best-effort: a receipt failure must not roll back a successful move.
+/// A failure must not roll back a successful move, so the caller only reports it.
 fn append_inbox_receipt(
     lease: &PathTransactionLease,
     root: &Path,
@@ -978,14 +1038,8 @@ fn append_inbox_receipt(
     decision: &InboxApplyDecision,
     item_id: &str,
     dest: Option<&Path>,
-) {
+) -> Result<(), String> {
     let receipts_path = inbox_settings::lexical_normalize_path(&root.join(&config.paths.receipts));
-    if lease.ensure_covered(vec![receipts_path.clone()]).is_err() {
-        return;
-    }
-    if let Some(parent) = receipts_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
     let record = serde_json::json!({
         "schema": "inbox-receipt/v1",
         "event": event,
@@ -996,16 +1050,33 @@ fn append_inbox_receipt(
         "dest": dest.map(|path| path.to_string_lossy().to_string()),
         "created_at": Utc::now().to_rfc3339(),
     });
-    if let Ok(line) = serde_json::to_string(&record) {
-        use std::io::Write;
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&receipts_path)
-        {
-            let _ = writeln!(file, "{line}");
-        }
+    lease
+        .ensure_covered(vec![receipts_path.clone()])
+        .and_then(|()| append_line(&receipts_path, &record.to_string()).map_err(|e| e.to_string()))
+        .map_err(|err| {
+            format!(
+                "its receipt may be missing in {}: {err}",
+                receipts_path.display()
+            )
+        })
+}
+
+/// Another program may have left the last row without its line end.
+fn append_line(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
     }
+    let mut options = fs::OpenOptions::new();
+    let mut file = options.create(true).read(true).append(true).open(path)?;
+    let mut last = *b"\n";
+    if file.metadata()?.len() > 0 {
+        file.seek(SeekFrom::End(-1))?;
+        file.read_exact(&mut last)?;
+    }
+    let start = if last == *b"\n" { "" } else { "\n" };
+    file.write_all(format!("{start}{line}\n").as_bytes())?;
+    file.sync_all()
 }
 
 fn scan_inbox_with_settings(
@@ -1024,6 +1095,7 @@ fn scan_inbox_with_settings(
         ));
     }
 
+    filing_lock::apart(vault, &inbox_root)?;
     let ignore_patterns = load_maruignore(vault);
     let allow_all_sources = settings.sources.is_empty();
 
@@ -1111,6 +1183,7 @@ fn scan_inbox_entries_with_config(
                     drop_root.display()
                 ));
             }
+            filing_lock::apart(work, &drop_root)?;
             for entry in WalkDir::new(&drop_root)
                 .into_iter()
                 .filter_entry(|entry| {
@@ -1171,6 +1244,7 @@ fn scan_inbox_entries_with_config(
 
     let pending_root = inbox_settings::lexical_normalize_path(&root.join(&config.paths.pending));
     if pending_root.is_dir() {
+        filing_lock::apart(work, &pending_root)?;
         let manifest_file = config.naming.manifest_file.as_str();
         for entry in WalkDir::new(&pending_root)
             .min_depth(1)
@@ -1284,7 +1358,7 @@ fn scan_processed_items_with_config(
 ) -> Result<Vec<InboxProcessedItem>, String> {
     let root = inbox_settings::resolve_runtime_root(work, config)?;
     let statuses = normalize_processed_statuses(statuses)?;
-    let (candidates, _) = collect_processed_candidates(&root, config, &statuses)?;
+    let (candidates, _) = collect_processed_candidates(work, &root, config, &statuses)?;
     Ok(process_processed_candidates(
         work,
         &root,
@@ -1313,7 +1387,7 @@ fn scan_processed_snapshot_with_config(
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    let (candidates, counts) = collect_processed_candidates(&root, config, &all_statuses)?;
+    let (candidates, counts) = collect_processed_candidates(work, &root, config, &all_statuses)?;
     let items = process_processed_candidates(
         work,
         &root,
@@ -1394,6 +1468,7 @@ impl ProcessedCandidate {
 }
 
 fn collect_processed_candidates(
+    work: &Path,
     root: &Path,
     config: &InboxRuntimeConfig,
     statuses: &[String],
@@ -1417,6 +1492,7 @@ fn collect_processed_candidates(
                 status_dir.display()
             ));
         }
+        filing_lock::apart(work, &status_dir)?;
         let read_dir = fs::read_dir(&status_dir)
             .map_err(|err| format!("Cannot scan inbox processed items: {err}"))?;
         for entry in read_dir {
@@ -1939,12 +2015,14 @@ where
     F: FnMut(&Path) -> Result<(), String>,
 {
     let parent = PathTransactionParent::capture(work).unwrap();
-    trash_inbox_items_blocking(work, &parent, config, targets, trasher)
+    let layout = inbox_settings::load_runtime_config(work);
+    trash_inbox_items_blocking(work, &parent, &layout, config, targets, trasher)
 }
 
 fn trash_inbox_items_blocking<F>(
     work: &Path,
     parent: &PathTransactionParent,
+    layout: &Result<Option<InboxRuntimeConfig>, String>,
     config: &InboxRuntimeConfig,
     targets: Vec<InboxTrashTarget>,
     mut trasher: F,
@@ -1952,6 +2030,7 @@ fn trash_inbox_items_blocking<F>(
 where
     F: FnMut(&Path) -> Result<(), String>,
 {
+    let mut wait = filing_lock::WAIT;
     targets
         .into_iter()
         .map(|target| {
@@ -1961,9 +2040,13 @@ where
                 Ok(path) => {
                     let original_path = path.to_string_lossy().to_string();
                     let result = (|| {
-                        let request = PathTransactionRequest::new(vec![path.clone()])?
-                            .require_parent_snapshot(parent)?
-                            .with_workspace_registry()?;
+                        let own = filing_lock::files(work)?;
+                        let request = PathTransactionRequest::new(
+                            std::iter::once(path.clone())
+                                .chain(own.iter().map(|own| own.lock.clone())),
+                        )?
+                        .require_parent_snapshot(parent)?
+                        .with_workspace_registry()?;
                         with_path_transactions(request, |lease| {
                             lease.ensure_workspace_registry()?;
                             lease.before_effect()?;
@@ -1971,6 +2054,12 @@ where
                                 &work.to_string_lossy(),
                                 WorkspaceWriteAction::Delete,
                             )?;
+                            let _filing = filing_lock::take(lease, work, own.as_ref(), &mut wait)?;
+                            if inbox_settings::load_runtime_config(work) != *layout {
+                                return Err(
+                                    "Inbox configuration changed; retry the operation".into()
+                                );
+                            }
                             let current = resolve_inbox_trash_target(work, config, &target)?;
                             lease.ensure_covered(vec![current.clone()])?;
                             lease.before_effect()?;
@@ -2068,12 +2157,8 @@ fn is_configured_drop_file(
 ) -> Result<bool, String> {
     let settings = inbox_settings::load(work);
     let legacy_root = resolve_inside_vault(&work.to_string_lossy(), settings.inbox_root.as_str())?;
-    if path.starts_with(&legacy_root) {
-        return Ok(true);
-    }
-
     let runtime_root = inbox_settings::resolve_runtime_root(work, config)?;
-    let mut drop_roots = Vec::new();
+    let mut drop_roots = vec![legacy_root];
     for channel in config.channels.values() {
         for drop_path in &channel.drop_paths {
             drop_roots.push(runtime_drop_root(&runtime_root, drop_path)?);
@@ -2083,7 +2168,11 @@ fn is_configured_drop_file(
         &runtime_root,
         &config.file_drop.drop_path,
     )?);
-    Ok(drop_roots.into_iter().any(|root| path.starts_with(root)))
+    drop_roots.retain(|root| path.starts_with(root));
+    for root in &drop_roots {
+        filing_lock::apart(work, root)?;
+    }
+    Ok(!drop_roots.is_empty())
 }
 
 fn runtime_drop_root(runtime_root: &Path, drop_path: &str) -> Result<PathBuf, String> {
@@ -2104,6 +2193,7 @@ fn is_pending_item_dir(
     if path == pending_root || !path.starts_with(&pending_root) {
         return Ok(false);
     }
+    filing_lock::apart(work, &pending_root)?;
     Ok(path.join(&config.naming.manifest_file).is_file())
 }
 
@@ -2116,6 +2206,7 @@ fn is_processed_item_dir(
     for status in ["done", "failed", "duplicate"] {
         let status_dir = processed_status_dir(&root, config, status)?;
         if path.parent() == Some(status_dir.as_path()) {
+            filing_lock::apart(work, &status_dir)?;
             return Ok(true);
         }
     }
@@ -2792,7 +2883,9 @@ fn accept_inbox_item_at(
     target_folder: Option<String>,
 ) -> Result<InboxDecisionOutcome, String> {
     let parent = PathTransactionParent::capture(vault)?;
-    accept_inbox_item_blocking(vault, &parent, id, target_folder)
+    accept_inbox_item_blocking(vault, &parent, id, target_folder, &mut {
+        filing_lock::WAIT
+    })
 }
 
 fn accept_inbox_item_blocking(
@@ -2800,6 +2893,7 @@ fn accept_inbox_item_blocking(
     parent: &PathTransactionParent,
     id: String,
     target_folder: Option<String>,
+    wait: &mut Duration,
 ) -> Result<InboxDecisionOutcome, String> {
     let settings = inbox_settings::load(vault);
     let source = resolve_inbox_source(vault, &settings, &id)?;
@@ -2809,15 +2903,21 @@ fn accept_inbox_item_blocking(
         .filter(|s| !s.is_empty())
         .ok_or("target_folder_required")?;
     let target_dir = resolve_target_dir(vault, target)?;
-    let request = PathTransactionRequest::new(vec![
+    let own = filing_lock::files(vault)?;
+    let paths = [
         source.source_path,
         target_dir.clone(),
         vault.join(".maru/inbox.json"),
-    ])?
+    ];
+    let request = PathTransactionRequest::new(
+        paths
+            .into_iter()
+            .chain(own.iter().map(|own| own.lock.clone())),
+    )?
     .require_parent_snapshot(parent)?
     .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
-        accept_inbox_item_in_transaction(lease, vault, id, target_dir)
+        accept_inbox_item_in_transaction(lease, vault, id, target_dir, own.as_ref(), wait)
     })
 }
 
@@ -2826,10 +2926,13 @@ fn accept_inbox_item_in_transaction(
     vault: &Path,
     id: String,
     target_dir: PathBuf,
+    own: Option<&filing_lock::Files>,
+    wait: &mut Duration,
 ) -> Result<InboxDecisionOutcome, String> {
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&vault.to_string_lossy(), WorkspaceWriteAction::RenameMove)?;
+    let _filing = filing_lock::take(lease, vault, own, wait)?;
     let source = resolve_inbox_source(vault, &inbox_settings::load(vault), &id)?;
     lease.ensure_covered(vec![source.source_path.clone(), target_dir.clone()])?;
     lease.before_effect()?;
@@ -2839,26 +2942,33 @@ fn accept_inbox_item_in_transaction(
 #[cfg(test)]
 fn reject_inbox_item_at(vault: &Path, id: String) -> Result<InboxDecisionOutcome, String> {
     let parent = PathTransactionParent::capture(vault)?;
-    reject_inbox_item_blocking(vault, &parent, id)
+    reject_inbox_item_blocking(vault, &parent, id, &mut { filing_lock::WAIT })
 }
 
 fn reject_inbox_item_blocking(
     vault: &Path,
     parent: &PathTransactionParent,
     id: String,
+    wait: &mut Duration,
 ) -> Result<InboxDecisionOutcome, String> {
     let settings = inbox_settings::load(vault);
     let source = resolve_inbox_source(vault, &settings, &id)?;
     let target_dir = rejected_target_dir(vault, &settings, &source.source)?;
-    let request = PathTransactionRequest::new(vec![
+    let own = filing_lock::files(vault)?;
+    let paths = [
         source.source_path,
         target_dir,
         vault.join(".maru/inbox.json"),
-    ])?
+    ];
+    let request = PathTransactionRequest::new(
+        paths
+            .into_iter()
+            .chain(own.iter().map(|own| own.lock.clone())),
+    )?
     .require_parent_snapshot(parent)?
     .with_workspace_registry()?;
     with_path_transactions(request, |lease| {
-        reject_inbox_item_in_transaction(lease, vault, id)
+        reject_inbox_item_in_transaction(lease, vault, id, own.as_ref(), wait)
     })
 }
 
@@ -2866,10 +2976,13 @@ fn reject_inbox_item_in_transaction(
     lease: &PathTransactionLease,
     vault: &Path,
     id: String,
+    own: Option<&filing_lock::Files>,
+    wait: &mut Duration,
 ) -> Result<InboxDecisionOutcome, String> {
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&vault.to_string_lossy(), WorkspaceWriteAction::RenameMove)?;
+    let _filing = filing_lock::take(lease, vault, own, wait)?;
     let settings = inbox_settings::load(vault);
     let source = resolve_inbox_source(vault, &settings, &id)?;
     let target_dir = rejected_target_dir(vault, &settings, &source.source)?;
@@ -2902,6 +3015,7 @@ fn resolve_inbox_source(
     if !normalized_source.starts_with(&inbox_root) {
         return Err("inbox_item_outside_root".to_string());
     }
+    filing_lock::apart(vault, &inbox_root)?;
     let source = normalized_source
         .parent()
         .and_then(|parent| parent.strip_prefix(&inbox_root).ok())
@@ -2948,6 +3062,7 @@ fn move_inbox_file(
         .to_string();
     let target_path = unique_path(target_dir.join(&file_name));
     move_source(&source_path, &target_path, FileQueueSourceKind::File)?;
+    let warning = unsaved_warning([sync_moved(&target_path)]);
     Ok(InboxDecisionOutcome {
         id,
         decision: decision.to_string(),
@@ -2959,6 +3074,7 @@ fn move_inbox_file(
             .map(str::to_string),
         ok: true,
         error: None,
+        warning,
     })
 }
 
@@ -2971,6 +3087,7 @@ fn error_outcome(id: String, decision: &str, error: String) -> InboxDecisionOutc
         file_name: None,
         ok: false,
         error: Some(error),
+        warning: None,
     }
 }
 

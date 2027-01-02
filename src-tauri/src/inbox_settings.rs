@@ -462,10 +462,11 @@ fn validate_relative_fragment(value: &str) -> Result<(), String> {
         return Err("inbox_path_required".to_string());
     }
     let path = Path::new(trimmed);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
+    // On Windows `\state` and `C:state` are not absolute and still leave the root.
+    use std::path::Component::{ParentDir, Prefix, RootDir};
+    if path
+        .components()
+        .any(|component| matches!(component, ParentDir | Prefix(_) | RootDir))
     {
         return Err(format!("inbox_path_outside_root: {trimmed}"));
     }
