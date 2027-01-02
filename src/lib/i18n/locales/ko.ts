@@ -2273,7 +2273,7 @@ export const ko: Record<string, string> = {
   "today.sync.repairTaskList": "작업 목록 연결 복구",
   "today.sync.repairTaskListHint": "이 웹 작업의 작업 목록 연결을 사용할 수 없습니다. 로컬 연결을 복구한 뒤 다시 시도를 선택하면 Google에 보냅니다.",
   "today.sync.sameTaskListHint": "Google이 앞서 이 요청의 작업 목록을 거절했습니다. 지금 이 요청에는 설정의 기본 task list가 적혀 있습니다. 이 목록도 거절되면 태스크 설정에서 다른 기본 task list를 고른 뒤 여기에서 연결을 복구하세요.",
-  "today.sync.sameTaskListWorkspaceHint": "Google이 앞서 이 요청의 작업 목록을 거절했습니다. 지금 이 요청에는 workspace.config.yaml의 기본 task list가 적혀 있고, 이 값이 태스크 설정보다 먼저 쓰입니다. 이 목록도 거절되면 workspace.config.yaml에서 다른 기본 task list를 정한 뒤 여기에서 연결을 복구하세요.",
+  "today.sync.sameTaskListWorkspaceHint": "Google이 앞서 이 요청의 작업 목록을 거절했습니다. 지금 이 요청에는 workspace.config.yaml의 기본 task list가 적혀 있고, 이 값이 태스크 설정보다 먼저 쓰입니다. 이 목록도 거절되면 workspace.config.yaml에서 다른 기본 task list를 정하고 Maru를 다시 시작한 뒤 여기에서 연결을 복구하세요.",
   "today.sync.retryTaskListHint": "이전 버전의 Maru에서 Google이 이 요청의 작업 목록을 거절했습니다. 다시 시도를 선택해 한 번 더 보내세요. 목록이 또 거절되면 여기에서 연결을 복구할 수 있습니다.",
   "today.sync.repairTaskListSuccess": "작업 목록 연결을 로컬에서 복구했습니다. 지금 보내려면 다시 시도를 선택하세요.",
   "today.sync.repairTaskListError": "작업 목록 연결을 복구하지 못했습니다: {reason}",

@@ -558,7 +558,7 @@ function WorkspaceSyncStatus() {
               // After a repair the refusal is about the list before it. A record of
               // an older version does not say if that happened.
               const repairable = badList && !sameList && record.listRepaired === false;
-              const retryFirst = badList && !sameList && record.listRepaired == null;
+              const retryFirst = badList && record.listRepaired == null;
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;

@@ -832,6 +832,15 @@ describe("TodaySyncStatus", () => {
       await act(async () => headerButton(container).click());
       expect(container.textContent).not.toContain(translate("ko", "today.sync.repairTaskList"));
       expect(container.textContent).toContain(translate("ko", hint));
+      // Without a new answer of Google another default does not offer the repair.
+      const retryFirst = translate("ko", "today.sync.retryTaskListHint");
+      expect(container.textContent).toContain(retryFirst);
+      vi.mocked(readTaskIntegrations).mockResolvedValue(
+        listing([{ ...refused, listRepaired: false }]),
+      );
+      await press("today.sync.refresh");
+      expect(container.textContent).toContain(translate("ko", hint));
+      expect(container.textContent).not.toContain(retryFirst);
     },
   );
 

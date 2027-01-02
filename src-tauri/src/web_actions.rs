@@ -363,7 +363,9 @@ fn receipt_for_web_action(work: &Path, id: &str) -> Result<Receipt, String> {
             return Ok(receipt);
         }
     }
-    Err("matching web-action receipt is missing or invalid".to_string())
+    Err(format!(
+        "No readable receipt of this web change is in {PENDING_ROOT} or {APPLIED_ROOT}. Sync the workspace folder or put the file {id}.yaml back, then repair the task list again"
+    ))
 }
 
 fn repair_conflict(message: impl Into<String>) -> IpcError {
@@ -481,7 +483,8 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     let work = normalize_existing_dir(&work_path)?;
     let default_task_list_id = default_task_list_id.trim();
     if default_task_list_id.is_empty() {
-        return Err(repair_conflict("A current default task list is required."));
+        return Err(repair_conflict("No default task list is set. Choose one in the Tasks settings or in workspace.config.yaml, then repair the task list again.",
+        ));
     }
 
     let mut record = read_record(&work, &record_id).map_err(repair_conflict)?;
@@ -545,7 +548,9 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         return Err(repair_conflict(sends.err().unwrap_or_else(missing)));
     }
     let raw = fs::read_to_string(&note)
-        .map_err(|err| repair_conflict(format!("Cannot read task note: {err}")))?;
+        .map_err(|err| {
+            repair_conflict(format!("Cannot read {rel}: {err}. Check that Maru can read this note, then repair the task list again"))
+        })?;
     // Either spelling makes the retry a change of that task.
     if link_of(record.op, &raw).0.is_some() {
         return Err(repair_conflict(
@@ -614,8 +619,10 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // as the shared frontmatter implementation produced them, and refuses a
     // note that changed since it was read.
     if updated_note != raw {
-        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note)
-            .map_err(repair_conflict)?;
+        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
+            let err = err.replace("Refresh Tasks and make a new edit", "Check the note");
+            repair_conflict(format!("Cannot write the new list into {rel}: {err}. Check that Maru can write into the folder of this note, then repair the task list again"))
+        })?;
     }
     if let Err(err) = write_record_in_transaction(lease, &work, &record) {
         // Or the next scheduled try sends the task to a list that the request
@@ -626,7 +633,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
             replace_note(workspace, &work, record.op, &rel, &updated_note, &raw)
         };
         let note = restored.map_or_else(
-            |kept| format!("{rel} already has the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the new list"),
+            |kept| format!("{rel} got the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the list in googleTaskListId of this note, so check it first"),
             |()| format!("{rel} is as it was"),
         );
         return Err(repair_conflict(format!(
@@ -2685,9 +2692,51 @@ mod tests {
         });
 
         let error = repair(&tmp, &original, "current-list").unwrap_err();
-        assert!(error.message.contains("expected hash"), "{}", error.message);
+        for part in [
+            "expected hash",
+            "tasks/active/task.md",
+            "repair the task list again",
+        ] {
+            assert!(error.message.contains(part), "{}", error.message);
+        }
+        assert!(
+            !error.message.contains("Refresh Tasks"),
+            "{}",
+            error.message
+        );
         assert_eq!(fs::read_to_string(&note).unwrap(), edited);
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_names_the_note_that_it_cannot_write_and_the_next_step() {
+        use crate::atomic_file::phase08_06::Home;
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let folder = tmp.path().join("tasks/active");
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o555);
+        // A run as root ignores the mode.
+        let writable = fs::write(folder.join("probe"), "").is_ok();
+        let result = repair(&tmp, &original, "current-list");
+        mode(0o755);
+        if writable {
+            return;
+        }
+        let message = result.unwrap_err().message;
+        for part in [
+            "Cannot write the new list into tasks/active/task.md",
+            "can write into the folder",
+            "repair the task list again",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+        assert!(repair(&tmp, &original, "current-list").unwrap().changed);
     }
 
     /// Only the outbox file cannot be written. A note that kept the new list
@@ -2725,7 +2774,7 @@ mod tests {
             let text = fs::read_to_string(&note).unwrap();
             let says = if edited {
                 assert!(text.contains("current-list"), "{text}");
-                "already has the new list"
+                "so check it first"
             } else {
                 assert_eq!(text, raw);
                 "is as it was"
@@ -3024,6 +3073,7 @@ mod tests {
         let err = repair(&tmp, &original, "current-list").unwrap_err();
         assert_eq!(err.code, WEB_ACTION_REPAIR_CONFLICT);
         assert!(err.message.contains("receipt"));
+        assert!(err.message.contains("repair the task list again"));
 
         let receipt_body = format!(
             "schemaVersion: {WEB_ACTION_SCHEMA_VERSION}\nid: {ID}\noperation: complete\ntaskPath: tasks/active/task.md\nexpectedTaskBlobSha: any\nrequestedAt: \"{NOW}\"\nrequestedBy: web:owner\n"

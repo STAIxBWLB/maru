@@ -2274,7 +2274,7 @@ export const en: Record<string, string> = {
   "today.sync.repairTaskList": "Repair task-list link",
   "today.sync.repairTaskListHint": "This web task has an unusable task-list link. Repair the local link, then choose Retry to contact Google.",
   "today.sync.sameTaskListHint": "An earlier answer from Google refused the task list of this request. The request now names the default task list of the settings. If Google refuses that one too, choose another default task list in the Tasks settings, then repair the link here.",
-  "today.sync.sameTaskListWorkspaceHint": "An earlier answer from Google refused the task list of this request. The request now names the default task list of workspace.config.yaml, which wins over the Tasks settings. If Google refuses that one too, set another default task list in workspace.config.yaml, then repair the link here.",
+  "today.sync.sameTaskListWorkspaceHint": "An earlier answer from Google refused the task list of this request. The request now names the default task list of workspace.config.yaml, which wins over the Tasks settings. If Google refuses that one too, set another default task list in workspace.config.yaml and restart Maru, then repair the link here.",
   "today.sync.retryTaskListHint": "Google refused the task list of this request in an earlier version of Maru. Choose Retry to send it once more. If Google refuses the list again, you can repair the link here.",
   "today.sync.repairTaskListSuccess": "Task-list link repaired locally. Choose Retry to send the request now.",
   "today.sync.repairTaskListError": "The task-list link was not repaired: {reason}",
