@@ -59,11 +59,13 @@ fn lock_dir() -> Result<PathBuf, String> {
     Ok(DIR.join("send-locks"))
 }
 
-/// The interrupted rows that the last recovery of this process could not check, by
-/// workspace: what it said, and each row as it was.
-static UNCHECKED: LazyLock<Mutex<HashMap<PathBuf, (String, Vec<Row>)>>> =
-    LazyLock::new(Mutex::default);
+/// What a recovery said, and each interrupted row that it could not check: its ID
+/// and time.
+type Unchecked = (String, Vec<Row>);
 type Row = (String, String);
+
+/// The last recovery of this process that could not check its rows, by workspace.
+static UNCHECKED: LazyLock<Mutex<HashMap<PathBuf, Unchecked>>> = LazyLock::new(Mutex::default);
 
 fn in_flight(records: &[OutboxRecord]) -> impl Iterator<Item = Row> + '_ {
     records
