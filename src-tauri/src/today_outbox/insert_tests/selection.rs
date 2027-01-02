@@ -33,27 +33,43 @@ impl Fixture {
         outcome.unfinished.remove(0).reason
     }
 
+    /// The screen tells by this whether something else has changed a row since.
+    fn as_left(&self, outcome: DrainOutcome, now: &str) -> DrainOutcome {
+        for entry in &outcome.unfinished {
+            let Ok(row) = read_record(self.work(), &entry.id) else {
+                continue;
+            };
+            assert!(entry.updated_at.is_some(), "{entry:?}");
+            if row.updated_at != now {
+                assert_eq!(entry.updated_at.as_ref(), Some(&row.updated_at));
+                assert_eq!(entry.attempts, row.attempts);
+            }
+        }
+        outcome
+    }
+
     /// The answer of the panel, which has an entry for each unfinished row.
     fn report(&self, gws: &str, rows: &[&OutboxRecord]) -> DrainOutcome {
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
-        drain_reporting(
+        let outcome = drain_reporting(
             self.work_path(),
             LATER.to_string(),
             Some(gws.to_string()),
             Some(&ids),
             |_| true,
-        )
-        .unwrap()
+        );
+        self.as_left(outcome.unwrap(), LATER)
     }
 
     /// The answer to a run with every due request, also when an error ended it.
     pub(super) fn run(&self, gws: &str, now: &str) -> DrainOutcome {
         let gws = Some(gws.to_string());
-        drain_reporting(self.work_path(), now.to_string(), gws, None, |_| true).unwrap()
+        let outcome = drain_reporting(self.work_path(), now.to_string(), gws, None, |_| true);
+        self.as_left(outcome.unwrap(), now)
     }
 
     /// A saved request in the given state, with its note.
-    fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
+    pub(super) fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
         self.note(rel, NOTE);
         let mut row = self.insert(rel);
         row.status = status;

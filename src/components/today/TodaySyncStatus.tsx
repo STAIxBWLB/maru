@@ -47,6 +47,8 @@ import {
 import {
   claimSync,
   finishSyncRun,
+  followRequests,
+  nextRead,
   releaseSync,
   startSyncRun,
   type SyncRun,
@@ -70,12 +72,6 @@ function insertNames(record: OutboxRecord): { line: string; field: string } {
   return record.op === "calendarUpsert"
     ? { line: `calendarEventInsert: ${record.id}`, field: "calendarEventId" }
     : { line: `googleTaskInsert: ${record.id}`, field: "googleTaskId" };
-}
-
-/** A later sync has changed the row, so the answer of the run is out of date.
- *  The run's own writes carry its start time. */
-function changedSince(record: OutboxRecord, run: SyncRun): boolean {
-  return Date.parse(record.updatedAt) > Date.parse(run.at);
 }
 
 /** One error of a run can join several, one below the other (today_outbox.rs). */
@@ -197,6 +193,7 @@ function WorkspaceSyncStatus() {
   const readRequests = useCallback(async (): Promise<OutboxListing> => {
     if (!workPath) return { records: [], unreadable: [] };
     const seq = ++readSeq.current;
+    const read = nextRead();
     try {
       const current = await readTaskIntegrations(workPath);
       if (seq === readSeq.current) {
@@ -204,6 +201,7 @@ function WorkspaceSyncStatus() {
         setUnreadable(current.unreadable);
         setUnchecked(current.unchecked);
         setListError(null);
+        followRequests(workPath, current, read);
       }
       return current;
     } catch (reason) {
@@ -242,12 +240,9 @@ function WorkspaceSyncStatus() {
 
   /** What the last run says about each request, unless a later sync changed it. */
   const entries = useMemo(() => {
-    const byId = new Map(run?.unfinished.map((entry) => [entry.id, entry]));
-    for (const record of records) {
-      if (run && (record.status === "synced" || changedSince(record, run))) byId.delete(record.id);
-    }
-    return byId;
-  }, [records, run]);
+    const live = run?.unfinished.filter(({ id }) => run.later?.[id] !== null) ?? [];
+    return new Map(live.map((entry) => [entry.id, entry]));
+  }, [run]);
 
   const problemCount = useMemo(
     () =>
@@ -255,6 +250,12 @@ function WorkspaceSyncStatus() {
         .length,
     [records, entries],
   );
+
+  /** How the list has a request, for a run that was rejected and says nothing. */
+  const rowState = (id: string): Pick<UnfinishedRequest, "updatedAt" | "attempts"> => {
+    const row = records.find((record) => record.id === id);
+    return { updatedAt: row?.updatedAt, attempts: row?.attempts };
+  };
 
   /** Send these requests and no other. */
   const send = async (control: SyncRun["control"], ids: string[]): Promise<SyncRun> => {
@@ -265,6 +266,7 @@ function WorkspaceSyncStatus() {
       return {
         ...nothing,
         error: outcome.error,
+        lockProblem: outcome.lockProblem,
         refused: outcome.refused ?? [],
         drained: outcome.drained,
         unfinished: outcome.unfinished ?? [],
@@ -273,6 +275,7 @@ function WorkspaceSyncStatus() {
       // Maru rejects the call only when it sent nothing.
       const error = ipcErrorMessage(reason);
       const unfinished = ids.map((id) => ({
+        ...rowState(id),
         id,
         relPath: "",
         state: "notSent" as const,
@@ -409,11 +412,23 @@ function WorkspaceSyncStatus() {
   }
 
   const live = [...entries.values()];
-  const problems = reasonLines(live, run?.error);
+  const reasons = reasonLines(live, run?.error);
   const unexplained = live.filter((entry) => !entry.reason && !entry.signInRequired).length;
   // A request that names an error says it with its note.
   const errorLines = (run?.error?.split("\n") ?? []).filter(
-    (line) => !problems.some((problem) => problem.reason.includes(line)),
+    (line) => !reasons.some(({ reason }) => reason.includes(line)),
+  );
+  // Several lines can share one cause: the line about the interrupted request names
+  // it, or else the first of these.
+  const cause = run?.lockProblem;
+  const names = (text?: string) => Boolean(cause && text?.includes(cause));
+  const naming = [unchecked, ...errorLines].some(names)
+    ? null
+    : reasons.find(({ reason }) => names(reason));
+  const problems = reasons.map((line) =>
+    line === naming || !names(line.reason)
+      ? line
+      : { ...line, reason: line.reason.replace(`${cause}. `, "") },
   );
   const succeeded =
     run !== null && run.error === undefined && !run.unfinished.length && !run.refused.length;
@@ -539,7 +554,9 @@ function WorkspaceSyncStatus() {
           </div>
           <ul className="today-sync-status-list" aria-live="polite">
             {records.map((record) => {
-              const entry = entries.get(record.id);
+              // What another process does with the request now, the row says itself.
+              const said = entries.get(record.id);
+              const entry = said?.otherSync || run?.later?.[record.id] ? undefined : said;
               const problem = PROBLEM_STATUSES.has(record.status);
               // The last run says what the row is; its stored status and text may
               // be older.

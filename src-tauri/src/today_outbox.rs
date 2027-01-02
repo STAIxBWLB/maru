@@ -34,6 +34,7 @@ pub(crate) use send_gate::{
     insert_outcome, link_conflict, link_of, may_be_same_note, note_to_send, replace_note, run_gws,
     without_request, InsertGuard, InsertOutcome,
 };
+pub(crate) use send_lock::announced as announced_send_lock;
 
 use crate::atask_lock::AtaskWorkspaceLock;
 use crate::atomic_file::{
@@ -244,6 +245,10 @@ pub struct DrainOutcome {
     /// What stopped the run after it had started on its requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why this run could not use the send lock. The reason of each request that it
+    /// held for that contains this text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lock_problem: Option<String>,
     /// The person chose the rows of this run, so a hold writes none of them.
     #[serde(skip)]
     chosen: bool,
@@ -288,6 +293,15 @@ pub struct UnfinishedRequest {
     pub state: UnfinishedState,
     pub reason: String,
     pub sign_in_required: bool,
+    /// Another sync had the request, so its row says more about it than this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub other_sync: bool,
+    /// The row as the run left it, if it could be read. The run's own later writes
+    /// carry its start time. A row that differs was changed by something else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub attempts: u32,
 }
 
 impl DrainOutcome {
@@ -296,8 +310,11 @@ impl DrainOutcome {
             id: record.id.clone(),
             rel_path: record.task_path.clone(),
             state,
+            other_sync: reason == OTHER_SYNC,
             reason,
             sign_in_required: false,
+            updated_at: Some(record.updated_at.clone()),
+            attempts: record.attempts,
         });
     }
 
@@ -419,6 +436,7 @@ fn transaction_request_with(
             rel,
         )?);
     }
+    paths.extend(send_lock::announced(work));
     PathTransactionRequest::new(paths)?
         .require_parent(work)?
         .with_workspace_registry()
@@ -888,11 +906,22 @@ fn recover_admitted(
         // It ended before the first `syncing` row, which stays unchecked as well.
         let in_flight = |r: &OutboxRecord| r.status == OutboxStatus::Syncing && is_chosen(ids, r);
         if list_records(work).is_ok_and(|rows| rows.iter().any(in_flight)) {
-            nobody_sends = Some(send_lock::nobody_sends(work));
+            nobody_sends = Some(send_lock::nobody_sends(lease, work));
         }
     }
-    let unchecked = nobody_sends.and_then(Result::err);
-    (recovery, unchecked.map(send_lock::unchecked))
+    let unchecked = match nobody_sends {
+        None => None,
+        Some(Ok(_)) => {
+            send_lock::forget(work);
+            None
+        }
+        Some(Err(error)) => {
+            let text = send_lock::unchecked(&error);
+            send_lock::remember(work, &text, &list_records(work).unwrap_or_default());
+            Some(text)
+        }
+    };
+    (recovery, unchecked)
 }
 
 fn recover_rows(
@@ -930,7 +959,7 @@ fn recover_rows(
                 }
                 drop(active);
                 if !matches!(
-                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(work)),
+                    nobody_sends.get_or_insert_with(|| send_lock::nobody_sends(lease, work)),
                     Ok(Some(_))
                 ) {
                     continue;
@@ -1600,9 +1629,10 @@ fn drain_record(
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
             if matches!(decision, Decision::Send(..)) {
-                match send_lock::sending(work) {
+                match send_lock::sending(lease, work) {
                     Ok(lock) => send_lock = Some(lock),
                     Err(error) => {
+                        run.lock_problem = Some(error.clone());
                         let later = if sync_takes(&current) {
                             ", or leave this request to a later sync"
                         } else {
@@ -2234,6 +2264,9 @@ fn drain_rows(
                     entry.reason
                 ),
                 sign_in_required: false,
+                other_sync: false,
+                updated_at: None,
+                attempts: 0,
             });
         }
     }
@@ -2395,6 +2428,9 @@ fn drain_rows(
                         },
                         reason: error.clone(),
                         sign_in_required: true,
+                        other_sync: false,
+                        updated_at: Some(record.updated_at.clone()),
+                        attempts: record.attempts,
                     });
                 } else {
                     outcome.failed += 1;
@@ -2447,6 +2483,9 @@ fn drain_rows(
                 },
                 reason: stored.last_error.clone().unwrap_or_default(),
                 sign_in_required,
+                other_sync: false,
+                updated_at: Some(stored.updated_at.clone()),
+                attempts: stored.attempts,
             });
         }
         match status {
@@ -2539,7 +2578,8 @@ pub(crate) fn task_integrations_retry_in_transaction(
 }
 
 /// All outbox records, for the frontend sync-status surface. Opening Today leaves
-/// a `syncing` row that it cannot check, so the list tells why. An insert that an
+/// a `syncing` row that it cannot check, so the list tells why, as the recovery
+/// found it: this takes no lock and creates no file. An insert that an
 /// older version stored gets the next step of this one; its file stays as it is.
 pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
     let work = normalize_existing_dir(&work_path)?;
@@ -2551,13 +2591,7 @@ pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String
             record.last_error = Some(send_gate::shown_reason(record));
         }
     }
-    let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
-    if listing.records.iter().any(in_flight) {
-        // Under the workspace lock, so that no recovery meets the lock of this check.
-        let checked =
-            AtaskWorkspaceLock::acquire(&work).and_then(|_workspace| send_lock::usable(&work));
-        listing.unchecked = checked.err().map(send_lock::unchecked);
-    }
+    listing.unchecked = send_lock::left_unchecked(&work, &listing.records);
     Ok(listing)
 }
 
