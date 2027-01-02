@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { activeLocale, t } from "./i18n";
 import "./i18n/testing";
 
 const mocks = vi.hoisted(() => ({ notice: vi.fn() }));
@@ -98,6 +99,23 @@ describe("runProcessingOperation ownership", () => {
     expect(getProcessingOperation(task.context.operationId)?.completion?.succeeded).toEqual([
       "out/a",
     ]);
+  });
+
+  it("names a busy inbox in the language of the person, for a row and for a rejection", async () => {
+    const reason = "inbox_busy: Another program is changing the inbox, so nothing was changed here.";
+    const row = setup<string>(() => ({ ...failed, failed: [{ label: "a", reason }] }));
+    const fulfilled = runProcessingOperation(row.context, row.run, row.classifyResult);
+    row.resolve("payload");
+    await fulfilled;
+    const single = setup<string>();
+    const rejected = runProcessingOperation(single.context, single.run, single.classifyResult);
+    single.reject(reason);
+    await expect(rejected).rejects.toBe(reason);
+    for (const [notice] of mocks.notice.mock.calls) {
+      expect(notice.message).toContain(t(activeLocale(), "processing.error.inboxBusy"));
+      expect(notice.message).not.toContain("inbox_busy");
+    }
+    expect(mocks.notice).toHaveBeenCalledTimes(2);
   });
 
   it("rejection publishes one error notice and rethrows the original error", async () => {

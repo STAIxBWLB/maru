@@ -3088,6 +3088,7 @@ export const ko: Record<string, string> = {
   "processing.operation.success": "{workspace} / {label}: 처리를 완료했습니다. ({succeeded}개 항목)",
   "processing.operation.partial": "{workspace} / {label}: 일부 항목이 실패했습니다. 성공 {succeeded}개 · 실패 {failed}개. {reason} 성공한 항목은 그대로 유지됩니다.",
   "processing.operation.failed": "{workspace} / {label}: 처리에 실패했습니다. {reason} 원인을 해결하고 다시 시도하세요.",
+  "processing.error.inboxBusy": "다른 프로그램이 받은편지함을 처리하고 있어 아무것도 바꾸지 않았습니다. 잠시 뒤 다시 시도하세요.",
   "processing.operation.manual": "{workspace} / {label}: 수동 작업이 필요합니다. {reason}",
   "processing.operation.empty": "{workspace} / {label}: 처리할 항목이 없습니다. {reason}",
   "processing.label.applyFileQueue": "파일 반영",

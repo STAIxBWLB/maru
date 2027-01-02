@@ -1,0 +1,127 @@
+// @vitest-environment jsdom
+
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { LocaleContext, t as translate } from "../../lib/i18n";
+import "../../lib/i18n/testing";
+import { unmountReactRoot } from "../../lib/testing/unmountReactRoot";
+import type { InboxApplyDecision, MissionRecord } from "../../lib/types";
+
+const api = vi.hoisted(() => ({ applyInboxDecisions: vi.fn() }));
+const skills = vi.hoisted(() => ({ agentReadRunEvents: vi.fn() }));
+vi.mock("../../lib/api", () => api);
+vi.mock("../../lib/skills", () => skills);
+
+import { InboxRunsPanel } from "./InboxRunsPanel";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const MISSION = {
+  id: "run-1",
+  kind: "skill",
+  startedAt: "2027-01-02T00:00:00Z",
+  lastOutputAt: "2027-01-02T00:00:00Z",
+  status: "done",
+  exitCode: 0,
+  outputLogPath: null,
+} as MissionRecord;
+const REVIEW = JSON.stringify({
+  schemaVersion: "maru_inbox_review_v1",
+  summary: "Two items",
+  items: ["a", "b"].map((id) => ({
+    itemId: id,
+    itemDir: `inbox/items/pending/${id}`,
+    title: `Item ${id}`,
+    channel: "kakao",
+    classification: "info",
+    destination: "projects/rise",
+    confidence: "high",
+    recommendedAction: "route",
+  })),
+});
+
+let root: Root;
+let host: HTMLDivElement;
+const onApplied = vi.fn();
+const busy = new Set<string>();
+
+const text = (key: string, values?: Record<string, string | number>) => translate("en", key, values);
+const button = (key: string) =>
+  [...host.querySelectorAll("button")].find((node) => node.textContent?.trim() === text(key));
+const titles = () => [...host.querySelectorAll(".inbox-decision-title strong")].map((node) => node.textContent);
+const click = (node: Element | undefined) =>
+  act(async () => {
+    (node as HTMLButtonElement).click();
+  });
+const sent = (call: number) =>
+  (api.applyInboxDecisions.mock.calls[call][1] as InboxApplyDecision[]).map((row) => row.itemDir);
+
+beforeEach(async () => {
+  Element.prototype.scrollIntoView = vi.fn();
+  vi.clearAllMocks();
+  busy.clear();
+  skills.agentReadRunEvents.mockResolvedValue([]);
+  api.applyInboxDecisions.mockImplementation(async (_work: string, rows: InboxApplyDecision[]) =>
+    rows.map(({ itemDir }) => {
+      const ok = !busy.has(itemDir);
+      return { id: itemDir, decision: "accepted", ok, error: ok ? null : "inbox_busy: Another program" };
+    }),
+  );
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => {
+    root.render(
+      <LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: text } as never}>
+        <InboxRunsPanel
+          workPath="/work"
+          missions={[MISSION]}
+          logLines={{ "run-1": [REVIEW] }}
+          onStopMission={() => {}}
+          onRefreshMissions={() => {}}
+          onConfirmApproval={async () => "approval-1"}
+          onApplied={onApplied}
+        />
+      </LocaleContext.Provider>,
+    );
+  });
+  await click(button("inbox.review.result"));
+  for (const accept of host.querySelectorAll(".inbox-decision-actions")) {
+    const node = [...accept.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === text("inbox.review.status.accepted"),
+    );
+    await click(node);
+  }
+});
+
+afterEach(async () => {
+  await unmountReactRoot(root);
+  host.remove();
+});
+
+it("keeps the items that a busy inbox left and applies only those again", async () => {
+  expect(titles()).toEqual(["Item a", "Item b"]);
+  busy.add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+
+  expect(sent(0)).toEqual(["inbox/items/pending/a", "inbox/items/pending/b"]);
+  expect(titles()).toEqual(["Item b"]);
+  expect(onApplied).toHaveBeenCalledTimes(1);
+  expect(button("inbox.review.applied")).toBeUndefined();
+  expect(button("inbox.review.apply")).toHaveProperty("disabled", false);
+
+  busy.clear();
+  await click(button("inbox.review.apply"));
+  expect(sent(1)).toEqual(["inbox/items/pending/b"]);
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+});
+
+it("shows nothing as applied when the inbox was busy for every item", async () => {
+  busy.add("inbox/items/pending/a").add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+  expect(titles()).toEqual(["Item a", "Item b"]);
+  expect(onApplied).not.toHaveBeenCalled();
+  expect(button("inbox.review.applied")).toBeUndefined();
+  expect(button("inbox.review.apply")).toHaveProperty("disabled", false);
+});

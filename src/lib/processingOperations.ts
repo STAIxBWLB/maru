@@ -77,6 +77,11 @@ function noticeKey(status: ProcessingCompletionStatus): string {
   return "processing.operation.empty";
 }
 
+/** A failure that the backend names by a code and the person reads in their language. */
+function failureReason(locale: ReturnType<typeof activeLocale>, reason: string): string {
+  return reason.startsWith("inbox_busy:") ? t(locale, "processing.error.inboxBusy") : reason;
+}
+
 function formatNoticeMessage(
   context: ProcessingOperationContext,
   completion: ProcessingCompletion,
@@ -84,7 +89,9 @@ function formatNoticeMessage(
   const locale = activeLocale();
   const reason =
     completion.detail?.trim() ||
-    completion.failed.map((failure) => `${failure.label}: ${failure.reason}`).join("; ");
+    completion.failed
+      .map((failure) => `${failure.label}: ${failureReason(locale, failure.reason)}`)
+      .join("; ");
   return t(locale, noticeKey(completion.status), {
     workspace: context.workspace,
     label: t(locale, context.labelKey),

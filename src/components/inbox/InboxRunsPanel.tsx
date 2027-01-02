@@ -153,7 +153,18 @@ export function InboxRunsPanel({
     setApplyBusy(true);
     setError(null);
     try {
-      await applyInboxDecisions(workPath, decisions, approvalId);
+      const outcomes = await applyInboxDecisions(workPath, decisions, approvalId);
+      const done = new Set(outcomes.filter((outcome) => outcome.ok).map((outcome) => outcome.id));
+      if (done.size > 0) onApplied();
+      if (outcomes.some((outcome) => !outcome.ok)) {
+        // The api.ts wrapper says what failed. Keep those items, so Apply can try them again.
+        setBundle((current) =>
+          current?.runId === bundle.runId
+            ? { ...current, decisions: current.decisions.filter((item) => !done.has(item.itemDir)) }
+            : current,
+        );
+        return;
+      }
       setApplyResult({
         runId: bundle.runId,
         accepted: accepted.length,
@@ -162,7 +173,6 @@ export function InboxRunsPanel({
         appliedAt: new Date().toISOString(),
       });
       setAppliedRunIds((current) => new Set([...current, bundle.runId]));
-      onApplied();
       onRefreshMissions();
       setError(t("inbox.review.applySuccess"));
     } catch (err) {
