@@ -173,7 +173,7 @@ function todayTaskFields(fm: Record<string, unknown>): Pick<
   if (progress !== null && progress <= 100) fields.progress = progress;
   const deferDate = normalizeDateLike(fm.deferDate);
   if (deferDate) fields.deferDate = deferDate;
-  const googleTaskId = scalarString(fm.googleTaskId);
+  const googleTaskId = scalarString(fm.googleTaskId) ?? scalarString(fm.google_task_id);
   if (googleTaskId) fields.googleTaskId = googleTaskId;
   const googleTaskListId = scalarString(fm.googleTaskListId);
   if (googleTaskListId) fields.googleTaskListId = googleTaskListId;

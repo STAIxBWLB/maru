@@ -153,7 +153,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
    *  else the latest. A calendar request says nothing about the completion. A
    *  request with a Google ID is for the note with that ID. Only one without is
    *  found by the path that the note has or had: two notes can have had the same
-   *  path one after the other. */
+   *  path one after the other. What was sent before a completion that queued
+   *  nothing does not say that the completion was sent. */
   const syncStatusFor = (note: TodayNote): RowSyncStatus | null => {
     const { googleTaskId, syncStatus } = rowToTaskEntry(note);
     const paths = [note.relPath, ...note.earlierPaths];
@@ -168,10 +169,14 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         continue;
       }
       const sent = record.status === "synced";
+      if (sent && record.op === "upsert" && note.status === "done") continue;
       const latestSent = latest?.status === "synced";
       if (!latest || (sent === latestSent ? latest.updatedAt <= record.updatedAt : latestSent)) {
         latest = record;
       }
+    }
+    if (latest?.op === "reopen" && latest.status === "synced" && note.status === "done") {
+      return null;
     }
     return latest ? outboxToSyncStatus(latest) : (syncStatus ?? null);
   };

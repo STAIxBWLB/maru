@@ -253,6 +253,14 @@ describe("today task fields", () => {
     expect(entry.syncStatus).toBe("retryNeeded");
   });
 
+  it("reads the other spelling of the Google task ID, as the backend does", () => {
+    const idOf = (frontmatter: Record<string, unknown>) =>
+      rowsToTaskEntries([todayRow({ title: "Linked task", ...frontmatter })])[0].googleTaskId;
+    expect(idOf({ google_task_id: "gt-2" })).toBe("gt-2");
+    expect(idOf({ googleTaskId: "", google_task_id: 123 })).toBe("123");
+    expect(idOf({ googleTaskId: "gt-1", google_task_id: "gt-2" })).toBe("gt-1");
+  });
+
   it("omits today fields when absent or malformed and invents no dates", () => {
     const [entry] = rowsToTaskEntries([
       todayRow({
