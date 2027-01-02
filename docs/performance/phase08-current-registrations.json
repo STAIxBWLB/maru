@@ -2450,7 +2450,7 @@
     },
     {
       "path": "src-tauri/src/studio/mod.rs",
-      "sha256": "c66ab92682704b93fbce6054a7fc96d8f11355a5bdcd2e7e45b218e267a042cc"
+      "sha256": "3cfa1c191646d730960df2a5887984df4b716b4868972ad82b262c3799fa0ae9"
     },
     {
       "path": "src-tauri/src/system_jobs.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "6ac6483bfaa88589e3fbf8d66a5e022e2bec4185b5cdb38fc71e97c90437957f"
     }
   ],
-  "sourceCommit": "f2ca697c2cf74dc8de4615882ea7d088952b82c8"
+  "sourceCommit": "9b2e1fa7c4016f279e64cf811724b6bb51517c75"
 }
