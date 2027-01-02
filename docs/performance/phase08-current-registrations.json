@@ -2458,7 +2458,7 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "5c4f4df40df2d7ede92eea4691c97aabe9aa33f565aa1632f0676eece09dee51"
+      "sha256": "31346750db47da475111685348d67599ba0e022bb9b21711c9c1c32f8127c40b"
     },
     {
       "path": "src-tauri/src/tasks.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "6ac6483bfaa88589e3fbf8d66a5e022e2bec4185b5cdb38fc71e97c90437957f"
     }
   ],
-  "sourceCommit": "b52bec32c78a3f6581d734814d01a4e533d6fd7e"
+  "sourceCommit": "b56057f268cee45b6602de947a83bac4e580a9e4"
 }
