@@ -409,27 +409,44 @@ fn a_deleted_event_is_not_forgotten_while_a_one_line_header_keeps_its_link() {
 }
 
 #[test]
-fn a_run_without_gws_reads_the_outbox_once_for_all_requests() {
+fn a_run_without_gws_reads_the_outbox_and_the_notes_once_for_all_requests() {
     let reads = |requests: usize, damaged: bool| {
         let fx = Fixture::new();
         if damaged {
             fs::create_dir_all(outbox_dir_for(fx.work())).unwrap();
             fs::write(record_path(fx.work(), "damaged"), "{").unwrap();
         }
-        for number in 0..requests {
+        let queue = |number| {
             let rel = format!("tasks/active/n-{number}.md");
             fx.note(&rel, &task("active", "Ship it", ""));
-            fx.queue(OutboxOp::Upsert, &rel, "");
-        }
-        let count = || send_gate::OUTBOX_READS.with(std::cell::Cell::get);
-        let before = count();
+            fx.queue(OutboxOp::Upsert, &rel, "")
+        };
+        let queued: Vec<_> = (0..requests).map(queue).collect();
         let missing = fx.work().join("no-gws").display().to_string();
-        let _ = task_integrations_drain(fx.work_path(), NOW.to_string(), Some(missing));
-        count() - before
+        send_gate::OUTBOX_READS.with(|reads| reads.set(0));
+        send_gate::NOTE_READS.with(|reads| reads.set(0));
+        let run = drain_reporting(fx.work_path(), NOW.to_string(), Some(missing), None, |_| {
+            true
+        });
+        let counts = (
+            send_gate::OUTBOX_READS.with(std::cell::Cell::take),
+            send_gate::NOTE_READS.with(std::cell::Cell::take),
+        );
+        assert!(run.is_ok());
+        for record in queued {
+            let row = fx.record(&record.id);
+            if damaged {
+                assert_eq!(row.status, OutboxStatus::RetryNeeded);
+                assert!(row.last_error.unwrap().contains("damaged.json"));
+            } else {
+                assert_eq!((row.status, row.attempts), (OutboxStatus::Ready, 0));
+            }
+        }
+        counts
     };
     for damaged in [false, true] {
         let one = reads(1, damaged);
-        assert!(one > 0);
+        assert!(one.0 > 0 && one.1 > 0);
         assert_eq!(reads(5, damaged), one, "damaged: {damaged}");
     }
 }
@@ -1915,6 +1932,13 @@ fn an_id_in_two_notes_does_not_end_a_request_that_owes_its_list() {
     let row = fx.drained(&record);
     held((row, fx.log()), &[PATH, COPY, "googleTaskListId: list-7"]);
     assert_eq!((fx.read(PATH), fx.read(COPY)), (raw.clone(), raw));
+    // The same answer again is not written, so it puts off no later try.
+    let stored = fx.bytes(&record.id);
+    let missing = fx.work().join("no-gws").display().to_string();
+    for gws in [missing, fx.gws("gws", CREATED)] {
+        fx.run(&gws, NEXT_DAY);
+        assert_eq!(fx.bytes(&record.id), stored);
+    }
 
     fs::remove_file(fx.work().join(COPY)).unwrap();
     let row = fx.stored(fx.record(&record.id), |record| record.next_retry_at = None);
@@ -2053,5 +2077,31 @@ fn a_refused_insert_is_not_sent_from_the_copy_of_a_deleted_note() {
         let line = format!("googleTaskInsert: {}", record.id);
         held((fx.drained(&record), fx.log()), &["note_unclear", &line]);
         assert_eq!(fx.read(COPY), copy);
+    }
+}
+
+#[test]
+fn the_scanned_folders_are_searched_once_per_root() {
+    use std::cell::Cell;
+    thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+    #[derive(Clone, Eq, Hash)]
+    struct Root(usize);
+    impl PartialEq for Root {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+    for count in [50, 400] {
+        // Every second folder is scanned, and every one is named again without it.
+        let once = (0..count).map(|root| (Root(root), root % 2 == 0));
+        let again = (0..count).map(|root| (Root(root), false));
+        let roots: Vec<_> = once.chain(again).collect();
+        COMPARED.with(|compared| compared.set(0));
+        let scanned = send_gate::scanned_roots(&roots);
+        let compared = COMPARED.with(Cell::get);
+        let expected: Vec<_> = roots.iter().map(|(root, _)| root.0 % 2 == 0).collect();
+        assert_eq!(scanned, expected);
+        assert!(compared <= 2 * roots.len(), "{compared} for {count}");
     }
 }

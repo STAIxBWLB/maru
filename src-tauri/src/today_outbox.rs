@@ -514,6 +514,8 @@ pub struct UnreadableRequest {
 }
 
 pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
+    #[cfg(test)]
+    send_gate::OUTBOX_READS.with(|reads| reads.set(reads.get() + 1));
     let paths = fs::read_dir(outbox_dir_for(work)).map_or_else(
         |_| Vec::new(),
         |entries| {
@@ -528,6 +530,8 @@ pub(crate) fn list_records(work: &Path) -> Result<Vec<OutboxRecord>, String> {
 /// `list_records` for a caller that must not take a folder it cannot list for a
 /// shorter list. It also names the files that hold a request but cannot be read.
 pub(crate) fn list_all_records(work: &Path) -> Result<OutboxListing, String> {
+    #[cfg(test)]
+    send_gate::OUTBOX_READS.with(|reads| reads.set(reads.get() + 1));
     let dir = outbox_dir_for(work);
     match fs::read_dir(&dir).and_then(all_listed) {
         Ok(entries) => Ok(records_in(
@@ -1391,6 +1395,105 @@ fn name_control(record: &OutboxRecord, mut reason: String) -> String {
     reason
 }
 
+/// Put the reason into a record that is not sent, and give its next status.
+fn hold(
+    guard: &InsertGuard,
+    record: &mut OutboxRecord,
+    mut reason: String,
+    now: DateTime<chrono::FixedOffset>,
+) -> OutboxStatus {
+    if send_gate::insert_unconfirmed(record) {
+        record.last_error = Some(reason);
+        return OutboxStatus::AuthBlocked;
+    }
+    if record.link_pending.is_none() && send_gate::link_pending(record) {
+        // Still the only evidence that this record owes its ID.
+        reason = format!("write_back_failed: {reason}");
+    }
+    record.attempts = record.attempts.saturating_add(1);
+    let retry_at = now + Duration::minutes(backoff_minutes(record.attempts));
+    record.next_retry_at = Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
+    record.last_error = Some(send_gate::held_text(guard, record, reason));
+    OutboxStatus::RetryNeeded
+}
+
+/// Whether the stored record says all of this already. It is not written again
+/// then, so its next try is not put off either.
+fn says_the_same(stored: &OutboxRecord, record: &OutboxRecord, status: OutboxStatus) -> bool {
+    (stored.status, &stored.last_error, stored.link_pending)
+        == (status, &record.last_error, record.link_pending)
+}
+
+/// Save a record that is not sent. Its reason is not lost when that fails.
+fn store_held(
+    lease: &PathTransactionLease,
+    work: &Path,
+    record: &mut OutboxRecord,
+    status: OutboxStatus,
+    now_iso: &str,
+) -> Result<(), String> {
+    let stored = set_record_status_in_transaction(lease, work, record, status, now_iso);
+    stored.map_err(|err| match &record.last_error {
+        Some(reason) => format!(
+            "{reason}\nMaru could not save this state either: {err}. Check the folder {} and its permissions",
+            outbox_dir_for(work).display()
+        ),
+        None => err,
+    })
+}
+
+/// Hold a row in a run that has no gws. `guard` is the one reading of the run, so
+/// this row reads neither the outbox nor the notes again, and a row that says the
+/// same already is not written. Returns what `drain_record` does; `None` is a row
+/// that its note ends, which `drain_record` has to do.
+fn hold_record(
+    guard: &InsertGuard,
+    work: &Path,
+    record: &OutboxRecord,
+    now_iso: &str,
+    now: DateTime<chrono::FixedOffset>,
+    caller_parent: &PathTransactionParent,
+    run: &mut DrainOutcome,
+) -> Result<Option<(OutboxStatus, Option<OutboxRecord>)>, String> {
+    let _workspace = AtaskWorkspaceLock::acquire(work)?;
+    crate::vault::resolve_inside_vault(&work.to_string_lossy(), &record.task_path)?;
+    let request =
+        PathTransactionRequest::new([outbox_dir_for(work), record_path(work, &record.id)])?
+            .require_parent(work)?
+            .with_workspace_registry()?
+            .require_parent_snapshot(caller_parent)?;
+    with_path_transactions(request, |lease| {
+        lease.before_effect()?;
+        assert_maru_can_write(&work.to_string_lossy(), WorkspaceWriteAction::Modify)?;
+        let before = read_record(work, &record.id)?;
+        if record_revision(&before) != record_revision(record)
+            || before.status == OutboxStatus::Syncing
+        {
+            return Ok(Some((OutboxStatus::Syncing, None)));
+        }
+        let mut current = before.clone();
+        if current.op.creates_remote() && !send_gate::needs_check(&current) {
+            current.link_pending = send_gate::owes_id(guard, &current);
+        }
+        let reason = match guard.decide(&current) {
+            Decision::Send(..) => return Ok(Some((OutboxStatus::Ready, None))),
+            Decision::Settle | Decision::WriteBack => return Ok(None),
+            Decision::Hold(reason) => reason,
+        };
+        if run.chosen {
+            let reason = name_control(&current, reason);
+            run.leave(&current, UnfinishedState::Held, reason);
+            return Ok(Some((OutboxStatus::AuthBlocked, None)));
+        }
+        let status = hold(guard, &mut current, reason, now);
+        if says_the_same(&before, &current, status) {
+            return Ok(Some((status, Some(before))));
+        }
+        store_held(lease, work, &mut current, status, now_iso)?;
+        Ok(Some((status, Some(current))))
+    })
+}
+
 /// Process one due record against the provider. Status transitions are
 /// persisted before and after the gws call so a crash mid-drain leaves a
 /// `syncing` record whose durable outcome marker requires manual recovery.
@@ -1398,8 +1501,7 @@ fn name_control(record: &OutboxRecord, mut reason: String) -> String {
 /// `Ready` means it is untouched: it must be sent and there is no gws.
 fn drain_record(
     work: &Path,
-    // Without gws nothing is sent, so what the run read of the outbox still counts.
-    gws_bin: Result<&Path, &InsertGuard>,
+    gws_bin: Option<&Path>,
     record: &OutboxRecord,
     now_iso: &str,
     now: DateTime<chrono::FixedOffset>,
@@ -1480,7 +1582,10 @@ fn drain_record(
             // older versions, is replaced below. An insert that may exist keeps
             // that evidence, or the check below would take it for a new one.
             if current.op.creates_remote() && !send_gate::needs_check(&current) {
-                current.link_pending = send_gate::owes_id(work, &current);
+                current.link_pending = send_gate::owes_id(
+                    &InsertGuard::new(work, std::slice::from_ref(&current)),
+                    &current,
+                );
             }
             // Checked before the call; from here on the aliases pinned below count.
             if alias_for(&selected_note)? != selected_alias {
@@ -1488,10 +1593,10 @@ fn drain_record(
                     "Outbox task alias changed; nothing was sent. Send this request again".into(),
                 );
             }
-            let mut decision = send_gate::decide(work, &current, gws_bin.err());
+            let mut decision = send_gate::decide(work, &current);
             // The note before and after Maru wrote the line of this request.
             let mut marked = None;
-            if matches!(decision, Decision::Send(..)) && gws_bin.is_err() {
+            if matches!(decision, Decision::Send(..)) && gws_bin.is_none() {
                 return Ok(Err((OutboxStatus::Ready, None)));
             }
             if matches!(decision, Decision::Send(..)) {
@@ -1552,25 +1657,16 @@ fn drain_record(
                     run.leave(&current, UnfinishedState::Held, reason);
                     return Ok(Err((OutboxStatus::AuthBlocked, None)));
                 }
-                Decision::Hold(reason) if send_gate::insert_unconfirmed(&current) => {
-                    current.last_error = Some(reason);
-                    Some(OutboxStatus::AuthBlocked)
-                }
-                Decision::Hold(mut reason) => {
-                    if current.link_pending.is_none() && send_gate::link_pending(&current) {
-                        // Still the only evidence that this record owes its ID.
-                        reason = format!("write_back_failed: {reason}");
-                    }
-                    current.attempts = current.attempts.saturating_add(1);
-                    let retry_at = now + Duration::minutes(backoff_minutes(current.attempts));
-                    current.next_retry_at =
-                        Some(retry_at.to_rfc3339_opts(SecondsFormat::Secs, true));
-                    current.last_error = Some(send_gate::held_text(work, &current, reason));
-                    Some(OutboxStatus::RetryNeeded)
+                Decision::Hold(reason) => {
+                    let guard = InsertGuard::new(work, std::slice::from_ref(record));
+                    Some(hold(&guard, &mut current, reason, now))
                 }
             };
             if let Some(status) = held {
-                set_record_status_in_transaction(lease, work, &mut current, status, now_iso)?;
+                if says_the_same(record, &current, status) {
+                    return Ok(Err((status, Some(record.clone()))));
+                }
+                store_held(lease, work, &mut current, status, now_iso)?;
                 return Ok(Err((status, Some(current))));
             }
             let mut call = sending.ok_or("Outbox decision missing")?;
@@ -1885,10 +1981,28 @@ fn drain_record(
                 Err(err) if !err.started => {
                     // No request was made, so the row and its note are again what
                     // they were. The run then goes on as one without gws.
-                    let error = gws_not_started(gws_bin, &err.text);
-                    run.error = Some(error.clone());
+                    if err.too_large {
+                        // Only this one cannot be sent, so the others go on. The line stays:
+                        // it leads to the note when its title is another one.
+                        record = OutboxRecord {
+                            link_pending: record.link_pending,
+                            ..before.clone()
+                        };
+                        let error = format!(
+                            "request_too_large: this request for {} is too large for gws, so nothing was sent. Shorten the title of the note; the next sync then tries again",
+                            call.task_path
+                        );
+                        // No call was made, so this is no attempt and sets no new time.
+                        record.last_error = Some(error.clone());
+                        record.last_error = Some(name_control(&record, error));
+                        let status = OutboxStatus::RetryNeeded;
+                        store_held(lease, work, &mut record, status, now_iso)?;
+                        return Ok(status);
+                    }
+                    let mut error = gws_not_started(gws_bin, &err.text);
                     if let Some((before, now)) = &marked {
-                        // A note that changed since then loses only the line.
+                        // A note that changed since then loses only the line. A line
+                        // that stays names a request that still waits for this note.
                         let restored = send_gate::replace_note(
                             &workspace,
                             work,
@@ -1899,10 +2013,10 @@ fn drain_record(
                         )
                         .or_else(|_| send_gate::unmark_refused(&workspace, lease, work, &call));
                         if let Err(line) = restored {
-                            back_off(&mut record, format!("{error}\n{line}"))?;
-                            return Ok(OutboxStatus::RetryNeeded);
+                            error = format!("{error}\n{}", name_control(&call, line));
                         }
                     }
+                    run.error = Some(error);
                     write_record_in_transaction(lease, work, before)?;
                     return Ok(OutboxStatus::Ready);
                 }
@@ -2145,6 +2259,7 @@ fn drain_rows(
     }
     // A row that only its note ends needs no gws, so it cannot wait for one.
     let mut gws_bin = resolve_gws(gws_path.as_deref());
+    let newer = std::cell::OnceCell::new();
     let mut guard = InsertGuard::new(&work, &records);
     for record in records
         .iter()
@@ -2188,12 +2303,16 @@ fn drain_rows(
         let cause = match crate::web_actions::receipt_intent::pending(&work, &record) {
             Ok(false) => {
                 // One reading of the notes tells for every row what needs gws.
-                match &gws_bin {
-                    Err(error) if matches!(guard.decide(&record), Decision::Send(..)) => {
+                match (&gws_bin, guard.decide(&record)) {
+                    (Err(error), Decision::Send(..)) => {
                         outcome.leave(&record, UnfinishedState::NotSent, error.clone());
                         outcome.error = Some(error.clone());
                     }
-                    _ => due.push((guard.needs_no_call(&record), record)),
+                    (_, decision) => {
+                        let answered =
+                            matches!(decision, Decision::Settle | Decision::WriteBack);
+                        due.push((answered, record));
+                    }
                 }
                 continue;
             }
@@ -2209,6 +2328,7 @@ fn drain_rows(
     // The rows that a note ends come first, so no other row can stop them.
     due.sort_by_key(|(answered, _)| !answered);
     let mut stopped: Option<(String, String)> = None;
+    let mut wrote_notes = false;
     for (answered, record) in due {
         if let Some((path, error)) = stopped.as_ref().filter(|_| !answered) {
             let reason = format!(
@@ -2217,15 +2337,39 @@ fn drain_rows(
             outcome.leave(&record, UnfinishedState::NotSent, reason);
             continue;
         }
-        let drained = drain_record(
-            &work,
-            gws_bin.as_deref().map_err(|_| &guard),
-            &record,
-            &now_iso,
-            now,
-            &caller_parent,
-            &mut outcome,
-        );
+        let gws = gws_bin.as_deref().ok();
+        let mut drained = Ok(None);
+        if gws.is_none() && !answered {
+            if wrote_notes && newer.get().is_none() {
+                // The rows before this one may have changed notes.
+                let records = newer.get_or_init(|| list_records(&work).unwrap_or_default());
+                guard = InsertGuard::new(&work, records);
+            }
+            drained = hold_record(
+                &guard,
+                &work,
+                &record,
+                &now_iso,
+                now,
+                &caller_parent,
+                &mut outcome,
+            );
+        }
+        let drained = drained.and_then(|held| match held {
+            Some(held) => Ok(held),
+            None => {
+                wrote_notes = true;
+                drain_record(
+                    &work,
+                    gws,
+                    &record,
+                    &now_iso,
+                    now,
+                    &caller_parent,
+                    &mut outcome,
+                )
+            }
+        });
         let (status, saved) = match drained {
             Ok(drained) => drained,
             Err(error) => {
@@ -2271,10 +2415,8 @@ fn drain_rows(
         // Only an untouched record has nothing saved and is still ready.
         if status == OutboxStatus::Ready && saved.is_none() {
             if gws_bin.is_ok() {
-                // This gws cannot be started. The rows left need a new reading of the
-                // notes, because the calls before this one may have changed some.
+                // This gws cannot be started.
                 gws_bin = Err(outcome.error.clone().unwrap_or_default());
-                guard = InsertGuard::new(&work, &records);
             }
             let error = gws_bin.clone().err().unwrap_or_default();
             outcome.leave(&record, UnfinishedState::NotSent, error.clone());
@@ -2770,6 +2912,8 @@ pub(crate) mod tests {
     /// What happens to a request that is no insert, by the answer of Google.
     #[test]
     fn the_code_of_google_decides_whether_a_request_waits_ends_or_is_held() {
+        // A run reads the workspace registry, which other tests move under this lock.
+        let _home = crate::skill_host::fs::test_maru_home_lock();
         let retry = Some((OutboxStatus::RetryNeeded, None));
         let held = Some((OutboxStatus::AuthBlocked, Some(true)));
         for (code, message, left) in [

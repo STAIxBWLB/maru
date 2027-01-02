@@ -1,5 +1,6 @@
 //! The sync sends only the requests the person chose (#782).
 
+use super::write_back::NEXT_DAY;
 use super::*;
 
 const HOUR_LATER: &str = "2026-07-21T10:00:00+09:00";
@@ -45,6 +46,12 @@ impl Fixture {
         .unwrap()
     }
 
+    /// The answer to a run with every due request, also when an error ended it.
+    pub(super) fn run(&self, gws: &str, now: &str) -> DrainOutcome {
+        let gws = Some(gws.to_string());
+        drain_reporting(self.work_path(), now.to_string(), gws, None, |_| true).unwrap()
+    }
+
     /// A saved request in the given state, with its note.
     fn row(&self, rel: &str, status: OutboxStatus, error: Option<&str>) -> OutboxRecord {
         self.note(rel, NOTE);
@@ -71,7 +78,7 @@ impl Fixture {
         )
     }
 
-    fn bytes(&self, id: &str) -> Vec<u8> {
+    pub(super) fn bytes(&self, id: &str) -> Vec<u8> {
         fs::read(record_path(self.work(), id)).unwrap()
     }
 }
@@ -731,4 +738,247 @@ fn a_chosen_request_that_another_sync_is_sending_says_so() {
     // When that sync is gone, its interrupted request is one to send again.
     drop(flight);
     assert_eq!(fx.report(&gws, &[&owned]).drained, 1);
+}
+
+/// Give a row the first or the last place of the run.
+fn placed(fx: &Fixture, row: &mut OutboxRecord, first: bool) {
+    fs::remove_file(record_path(fx.work(), &row.id)).unwrap();
+    let place = if first { "00000000" } else { "ffffffff" };
+    row.id = format!("{}-{place}", row.id.split_once('-').unwrap().0);
+    write_record(fx.work(), row).unwrap();
+}
+
+#[test]
+fn a_request_that_its_note_ends_does_not_wait_when_the_run_stops() {
+    for first in [true, false] {
+        let fx = Fixture::new();
+        let mut stops = fx.row("tasks/active/stops.md", OutboxStatus::Ready, None);
+        placed(&fx, &mut stops, first);
+        let gws = fx.relinked_during_the_call(&mut stops);
+        // The task is open again, so Google must not complete it.
+        let mut open = fx.row("tasks/active/open.md", OutboxStatus::Ready, None);
+        fx.set(&open.task_path, "googleTaskId", Some("g-9"));
+        open.op = OutboxOp::Complete;
+        open.google_task_id = "g-9".into();
+        placed(&fx, &mut open, !first);
+        let outcome = fx.run(&gws, NOW);
+        assert!(outcome.error.is_some());
+        assert_eq!(fx.record(&open.id).status, OutboxStatus::Synced);
+        assert_eq!(fx.calls("g-9"), 0);
+    }
+}
+
+#[test]
+fn a_held_request_is_not_written_again_for_the_same_reason() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    fs::write(record_path(fx.work(), "damaged"), "{").unwrap();
+    let missing = fx.work().join("no-gws").display().to_string();
+    fx.run(&missing, NOW);
+    let held = fx.bytes(&row.id);
+    let reason = fx.record(&row.id).last_error.unwrap();
+    assert!(reason.contains("damaged.json"), "{reason}");
+    for gws in [missing, fx.gws("gws", CREATED)] {
+        let outcome = fx.run(&gws, NEXT_DAY);
+        assert_eq!(fx.bytes(&row.id), held);
+        assert_eq!(outcome.reason_of(&row.id), Some(&reason));
+    }
+    assert_eq!(fx.calls("insert"), 0);
+}
+
+/// The first row writes its ID into the note, which answers the second one.
+#[test]
+fn a_run_without_gws_judges_a_request_by_the_notes_as_they_are_now() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/task.md";
+    let mut made = fx.row(rel, OutboxStatus::RetryNeeded, Some("write_back_failed: x"));
+    made.google_task_id = "g-1".into();
+    made.link_pending = Some(true);
+    write_record(fx.work(), &made).unwrap();
+    fx.note(rel, &fx.with_line(&made, ""));
+    let next = fx.insert(rel);
+    let missing = fx.work().join("no-gws").display().to_string();
+    let outcome = fx.run(&missing, LATER);
+    assert_eq!(fx.record(&made.id).status, OutboxStatus::Synced);
+    let next = fx.record(&next.id);
+    assert_eq!((next.status, next.attempts), (OutboxStatus::Ready, 0));
+    let reason = outcome.reason_of(&next.id).unwrap();
+    assert!(reason.contains("no-gws"), "{reason}");
+}
+
+#[test]
+fn an_unconfirmed_insert_names_a_damaged_outbox_file_as_long_as_it_is_there() {
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    let gws = fx.gws("gws-lost", BANNER);
+    fx.drain(&gws, NOW);
+    // The person wrote the ID, which another insert could have got.
+    fx.set(&row.task_path, "googleTaskId", Some("g-7"));
+    let damaged = record_path(fx.work(), "damaged");
+    fs::write(&damaged, "{").unwrap();
+    fx.drain(&gws, LATER);
+    let named = fx.record(&row.id);
+    let reason = named.last_error.as_deref().unwrap();
+    assert!(send_gate::insert_unconfirmed(&named), "{reason}");
+    assert_eq!(reason.matches("damaged.json").count(), 1, "{reason}");
+    let bytes = fx.bytes(&row.id);
+    fx.drain(&gws, NEXT_DAY);
+    assert_eq!(fx.bytes(&row.id), bytes);
+    fs::remove_file(damaged).unwrap();
+    fx.drain(&gws, NEXT_DAY);
+    assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_is_too_large_for_gws_does_not_stop_the_others() {
+    let fx = Fixture::new();
+    let rel = "tasks/active/large.md";
+    let mut large = fx.row(rel, OutboxStatus::Ready, None);
+    let title = "x".repeat(2 << 20);
+    large.payload.as_mut().unwrap().title = title.clone();
+    placed(&fx, &mut large, true);
+    fx.note(rel, &NOTE.replace("Ship it", &title));
+    let mut other = fx.row("tasks/active/other.md", OutboxStatus::Ready, None);
+    placed(&fx, &mut other, false);
+    let gws = fx.gws("gws", CREATED_EACH);
+    let outcome = fx.run(&gws, NOW);
+    assert_eq!(fx.record(&other.id).status, OutboxStatus::Synced);
+    assert_eq!(fx.calls("insert"), 1);
+    let held = fx.record(&large.id);
+    assert_eq!(held.status, OutboxStatus::RetryNeeded);
+    assert!(!send_gate::insert_unconfirmed(&held));
+    // gws never started, so nothing was tried and no later time is set.
+    assert_eq!((held.attempts, &held.next_retry_at), (0, &None));
+    let reason = held.last_error.unwrap();
+    assert!(reason.contains(rel) && reason.contains("Shorten the title"));
+    assert!(reason.len() < 1000, "{}", reason.len());
+    assert_eq!(outcome.reason_of(&large.id), Some(&reason));
+
+    // The step that the reason names is enough.
+    let note = fs::read_to_string(fx.work().join(rel)).unwrap();
+    fx.note(rel, &note.replace(&title, "Short"));
+    fx.drain(&gws, NEXT_DAY);
+    let sent = fx.record(&large.id);
+    let reason = sent.last_error.unwrap_or_default();
+    assert_eq!(sent.status, OutboxStatus::Synced, "{reason:.600}");
+    assert_eq!(fx.calls("Short"), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_is_too_large_keeps_its_reason_when_the_outbox_cannot_be_written() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let rel = "tasks/active/large.md";
+    let mut large = fx.row(rel, OutboxStatus::Ready, None);
+    let title = "x".repeat(2 << 20);
+    large.payload.as_mut().unwrap().title = title.clone();
+    placed(&fx, &mut large, true);
+    fx.note(rel, &NOTE.replace("Ship it", &title));
+    let outbox = outbox_dir_for(fx.work());
+    let set = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let outcome = {
+        let outbox = outbox.clone();
+        let _hook = crate::atomic_file::PathTransactionTestHook::new(
+            fx.work().canonicalize().unwrap(),
+            "provider-return:task_integrations_drain",
+            move || set(&outbox, 0o500),
+        );
+        fx.run(&fx.gws("gws", CREATED_EACH), NOW)
+    };
+    set(&outbox, 0o700);
+    let reason = outcome.reason_of(&large.id).unwrap();
+    for part in [
+        "nothing was sent",
+        "Shorten the title",
+        "could not save this state",
+    ] {
+        assert!(reason.contains(part), "{reason:.900}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_gws_that_does_not_start_is_no_attempt_when_the_line_stays_in_the_note() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+    let before = fx.record(&row.id);
+    let gws = fx.work().join("gws-broken");
+    crate::test_support::write_executable_fixture(&gws, "#!/no/such/interpreter\n", 0o755).unwrap();
+    let folder = fx.work().join("tasks/active");
+    let set = |folder: &Path, mode| {
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let outcome = {
+        let folder = folder.clone();
+        let _hook = crate::atomic_file::PathTransactionTestHook::new(
+            fx.work().canonicalize().unwrap(),
+            "provider-return:task_integrations_drain",
+            move || set(&folder, 0o500),
+        );
+        fx.run(&gws.to_string_lossy(), LATER)
+    };
+    set(&folder, 0o700);
+    assert!(fs::read_to_string(fx.work().join(&row.task_path))
+        .unwrap()
+        .contains(&row.id));
+    // The line can hold a later request for this note, so the reason names it.
+    let reason = outcome.reason_of(&row.id).unwrap();
+    for part in [
+        "cli_missing: ",
+        "Maru cannot remove the line",
+        "the next Retry then",
+        &row.task_path,
+    ] {
+        assert!(reason.contains(part), "{reason}");
+    }
+    assert!(outcome.error.unwrap().starts_with("cli_missing: "));
+    let after = fx.record(&row.id);
+    assert_eq!(
+        (
+            after.status,
+            after.attempts,
+            &after.sent_from,
+            &after.last_error
+        ),
+        (
+            before.status,
+            before.attempts,
+            &before.sent_from,
+            &before.last_error
+        )
+    );
+    fx.drain(&fx.gws("gws", CREATED), LATER);
+    assert_eq!(fx.record(&row.id).status, OutboxStatus::Synced);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_request_that_cannot_be_saved_keeps_its_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    for has_gws in [true, false] {
+        let fx = Fixture::new();
+        let row = fx.row("tasks/active/task.md", OutboxStatus::Ready, None);
+        fs::write(record_path(fx.work(), "damaged"), "{").unwrap();
+        let gws = if has_gws {
+            fx.gws("gws", CREATED)
+        } else {
+            fx.work().join("no-gws").display().to_string()
+        };
+        let outbox = outbox_dir_for(fx.work());
+        let set = |mode| fs::set_permissions(&outbox, fs::Permissions::from_mode(mode)).unwrap();
+        set(0o500);
+        let outcome = fx.run(&gws, LATER);
+        set(0o700);
+        let reason = outcome.reason_of(&row.id).unwrap();
+        for part in ["damaged.json", "could not save this state", "permissions"] {
+            assert!(reason.contains(part), "{has_gws} {part}: {reason}");
+        }
+        assert_eq!(fx.calls(""), 0);
+    }
 }

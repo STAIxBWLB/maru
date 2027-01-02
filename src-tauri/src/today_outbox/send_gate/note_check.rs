@@ -331,9 +331,31 @@ impl InsertGuard<'_> {
         let now = task_payload(&found.raw, rel);
         let queued = record.payload.as_ref();
         if !named && queued.is_none_or(|payload| payload.title != now.title) {
-            return Err(name_it(format!(
-                "{rel} has another title than this request"
-            )));
+            let reason = name_it(format!("{rel} has another title than this request"));
+            let mut others = self.records.iter().filter(|other| {
+                other.id != record.id
+                    && other.op == record.op
+                    && found.has_name(&other.task_path)
+                    && other.status != OutboxStatus::Synced
+                    && other
+                        .payload
+                        .as_ref()
+                        .is_some_and(|payload| payload.title == now.title)
+            });
+            let waiting = others.find_map(|other| {
+                let receipt = other.web_action_id.as_deref()?;
+                match crate::web_actions::receipt_intent::pending(self.work, other) {
+                    Ok(false) => None,
+                    Ok(true) => Some(format!("waits for its receipt {receipt}: review the pending web action and apply it again first")),
+                    Err(cause) => Some(format!("Maru cannot check its receipt {receipt}: {cause}")),
+                }
+            });
+            return Err(match waiting {
+                Some(why) => {
+                    format!("{reason}. A web request has the title of the note, but {why}")
+                }
+                None => reason,
+            });
         }
         let call = task_call(record, found, now);
         Ok(Decision::Send(Box::new(call), found.raw.clone()))
