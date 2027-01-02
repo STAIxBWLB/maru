@@ -530,6 +530,17 @@ fn named_container(op: OutboxOp, note: &Note) -> Result<Option<String>, String> 
     Ok(keys.iter().find_map(value))
 }
 
+/// Whether the calendar scan reads each root. Another entry may name the same
+/// folder without the scan. Each entry is looked up once.
+pub(super) fn scanned_roots<T: Eq + std::hash::Hash>(roots: &[(T, bool)]) -> Vec<bool> {
+    let scanned = roots.iter().filter(|(_, scan)| *scan);
+    let scanned: std::collections::HashSet<_> = scanned.map(|(root, _)| root).collect();
+    roots
+        .iter()
+        .map(|(root, _)| scanned.contains(root))
+        .collect()
+}
+
 /// The notes of the live folders or of the trash.
 #[derive(Default)]
 struct Notes {
@@ -543,12 +554,6 @@ impl Notes {
     /// scan reads the roots with `true`.
     fn read(work: &Path, roots: impl IntoIterator<Item = (PathBuf, bool)>) -> Self {
         let roots: Vec<_> = roots.into_iter().collect();
-        // Another entry may name the same folder without the scan.
-        let scanned_roots: std::collections::HashSet<_> = roots
-            .iter()
-            .filter(|(_, scan)| *scan)
-            .map(|(root, _)| root)
-            .collect();
         let mut notes = Self::default();
         let mut seen = std::collections::HashMap::new();
         let mut walked = std::collections::HashSet::new();
@@ -565,8 +570,7 @@ impl Notes {
         // A linked bucket may lead to them too.
         let trash = own.join("trash");
         let deleted = trash.canonicalize().ok();
-        for (root, _) in &roots {
-            let scanned = scanned_roots.contains(root);
+        for ((root, _), scanned) in roots.iter().zip(scanned_roots(&roots)) {
             let deleted = deleted.as_ref().filter(|_| !root.starts_with(&trash));
             if !walked.insert(root.clone()) {
                 continue;

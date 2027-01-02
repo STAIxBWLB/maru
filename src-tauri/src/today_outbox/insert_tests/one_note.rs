@@ -2072,3 +2072,29 @@ fn a_refused_insert_is_not_sent_from_the_copy_of_a_deleted_note() {
         assert_eq!(fx.read(COPY), copy);
     }
 }
+
+#[test]
+fn the_scanned_folders_are_searched_once_per_root() {
+    use std::cell::Cell;
+    thread_local!(static COMPARED: Cell<usize> = const { Cell::new(0) });
+    #[derive(Clone, Eq, Hash)]
+    struct Root(usize);
+    impl PartialEq for Root {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.with(|count| count.set(count.get() + 1));
+            self.0 == other.0
+        }
+    }
+    for count in [50, 400] {
+        // Every second folder is scanned, and every one is named again without it.
+        let once = (0..count).map(|root| (Root(root), root % 2 == 0));
+        let again = (0..count).map(|root| (Root(root), false));
+        let roots: Vec<_> = once.chain(again).collect();
+        COMPARED.with(|compared| compared.set(0));
+        let scanned = send_gate::scanned_roots(&roots);
+        let compared = COMPARED.with(Cell::get);
+        let expected: Vec<_> = roots.iter().map(|(root, _)| root.0 % 2 == 0).collect();
+        assert_eq!(scanned, expected);
+        assert!(compared <= 2 * roots.len(), "{compared} for {count}");
+    }
+}
