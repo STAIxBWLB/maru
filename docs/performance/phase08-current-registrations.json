@@ -2338,7 +2338,7 @@
     },
     {
       "path": "src-tauri/src/inbox.rs",
-      "sha256": "1646fb77d9c57af09359107c61e2c43f287a5ad54a339340fcd7a53d9dc3509f"
+      "sha256": "bb41f55f4ea889454cf3d4a0714aebf8db4b1df3a8646469afcf2ba3fd127bca"
     },
     {
       "path": "src-tauri/src/inbox_classifier.rs",
@@ -2362,7 +2362,7 @@
     },
     {
       "path": "src-tauri/src/kg_refs.rs",
-      "sha256": "b7c0fdd8741bf59e4e38427c59c245b3038348b2b3a0bf322ea33187bb9a6807"
+      "sha256": "b3c1372445e05856663235f91b66f9b648b68085249a4971ec603aa6cd3b35c6"
     },
     {
       "path": "src-tauri/src/korean_date.rs",
@@ -2458,11 +2458,11 @@
     },
     {
       "path": "src-tauri/src/task_completion.rs",
-      "sha256": "1396c7f69f306e8dce1e6af6f1cdb95b0aa11e152d4bc706050fd545ea7c915b"
+      "sha256": "5c4f4df40df2d7ede92eea4691c97aabe9aa33f565aa1632f0676eece09dee51"
     },
     {
       "path": "src-tauri/src/tasks.rs",
-      "sha256": "6f0d197a1cbb07a3002d1351706ea21efd2d74fd829362515a0a2ef2c1c2def3"
+      "sha256": "a7af4034f7e210b02a31aaabc39e25674f24b479a65d96a08efcc8dbe44ee920"
     },
     {
       "path": "src-tauri/src/telegram_config.rs",
@@ -2522,7 +2522,7 @@
     },
     {
       "path": "src-tauri/src/vault.rs",
-      "sha256": "24954866145340591ef9d790dd9e50274a63e163e37d1b86713918172d6e798f"
+      "sha256": "97cc0c0086c27dc12e43ba0f7cbf04ec2323d939bfcf210030c7d351c0fdace7"
     },
     {
       "path": "src-tauri/src/vault_graph.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "6ac6483bfaa88589e3fbf8d66a5e022e2bec4185b5cdb38fc71e97c90437957f"
     }
   ],
-  "sourceCommit": "abae5c26e346cbe18f6783587e3c7b105d744bc0"
+  "sourceCommit": "b52bec32c78a3f6581d734814d01a4e533d6fd7e"
 }
