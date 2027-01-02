@@ -2322,7 +2322,7 @@
     },
     {
       "path": "src-tauri/src/gmail_gws.rs",
-      "sha256": "b997914054a0a4284eeeb60900560665b2f784a24254649f48c775a2507b8b64"
+      "sha256": "d973cd5df20fa0ab898259c620bc026c92f12aabe2d91b2b6e68c5a26d606bc3"
     },
     {
       "path": "src-tauri/src/html_editor.rs",
@@ -2557,5 +2557,5 @@
       "sha256": "dda73bb698847e7735c19c5cd5c56a34ec48493d7cc6de53bf0dc7547385526a"
     }
   ],
-  "sourceCommit": "379e3aea4ce730ab1577ed2e5a54ef5fba97063b"
+  "sourceCommit": "5a82d47ad603ba9ca18a26f280660e39acaade46"
 }
