@@ -10,8 +10,8 @@ use crate::web_actions::task_payload;
 
 pub(in crate::today_outbox) enum Decision {
     /// Send this request. It has the note and the values of now; the stored
-    /// record keeps what was queued. The text is that of the note that was judged,
-    /// empty when no live note decides.
+    /// record keeps what was queued. The text is that of the note that was judged:
+    /// for a completion also a deleted one. It is empty when no note decides.
     Send(Box<OutboxRecord>, String),
     /// Nothing is left to send.
     Settle,
@@ -589,7 +589,9 @@ impl InsertGuard<'_> {
                 }
                 let mut call = record.clone();
                 call.google_task_list_id = self.container(record, note)?;
-                return Ok(Decision::Send(Box::new(call), String::new()));
+                // The text is checked again there just before the call.
+                call.task_path.clone_from(&note.rel);
+                return Ok(Decision::Send(Box::new(call), note.raw.clone()));
             }
         }
         // The person deleted the note or removed the link.

@@ -263,25 +263,92 @@ fn pending_receipt_files(work: &Path) -> Vec<PathBuf> {
     receipt_files_under(work, PENDING_ROOT)
 }
 
-fn receipt_files_under(work: &Path, root: &str) -> Vec<PathBuf> {
-    let root = work.join(root);
-    let mut files = Vec::new();
-    let Ok(months) = fs::read_dir(&root) else {
-        return files;
+/// Whether a completion from the web waits to be applied to this text of the note.
+/// A receipt for another text can no longer be applied, and one in the ledger is
+/// applied already, so they do not count. A text that git cannot hash counts as
+/// waiting: applying it then tells why. An error names what may hide such a receipt:
+/// any receipt or folder that cannot be read, because its text does not say for
+/// certain which task it is about.
+pub(crate) fn completion_waits(
+    work: &Path,
+    rel_path: &str,
+    path: &Path,
+    raw: &str,
+) -> Result<bool, String> {
+    let note = path.canonicalize().ok();
+    // A linked bucket gives one note two paths.
+    let is_note = |task_path: &str| {
+        task_path == rel_path
+            || (note.is_some() && work.join(task_path).canonicalize().ok() == note)
     };
-    for month in months.filter_map(Result::ok) {
-        let Ok(entries) = fs::read_dir(month.path()) else {
-            continue;
-        };
-        for entry in entries.filter_map(Result::ok) {
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("yaml") {
-                files.push(path);
+    let (files, mut unread) = scan_receipts(work, PENDING_ROOT);
+    for file in files {
+        match load_receipt(work, &file) {
+            Ok(receipt) => {
+                if receipt.operation == WebActionOperation::Complete
+                    && is_note(&receipt.task_path)
+                    && hash_blob(path, raw.as_bytes())
+                        .map_or(true, |sha| sha == receipt.expected_task_blob_sha)
+                    && !matches!(ledger_has(work, &receipt), Ok(true))
+                {
+                    return Ok(true);
+                }
+            }
+            Err(bad) => {
+                let reason = bad.reason.unwrap_or_default();
+                unread = unread.or(Some(format!("{}: {reason}", bad.receipt_path)));
             }
         }
     }
+    unread.map_or(Ok(false), Err)
+}
+
+fn receipt_files_under(work: &Path, root: &str) -> Vec<PathBuf> {
+    scan_receipts(work, root).0
+}
+
+/// Whether there is no folder at `path`, and not a link on the way to it whose
+/// target cannot be reached now.
+fn is_absent(path: &Path) -> bool {
+    path.ancestors()
+        .find(|part| part.symlink_metadata().is_ok())
+        .is_some_and(|part| part.metadata().is_ok())
+}
+
+/// The receipts below `root`, and the first folder that could not be read.
+fn scan_receipts(work: &Path, root: &str) -> (Vec<PathBuf>, Option<String>) {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let mut unread = None;
+    let mut list = |folder: &Path| -> Vec<PathBuf> {
+        let mut failed = |err: std::io::Error| {
+            let absent = match err.kind() {
+                NotFound => is_absent(folder),
+                NotADirectory => true,
+                _ => false,
+            };
+            if !absent {
+                let folder = rel_path_for(work, folder);
+                unread.get_or_insert(format!("{folder}: Cannot read the folder: {err}"));
+            }
+        };
+        match fs::read_dir(folder) {
+            Ok(entries) => entries
+                .filter_map(|entry| entry.map_err(&mut failed).ok())
+                .map(|entry| entry.path())
+                .collect(),
+            Err(err) => {
+                failed(err);
+                Vec::new()
+            }
+        }
+    };
+    let mut files = Vec::new();
+    for month in list(&work.join(root)) {
+        files.extend(list(&month));
+    }
+    files.retain(|path| path.extension().and_then(|ext| ext.to_str()) == Some("yaml"));
     files.sort();
-    files
+    (files, unread)
 }
 
 fn receipt_for_web_action(work: &Path, id: &str) -> Result<Receipt, String> {
@@ -3179,6 +3246,13 @@ mod tests {
             "---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n",
         );
         let original = fs::read(&receipt).unwrap();
+        let rel = "tasks/active/task.md";
+        let waits = || {
+            let note = tmp.path().join(rel);
+            let raw = fs::read_to_string(&note).unwrap();
+            completion_waits(tmp.path(), rel, &note, &raw).unwrap()
+        };
+        assert!(waits());
         assert_eq!(apply(&tmp).applied, 1);
 
         // The web re-delivers the same receipt (e.g. a revert + re-pull).
@@ -3186,6 +3260,8 @@ mod tests {
         fs::create_dir_all(note.parent().unwrap()).unwrap();
         fs::write(&note, "---\nstatus: done\ngoogleTaskId: g-1\n---\n# Body\n").unwrap();
         fs::write(&receipt, original).unwrap();
+        // Nothing is left to apply, so a completion on the desktop need not wait.
+        assert!(!waits());
 
         let outcome = apply(&tmp);
         assert_eq!(outcome.skipped, 1);

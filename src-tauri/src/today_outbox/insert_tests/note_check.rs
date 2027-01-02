@@ -610,6 +610,22 @@ fn a_trashed_note_without_a_status_has_the_status_of_the_folder_it_left() {
 }
 
 #[test]
+fn a_completion_goes_out_only_for_the_text_of_the_deleted_note_it_was_judged_by() {
+    let trash = ".maru/trash/tasks/task.md";
+    let fx = Fixture::new();
+    fx.note(trash, &task("done", "Ship it", "googleTaskId: g-1\n"));
+    let record = fx.queue(OutboxOp::Complete, PATH, "g-1");
+    let (rel, judged) = send_gate::note_to_send(fx.work(), &record).unwrap();
+    assert_eq!((rel.as_str(), &judged), (trash, &fx.read(trash)));
+    let mut call = record;
+    call.task_path = rel;
+    assert_eq!(send_gate::note_changed(fx.work(), &call, &judged), None);
+    fx.note(trash, &task("active", "Ship it", "googleTaskId: g-1\n"));
+    let changed = send_gate::note_changed(fx.work(), &call, &judged).unwrap();
+    assert!(changed.contains(trash), "{changed}");
+}
+
+#[test]
 fn renamed_notes_are_read_once() {
     let fx = Fixture::new();
     let mut records = Vec::new();

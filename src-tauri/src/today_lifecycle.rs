@@ -26,7 +26,7 @@ use crate::frontmatter::{update_frontmatter_content, FrontmatterValue};
 use crate::ipc_error::IpcError;
 #[cfg(test)]
 use crate::ipc_error::TASK_CONFLICT;
-use crate::ipc_error::TASK_STATE_CONFLICT;
+use crate::ipc_error::{TASK_STATE_CONFLICT, TASK_WEB_CHANGE_UNREADABLE, TASK_WEB_CHANGE_WAITING};
 use crate::tasks::{
     bucket_from_task_path, normalize_task_frontmatter_aliases, resolve_tasks_root, string_field,
     target_path_for_bucket, task_status_from_content, yaml_to_json, TaskBucket, TaskStatus,
@@ -130,7 +130,8 @@ fn load_context<'a>(
 /// A completion of a completed note, a cancel or a deferral of a closed one, or
 /// an undo of a note that is not closed, comes from a screen that shows something
 /// else than the note. It would write over the note and can send a request that
-/// nobody asked for.
+/// nobody asked for. A completion from the web that waits for this note brings its
+/// own time, which a second completion would write over.
 fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(), IpcError> {
     let bucket = bucket_from_task_path(&ctx.tasks_root, &ctx.path)?;
     let status = task_status_from_content(&ctx.raw, bucket);
@@ -145,6 +146,35 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
             "is already in the archive, so it was not completed again. \
              Refresh Tasks; to complete it again, undo the completion or set its status \
              to active first"
+        }
+        (TaskTransitionKind::Complete, TaskStatus::Done) => {
+            let (code, message) = match crate::web_actions::completion_waits(
+                &ctx.work,
+                &ctx.rel_path,
+                &ctx.path,
+                &ctx.raw,
+            ) {
+                Ok(false) => return Ok(()),
+                Ok(true) => (
+                    TASK_WEB_CHANGE_WAITING,
+                    "The task was completed on the web and that change is not applied yet, \
+                     so it was not completed again. Choose Apply web changes in Today > \
+                     Sync status"
+                        .to_string(),
+                ),
+                Err(unread) => (
+                    TASK_WEB_CHANGE_UNREADABLE,
+                    format!(
+                        "{unread}. This change from the web may have completed the task, so it \
+                         was not completed again. Repair or remove what is named here, then \
+                         complete the task again"
+                    ),
+                ),
+            };
+            return Err(IpcError {
+                code: code.to_string(),
+                message,
+            });
         }
         // Outside the archive, a cancel stopped before the move.
         (TaskTransitionKind::Cancel, TaskStatus::Cancelled) if !archived => return Ok(()),
@@ -351,12 +381,11 @@ fn run_reopen(
     ctx: TransitionContext,
     task_id: &str,
 ) -> Result<TransitionResult, String> {
-    // Same durable ordering as complete: the provider mirror (only when a
-    // complete op already drained — a reopen of a task the provider never
-    // saw needs no remote call) is recorded `prepared` BEFORE the local
+    // Same durable ordering as complete: the provider mirror (not for a
+    // completion that Google never got) is recorded `prepared` BEFORE the local
     // mutation, promoted to `ready` after the patch and before the move.
     let prepared = match &ctx.google_task_id {
-        Some(google_task_id) if today_outbox::has_synced_complete(&ctx.work, google_task_id)? => {
+        Some(google_task_id) if today_outbox::reopen_has_to_follow(&ctx.work, google_task_id)? => {
             Some(today_outbox::enqueue_record_in_transaction(
                 lease,
                 &ctx.work,
@@ -1534,7 +1563,9 @@ mod tests {
             stored(&tmp, change.clone());
             step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
             step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-            assert_only(&drained(&tmp), "completed");
+            // The sync alone: a retry by hand would hide that nothing was queued.
+            assert_only(&drained_at(&tmp, None, LATER), "completed");
+            assert!(drained(&tmp).iter().all(|call| call == "completed"));
         }
     }
 
@@ -1552,6 +1583,48 @@ mod tests {
         assert_eq!(sync("2026-07-21T09:03:00+09:00"), ["needsAction"]);
         step_at(&tmp, complete, ACTIVE, "2026-07-21T09:04:00+09:00");
         assert_eq!(sync("2026-07-21T09:05:00+09:00"), ["completed"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_while_the_completion_is_being_sent_is_sent_too() {
+        use crate::atomic_file::phase08_06::{Held, Home};
+        let _home = Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        let root = tmp.path().canonicalize().unwrap();
+        let held = Held::new(root, "provider-return:task_integrations_drain");
+        std::thread::scope(|scope| {
+            let sync = scope.spawn(|| drained_at(&tmp, None, LATER));
+            held.wait();
+            step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+            held.release();
+            assert_eq!(sync.join().unwrap(), ["completed"]);
+        });
+        assert_eq!(drained_at(&tmp, None, LATER), ["needsAction"]);
+        let rows = list_records(tmp.path()).unwrap();
+        assert!(rows.iter().all(|row| row.status == OutboxStatus::Synced));
+        assert!(drained(&tmp).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_of_a_completion_that_cannot_be_read_is_sent() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (tmp, _, _) = setup_task(LINKED);
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert_eq!(drained_at(&tmp, None, NOW), ["completed"]);
+        let row = list_records(tmp.path()).unwrap().remove(0);
+        let file = tmp
+            .path()
+            .join(format!(".maru/today/outbox/{}.json", row.id));
+        let text = fs::read_to_string(&file).unwrap();
+        fs::write(&file, "{").unwrap();
+        step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
+        // Held while the file cannot be read, and sent when it can.
+        assert!(drained_at(&tmp, None, LATER).is_empty());
+        fs::write(&file, text).unwrap();
+        assert_only(&drained(&tmp), "needsAction");
     }
 
     #[cfg(unix)]
@@ -1590,17 +1663,23 @@ mod tests {
         let unknown = json!({ "status": "authBlocked", "lastError": error });
         // The file of the reopen is damaged: never, after the web change was
         // applied, or before that.
-        for (change, damaged) in [
-            (&synced, None),
-            (&unknown, None),
-            (&synced, Some("after")),
-            (&synced, Some("before")),
+        for (change, damaged, names_list) in [
+            (&synced, None, true),
+            (&unknown, None, true),
+            (&synced, Some("after"), true),
+            (&synced, Some("after"), false),
+            (&synced, Some("before"), true),
         ] {
             let at = |minute: u8| format!("2026-07-21T09:0{minute}:00+09:00");
             // With a list in the note, no other check needs every outbox file.
             let id = "googleTaskId: g-1\n";
-            let listed = LINKED.replace(id, &format!("{id}googleTaskListId: l-1\n"));
-            assert_ne!(listed, LINKED);
+            let list = if names_list {
+                "googleTaskListId: l-1\n"
+            } else {
+                ""
+            };
+            let listed = LINKED.replace(id, &format!("{id}{list}"));
+            assert_eq!(listed != LINKED, names_list);
             let (tmp, _, _) = setup_task(&listed);
             step_at(&tmp, TaskTransitionKind::Complete, ACTIVE, &at(0));
             assert_eq!(drained_at(&tmp, None, &at(1)), ["completed"]);
@@ -1623,31 +1702,29 @@ mod tests {
             let done = format!("status: done\ncompletedAt: \"{tapped}\"\ndone: {DAY}\n");
             let note = tmp.path().join(ACTIVE);
             fs::write(&note, listed.replace("status: active\n", &done)).unwrap();
-            let sha = crate::web_actions::blob_sha(&note).unwrap();
-            let action = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-            let folder = tmp.path().join("shared/web/task-actions/pending/2026-07");
-            fs::create_dir_all(&folder).unwrap();
-            let receipt = folder.join(format!("{action}.yaml"));
-            let body = format!(
-                "schemaVersion: maru.web-task-action.v1\nid: {action}\noperation: complete\n\
-                 taskPath: {ACTIVE}\nexpectedTaskBlobSha: {sha}\n\
-                 requestedAt: \"{tapped}\"\nrequestedBy: web:owner@example.com\n"
-            );
-            fs::write(&receipt, body).unwrap();
+            let receipt = web_completion(&tmp, ACTIVE);
             damage("before");
+            let queued = outbox_files(&tmp);
             let applied = crate::web_actions::web_actions_apply(work(&tmp), at(4), None).unwrap();
             if damaged == Some("before") {
                 // Held: Maru cannot tell whether that file belongs to this change.
                 assert_eq!((applied.applied, applied.stale), (0, 1), "{applied:?}");
                 assert!(applied.outbox_ids.is_empty() && receipt.is_file());
                 assert!(note.is_file());
+                assert_eq!(outbox_files(&tmp), queued);
                 continue;
             }
             assert_eq!(applied.applied, 1, "{applied:?}");
             assert_eq!(applied.outbox_ids.len(), 1);
             damage("after");
             let calls = drained_at(&tmp, Some(applied.outbox_ids), &at(5));
-            assert_eq!(calls, ["completed"], "{change} {damaged:?}");
+            // Without a list in the note, that file may be the one that names it.
+            let sent: &[&str] = if damaged.is_none() || names_list {
+                &["completed"]
+            } else {
+                &[]
+            };
+            assert_eq!(calls, sent, "{change} {damaged:?} {names_list}");
         }
     }
 
@@ -1672,7 +1749,7 @@ mod tests {
             assert!(drained_at(&tmp, Some(vec![row.id.clone()]), LATER).is_empty());
             assert_eq!(row_of(&tmp, &row.id).status, OutboxStatus::Synced);
             // So it lets no reopen be queued.
-            assert!(!today_outbox::has_synced_complete(tmp.path(), "g-1").unwrap());
+            assert!(!today_outbox::reopen_has_to_follow(tmp.path(), "g-1").unwrap());
             step(&tmp, TaskTransitionKind::Complete, ACTIVE);
             if undo {
                 step(&tmp, TaskTransitionKind::Reopen, ARCHIVED);
@@ -1688,23 +1765,173 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_completion_after_a_reopen_that_stopped_halfway_is_sent() {
-        use std::os::unix::fs::PermissionsExt;
         let _home = crate::atomic_file::phase08_06::Home::new();
         let (tmp, _, _) = setup_task(LINKED);
         step(&tmp, TaskTransitionKind::Complete, ACTIVE);
-        let folder = tmp.path().join("tasks/active");
-        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
-        let hash = revision_for(&fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap());
-        mode(0o500);
-        let reopen = request(TaskTransitionKind::Reopen, &hash, ARCHIVED);
-        let stopped = task_transition(work(&tmp), reopen);
-        mode(0o700);
-        stopped.unwrap_err();
         // Active, but still in the archive.
-        let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
-        assert!(raw.contains("status: active"), "{raw}");
+        stop_before_the_move(
+            &tmp,
+            TaskTransitionKind::Reopen,
+            ARCHIVED,
+            "tasks/active",
+            "active",
+        );
         step(&tmp, TaskTransitionKind::Complete, ARCHIVED);
         assert_only(&drained(&tmp), "completed");
+    }
+
+    /// A completion from the web of the note as it is now. It waits until the
+    /// person applies it.
+    fn web_completion(tmp: &tempfile::TempDir, rel: &str) -> PathBuf {
+        let sha = crate::web_actions::blob_sha(&tmp.path().join(rel)).unwrap();
+        let action = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        let folder = tmp.path().join("shared/web/task-actions/pending/2026-07");
+        fs::create_dir_all(&folder).unwrap();
+        let receipt = folder.join(format!("{action}.yaml"));
+        let body = format!(
+            "schemaVersion: maru.web-task-action.v1\nid: {action}\noperation: complete\n\
+             taskPath: {rel}\nexpectedTaskBlobSha: {sha}\n\
+             requestedAt: \"2026-07-21T08:59:00+09:00\"\nrequestedBy: web:owner@example.com\n"
+        );
+        fs::write(&receipt, body).unwrap();
+        receipt
+    }
+
+    #[test]
+    fn a_waiting_web_completion_is_applied_and_not_repeated() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let tapped = "2026-07-21T08:59:00+09:00";
+        let done = format!("status: done\ncompletedAt: \"{tapped}\"\ndone: {DAY}\n");
+        let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+        web_completion(&tmp, ACTIVE);
+        let before = files(&tmp);
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(ACTIVE)).unwrap());
+        let again = request(TaskTransitionKind::Complete, &hash, ACTIVE);
+        let err = task_transition(work(&tmp), again).unwrap_err();
+        assert_eq!(err.code, TASK_WEB_CHANGE_WAITING, "{err}");
+        assert!(err.message.contains("Apply web changes"), "{err}");
+        assert_eq!(files(&tmp), before);
+
+        let applied = crate::web_actions::web_actions_apply(work(&tmp), NOW.into(), None).unwrap();
+        assert_eq!(applied.applied, 1, "{applied:?}");
+        let raw = fs::read_to_string(tmp.path().join(ARCHIVED)).unwrap();
+        assert!(raw.contains(tapped), "{raw}");
+    }
+
+    /// `tasks/calendar` is a link to `tasks/active`, so the plan can name the note
+    /// by another path than the web does.
+    #[cfg(unix)]
+    #[test]
+    fn a_waiting_web_completion_is_found_through_a_linked_bucket() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let done = format!("status: done\ndone: {DAY}\n");
+        let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+        let linked = tmp.path().join("tasks/calendar");
+        let _ = fs::remove_dir(&linked);
+        std::os::unix::fs::symlink(tmp.path().join("tasks/active"), &linked).unwrap();
+        web_completion(&tmp, ACTIVE);
+        let before = files(&tmp);
+        let rel = ACTIVE.replace("active", "calendar");
+        let hash = revision_for(&fs::read_to_string(tmp.path().join(&rel)).unwrap());
+        let again = request(TaskTransitionKind::Complete, &hash, &rel);
+        let err = task_transition(work(&tmp), again).unwrap_err();
+        assert_eq!(err.code, TASK_WEB_CHANGE_WAITING, "{err}");
+        assert_eq!(files(&tmp), before);
+
+        // A copy of the note is another note.
+        fs::remove_file(&linked).unwrap();
+        fs::create_dir(&linked).unwrap();
+        fs::copy(tmp.path().join(ACTIVE), tmp.path().join(&rel)).unwrap();
+        let raw = fs::read_to_string(tmp.path().join(&rel)).unwrap();
+        let waits =
+            crate::web_actions::completion_waits(tmp.path(), &rel, &tmp.path().join(&rel), &raw);
+        assert_eq!(waits, Ok(false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_web_change_that_cannot_be_read_stops_a_second_completion() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        // A link to itself fails for every user, also for one who may ignore modes.
+        let unreadable = |path: &Path, kept: &Path| {
+            fs::rename(path, kept).unwrap();
+            std::os::unix::fs::symlink(path, path).unwrap();
+        };
+        // A link whose target is offline.
+        let away = |path: &Path, kept: &Path| {
+            fs::rename(path, kept).unwrap();
+            std::os::unix::fs::symlink(kept.with_extension("offline"), path).unwrap();
+        };
+        for (what, refused) in [
+            ("file", true),
+            ("month", true),
+            ("root", true),
+            ("damaged", true),
+            ("other version", true),
+            ("cut off", true),
+            ("wrong type", true),
+            ("month away", true),
+            ("shared away", true),
+            ("nothing", false),
+            ("no folder", false),
+        ] {
+            let done = format!("status: done\ndone: {DAY}\n");
+            let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+            let receipt = web_completion(&tmp, ACTIVE);
+            let body = fs::read_to_string(&receipt).unwrap();
+            let version = body.replace("action.v1", "action.v2");
+            let month = receipt.parent().unwrap();
+            let kept = tmp.path().join("kept");
+            match what {
+                "file" => unreadable(&receipt, &kept),
+                "month" => unreadable(month, &kept),
+                "root" => unreadable(month.parent().unwrap(), &kept),
+                "damaged" => fs::write(&receipt, "taskPath: [").unwrap(),
+                "other version" => fs::write(&receipt, version).unwrap(),
+                "cut off" => {
+                    let end = body.find(ACTIVE).unwrap() + "tasks/active/".len();
+                    fs::write(&receipt, &body[..end]).unwrap();
+                }
+                "wrong type" => {
+                    let other = "taskPath: tasks/active/b.md\nrequestedBy: []\n";
+                    fs::write(&receipt, other).unwrap();
+                }
+                "month away" => away(month, &kept),
+                "shared away" => away(&tmp.path().join("shared"), &kept),
+                "nothing" => fs::remove_file(&receipt).unwrap(),
+                _ => fs::remove_dir_all(tmp.path().join("shared")).unwrap(),
+            }
+            let note = tmp.path().join(ACTIVE);
+            let raw = fs::read_to_string(&note).unwrap();
+            let again = request(TaskTransitionKind::Complete, &revision_for(&raw), ACTIVE);
+            let answer = task_transition(work(&tmp), again);
+            if refused {
+                let err = answer.unwrap_err();
+                assert_eq!(err.code, TASK_WEB_CHANGE_UNREADABLE, "{what}: {err}");
+                assert!(
+                    err.message.contains("shared/web/task-actions/pending"),
+                    "{err}"
+                );
+                assert_eq!(fs::read_to_string(&note).unwrap(), raw, "{what}");
+                assert!(list_records(tmp.path()).unwrap().is_empty(), "{what}");
+            } else {
+                answer.unwrap();
+            }
+        }
+    }
+
+    /// Such a receipt can no longer be applied, so it must not stop the retry.
+    #[test]
+    fn a_web_completion_of_another_text_does_not_stop_a_completion() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let done = format!("status: done\ndone: {DAY}\n");
+        let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
+        web_completion(&tmp, ACTIVE);
+        let note = tmp.path().join(ACTIVE);
+        let raw = fs::read_to_string(&note).unwrap();
+        fs::write(&note, format!("{raw}More\n")).unwrap();
+        step(&tmp, TaskTransitionKind::Complete, ACTIVE);
+        assert!(tmp.path().join(ARCHIVED).is_file());
     }
 
     /// Every file of the workspace with its content.
@@ -1715,6 +1942,13 @@ mod tests {
             .filter(|path| path.is_file() && !path.ends_with("atask.lock"))
             .map(|path| (path.clone(), fs::read(path).unwrap()))
             .collect()
+    }
+
+    #[cfg(unix)]
+    fn outbox_files(tmp: &tempfile::TempDir) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut all = files(tmp);
+        all.retain(|(path, _)| path.components().any(|part| part.as_os_str() == "outbox"));
+        all
     }
 
     /// The refusal names the state, and nothing in the workspace changes.
@@ -1802,14 +2036,25 @@ mod tests {
         target: &str,
         written: &str,
     ) {
-        use std::os::unix::fs::PermissionsExt;
+        // A file in the place of the empty target folder stops the move for every
+        // user; a folder mode does not stop a process that may ignore permissions.
+        let note = tmp.path().canonicalize().unwrap().join(rel);
         let folder = tmp.path().join(target);
         fs::create_dir_all(&folder).unwrap();
-        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
-        let hash = revision_for(&fs::read_to_string(tmp.path().join(rel)).unwrap());
-        mode(0o500);
+        let hash = revision_for(&fs::read_to_string(&note).unwrap());
+        let taken = folder.clone();
+        let hook = crate::atomic_file::PathTransactionTestHook::new(
+            note,
+            "task-before-replace",
+            move || {
+                fs::remove_dir(&taken).unwrap();
+                fs::write(&taken, "").unwrap();
+            },
+        );
         let stopped = task_transition(work(tmp), request(kind, &hash, rel));
-        mode(0o700);
+        drop(hook);
+        fs::remove_file(&folder).unwrap();
+        fs::create_dir(&folder).unwrap();
         assert_ne!(stopped.unwrap_err().code, TASK_STATE_CONFLICT);
         let raw = fs::read_to_string(tmp.path().join(rel)).unwrap();
         assert!(raw.contains(&format!("status: {written}\n")), "{raw}");

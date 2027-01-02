@@ -292,12 +292,12 @@ fn a_completion_that_was_not_sent_does_not_let_a_reopen_be_queued() {
     fx.note(PATH, &task("active", "Ship it", "googleTaskId: g-1\n"));
     let record = fx.queue(OutboxOp::Complete, PATH, "g-1");
     settled((fx.drained(&record), fx.log()));
-    assert!(!has_synced_complete(fx.work(), "g-1").unwrap());
+    assert!(!reopen_has_to_follow(fx.work(), "g-1").unwrap());
 
     fx.note(PATH, &task("done", "Ship it", "googleTaskId: g-1\n"));
     let record = fx.queue(OutboxOp::Complete, PATH, "g-1");
     sent((fx.drained(&record), fx.log()), &["completed"]);
-    assert!(has_synced_complete(fx.work(), "g-1").unwrap());
+    assert!(reopen_has_to_follow(fx.work(), "g-1").unwrap());
 }
 
 #[test]

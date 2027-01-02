@@ -1025,7 +1025,7 @@ pub(super) fn mark_note(
 }
 
 /// Why this request may not be sent: its note is no longer the text that was
-/// judged. A request without a live note has no such text.
+/// judged. A request that no note decides has no such text.
 pub(super) fn note_changed(work: &Path, call: &OutboxRecord, raw: &str) -> Option<String> {
     let rel = &call.task_path;
     let same = || fs::read_to_string(work.join(rel)).is_ok_and(|now| now == raw);

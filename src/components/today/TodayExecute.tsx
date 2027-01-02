@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import { ipcErrorMessage } from "../../lib/ipcError";
 import { rowToTaskEntry, type TaskEntry, type TaskSyncStatus } from "../../lib/tasks";
 import type {
   DailyPlanItem,
@@ -34,6 +35,8 @@ import {
   isCalendarUnconfirmed,
   isTaskConflict,
   isTaskStateConflict,
+  isTaskWebChangeUnreadable,
+  isTaskWebChangeWaiting,
   readTaskIntegrations,
   taskTransition,
 } from "../../lib/today";
@@ -100,8 +103,10 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   /** Paths of the notes that a command or the read after it is changing. */
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [taskNotice, setTaskNotice] = useState<
-    "conflict" | "alreadyDone" | "notDone" | "error" | null
+    "conflict" | "alreadyDone" | "webWaiting" | "webUnreadable" | "notDone" | "error" | null
   >(null);
+  /** Which file of a web change could not be read, in the words of the backend. */
+  const [unreadReason, setUnreadReason] = useState("");
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
   const logicalDay = snapshot?.logicalDay ?? "";
@@ -121,6 +126,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
       cancelled = true;
     };
   }, [workPath, logicalDay, refreshEpoch, changes]);
+
+  // Apply web changes may have done what this notice asks for.
+  useEffect(() => {
+    setTaskNotice((shown) => (shown?.startsWith("web") ? null : shown));
+  }, [changes]);
 
   const steps = useMemo(
     () => [
@@ -202,6 +212,11 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         void reload();
       } else if (isTaskStateConflict(err)) {
         setTaskNotice(kind === "complete" ? "alreadyDone" : "notDone");
+      } else if (isTaskWebChangeWaiting(err)) {
+        setTaskNotice("webWaiting");
+      } else if (isTaskWebChangeUnreadable(err)) {
+        setTaskNotice("webUnreadable");
+        setUnreadReason(ipcErrorMessage(err));
       } else {
         setTaskNotice("error");
       }
@@ -352,6 +367,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
     const itemNote = isTask ? notes?.items[ref.taskId] : undefined;
     const entry = entryOfItem(itemNote);
     const done = isDoneItem(itemNote);
+    // A completion that stopped before the move to the archive can run again.
+    const stopped = done && entry !== null && entry.bucket !== "archive";
     const problem = noteProblem(itemNote);
     const title = noteTitle(ref, notes, t("today.task.untitled"));
     return (
@@ -398,13 +415,15 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
               <ArrowUpToLine size={14} strokeWidth={1.9} aria-hidden="true" />
             </button>
           ) : null}
-          {ref.kind === "task" && itemNote?.state !== "closed" ? (
+          {ref.kind === "task" && (itemNote?.state !== "closed" || stopped) ? (
             <button
               type="button"
               className="today-icon-button today-icon-button-sm today-exec-complete"
               aria-label={t("today.execute.complete")}
               title={t("today.execute.complete")}
-              disabled={itemNote?.state !== "open" || !entry || busy.has(entry.relPath)}
+              disabled={
+                (itemNote?.state !== "open" && !stopped) || !entry || busy.has(entry.relPath)
+              }
               onClick={() => entry && void runTransition(entry, "complete", ref.taskId)}
             >
               <Check size={14} strokeWidth={2.2} aria-hidden="true" />
@@ -442,6 +461,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           <p className="today-notice" role="alert">
             <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
             {t(`today.execute.${taskNotice}`)}
+            {taskNotice === "webUnreadable" ? ` (${unreadReason})` : null}
           </p>
         ) : null}
         <TodayNotesNotice {...answer} />
