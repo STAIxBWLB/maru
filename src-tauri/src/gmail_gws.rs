@@ -171,6 +171,12 @@ pub fn fetch_gmail_unread(
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
+    // When no mail matches, gws says so on stderr and prints nothing else.
+    if stdout.trim().is_empty()
+        && String::from_utf8_lossy(&output.stderr).contains("No messages found")
+    {
+        return Ok(Vec::new());
+    }
     parse_triage_output(&stdout).map_err(|err| format!("gws_parse_failed: {err}"))
 }
 
@@ -543,10 +549,22 @@ pub(crate) fn without_gws_banner(detail: &str) -> String {
 }
 
 pub fn classify_gws_auth_state(detail: &str) -> &'static str {
-    if gws_failure_needs_auth(gws_error_code(detail), detail) {
+    let (code, words) = deciding_words(gws_error(detail).as_ref(), detail);
+    if gws_failure_needs_auth(code, &words) {
         "auth_required"
     } else {
         "error"
+    }
+}
+
+/// The code and the words that decide about a failure. Only without an answer these
+/// are the other words of gws: a wrapper can write about scopes there.
+fn deciding_words(answer: Option<&(u64, String, String)>, other: &str) -> (Option<u64>, String) {
+    match answer {
+        Some((code, message, reason)) if !message.is_empty() || !reason.is_empty() => {
+            (Some(*code), format!("{message}\n{reason}"))
+        }
+        _ => (answer.map(|(code, ..)| *code), other.to_string()),
     }
 }
 
@@ -679,17 +697,9 @@ fn gws_command(gws_bin: &PathBuf) -> Command {
 /// that error is read there: other stdout text may be mail content.
 fn failed_call(output: &std::process::Output, operation: &str) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let (code, message, reason) = gws_error(&String::from_utf8_lossy(&output.stdout))
-        .or_else(|| gws_error(&stderr))
-        .map_or_else(Default::default, |(code, message, reason)| {
-            (Some(code), message, reason)
-        });
-    // The answer alone decides: a wrapper can write about scopes on stderr.
-    let words = if message.is_empty() && reason.is_empty() {
-        stderr.to_string()
-    } else {
-        format!("{message}\n{reason}")
-    };
+    let answer = gws_error(&String::from_utf8_lossy(&output.stdout)).or_else(|| gws_error(&stderr));
+    let (code, words) = deciding_words(answer.as_ref(), &stderr);
+    let message = answer.map_or_else(String::new, |(_, message, _)| message);
     let needs_auth = gws_failure_needs_auth(code, &words);
     let kind = if needs_auth {
         "auth_required"
@@ -730,15 +740,15 @@ fn after_failed_call(
         .iter()
         .any(|part| lower.contains(part));
     match code {
-        _ if detail.contains(NOT_REACHED) => {
-            "Google was not reached. Check the network connection, then try again"
-        }
         _ if needs_auth => {
             "Sign in again with access to Gmail (`gws auth login` in a terminal), then try again"
         }
         // A wrapper can have an exit code of its own.
         _ if exit == Some(4) || detail.contains("discoveryError") => {
-            "gws could not prepare this call to Google. Check that gws can write to the `cache` folder in its settings folder, and check the network connection, then try again"
+            "gws could not prepare this call to Google. Check the network connection, and that gws can write to the `cache` folder in its settings folder, then try again"
+        }
+        _ if detail.contains(NOT_REACHED) => {
+            "Google was not reached. Check the network connection, then try again"
         }
         _ if matches!(exit, Some(3 | 5)) => GWS_SILENT_HINT,
         Some(429) => "Google limits the number of requests. Wait a few minutes, then try again",
@@ -1275,6 +1285,24 @@ mod tests {
         tmp
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn no_matching_mail_is_an_empty_list() {
+        for (script, empty) in [
+            (
+                "echo 'No messages found matching query: is:unread' >&2\n",
+                true,
+            ),
+            // Nothing says why there is no output.
+            ("echo 'Using keyring backend: keyring' >&2\n", false),
+        ] {
+            let tmp = vault_with_gws(script);
+            let vault = tmp.path().to_string_lossy().to_string();
+            let found = fetch_gmail_unread(Some(vault), None, None);
+            assert_eq!(found.as_ref().is_ok_and(Vec::is_empty), empty, "{found:?}");
+        }
+    }
+
     /// gws uses the codes of HTTP for its own failures too.
     #[cfg(unix)]
     #[test]
@@ -1296,7 +1324,8 @@ mod tests {
                 "Permission denied (os error 13)",
                 "`cache` folder",
             ),
-            (4, 500, "discoveryError", unreached, "Check the network"),
+            (4, 500, "discoveryError", unreached, "`cache` folder"),
+            (1, 401, "authError", unreached, "Google was not reached"),
             (
                 3,
                 400,
@@ -1337,6 +1366,10 @@ mod tests {
             assert!(error.contains(next), "{error}");
             let auth = next == "gws auth login";
             assert_eq!(error.starts_with("auth_required: "), auth, "{error}");
+            // The state of the account goes by the same rule.
+            let vault = tmp.path().to_string_lossy().to_string();
+            let status = check_gws_auth_now(Some(vault)).unwrap();
+            assert_eq!(status.state == "auth_required", auth, "{status:?}");
         }
     }
 
