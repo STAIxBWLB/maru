@@ -102,6 +102,18 @@ describe("runProcessingOperation ownership", () => {
     ]);
   });
 
+  it("says that an item which has left the inbox needs no further try", async () => {
+    const row = setup<string>(() => ({
+      ...failed,
+      failed: [{ label: "a", reason: "inbox_item_missing" }],
+    }));
+    const fulfilled = runProcessingOperation(row.context, row.run, row.classifyResult);
+    row.resolve("payload");
+    await fulfilled;
+    const { message } = mocks.notice.mock.calls[0][0];
+    expect(message).toContain(t(activeLocale(), "processing.error.inboxItemMissing"));
+  });
+
   it("names a busy inbox in the language of the person, for a row and for a rejection", async () => {
     const reason = "inbox_busy: Another program is changing the inbox, so nothing was changed here.";
     const row = setup<string>(() => ({ ...failed, failed: [{ label: "a", reason }] }));

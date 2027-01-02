@@ -168,24 +168,27 @@ it("remembers the items that have moved when the person comes back from another 
 
 it("keeps what the person decided for the items that are left", async () => {
   const ids = ["a", "b", "c"];
-  const decide = async (title: string, status: string) => {
-    const card = [...host.querySelectorAll(".inbox-decision-card")].find((node) =>
-      node.textContent?.includes(title),
-    );
-    await click(
-      [...card!.querySelectorAll(".inbox-decision-actions button")].find(
+  const decide = (row: number, status: string) =>
+    click(
+      [...host.querySelectorAll(".inbox-decision-actions")[row].querySelectorAll("button")].find(
         (node) => node.textContent === text(`inbox.review.status.${status}`),
       ),
     );
-  };
+  const destinations = () =>
+    [...host.querySelectorAll<HTMLInputElement>(".inbox-decision-destination")];
   const reopen = () => click(button("inbox.review.result"));
   await unmountReactRoot(root);
   run += 1;
   await show(ids);
   await reopen();
-  await decide("Item a", "accepted");
-  await decide("Item b", "rejected");
-  await decide("Item c", "deferred");
+  await act(async () => {
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setValue.call(destinations()[2], "projects/other");
+    destinations()[2].dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await decide(0, "accepted");
+  await decide(1, "rejected");
+  await decide(2, "deferred");
   busy.add("inbox/items/pending/b");
   await click(button("inbox.review.apply"));
   expect(sent(0)).toEqual(["inbox/items/pending/a", "inbox/items/pending/b"]);
@@ -197,6 +200,7 @@ it("keeps what the person decided for the items that are left", async () => {
   await show(ids);
   await reopen();
   expect(titles()).toEqual(["Item b", "Item c"]);
+  expect(destinations()[1].value).toBe("projects/other");
   busy.clear();
   await click(button("inbox.review.apply"));
   for (const call of [1, 2]) {
