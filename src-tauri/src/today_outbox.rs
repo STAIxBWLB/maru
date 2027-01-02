@@ -146,7 +146,7 @@ pub enum OutboxStatus {
     AuthBlocked,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OutboxRecord {
     pub id: String,
@@ -224,6 +224,9 @@ pub struct DrainOutcome {
     /// Requests that this run ended, so no note waits for them any more.
     #[serde(skip)]
     pub ended: Vec<String>,
+    /// The requests as this run read them, after the recovery at its start.
+    #[serde(skip)]
+    pub read: Vec<OutboxRecord>,
     /// New items Google refused for good. Their records are gone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<RefusedInsert>,
@@ -239,6 +242,9 @@ pub struct DrainOutcome {
     /// The person chose the rows of this run, so a hold writes none of them.
     #[serde(skip)]
     chosen: bool,
+    /// Google refused the sign-in of the last request, and Maru could not store that.
+    #[serde(skip)]
+    sign_in_not_stored: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1681,6 +1687,12 @@ fn drain_record(
     let unknown_insert = op.creates_remote()
         && inserted
         && matches!(insert_outcome(&output), InsertOutcome::Unknown(_));
+    // Kept for the case that it cannot be stored.
+    let refusal = match &output {
+        Ok(output) if !output.status.success() => Some(send_gate::output_detail(output)),
+        Err(error) if error.started => Some(error.text.clone()),
+        _ => None,
+    };
     let commit = || {
         let workspace = AtaskWorkspaceLock::acquire(work)?;
         let mut request = transaction_request_with(work, Some(&call.task_path))?;
@@ -1967,8 +1979,27 @@ fn drain_record(
         }
         Err(error) => Err(error),
     };
-    // Google may have the item, also when Maru cannot store that.
-    ended.map_err(|error| {
+    ended.map_err(|mut error| {
+        if let Some(refusal) = refusal {
+            run.sign_in_not_stored =
+                !unknown_insert && needs_sign_in(&refusal);
+            error = format!("{}\n{error}", send_gate::with_next_step(&call, refusal));
+        }
+        if outbox_parent.revalidate().is_err() {
+            let look = if provider_succeeded || unknown_insert {
+                format!(
+                    ", and look for this item in {} before you send the request again",
+                    send_gate::target(op).0
+                )
+            } else {
+                String::new()
+            };
+            error = format!(
+                "{error}\nThe folder {} was moved or replaced while Maru was sending. Put the original folder back{look}",
+                outbox_dir_for(work).display()
+            );
+        }
+        // Google may have the item, also when Maru cannot store that.
         if unknown_insert {
             send_gate::unknown_insert_text(&call, &error)
         } else {
@@ -2072,6 +2103,7 @@ fn drain_rows(
         unreadable,
         ..
     } = list_all_records(&work)?;
+    outcome.read.clone_from(&records);
     for id in ids.unwrap_or_default() {
         let path = record_path(&work, id);
         if let Some(entry) = unreadable
@@ -2199,10 +2231,26 @@ fn drain_rows(
                 // Google has the change or may have it, so the person must look
                 // before a retry.
                 let unknown = error.starts_with(PROVIDER_OUTCOME_UNKNOWN);
+                let sign_in = std::mem::take(&mut outcome.sign_in_not_stored);
                 if unknown || error.starts_with(PROVIDER_LOCAL_COMMIT_FAILED) {
                     outcome.blocked += 1;
                     outcome.unconfirmed += usize::from(unknown);
                     outcome.leave(&record, UnfinishedState::Held, error.clone());
+                } else if sign_in {
+                    outcome.blocked += 1;
+                    outcome.sign_in_required = true;
+                    outcome.unfinished.push(UnfinishedRequest {
+                        id: record.id.clone(),
+                        rel_path: record.task_path.clone(),
+                        // As for an answer that was stored.
+                        state: if outcome.chosen {
+                            UnfinishedState::Failed
+                        } else {
+                            UnfinishedState::Held
+                        },
+                        reason: error.clone(),
+                        sign_in_required: true,
+                    });
                 } else {
                     outcome.failed += 1;
                     outcome.leave(&record, UnfinishedState::Failed, error.clone());
@@ -2348,10 +2396,18 @@ pub(crate) fn task_integrations_retry_in_transaction(
 }
 
 /// All outbox records, for the frontend sync-status surface. Opening Today leaves
-/// a `syncing` row that it cannot check, so the list tells why.
+/// a `syncing` row that it cannot check, so the list tells why. An insert that an
+/// older version stored gets the next step of this one; its file stays as it is.
 pub fn read_task_integrations(work_path: String) -> Result<OutboxListing, String> {
     let work = normalize_existing_dir(&work_path)?;
     let mut listing = list_all_records(&work)?;
+    for record in &mut listing.records {
+        if !matches!(record.status, OutboxStatus::Syncing | OutboxStatus::Synced)
+            && send_gate::insert_unconfirmed(record)
+        {
+            record.last_error = Some(send_gate::shown_reason(record));
+        }
+    }
     let in_flight = |record: &OutboxRecord| record.status == OutboxStatus::Syncing;
     if listing.records.iter().any(in_flight) {
         // Under the workspace lock, so that no recovery meets the lock of this check.

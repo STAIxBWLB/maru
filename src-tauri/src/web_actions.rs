@@ -40,7 +40,7 @@ use crate::today::{
 use crate::today_lifecycle::{move_file, task_transition_in_transaction};
 use crate::today_outbox::{
     belongs_to_web_action, has_unusable_task_list_linkage, link_of, list_all_records, new_record,
-    note_to_send, read_record, record_revision, replace_note, web_action_record,
+    note_to_send, outbox_dir_for, read_record, record_revision, replace_note, web_action_record,
     write_record_in_transaction, OutboxListing, OutboxOp, OutboxRecordDraft, OutboxStatus,
     UpsertPayload,
 };
@@ -1516,6 +1516,7 @@ pub(crate) fn web_actions_apply_in_transaction(
     let work = normalize_existing_dir(&work_path)?;
     let mut outcome = WebActionsOutcome::default();
     let mut accepted = Vec::new();
+    let mut queued = Vec::new();
     let pending = pending_receipt_files(&work);
     // Reject both sides of a conflicting batch before the first effect.
     let mut by_id = std::collections::HashMap::new();
@@ -1574,6 +1575,10 @@ pub(crate) fn web_actions_apply_in_transaction(
                     .items
                     .push(summary_for(&work, &path, &receipt, state, None));
                 if state != WebActionState::Skipped {
+                    // An outbox that cannot be read is a problem of the listing below.
+                    if let Ok(Some(row)) = web_action_record(&work, &receipt.id) {
+                        queued.push(row.id);
+                    }
                     accepted.push(receipt.id);
                 }
             }
@@ -1614,6 +1619,16 @@ pub(crate) fn web_actions_apply_in_transaction(
         let files = listing.unreadable.iter();
         let lines = files.map(|entry| format!("Cannot read {}: {}", entry.file, entry.reason));
         outcome.list_problem = Some(lines.collect::<Vec<_>>().join("\n"));
+    } else if outcome.list_problem.is_none() {
+        // A folder that is gone or was replaced lists without them.
+        queued.retain(|id| listing.records.iter().all(|row| row.id != *id));
+        if !queued.is_empty() {
+            outcome.list_problem = Some(format!(
+                "Cannot find {}.json in {}. Put the original folder back, then choose Today > Sync status > Refresh all",
+                queued.join(".json, "),
+                outbox_dir_for(&work).display()
+            ));
+        }
     }
     outcome.outbox_ids = listing
         .records

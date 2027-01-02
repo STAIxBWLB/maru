@@ -523,7 +523,9 @@ export interface RefusedInsert {
 export interface UnfinishedRequest {
   id: string;
   relPath: string;
-  /** `held`: Maru did not send it. `failed`: the send did not succeed.
+  /** `held`: Maru did not send it, or it was sent and Maru could not save the
+   *  answer or does not know it; `reason` says which. `failed`: the send did not
+   *  succeed.
    *  `notSent`: the run did not get to it. */
   state: "held" | "failed" | "notSent";
   reason: string;

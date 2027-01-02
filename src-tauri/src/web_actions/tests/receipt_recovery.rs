@@ -855,7 +855,7 @@ fn apply_says_when_it_cannot_read_its_requests() {
     use crate::atomic_file::PathTransactionTestHook;
     let _home = Home::new();
     // (what breaks between the apply and the listing, requests still named)
-    for (one_file, named) in [(true, 1), (false, 0)] {
+    for (case, named) in [("one file", 1), ("a file as the folder", 0), ("gone", 0)] {
         let (tmp, first) = setup("upsert", NOTE, CONTENT);
         let work = tmp.path().canonicalize().unwrap();
         let other = "tasks/active/other.md";
@@ -871,14 +871,16 @@ fn apply_says_when_it_cannot_read_its_requests() {
         let hook = {
             let (work, outbox, broken) = (work.clone(), outbox.clone(), broken.clone());
             PathTransactionTestHook::new(work.clone(), "web-action:before-listing", move || {
-                let path = if one_file {
+                let path = if case == "one file" {
                     let rows = list_records(&work).unwrap();
                     outbox.join(format!("{}.json", rows[0].id))
                 } else {
                     fs::rename(&outbox, work.join("moved")).unwrap();
                     outbox.clone()
                 };
-                fs::write(&path, "{broken").unwrap();
+                if case != "gone" {
+                    fs::write(&path, "{broken").unwrap();
+                }
                 *broken.lock().unwrap() = path;
             })
         };

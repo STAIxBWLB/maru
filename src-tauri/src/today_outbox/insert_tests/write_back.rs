@@ -467,6 +467,14 @@ fn an_older_insert_is_sent_only_when_nothing_shows_an_attempt() {
             record.link_pending = None;
             change(record);
         });
+        // The list tells the next step of this version before any run, and the
+        // file stays as it is.
+        let file = fx.record(&record.id);
+        let listed = read_task_integrations(fx.work_path()).unwrap().records;
+        let shown = listed[0].last_error.clone().unwrap_or_default();
+        assert!(shown.contains("Sync status > Refresh all"), "{shown}");
+        assert!(shown.contains(&record.id), "{shown}");
+        assert_eq!(fx.record(&record.id), file, "case {case}");
         let ids = [record.id.clone()];
         let gws = fx.gws("gws", CREATED);
         fx.drain(&gws, LATER);
