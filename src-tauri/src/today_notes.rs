@@ -388,19 +388,27 @@ impl<'a> Reading<'a> {
         let of_day = |row: &&TaskNoteRow| {
             status_of(row) == TaskStatus::Done && done_day(row).as_deref() == Some(day)
         };
-        // Each row with the place of its completion in the log, which gives the
-        // order. The `taskId` finds it also after a move that is not logged; a
-        // note without a completion comes last.
+        // The place of a row in the log, which gives the order: its last event, when
+        // that is a completion of this day. An event with a `taskId` is about the
+        // note with that ID, also after a move that is not logged; one with a path
+        // is about the note there. A note without such a completion comes last.
         let logged = |row: &TaskNoteRow| {
-            let id = string_field(&row.frontmatter, "taskId")
-                .filter(|id| self.with_task_id(id).len() == 1);
-            let last = |fits: &dyn Fn(&Move) -> bool| {
-                self.moves
-                    .iter()
-                    .rposition(|event| event.kind == "task_completed" && fits(event))
-            };
-            id.and_then(|id| last(&|event| event.day == day && event.key.as_ref() == Some(&id)))
-                .or_else(|| last(&|event| event.to.as_deref() == Some(row.rel_path.as_str())))
+            let path = Some(row.rel_path.as_str());
+            let id = string_field(&row.frontmatter, "taskId");
+            let unique = id
+                .as_deref()
+                .is_some_and(|id| self.with_task_id(id).len() == 1);
+            let last = self.moves.iter().rposition(|event| {
+                let here = event.to.as_deref() == path || event.from.as_deref() == path;
+                match event.key.as_deref().filter(|key| !is_path(key)) {
+                    // A note with this ID is back from the trash.
+                    Some(_) if unique && event.kind == "task_trashed" => false,
+                    Some(key) => id.as_deref() == Some(key) && (unique || here),
+                    None => here,
+                }
+            })?;
+            let event = &self.moves[last];
+            (event.kind == "task_completed" && event.day == day).then_some(last)
         };
         let mut rows: Vec<(usize, CompletedToday)> = self
             .notes
@@ -1430,6 +1438,59 @@ mod tests {
             [
                 ("First".into(), Some(moved.to_string())),
                 ("Second".into(), Some(second))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_completion_that_was_undone_gives_no_place_in_the_list() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        let other = "tasks/active/other.md";
+        work.write(TASK, "taskId: first\nstatus: active", "First");
+        work.write(other, "taskId: second\nstatus: active", "Second");
+        work.plan(TUE, &["first", "second"]);
+        let first = work.step(TUE, Complete, "first", TASK);
+        work.step(TUE, Reopen, "first", &first);
+        let second = work.step(TUE, Complete, "second", other);
+        let order = [
+            ("Second".to_string(), Some(second)),
+            ("First".to_string(), Some(first)),
+        ];
+        // Marked done again without an event, in the details of the task.
+        let done = format!("taskId: first\nstatus: done\ndone: {TUE}");
+        work.write(TASK, &done, "First");
+        let titles = work.completed(TUE).into_iter().map(|(title, _)| title);
+        assert_eq!(titles.collect::<Vec<_>>(), ["Second", "First"]);
+        // Completed again by a web action, which names the note by its path.
+        work.write(TASK, "taskId: first\nstatus: active", "First");
+        work.step(TUE, Complete, TASK, TASK);
+        assert_eq!(work.completed(TUE), order);
+    }
+
+    #[test]
+    fn a_completion_of_another_note_gives_no_place_in_the_list() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = Work::new();
+        let old = "tasks/active/old.md";
+        work.write(old, "status: active", "Old");
+        work.plan(MON, &[old]);
+        let reused = work.step(MON, Complete, old, old);
+        work.step(MON, Reopen, old, &reused);
+        work.open(TUE);
+        let other = "tasks/active/other.md";
+        work.active("First");
+        work.write(other, "status: active", "Second");
+        let first = work.step(TUE, Complete, TASK, TASK);
+        let second = work.step(TUE, Complete, other, other);
+        // Renamed in Files, without an event.
+        let root = work.0.path();
+        fs::rename(root.join(second), root.join(&reused)).unwrap();
+        assert_eq!(
+            work.completed(TUE),
+            [
+                ("First".into(), Some(first)),
+                ("Second".into(), Some(reused))
             ]
         );
     }

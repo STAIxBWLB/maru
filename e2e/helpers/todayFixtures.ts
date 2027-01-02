@@ -1007,9 +1007,11 @@ export async function installTodayMocks(page: Page, seed: TodaySeed): Promise<vo
         // Like the backend: only the completion of a task with a Google link
         // leaves a request in the outbox.
         const task = (
-          state.taskRows as { relPath: string; frontmatter: { googleTaskId?: string } }[]
+          state.taskRows as { relPath: string; frontmatter: Record<string, string> }[]
         ).find((row) => row.relPath === request.taskPath);
-        const googleTaskId = request.kind === "complete" ? task?.frontmatter.googleTaskId : null;
+        const googleTaskId = request.kind === "complete"
+          ? (task?.frontmatter.googleTaskId ?? task?.frontmatter.google_task_id)
+          : null;
         if (googleTaskId) {
           state.outbox.push({
             id: `obx-transition-${state.transitionCounter}`,

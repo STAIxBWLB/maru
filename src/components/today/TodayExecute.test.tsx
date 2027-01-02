@@ -444,6 +444,28 @@ describe("TodayExecute", () => {
     expect(updateTaskDetails).not.toHaveBeenCalled();
   });
 
+  it.each(["upsert", "reopen"] as const)(
+    "does not show a sent %s as the request of a completion made elsewhere",
+    async (op) => {
+      const done = taskRow("tasks/archive/alpha.md", {
+        title: "알파 작업", status: "done", done: DAY, google_task_id: "gt-1",
+      });
+      const badges = async (...records: Parameters<typeof requestOf>[0][]) => {
+        const { container } = await renderExecute(SNAPSHOT, [done], records.map(requestOf));
+        return Array.from(
+          container.querySelectorAll(".today-panel-done .today-sync-badge"),
+          (badge) => badge.textContent,
+        );
+      };
+      const sent = { op, status: "synced" } as const;
+      expect(await badges(sent)).toEqual([]);
+      // One that is not sent is still shown.
+      expect(await badges({ op, status: "ready" })).toEqual([
+        translate("ko", "today.sync.status.waiting"),
+      ]);
+    },
+  );
+
   it("keeps the badge and the undo of a completed note without a taskId", async () => {
     // The request names the note where it was, the answer where it is.
     const moved = taskRow("tasks/archive/alpha.md", {
