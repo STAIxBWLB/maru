@@ -504,6 +504,11 @@ fn gmail_scan_query(config: &InboxGmailConfig) -> Option<String> {
 /// in the captured output. `gmail +triage` prints 0 as its own code and puts the
 /// answer of Google into the message.
 pub(crate) fn gws_error_code(detail: &str) -> Option<u64> {
+    gws_error(detail).map(|(code, _)| code)
+}
+
+/// The code and the message of that JSON error.
+pub(crate) fn gws_error(detail: &str) -> Option<(u64, String)> {
     let mut offset = 0;
     for line in detail.split_inclusive('\n') {
         if line.trim_start().starts_with('{') {
@@ -518,8 +523,8 @@ pub(crate) fn gws_error_code(detail: &str) -> Option<u64> {
                         .then(|| message.find('{'))
                         .flatten();
                     return inner
-                        .and_then(|at| gws_error_code(&message[at..]))
-                        .or(Some(code));
+                        .and_then(|at| gws_error(&message[at..]))
+                        .or_else(|| Some((code, message.to_string())));
                 }
             }
         }

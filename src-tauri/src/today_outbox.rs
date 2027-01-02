@@ -187,8 +187,9 @@ pub struct OutboxRecord {
     /// and holds a second one while the result is unknown. It never leads to a note.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent_from: Option<String>,
-    /// A repair changed the list since the last call, so `last_error` is about
-    /// another list. Absent again from the next call on.
+    /// Whether a repair changed the list since the last call of this upsert, so
+    /// that `last_error` is about another list. Absent before the first call and
+    /// in records of older versions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_repaired: Option<bool>,
     pub created_at: String,
@@ -202,6 +203,10 @@ pub struct OutboxRecord {
     /// is a sign-in failure. Wire-only like `record_revision`.
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub sign_in_required: Option<bool>,
+    /// Computed on read: Google refused the task list in the last answer.
+    /// Wire-only like `record_revision`.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub task_list_refused: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -435,40 +440,33 @@ pub(crate) fn read_record(work: &Path, id: &str) -> Result<OutboxRecord, String>
     Ok(record)
 }
 
-/// The only linkage shapes the one-off web-action repair may replace. A
-/// populated linkage is accepted only when the durable provider error itself
-/// identifies it as unusable; this avoids turning the action into a generic
-/// list selector for ordinary `authBlocked` records.
+/// Google refused the task list of this request, in its own answer. The words of
+/// Maru can name a note or a path that says the same.
+fn task_list_refused(record: &OutboxRecord) -> bool {
+    let answer = send_gate::answer_in(record.last_error.as_deref().unwrap_or_default());
+    // The repair sends the insert again, so an unknown one never qualifies.
+    !send_gate::insert_unconfirmed(record)
+        && crate::gmail_gws::gws_error(answer).is_some_and(|(_, message)| {
+            let message = message.to_lowercase();
+            ["task list", "tasklist"].iter().any(|list| {
+                message.contains(&format!("invalid {list}"))
+                    || message.contains(&format!("{list} not found"))
+            })
+        })
+}
+
+/// Whether the task list of this request can be repaired. One refusal allows one
+/// repair. A record of an older version does not say if it was repaired since, so
+/// it needs a new answer of Google first.
 pub(crate) fn has_unusable_task_list_linkage(record: &OutboxRecord) -> bool {
-    // The repair sends the insert again, and one refusal allows one repair.
-    if send_gate::insert_unconfirmed(record) || record.list_repaired == Some(true) {
-        return false;
-    }
-    let error = record.last_error.as_deref().unwrap_or_default();
-    if record
-        .google_task_list_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .is_none()
-        // A request that waits for its next try can have failed for any reason.
-        && record.status != OutboxStatus::RetryNeeded
-        && !needs_sign_in(send_gate::answer_in(error))
-    {
-        return true;
-    }
-    let detail = error.to_lowercase();
-    (detail.contains("invalid task list")
-        || detail.contains("invalid tasklist")
-        || detail.contains("task list not found")
-        || detail.contains("tasklist not found"))
-        && (detail.contains("task list") || detail.contains("tasklist"))
+    record.list_repaired == Some(false) && task_list_refused(record)
 }
 
 pub(crate) fn write_record(work: &Path, record: &OutboxRecord) -> Result<(), String> {
     let mut stored = record.clone();
     stored.record_revision = None;
     stored.sign_in_required = None;
+    stored.task_list_refused = None;
     let json = serde_json::to_string_pretty(&stored)
         .map_err(|err| format!("Cannot serialize outbox record: {err}"))?;
     write_atomic(&record_path(work, &record.id), json.as_bytes())
@@ -480,6 +478,7 @@ pub(crate) fn record_revision(record: &OutboxRecord) -> String {
     let mut stable = record.clone();
     stable.record_revision = None;
     stable.sign_in_required = None;
+    stable.task_list_refused = None;
     // Older versions stored no field for "nothing is owed".
     stable.link_pending = stable.link_pending.filter(|pending| *pending);
     let json = serde_json::to_string(&stable).expect("OutboxRecord must serialize");
@@ -493,6 +492,7 @@ fn fill_wire_fields(record: &mut OutboxRecord) {
             record.last_error.as_deref().unwrap_or_default(),
         ))
     });
+    record.task_list_refused = task_list_refused(record).then_some(true);
 }
 
 /// The stored requests, and the files of the outbox that cannot be read.
@@ -676,6 +676,7 @@ pub(crate) fn new_record(draft: OutboxRecordDraft, now_iso: &str) -> OutboxRecor
         updated_at: now_iso.to_string(),
         record_revision: None,
         sign_in_required: None,
+        task_list_refused: None,
     }
 }
 
@@ -1576,7 +1577,7 @@ fn drain_record(
             // Only now: a held request must not keep what its note said once.
             current.google_task_id = call.google_task_id.clone();
             current.google_task_list_id = call.google_task_list_id.clone();
-            current.list_repaired = None;
+            current.list_repaired = (call.op == OutboxOp::Upsert).then_some(false);
             current.calendar_id = call.calendar_id.clone();
             let inserts = call.op.creates_remote() && call.google_task_id.is_empty();
             let sent_note =
@@ -2745,10 +2746,25 @@ pub(crate) mod tests {
 
     /// A failing gws 0.22.5 call: the keyring banner and the error label go to
     /// stderr, the pretty-printed JSON error goes to stdout.
+    fn gws_failure(code: u16, message: &str) -> [String; 2] {
+        [
+            format!("Using keyring backend: keyring\nerror[api]: {message}"),
+            format!(
+                "{{\n  \"error\": {{\n    \"code\": {code},\n    \"message\": \"{message}\",\n    \"reason\": \"synthetic\"\n  }}\n}}"
+            ),
+        ]
+    }
+
     pub(crate) fn gws_failure_script(code: u16, message: &str) -> String {
+        let [stderr, stdout] = gws_failure(code, message);
         format!(
-            "#!/bin/sh\ncat >&2 <<'STDERR'\nUsing keyring backend: keyring\nerror[api]: {message}\nSTDERR\ncat <<'STDOUT'\n{{\n  \"error\": {{\n    \"code\": {code},\n    \"message\": \"{message}\",\n    \"reason\": \"synthetic\"\n  }}\n}}\nSTDOUT\nexit 1\n"
+            "#!/bin/sh\ncat >&2 <<'STDERR'\n{stderr}\nSTDERR\ncat <<'STDOUT'\n{stdout}\nSTDOUT\nexit 1\n"
         )
+    }
+
+    /// What a record keeps of that failure.
+    pub(crate) fn gws_failure_text(code: u16, message: &str) -> String {
+        gws_failure(code, message).join("\n")
     }
 
     /// What happens to a request that is no insert, by the answer of Google.

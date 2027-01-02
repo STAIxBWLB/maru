@@ -363,7 +363,9 @@ fn receipt_for_web_action(work: &Path, id: &str) -> Result<Receipt, String> {
             return Ok(receipt);
         }
     }
-    Err("matching web-action receipt is missing or invalid".to_string())
+    Err(format!(
+        "No readable receipt of this web change is in {PENDING_ROOT} or {APPLIED_ROOT}. Sync the workspace folder or put the file {id}.yaml back, then repair the task list again"
+    ))
 }
 
 fn repair_conflict(message: impl Into<String>) -> IpcError {
@@ -379,6 +381,23 @@ pub struct WebActionLinkageRepairOutcome {
     /// True only when the record or note linkage was changed. An exact repeat
     /// is intentionally a no-op so the user can safely retry after a UI race.
     pub changed: bool,
+}
+
+/// Everything that a repair can touch. A workspace key alone cannot cover a
+/// nested alias's physical endpoint.
+fn repair_paths(work: &Path) -> Result<Vec<PathBuf>, String> {
+    let roots = ["tasks", ".maru", "shared"].map(|root| work.join(root));
+    let mut paths = vec![work.to_path_buf()];
+    paths.extend(roots.clone());
+    for root in roots.iter().filter(|root| root.is_dir()) {
+        for entry in walkdir::WalkDir::new(root).follow_links(true) {
+            let entry = entry.map_err(|err| format!("Cannot read a folder of the workspace: {err}. Check that Maru can read this folder, then repair the task list again"))?;
+            if entry.file_type().is_dir() || entry.path_is_symlink() {
+                paths.push(entry.into_path());
+            }
+        }
+    }
+    Ok(paths)
 }
 
 /// Repair the task-list linkage for one failed web-originated first upsert.
@@ -406,26 +425,8 @@ pub fn web_action_repair_task_list_linkage(
             .map_err(|err| format!("Cannot resolve web-action cwd: {err}"))?
             .join(&work_path)
     };
-    let mut paths = vec![
-        work.clone(),
-        lexical_work,
-        work.join("tasks"),
-        work.join(".maru"),
-        work.join("shared"),
-    ];
-    // Dynamic allocation and rename/rollback stay inside these domains. A
-    // workspace key alone cannot cover a nested alias's physical endpoint.
-    for root in [work.join("tasks"), work.join(".maru"), work.join("shared")] {
-        if root.is_dir() {
-            for entry in walkdir::WalkDir::new(&root).follow_links(true) {
-                let entry = entry
-                    .map_err(|err| format!("Cannot inspect web-action transaction paths: {err}"))?;
-                if entry.file_type().is_dir() || entry.path_is_symlink() {
-                    paths.push(entry.into_path());
-                }
-            }
-        }
-    }
+    let mut paths = repair_paths(&work)?;
+    paths.push(lexical_work);
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
@@ -457,31 +458,15 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     default_task_list_id: String,
 ) -> Result<WebActionLinkageRepairOutcome, IpcError> {
     let work = normalize_existing_dir(&work_path)?;
-    let mut paths = vec![
-        work.clone(),
-        work.join("tasks"),
-        work.join(".maru"),
-        work.join("shared"),
-    ];
-    for root in [work.join("tasks"), work.join(".maru"), work.join("shared")] {
-        if root.is_dir() {
-            for entry in walkdir::WalkDir::new(&root).follow_links(true) {
-                let entry = entry
-                    .map_err(|err| format!("Cannot inspect web-action transaction paths: {err}"))?;
-                if entry.file_type().is_dir() || entry.path_is_symlink() {
-                    paths.push(entry.into_path());
-                }
-            }
-        }
-    }
-    lease.ensure_covered(paths)?;
+    lease.ensure_covered(repair_paths(&work)?)?;
     lease.ensure_workspace_registry()?;
     lease.before_effect()?;
     assert_maru_can_write(&work_path, WorkspaceWriteAction::Modify)?;
     let work = normalize_existing_dir(&work_path)?;
     let default_task_list_id = default_task_list_id.trim();
     if default_task_list_id.is_empty() {
-        return Err(repair_conflict("A current default task list is required."));
+        return Err(repair_conflict("No default task list is set. Choose one in the Tasks settings or in workspace.config.yaml, then repair the task list again.",
+        ));
     }
 
     let mut record = read_record(&work, &record_id).map_err(repair_conflict)?;
@@ -540,15 +525,18 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     };
     let note = resolve_inside_vault(&work_path, &rel).map_err(repair_conflict)?;
     if !note.is_file() {
-        let missing = || "The matching task note is missing.".to_string();
+        let missing =
+            || format!("{rel} is missing. Put the note back, then repair the task list again.");
         return Err(repair_conflict(sends.err().unwrap_or_else(missing)));
     }
     let raw = fs::read_to_string(&note)
-        .map_err(|err| repair_conflict(format!("Cannot read task note: {err}")))?;
+        .map_err(|err| {
+            repair_conflict(format!("Cannot read {rel}: {err}. Check that Maru can read this note, then repair the task list again"))
+        })?;
     // Either spelling makes the retry a change of that task.
     if link_of(record.op, &raw).0.is_some() {
         return Err(repair_conflict(
-            "The matching task is already linked to a provider task.",
+            "The matching task is already linked to a provider task. Choose Retry to update that task.",
         ));
     }
 
@@ -569,20 +557,20 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     }
     if !has_unusable_task_list_linkage(&record) {
         return Err(repair_conflict(
-            "The stored task-list linkage is no longer eligible for repair.",
+            "The task-list linkage is not eligible for repair: Google has not refused this list since the last change of the request. Choose Retry; if Google refuses it again, repair it then.",
         ));
     }
     // The request keeps the list of its last call, so this one was refused.
     if note_list_id.is_none() && current_list_id == Some(default_task_list_id) {
         return Err(repair_conflict(
-            "The request already has the default task list. Choose another one in the Tasks settings.",
+            "The request already has the default task list. Set another default task list first.",
         ));
     }
     if let Some(note_list_id) = note_list_id.as_deref().filter(|value| !value.is_empty()) {
         if note_list_id != default_task_list_id && Some(note_list_id) != current_list_id {
-            return Err(repair_conflict(
-                "The task note has a different task-list linkage. Repair was not applied.",
-            ));
+            return Err(repair_conflict(format!(
+                "{rel} names another task list. Choose Retry to send the request to that list."
+            )));
         }
     }
 
@@ -613,10 +601,27 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // as the shared frontmatter implementation produced them, and refuses a
     // note that changed since it was read.
     if updated_note != raw {
-        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note)
-            .map_err(repair_conflict)?;
+        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
+            let err = err.replace("Refresh Tasks and make a new edit", "Check the note");
+            repair_conflict(format!("Cannot write the new list into {rel}: {err}. Check that Maru can write into the folder of this note, then repair the task list again"))
+        })?;
     }
-    write_record_in_transaction(lease, &work, &record).map_err(repair_conflict)?;
+    if let Err(err) = write_record_in_transaction(lease, &work, &record) {
+        // Or the next scheduled try sends the task to a list that the request
+        // does not name.
+        let restored = if updated_note == raw {
+            Ok(())
+        } else {
+            replace_note(workspace, &work, record.op, &rel, &updated_note, &raw)
+        };
+        let note = restored.map_or_else(
+            |kept| format!("{rel} got the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the list in googleTaskListId of this note, so check it first"),
+            |()| format!("{rel} is as it was"),
+        );
+        return Err(repair_conflict(format!(
+            "Cannot store the repair of the request: {err}. {note}. Check that Maru can write into .maru, then repair the task list again"
+        )));
+    }
     Ok(WebActionLinkageRepairOutcome { changed: true })
 }
 
@@ -1732,6 +1737,7 @@ mod tests {
     mod receipt_recovery;
 
     use super::*;
+    use crate::today_outbox::tests::gws_failure_text;
     use crate::today_outbox::{list_records, write_record, OutboxOp, OutboxStatus};
     use crate::today_store::today_mutate;
 
@@ -1783,7 +1789,8 @@ mod tests {
         apply_with_list(tmp, "invalid-list");
         let mut record = list_records(tmp.path()).unwrap().pop().unwrap();
         record.status = OutboxStatus::AuthBlocked;
-        record.last_error = Some("Invalid task list".to_string());
+        record.last_error = Some(gws_failure_text(400, "Invalid task list ID"));
+        record.list_repaired = Some(false);
         write_record(tmp.path(), &record).unwrap();
         read_record(tmp.path(), &record.id).unwrap()
     }
@@ -1828,7 +1835,8 @@ mod tests {
         let mut record = list_records(tmp.path()).unwrap().pop().unwrap();
         assert_eq!(record.payload.as_ref().unwrap().title, "Synthetic task");
         record.status = OutboxStatus::AuthBlocked;
-        record.last_error = Some("Invalid task list".into());
+        record.last_error = Some(gws_failure_text(400, "Invalid task list ID"));
+        record.list_repaired = Some(false);
         write_record(tmp.path(), &record).unwrap();
         let record = read_record(tmp.path(), &record.id).unwrap();
         let repaired = run(ipc::web_action_repair_task_list_linkage(
@@ -2592,7 +2600,11 @@ mod tests {
         let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
         let record = blocked_web_upsert(&tmp);
         let error = repair(&tmp, &record, "invalid-list").unwrap_err();
-        assert!(error.message.contains("settings"), "{}", error.message);
+        assert!(
+            error.message.contains("another default"),
+            "{}",
+            error.message
+        );
         assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
         let note = tmp.path().join("tasks/active/task.md");
         assert_eq!(fs::read_to_string(note).unwrap(), raw);
@@ -2662,9 +2674,139 @@ mod tests {
         });
 
         let error = repair(&tmp, &original, "current-list").unwrap_err();
-        assert!(error.message.contains("expected hash"), "{}", error.message);
+        for part in [
+            "expected hash",
+            "tasks/active/task.md",
+            "repair the task list again",
+        ] {
+            assert!(error.message.contains(part), "{}", error.message);
+        }
+        assert!(
+            !error.message.contains("Refresh Tasks"),
+            "{}",
+            error.message
+        );
         assert_eq!(fs::read_to_string(&note).unwrap(), edited);
         assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_names_the_note_that_it_cannot_write_and_the_next_step() {
+        use crate::atomic_file::phase08_06::Home;
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let folder = tmp.path().join("tasks/active");
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        let result = repair(&tmp, &original, "current-list");
+        mode(0o755);
+        let message = result.unwrap_err().message;
+        for part in [
+            "Cannot write the new list into tasks/active/task.md",
+            "can write into the folder",
+            "repair the task list again",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert_eq!(read_record(tmp.path(), &original.id).unwrap(), original);
+        assert!(repair(&tmp, &original, "current-list").unwrap().changed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_names_a_receipt_folder_that_it_cannot_read_and_the_next_step() {
+        use crate::atomic_file::phase08_06::Home;
+        use std::os::unix::fs::PermissionsExt;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let folder = tmp.path().join(APPLIED_ROOT).join("2026-08");
+        assert!(folder.is_dir());
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o000);
+        let result = repair(&tmp, &original, "current-list");
+        mode(0o755);
+        let message = result.unwrap_err().message;
+        for part in [
+            "applied/2026-08",
+            "can read this folder",
+            "repair the task list again",
+        ] {
+            assert!(message.contains(part), "{message}");
+        }
+        assert!(repair(&tmp, &original, "current-list").unwrap().changed);
+    }
+
+    #[test]
+    fn repair_names_the_note_that_has_another_list() {
+        use crate::atomic_file::phase08_06::Home;
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+        let original = blocked_web_upsert(&tmp);
+        let note = tmp.path().join("tasks/active/task.md");
+        fs::write(&note, raw.replace("invalid-list", "third-list")).unwrap();
+        let message = repair(&tmp, &original, "current-list").unwrap_err().message;
+        assert!(
+            message.contains("tasks/active/task.md names another task list"),
+            "{message}"
+        );
+    }
+
+    /// Only the outbox file cannot be written. A note that kept the new list
+    /// would take the next scheduled try there.
+    #[test]
+    fn repair_puts_the_note_back_when_the_request_cannot_be_stored() {
+        use crate::atomic_file::{phase08_06::Home, PathTransactionTestHook};
+        let _home = Home::new();
+        let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+        for edited in [false, true] {
+            let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
+            let original = blocked_web_upsert(&tmp);
+            let work = tmp.path().canonicalize().unwrap();
+            let note = work.join("tasks/active/task.md");
+            let stored = crate::today_store::today_dir(&work)
+                .join("outbox")
+                .join(format!("{}.json", original.id));
+            let kept = stored.with_extension("kept");
+            let (from, to) = (stored.clone(), kept.clone());
+            let target = note.clone();
+            let hook =
+                PathTransactionTestHook::new(note.clone(), "task-before-replace", move || {
+                    if !to.exists() {
+                        fs::rename(&from, &to).unwrap();
+                        fs::create_dir_all(from.join("full")).unwrap();
+                    } else if edited {
+                        let text = fs::read_to_string(&target).unwrap();
+                        fs::write(&target, text + "Later.\n").unwrap();
+                    }
+                });
+            let error = repair(&tmp, &original, "current-list").unwrap_err();
+            drop(hook);
+            fs::remove_dir_all(&stored).unwrap();
+            fs::rename(&kept, &stored).unwrap();
+            let text = fs::read_to_string(&note).unwrap();
+            let says = if edited {
+                assert!(text.contains("current-list"), "{text}");
+                "so check it first"
+            } else {
+                assert_eq!(text, raw);
+                "is as it was"
+            };
+            assert!(error.message.contains(says), "{}", error.message);
+            assert!(error.message.contains("repair the task list again"));
+            let current = read_record(tmp.path(), &original.id).unwrap();
+            assert_eq!(current, original);
+            assert!(repair(&tmp, &current, "current-list").unwrap().changed);
+            let record = read_record(tmp.path(), &original.id).unwrap();
+            assert_eq!(record.google_task_list_id.as_deref(), Some("current-list"));
+            assert_eq!(record.list_repaired, Some(true));
+        }
     }
 
     #[test]
@@ -2950,6 +3092,7 @@ mod tests {
         let err = repair(&tmp, &original, "current-list").unwrap_err();
         assert_eq!(err.code, WEB_ACTION_REPAIR_CONFLICT);
         assert!(err.message.contains("receipt"));
+        assert!(err.message.contains("repair the task list again"));
 
         let receipt_body = format!(
             "schemaVersion: {WEB_ACTION_SCHEMA_VERSION}\nid: {ID}\noperation: complete\ntaskPath: tasks/active/task.md\nexpectedTaskBlobSha: any\nrequestedAt: \"{NOW}\"\nrequestedBy: web:owner\n"

@@ -1,6 +1,6 @@
 //! Inserts whose result is unknown, or whose new ID is not in the note yet (#788).
 
-use super::tests::gws_failure_script;
+use super::tests::{gws_failure_script, gws_failure_text};
 use super::*;
 
 mod note_check;
@@ -296,14 +296,20 @@ fn a_new_refusal_of_the_list_allows_a_repair_again() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let mut record = fx.insert("tasks/active/task.md");
-    record.list_repaired = Some(true);
-    record.last_error = Some("Invalid task list".into());
-    write_record(fx.work(), &record).unwrap();
-    assert!(!has_unusable_task_list_linkage(&record));
-    let refused = gws_failure_script(400, "Invalid task list ID");
-    fx.drain(&fx.gws("gws", &refused), NOW);
+    let message = "Invalid task list ID";
+    // A record of an older version does not say if it was repaired.
+    for mark in [None, Some(true)] {
+        record.list_repaired = mark;
+        record.last_error = Some(gws_failure_text(400, message));
+        write_record(fx.work(), &record).unwrap();
+        let listed = read_record(fx.work(), &record.id).unwrap();
+        assert_eq!(listed.task_list_refused, Some(true));
+        assert!(!has_unusable_task_list_linkage(&listed));
+    }
+    fx.drain(&fx.gws("gws", &gws_failure_script(400, message)), NOW);
     let record = read_record(fx.work(), &record.id).unwrap();
-    assert_eq!(record.list_repaired, None);
+    assert_eq!(record.list_repaired, Some(false));
+    assert_eq!(record.last_error, Some(gws_failure_text(400, message)));
     assert!(has_unusable_task_list_linkage(&record));
 }
 
@@ -312,10 +318,49 @@ fn an_unknown_insert_is_not_offered_the_task_list_repair() {
     let fx = Fixture::new();
     fx.note("tasks/active/task.md", NOTE);
     let mut record = fx.insert("tasks/active/task.md");
-    record.google_task_list_id = None;
+    record.list_repaired = Some(false);
+    record.last_error = Some(gws_failure_text(400, "Invalid task list ID"));
     assert!(has_unusable_task_list_linkage(&record));
-    record.last_error = Some(format!("{PROVIDER_OUTCOME_UNKNOWN} no reply"));
+    record.last_error = Some(format!(
+        "{PROVIDER_OUTCOME_UNKNOWN} {}",
+        gws_failure_text(400, "Invalid task list ID")
+    ));
     assert!(!has_unusable_task_list_linkage(&record));
+}
+
+/// Maru writes its own reasons into the same field, and they name notes.
+#[test]
+fn only_an_answer_of_google_about_the_list_allows_its_repair() {
+    let fx = Fixture::new();
+    fx.note("tasks/active/task.md", NOTE);
+    let mut record = fx.insert("tasks/active/task.md");
+    record.list_repaired = Some(false);
+    let maru = "note_unreadable: Cannot read tasks/active/Invalid task list.md";
+    let kept = format!(
+        "{}\nMaru cannot remove the line \"googleTaskInsert: x\". {maru}",
+        gws_failure_text(503, "Backend Error")
+    );
+    for (error, refused) in [
+        (gws_failure_text(400, "Invalid task list ID"), true),
+        (gws_failure_text(404, "Tasklist not found."), true),
+        (gws_failure_text(403, "Rate Limit Exceeded"), false),
+        (gws_failure_text(400, "Invalid Value"), false),
+        (maru.to_string(), false),
+        (kept, false),
+    ] {
+        for list in [Some("list-a"), None] {
+            for status in [OutboxStatus::AuthBlocked, OutboxStatus::RetryNeeded] {
+                record.status = status;
+                record.google_task_list_id = list.map(Into::into);
+                record.last_error = Some(error.clone());
+                write_record(fx.work(), &record).unwrap();
+                let listed = read_record(fx.work(), &record.id).unwrap();
+                let case = format!("{status:?} {list:?} {error}");
+                assert_eq!(listed.task_list_refused, refused.then_some(true), "{case}");
+                assert_eq!(has_unusable_task_list_linkage(&listed), refused, "{case}");
+            }
+        }
+    }
 }
 
 const LINE: &str = "googleTaskInsert: ";

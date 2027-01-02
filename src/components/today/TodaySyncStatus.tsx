@@ -128,30 +128,15 @@ function StatusBadge({ status, labelOverride }: { status: OutboxStatus; labelOve
 /** Keep the local affordance as narrow as the Rust guard. This is only a
  * discoverability check; the command always re-validates every condition. */
 function hasUnusableTaskList(record: OutboxRecord) {
-  if (
-    record.op !== "upsert" ||
-    !PROBLEM_STATUSES.has(record.status) ||
-    Boolean(record.googleTaskId.trim()) ||
-    !record.webActionId?.trim() ||
-    !record.recordRevision?.trim() ||
-    // Google may already have this item; a repair would insert it again.
-    ordinaryRetryBlocked(record)
-  ) {
-    return false;
-  }
-  if (
-    !record.googleTaskListId?.trim() &&
-    record.status === "authBlocked" &&
-    record.signInRequired !== true
-  ) {
-    return true;
-  }
-  const error = record.lastError?.toLowerCase() ?? "";
   return (
-    error.includes("invalid task list") ||
-    error.includes("invalid tasklist") ||
-    error.includes("task list not found") ||
-    error.includes("tasklist not found")
+    record.taskListRefused === true &&
+    record.op === "upsert" &&
+    PROBLEM_STATUSES.has(record.status) &&
+    !record.googleTaskId.trim() &&
+    Boolean(record.webActionId?.trim()) &&
+    Boolean(record.recordRevision?.trim()) &&
+    // Google may already have this item; a repair would insert it again.
+    !ordinaryRetryBlocked(record)
   );
 }
 
@@ -171,8 +156,16 @@ export function TodaySyncStatus() {
 
 function WorkspaceSyncStatus() {
   const { t } = useTranslation();
-  const { workPath, gwsBinary, defaultTaskList, snapshot, reload, settings, refreshEpoch } =
-    useToday();
+  const {
+    workPath,
+    gwsBinary,
+    defaultTaskList,
+    taskListFromWorkspace,
+    snapshot,
+    reload,
+    settings,
+    refreshEpoch,
+  } = useToday();
   const topLaneSize = settings.topLaneSize;
   const logicalDay = snapshot?.logicalDay ?? null;
 
@@ -304,8 +297,8 @@ function WorkspaceSyncStatus() {
     try {
       await webActionRepairTaskListLinkage(workPath, record, taskListId);
       finishSyncRun(workPath, { repairResult: "success" });
-    } catch {
-      finishSyncRun(workPath, { repairResult: "error" });
+    } catch (err) {
+      finishSyncRun(workPath, { repairResult: { error: ipcErrorMessage(err) } });
     }
   };
 
@@ -558,12 +551,15 @@ function WorkspaceSyncStatus() {
               // control may send it again.
               const unconfirmed = [shown, record].find(ordinaryRetryBlocked);
               const defaultList = defaultTaskList?.trim();
-              const badList = !unconfirmed && Boolean(defaultList) && hasUnusableTaskList(record);
+              const refusedList = !unconfirmed && hasUnusableTaskList(record);
+              const badList = refusedList && Boolean(defaultList);
               // The request keeps the list of its last call, so the default can
               // be the one that Google refused.
               const sameList = badList && record.googleTaskListId?.trim() === defaultList;
-              // After a repair the refusal is about the list before it.
-              const repairable = badList && !sameList && record.listRepaired !== true;
+              // After a repair the refusal is about the list before it. A record of
+              // an older version does not say if that happened.
+              const repairable = badList && !sameList && record.listRepaired === false;
+              const retryFirst = refusedList && record.listRepaired == null;
               const signIn = entry
                 ? entry.signInRequired
                 : record.status === "authBlocked" && record.signInRequired !== false;
@@ -633,19 +629,29 @@ function WorkspaceSyncStatus() {
                     <p className="today-sync-status-hint">{t("today.sync.repairTaskListHint")}</p>
                   ) : null}
                   {sameList ? (
-                    <p className="today-sync-status-hint">{t("today.sync.sameTaskListHint")}</p>
+                    <p className="today-sync-status-hint">
+                      {t(
+                        taskListFromWorkspace
+                          ? "today.sync.sameTaskListWorkspaceHint"
+                          : "today.sync.sameTaskListHint",
+                      )}
+                    </p>
+                  ) : null}
+                  {retryFirst ? (
+                    <p className="today-sync-status-hint">{t("today.sync.retryTaskListHint")}</p>
                   ) : null}
                 </li>
               );
             })}
           </ul>
           {repairResult ? (
-            <p className="today-sync-web-result" role="status">
-              {t(
-                repairResult === "success"
-                  ? "today.sync.repairTaskListSuccess"
-                  : "today.sync.repairTaskListError",
-              )}
+            <p
+              className="today-sync-web-result"
+              role={repairResult === "success" ? "status" : "alert"}
+            >
+              {repairResult === "success"
+                ? t("today.sync.repairTaskListSuccess")
+                : t("today.sync.repairTaskListError", { reason: repairResult.error })}
             </p>
           ) : null}
           {run && errorLines.length > 0 ? (

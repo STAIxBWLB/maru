@@ -324,6 +324,9 @@ export interface TasksSettings {
   weekStartsOn: WeekStartsOn;
   calendarStartHour: number;
   defaultTaskList: string | null;
+  /** Only after the workspace overrides: `workspace.config.yaml` names the
+   *  default task list, so the one in the settings has no effect. */
+  taskListFromWorkspace?: boolean;
   defaultCalendar: string | null;
   hooks: {
     appendVaultLog: boolean;
@@ -1096,6 +1099,12 @@ export function applyWorkspaceTasksOverrides(
   const googleCalendar = isRecord(google?.calendar) ? google.calendar : null;
   const hooks = isRecord(taskManagement?.hooks) ? taskManagement.hooks : null;
   if (!taskManagement && !googleTasks && !googleCalendar) return settings;
+  const taskList = (fallback: string | null) =>
+    readOptionalString(
+      googleTasks,
+      ["defaultList", "default_list", "list", "listKey", "list_key"],
+      readOptionalString(taskManagement, ["defaultTaskList", "default_task_list"], fallback),
+    );
   return {
     ...settings,
     enabled: readBoolean(taskManagement, ["enabled"], settings.enabled),
@@ -1123,15 +1132,8 @@ export function applyWorkspaceTasksOverrides(
       TASKS_CALENDAR_START_HOUR_MIN,
       TASKS_CALENDAR_START_HOUR_MAX,
     ),
-    defaultTaskList: readOptionalString(
-      googleTasks,
-      ["defaultList", "default_list", "list", "listKey", "list_key"],
-      readOptionalString(
-        taskManagement,
-        ["defaultTaskList", "default_task_list"],
-        settings.defaultTaskList,
-      ),
-    ),
+    defaultTaskList: taskList(settings.defaultTaskList),
+    ...(taskList(null) ? { taskListFromWorkspace: true } : {}),
     defaultCalendar: readOptionalString(
       googleCalendar,
       ["defaultCalendar", "default_calendar", "calendar", "calendarKey", "calendar_key"],
