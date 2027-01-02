@@ -2467,6 +2467,7 @@ export const en: Record<string, string> = {
   "studio.nav.next": "Next",
   "studio.error.title": "Title is required.",
   "studio.error.noDocument": "No document is connected to Studio.",
+  "studio.error.olderDraft": "Studio cannot tell whether this draft still holds the header of the note: an older version saved it, or the note cannot be read. Nothing was written. Copy the text below the header from Sections, open the note, choose Use active document in Source and paste the text in Sections.",
   "studio.category.label": "Template category",
   "studio.category.all": "All",
   "studio.category.formalReport": "Formal report",

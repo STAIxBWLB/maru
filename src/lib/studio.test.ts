@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -20,6 +22,7 @@ import {
   sanitizeStudioDocId,
   studioApplyBody,
   studioDocIdFromDocument,
+  studioText,
   templateFillHwpx,
   templatePrepareHwpxTemplate,
 } from "./studio";
@@ -71,6 +74,25 @@ describe("studio helpers", () => {
     expect(state.source.documentPath).toBe("/work/reports/plan.md");
     expect(state.source.docType).toBe("report");
     expect(state.bodyDraft).toBe("# Plan\n\nBody");
+  });
+
+  // The Rust tests of studio/mod.rs read the same table, so Apply keeps what is not text here.
+  it("takes only the text of a note as the draft", () => {
+    const file = resolve(import.meta.dirname, "../../src-tauri/testdata/studio-text.json");
+    const cases = JSON.parse(readFileSync(file, "utf8")) as {
+      name: string;
+      byteOrderMark?: boolean;
+      content: string;
+      text: string;
+    }[];
+    expect(cases.length).toBeGreaterThan(20);
+    for (const { name, byteOrderMark, content, text } of cases) {
+      const note = `${byteOrderMark ? "\u{feff}" : ""}${content}`;
+      expect(studioText(note), name).toBe(text);
+      // `body` is what the vault reader gives; it can have the header in it.
+      const state = createInitialStudioState(document({ content: note, body: note }));
+      expect([state.bodyDraft, state.bodyIsText], name).toEqual([text, true]);
+    }
   });
 
   it("falls back to a generated draft id when no document is active", () => {

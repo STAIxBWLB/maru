@@ -56,6 +56,7 @@ import {
   studioStateList,
   studioStateRead,
   studioStateSave,
+  studioText,
   hwpCliTemplateFields,
   hwpCliTemplateFill,
   hwpBlankRequiredLabels,
@@ -480,6 +481,10 @@ export function StudioMode({
       setError(t("studio.error.title"));
       return;
     }
+    if (!state.bodyIsText) {
+      setError(t("studio.error.olderDraft"));
+      return;
+    }
     setBusyAction("create");
     try {
       const created = await onCreateDocument({
@@ -491,7 +496,6 @@ export function StudioMode({
       if (created) {
         setState({
           ...createInitialStudioState(created),
-          bodyDraft: created.body,
           currentStep: "template",
           updatedAt: new Date().toISOString(),
         });
@@ -548,6 +552,7 @@ export function StudioMode({
           warnings: [],
         },
         bodyDraft: renderTemplateBody(full, t("studio.template.slotHint")),
+        bodyIsText: true,
       }));
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : String(err));
@@ -583,6 +588,10 @@ export function StudioMode({
   async function applyBody(): Promise<DocumentPayload | null> {
     if (!state?.source.documentPath) {
       setError(t("studio.error.noDocument"));
+      return null;
+    }
+    if (!state.bodyIsText) {
+      setError(t("studio.error.olderDraft"));
       return null;
     }
     setBusyAction("apply");
@@ -874,6 +883,10 @@ export function StudioMode({
       setError(t("studio.error.noDocument"));
       return;
     }
+    if (!state.bodyIsText) {
+      setError(t("studio.error.olderDraft"));
+      return;
+    }
     setBusyAction("package");
     try {
       const result = await onFreezePackage(
@@ -884,7 +897,8 @@ export function StudioMode({
       if (!result) return;
       patchState((prev) => ({
         ...prev,
-        bodyDraft: result.document.body,
+        bodyDraft: studioText(result.document.content),
+        bodyIsText: true,
         package: {
           frozen: true,
           frozenAt: new Date().toISOString(),

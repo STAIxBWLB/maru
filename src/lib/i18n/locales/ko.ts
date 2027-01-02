@@ -2465,6 +2465,7 @@ export const ko: Record<string, string> = {
   "studio.nav.next": "다음",
   "studio.error.title": "제목을 입력하세요.",
   "studio.error.noDocument": "스튜디오에 연결된 문서가 없습니다.",
+  "studio.error.olderDraft": "이 초안에 문서 머리말이 섞여 있는지 확인할 수 없습니다. 이전 버전에서 저장한 초안이거나 문서를 읽을 수 없기 때문입니다. 저장된 것은 없습니다. 섹션에서 머리말 아래의 본문을 복사하고, 문서를 연 다음 원본에서 '활성 문서 사용'을 누르고 섹션에 붙여 넣으세요.",
   "studio.category.label": "템플릿 범주",
   "studio.category.all": "전체",
   "studio.category.formalReport": "정형보고",

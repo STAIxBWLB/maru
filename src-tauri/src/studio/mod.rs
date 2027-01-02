@@ -6,8 +6,9 @@ use crate::document::{read_document, DocumentPayload};
 use crate::export::release::{
     read_release_export, read_release_file, ReleaseExportEvidence, ReleaseFile,
 };
+use crate::frontmatter::split_fence;
 use crate::share_outbox::{inspect_release_copy, ReleaseCopyEvidence};
-use crate::vault::{lexical_normalize, resolve_inside_vault};
+use crate::vault::{lexical_normalize, parse_frontmatter, resolve_inside_vault};
 use crate::vault_list::{assert_maru_can_write, WorkspaceWriteAction};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -129,6 +130,10 @@ pub struct StudioState {
     #[serde(default)]
     pub guideline_ids: Vec<String>,
     pub body_draft: String,
+    /// Only `Some(true)` says that the draft is text without a header. A state of an
+    /// older version has no such field; see `settle_older_draft`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_is_text: Option<bool>,
     #[serde(default)]
     pub lint_dismissals: Vec<String>,
     pub hwp_fields: StudioHwpFieldsState,
@@ -198,7 +203,78 @@ pub fn studio_state_read(
     if !path.is_file() {
         return Ok(None);
     }
-    read_state_file(&path).map(Some)
+    let mut state = read_state_file(&path)?;
+    settle_older_draft(&work_path, &mut state);
+    Ok(Some(state))
+}
+
+/// A draft of an older version can have the header of its note, or a part of it, in the
+/// text. Where that is certain either way the state says so from now on. Otherwise it
+/// stays as it is, and the screen does not write it.
+fn settle_older_draft(work_path: &str, state: &mut StudioState) {
+    if state.body_is_text.is_some() {
+        return;
+    }
+    let Some(document) = state.source.document_path.as_deref() else {
+        state.body_is_text = Some(true);
+        return;
+    };
+    let Some(content) = resolve_inside_vault(work_path, document)
+        .ok()
+        .and_then(|path| fs::read_to_string(path).ok())
+    else {
+        return;
+    };
+    let text = &content[text_start(&content)..];
+    let current = parse_frontmatter(&content).body;
+    let older = [body_of_v1_1_41(&content), current.as_str()];
+    if older.contains(&state.body_draft.as_str()) {
+        state.body_draft = text.to_string();
+        state.body_is_text = Some(true);
+    } else if older
+        .iter()
+        .all(|body| body.trim_start() == text.trim_start())
+        && !may_hold_header(&state.body_draft)
+    {
+        state.body_is_text = Some(true);
+    }
+}
+
+/// The text of a note as the reader of v1.1.41 and before gave it to Studio.
+fn body_of_v1_1_41(content: &str) -> &str {
+    let Some(rest) = content.strip_prefix("---\n") else {
+        return content;
+    };
+    let end = if rest
+        .lines()
+        .next()
+        .is_some_and(|line| line.trim_end() == "---")
+    {
+        0
+    } else if let Some(at) = rest.find("\n---") {
+        at + 1
+    } else {
+        return content;
+    };
+    rest[end + 3..].trim_start_matches('\n')
+}
+
+/// The note can have been saved with other line endings since the draft was made, so the
+/// draft is looked at too: a header in front, or a `---` next to a property.
+fn may_hold_header(draft: &str) -> bool {
+    let is_property = |line: &str| {
+        line.split_once(':').is_some_and(|(key, value)| {
+            !key.is_empty()
+                && !key.contains(char::is_whitespace)
+                && (value.is_empty() || value.starts_with(char::is_whitespace))
+        })
+    };
+    let lines: Vec<&str> = draft.lines().collect();
+    text_start(draft) > 0
+        || lines.windows(2).any(|pair| {
+            (pair[0].trim_end() == "---" && is_property(pair[1]))
+                || (is_property(pair[0]) && pair[1].trim_end() == "---")
+        })
 }
 
 fn studio_release_artifacts(
@@ -556,52 +632,41 @@ fn ensure_within(parent: &Path, child: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the draft behind everything that stands above the text of the note. Blank lines
+/// below the header belong to what stays, so those of the draft are not added to them.
 fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> String {
-    let mut body = body_markdown.trim_end_matches(['\r', '\n']).to_string();
-    body.push('\n');
-
-    let Some(prefix_len) = frontmatter_prefix_len(original) else {
-        return body;
-    };
-    let prefix = &original[..prefix_len];
-    if prefix.ends_with('\n') {
-        format!("{prefix}{body}")
+    let prefix = &original[..text_start(original)];
+    let mut body = body_markdown.trim_end_matches(['\r', '\n']);
+    if !prefix.is_empty() {
+        body = below_blank_lines(body);
+        if body.trim().is_empty() {
+            return prefix.to_string();
+        }
+    }
+    let line_break = if prefix.is_empty() || prefix.ends_with('\n') {
+        ""
     } else {
-        format!("{prefix}\n{body}")
-    }
+        "\n"
+    };
+    format!("{prefix}{line_break}{body}\n")
 }
 
-fn frontmatter_prefix_len(content: &str) -> Option<usize> {
-    let (first, mut cursor) = next_line(content, 0)?;
-    if line_without_newline(first) != "---" {
-        return None;
-    }
-    while cursor < content.len() {
-        let (line, next) = next_line(content, cursor)?;
-        if line_without_newline(line) == "---" {
-            return Some(next);
-        }
-        cursor = next;
-    }
-    None
+/// Where the text of a note starts: below the header and the blank lines behind it, or at
+/// 0 without a header. `studioText` in `src/lib/studio.ts` is the same rule;
+/// `testdata/studio-text.json` holds both to it.
+fn text_start(content: &str) -> usize {
+    let text = content.strip_prefix('\u{feff}').unwrap_or(content);
+    text.split_once('\n')
+        .filter(|(first, _)| first.trim_end() == "---")
+        .and_then(|(_, rest)| split_fence(rest))
+        .map_or(0, |(_, below)| {
+            content.len() - below_blank_lines(below).len()
+        })
 }
 
-fn next_line(content: &str, start: usize) -> Option<(&str, usize)> {
-    if start >= content.len() {
-        return None;
-    }
-    let rest = &content[start..];
-    match rest.find('\n') {
-        Some(offset) => {
-            let end = start + offset + 1;
-            Some((&content[start..end], end))
-        }
-        None => Some((&content[start..], content.len())),
-    }
-}
-
-fn line_without_newline(line: &str) -> &str {
-    line.trim_end_matches(['\r', '\n'])
+fn below_blank_lines(text: &str) -> &str {
+    let blank = &text[..text.len() - text.trim_start().len()];
+    &text[blank.rfind('\n').map_or(0, |at| at + 1)..]
 }
 
 #[cfg(test)]
@@ -652,6 +717,7 @@ mod tests {
             }),
             guideline_ids: vec!["guideline-1".to_string()],
             body_draft: "# Report\n\nBody".to_string(),
+            body_is_text: Some(true),
             lint_dismissals: Vec::new(),
             hwp_fields: StudioHwpFieldsState {
                 status: "placeholder".to_string(),
@@ -767,6 +833,183 @@ mod tests {
         assert!(studio_state_save(root.clone(), sample_state("../bad")).is_err());
         assert!(studio_state_read(root.clone(), "bad/path".to_string()).is_err());
         assert!(studio_state_delete(root, ".hidden".to_string()).is_err());
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct TextCase {
+        name: String,
+        #[serde(default)]
+        byte_order_mark: bool,
+        content: String,
+        text: String,
+    }
+
+    /// The notes that `src/lib/studio.test.ts` reads too, so a draft is what Apply takes out.
+    fn text_cases() -> Vec<TextCase> {
+        let mut cases: Vec<TextCase> =
+            serde_json::from_str(include_str!("../../testdata/studio-text.json")).unwrap();
+        for case in cases.iter_mut().filter(|case| case.byte_order_mark) {
+            case.content.insert(0, '\u{feff}');
+        }
+        cases
+    }
+
+    /// Writes the note, applies the draft twice and gives the file.
+    fn applied(content: &str, draft: &str) -> String {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let path = dir.path().join("note.md");
+        fs::write(&path, content).unwrap();
+        let apply =
+            || studio_apply_body(root.clone(), "note.md".to_string(), draft.to_string()).unwrap();
+        let once = apply().content;
+        assert_eq!(apply().content, once, "a second Apply changed {content:?}");
+        fs::read_to_string(&path).unwrap()
+    }
+
+    #[test]
+    fn apply_keeps_everything_above_the_text() {
+        for TextCase {
+            name,
+            content,
+            text,
+            ..
+        } in text_cases()
+        {
+            let above = content.strip_suffix(&text).unwrap();
+            assert_eq!(text_start(&content), above.len(), "{name}");
+            let open = !above.is_empty() && !above.ends_with('\n');
+            let line_break = if open { "\n" } else { "" };
+
+            let changed = "Put in front.\n\n# New\n\n---\nmore\n";
+            assert_eq!(
+                applied(&content, changed),
+                format!("{above}{line_break}{changed}"),
+                "{name}"
+            );
+            if !text.trim().is_empty() {
+                let kept = format!("Put in front.\n\n{text}");
+                let lf = kept.replace("\r\n", "\n");
+                for draft in [kept, lf] {
+                    let end = draft.trim_end_matches(['\r', '\n']);
+                    assert_eq!(
+                        applied(&content, &draft),
+                        format!("{above}{end}\n"),
+                        "{name}"
+                    );
+                }
+            }
+            if !above.is_empty() {
+                for empty in ["", "\n", "\n  \n"] {
+                    assert_eq!(applied(&content, empty), above, "{name}");
+                }
+                assert_eq!(
+                    applied(&content, "\n \n  indented"),
+                    format!("{above}{line_break}  indented\n"),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn apply_keeps_text_that_looks_like_the_header() {
+        let note = "---\n# mine\n---\nOld\n";
+        let draft = "---\n# mine\n---\nNew\n";
+        assert_eq!(applied(note, draft), format!("---\n# mine\n---\n{draft}"));
+    }
+
+    /// What Studio gets for a draft that a version without the field saved.
+    fn older_draft(note: &str, draft: &str) -> StudioState {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        fs::create_dir_all(dir.path().join("docs")).unwrap();
+        fs::write(dir.path().join("docs/report.md"), note).unwrap();
+        let mut state = sample_state("older");
+        state.body_draft = draft.to_string();
+        state.body_is_text = None;
+        studio_state_save(root.clone(), state).unwrap();
+        let file = dir.path().join(".maru/studio/older/state.json");
+        assert!(!fs::read_to_string(&file).unwrap().contains("bodyIsText"));
+        let read = studio_state_read(root.clone(), "older".to_string())
+            .unwrap()
+            .unwrap();
+        // What the screen saves next says the same when it is read again.
+        studio_state_save(root.clone(), read.clone()).unwrap();
+        let again = studio_state_read(root, "older".to_string())
+            .unwrap()
+            .unwrap();
+        assert_eq!(again.body_is_text, read.body_is_text);
+        assert_eq!(again.body_draft, read.body_draft);
+        read
+    }
+
+    #[test]
+    fn an_untouched_older_draft_is_taken_from_the_note_again() {
+        for case in text_cases() {
+            let current = parse_frontmatter(&case.content).body;
+            for older in [body_of_v1_1_41(&case.content), &current] {
+                let state = older_draft(&case.content, older);
+                assert_eq!(state.body_is_text, Some(true), "{}", case.name);
+                assert_eq!(state.body_draft, case.text, "{}", case.name);
+            }
+        }
+        let note = "---\ntitle: Report\n---custom: keep\nstatus: draft\n---\n# Old\n";
+        assert!(body_of_v1_1_41(note).contains("status: draft"));
+        assert_eq!(
+            older_draft(note, body_of_v1_1_41(note)).body_draft,
+            "# Old\n"
+        );
+    }
+
+    #[test]
+    fn an_edited_older_draft_that_may_hold_a_header_is_kept_and_not_called_text() {
+        let lf = "---\ntitle: Report\nstatus: draft\n---\n# Old\n";
+        let crlf = lf.replace('\n', "\r\n");
+        let custom = "---\ntitle: Report\n---custom: keep\nstatus: draft\n---\n# Old\n";
+        let list = "---\ntags:\n- a\n---\n# Old\n";
+        for (note, draft) in [
+            (crlf.as_str(), format!("Put in front.\r\n\r\n{crlf}")),
+            (custom, body_of_v1_1_41(custom).replace("Old", "New")),
+            // The note was saved again with LF since.
+            (lf, crlf.replace("Old", "New")),
+            (lf, lf.replace("Old", "New")),
+            (lf, format!("Put in front.\n\n{lf}")),
+            (list, format!("Put in front.\n\n{list}")),
+            // The property with the dashes was taken out since.
+            (lf, body_of_v1_1_41(custom).replace("Old", "New")),
+        ] {
+            let state = older_draft(note, &draft);
+            assert_eq!(state.body_is_text, None, "{draft:?}");
+            assert_eq!(state.body_draft, draft);
+        }
+    }
+
+    #[test]
+    fn an_older_draft_that_is_only_text_needs_no_question() {
+        let note = "---\ntitle: Report\n---\n\n# Old\n";
+        for draft in ["# New\n", "", "# New\n\n---\n\nmore: text\n\n---\n\nend\n"] {
+            let state = older_draft(note, draft);
+            assert_eq!(state.body_is_text, Some(true), "{draft:?}");
+            assert_eq!(state.body_draft, draft);
+        }
+        // White space behind the closing line: the older readers left it in the text.
+        let padded = older_draft("---\ntitle: Report\n--- \n# Old\n", " \n# New\n");
+        assert_eq!(padded.body_is_text, Some(true));
+    }
+
+    #[test]
+    fn an_older_draft_without_a_note_is_text_and_one_with_a_lost_note_waits() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        for (path, expected) in [(None, Some(true)), (Some("docs/gone.md".to_string()), None)] {
+            let mut state = sample_state("older");
+            state.body_is_text = None;
+            state.source.document_path = path;
+            settle_older_draft(&root, &mut state);
+            assert_eq!(state.body_is_text, expected);
+        }
     }
 
     #[test]
@@ -888,6 +1131,7 @@ mod phase08_20 {
             template: None,
             guideline_ids: Vec::new(),
             body_draft: String::new(),
+            body_is_text: Some(true),
             lint_dismissals: Vec::new(),
             hwp_fields: StudioHwpFieldsState {
                 status: "placeholder".to_string(),

@@ -8,6 +8,7 @@ import {
   type ProcessingWrapperOptions,
 } from "./processingOperations";
 import type { DocumentPayload } from "./types";
+import { splitFrontmatter } from "./wikilinks";
 
 declare global {
   interface Window {
@@ -124,6 +125,9 @@ export interface StudioState {
   template: StudioTemplateState | null;
   guidelineIds: string[];
   bodyDraft: string;
+  /** The draft is text without a header. Missing in a draft of an older version that
+   *  may still hold one; such a draft is not written. */
+  bodyIsText?: boolean;
   lintDismissals: string[];
   hwpFields: StudioHwpFieldsState;
   export: StudioExportState;
@@ -268,6 +272,13 @@ export function studioDocIdFromDocument(document: DocumentPayload | null): strin
   return sanitizeStudioDocId(document.relPath || document.path, "studio-document");
 }
 
+/** The text of a note below its header and the blank lines behind it. The same rule as
+ *  `text_start` in `src-tauri/src/studio/mod.rs`, which keeps everything above it. */
+export function studioText(content: string): string {
+  const [header, below] = splitFrontmatter(content.replace(/^\u{feff}/u, ""));
+  return header ? below.replace(/^\p{White_Space}*\n/u, "") : content;
+}
+
 export function createInitialStudioState(document: DocumentPayload | null): StudioState {
   const now = new Date().toISOString();
   return {
@@ -283,7 +294,8 @@ export function createInitialStudioState(document: DocumentPayload | null): Stud
     },
     template: null,
     guidelineIds: [],
-    bodyDraft: document?.body ?? "",
+    bodyDraft: document ? studioText(document.content) : "",
+    bodyIsText: true,
     lintDismissals: [],
     hwpFields: {
       status: "placeholder",

@@ -1,0 +1,108 @@
+[
+  {
+    "name": "an ordinary note",
+    "content": "---\ntitle: Report\n---\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "no header",
+    "content": "# Old\n\n---\n\nmore\n",
+    "text": "# Old\n\n---\n\nmore\n"
+  },
+  {
+    "name": "no header, blank lines first",
+    "content": "\n\n# Old\n",
+    "text": "\n\n# Old\n"
+  },
+  {
+    "name": "white space behind the closing line",
+    "content": "---\ntitle: Report\n--- \t\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "the same, and a line of dashes in the text",
+    "content": "---\ntitle: Report\n--- \n# Old\n\n---\n\nmore\n",
+    "text": "# Old\n\n---\n\nmore\n"
+  },
+  {
+    "name": "CRLF",
+    "content": "---\r\ntitle: Report\r\n---\r\n# Old\r\n\r\nmore\r\n",
+    "text": "# Old\r\n\r\nmore\r\n"
+  },
+  {
+    "name": "CRLF and white space behind the closing line",
+    "content": "---\r\ntitle: Report\r\n--- \r\n# Old\r\n",
+    "text": "# Old\r\n"
+  },
+  {
+    "name": "CRLF and a blank line",
+    "content": "---\r\ntitle: Report\r\n---\r\n\r\n# Old\r\n",
+    "text": "# Old\r\n"
+  },
+  {
+    "name": "blank lines below the header",
+    "content": "---\ntitle: Report\n---\n\n \t\n\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "an indented first line",
+    "content": "---\ntitle: Report\n---\n\n    code\n",
+    "text": "    code\n"
+  },
+  {
+    "name": "a property that starts with dashes",
+    "content": "---\ntitle: Report\n---custom: keep\nstatus: draft\n---\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "the same with white space behind the closing line",
+    "content": "---\ntitle: Report\n---custom: keep\nstatus: draft\n--- \n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "white space behind the first line",
+    "content": "---  \ntitle: Report\n---\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "a byte order mark",
+    "byteOrderMark": true,
+    "content": "---\ntitle: Report\n---\n\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "a header without an end",
+    "content": "---\ntitle: Report\n\n# Old\n",
+    "text": "---\ntitle: Report\n\n# Old\n"
+  },
+  {
+    "name": "four dashes",
+    "content": "----\ntitle: Report\n---\n# Old\n",
+    "text": "----\ntitle: Report\n---\n# Old\n"
+  },
+  {
+    "name": "only comments",
+    "content": "---\n# mine\n---\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "an empty header",
+    "content": "---\n---\n# Old\n",
+    "text": "# Old\n"
+  },
+  {
+    "name": "a header that ends the file",
+    "content": "---\ntitle: Report\n---",
+    "text": ""
+  },
+  {
+    "name": "a header and blank lines",
+    "content": "---\ntitle: Report\n---\n\n\n",
+    "text": ""
+  },
+  {
+    "name": "Korean",
+    "content": "---\ntitle: 보고서\n---\n\n# 개요\n",
+    "text": "# 개요\n"
+  }
+]
