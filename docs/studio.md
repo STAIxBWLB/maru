@@ -73,14 +73,17 @@ whole draft (`textOnly`).
 older version has no such field and its draft can hold the header, or a part of
 it that ends with the closing `---` line. When it is read, `settle_older_draft`
 takes an untouched draft from the note again, and marks a draft without a `---`
-line as text. Any other draft stays as it is with `bodyIsText: false`, and is
-shown in Source mode; Apply, Package and Create source then write nothing. The
-banner above the steps asks the person to check the draft, and only its button
-sets the field to `true`. It changes nothing else.
+line as text. Any other draft stays as it is with `bodyIsText: false`, and
+locks Studio: whatever step was saved, it shows only a banner that asks the
+person to check the draft, the draft in Source mode and the button that
+confirms it. Save, Reset and opening another draft still work. `patchState` in
+`StudioMode.tsx` changes no draft that waits; only `patchWaiting` does, for its
+text and for that button, which sets the field to `true` and nothing else.
 
-Limit: Rich mode of v1.1.41 could turn the closing `---` of a part of a header
-into a heading. That needs a property name that starts with `---`, and such a
-draft counts as text.
+Limit: Rich mode of v1.1.41 could turn the `---` lines of a header into a
+heading or another kind of line. That needs a note that starts with a byte order
+mark, or a property name that starts with `---`. Such a draft has no `---` line
+and counts as text, so look at the start of it before you apply it.
 
 Frontend: `src/components/studio/StudioMode.tsx` +
 `src/components/studio/MarkdownSourceEditor.tsx`.

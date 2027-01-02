@@ -2,12 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setError } from "../../lib/errorStore";
 import { LocaleContext, registerDictionaries, t } from "../../lib/i18n";
 import { en } from "../../lib/i18n/locales/en";
 import { ko } from "../../lib/i18n/locales/ko";
 import { fetchGuidelines, fetchTemplate, fetchTemplates, type TemplateSummary } from "../../lib/officeLibrary";
 import {
+  STUDIO_STEPS,
   createInitialStudioState,
   studioStateList,
   studioStateRead,
@@ -30,14 +30,10 @@ vi.mock("../../lib/officeLibrary", async (original) => ({
   fetchTemplates: vi.fn(),
   fetchGuidelines: vi.fn(async () => []),
 }));
-vi.mock("../../lib/errorStore", async (original) => ({
-  ...(await original<typeof import("../../lib/errorStore")>()),
-  setError: vi.fn(),
-}));
 // They need a real browser; these tests are about the draft they get.
 const { rich, source } = vi.hoisted(() => ({
   rich: vi.fn((_props: { value: string; textOnly?: boolean }) => null),
-  source: vi.fn((_props: { value: string }) => null),
+  source: vi.fn((_props: { value: string; onChange: (value: string) => void }) => null),
 }));
 vi.mock("./MarkdownSourceEditor", () => ({ MarkdownSourceEditor: source }));
 vi.mock("../RichMarkdownEditor", () => ({ RichMarkdownEditor: rich }));
@@ -93,14 +89,14 @@ describe("the Studio draft and the header of its note", () => {
     vi.useRealTimers();
   });
 
-  async function open(patch: Partial<StudioState>) {
-    vi.mocked(studioStateRead).mockResolvedValue({ ...createInitialStudioState(note), ...patch });
+  async function open(patch: Partial<StudioState>, activeDocument = note) {
+    vi.mocked(studioStateRead).mockResolvedValue({ ...createInitialStudioState(activeDocument), ...patch });
     await act(async () => {
       root.render(
         <LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: (key, vars) => t("en", key, vars) }}>
           <StudioMode
             workspaceRoot="/work"
-            activeDocument={note}
+            activeDocument={activeDocument}
             canCreateDocument={true}
             canModifyDocument={true}
             onCreateDocument={create}
@@ -125,17 +121,45 @@ describe("the Studio draft and the header of its note", () => {
     return vi.mocked(studioStateSave).mock.lastCall![1];
   }
 
-  it.each([
-    ["sections", "studio.sections.apply", apply],
-    ["package", "studio.package.freeze", freeze],
-    ["source", "studio.source.create", create],
-  ] as const)("writes nothing in %s while an older draft may hold the header", async (step, label, write) => {
+  const enabled = () =>
+    Array.from(host.querySelectorAll("button"))
+      .filter((button) => !button.disabled)
+      .map((button) => button.textContent?.trim());
+
+  it.each(STUDIO_STEPS)("shows only an older draft to check, whatever step was saved (%s)", async (step) => {
+    vi.mocked(fetchTemplates).mockResolvedValue([template]);
     await open({ currentStep: step, bodyDraft: `Mine\n\n${content}`, bodyIsText: false });
-    await press(label);
-    expect(write).not.toHaveBeenCalled();
-    expect(setError).toHaveBeenLastCalledWith(t("en", "studio.error.olderDraft"));
+    // Nothing that leads to Apply, Package, Create source, a template or another step.
+    expect(enabled()).toEqual(
+      (["studio.save", "studio.reset", "studio.olderDraft.confirm"] as const).map((label) => t("en", label)),
+    );
+    expect(host.querySelector("input, textarea, select")).toBeNull();
+    expect(rich).not.toHaveBeenCalled();
+
+    // A correction that is half done does not end the wait.
+    await act(async () => source.mock.lastCall![0].onChange("Mine\n\ntitle: A\n"));
+    expect(enabled()).toHaveLength(3);
+    const waits = await saved();
+    expect([waits.bodyDraft, waits.bodyIsText, waits.currentStep]).toEqual(["Mine\n\ntitle: A\n", false, step]);
+
+    await press("studio.olderDraft.confirm");
+    expect(enabled().length).toBeGreaterThan(3);
     const state = await saved();
-    expect([state.bodyDraft, state.bodyIsText]).toEqual([`Mine\n\n${content}`, false]);
+    expect([state.bodyDraft, state.bodyIsText, state.currentStep]).toEqual([waits.bodyDraft, true, step]);
+  });
+
+  it("closes the release status for a draft that waits", async () => {
+    vi.mocked(studioStateList).mockResolvedValue([
+      { docId: "b", title: "B", currentStep: "source", updatedAt: "" },
+    ] as unknown as Awaited<ReturnType<typeof studioStateList>>);
+    await open({ bodyDraft: "Mine" });
+    await press("studio.release.title");
+    expect(host.textContent).toContain(t("en", "studio.release.unfinished"));
+    const b = { ...note, path: "/work/b.md", relPath: "b.md" };
+    await open({ docId: "b", bodyDraft: content, bodyIsText: false }, b);
+    expect(host.textContent).toContain(t("en", "studio.olderDraft.check"));
+    expect(host.textContent).not.toContain(t("en", "studio.release.unfinished"));
+    expect(enabled()).not.toContain(t("en", "studio.release.title"));
   });
 
   it("writes an older draft once the person says that it is only text, and keeps the rest", async () => {
@@ -161,8 +185,9 @@ describe("the Studio draft and the header of its note", () => {
       bodyIsText: false,
     };
 
-    async function openOther(docId: string) {
-      vi.mocked(studioStateRead).mockResolvedValue({ ...other, docId });
+    async function openOther(docId: string, documentPath = "/work/b.md") {
+      const source = { ...other.source, documentPath };
+      vi.mocked(studioStateRead).mockResolvedValue({ ...other, docId, source });
       const row = Array.from(host.querySelectorAll("button")).find((button) => button.title === "Other draft");
       await act(async () => row!.click());
     }
@@ -173,12 +198,17 @@ describe("the Studio draft and the header of its note", () => {
       ] as unknown as Awaited<ReturnType<typeof studioStateList>>);
     });
 
-    it.each(["a", "b"])("gets no result of a Package that started before (%s)", async (docId) => {
+    // The last one is the same note, whose draft waits by now.
+    it.each([
+      ["a", "/work/b.md"],
+      ["b", "/work/b.md"],
+      ["a", "/work/a.md"],
+    ])("gets no result of a Package that started before (%s, %s)", async (docId, path) => {
       let finish = (_result: unknown) => {};
       freeze.mockReturnValue(new Promise((resolve) => (finish = resolve)));
       await open({ currentStep: "package", bodyDraft: "Mine" });
       await press("studio.package.freeze");
-      await openOther(docId);
+      await openOther(docId, path);
       await act(async () => finish({ document: note, snapshotPath: "/s.md", snapshotRelPath: "s.md" }));
       // Any change saves the draft.
       await press("studio.olderDraft.confirm");

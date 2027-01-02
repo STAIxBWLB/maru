@@ -427,10 +427,19 @@ export function StudioMode({
 
   const patchState = useCallback((updater: (prev: StudioState) => StudioState) => {
     setState((prev) => {
-      if (!prev) return prev;
+      // A draft that waits changes only through `patchWaiting`.
+      if (!prev?.bodyIsText) return prev;
       return { ...updater(prev), updatedAt: new Date().toISOString() };
     });
   }, []);
+
+  /** An older version saved this draft, and it can still hold the header of its note. Until
+   *  the person confirms it, its text and that answer are all that can change. */
+  function patchWaiting(patch: Pick<StudioState, "bodyDraft"> | { bodyIsText: true }): void {
+    setState((prev) =>
+      prev && !prev.bodyIsText ? { ...prev, ...patch, updatedAt: new Date().toISOString() } : prev,
+    );
+  }
 
   /** For a result that comes later: another draft can be open by then. Two documents can
    *  have one docId, so the path counts too. */
@@ -491,10 +500,6 @@ export function StudioMode({
     if (!state) return;
     if (!state.source.title.trim()) {
       setError(t("studio.error.title"));
-      return;
-    }
-    if (!state.bodyIsText) {
-      setError(t("studio.error.olderDraft"));
       return;
     }
     setBusyAction("create");
@@ -564,7 +569,6 @@ export function StudioMode({
           warnings: [],
         },
         bodyDraft: renderTemplateBody(full, t("studio.template.slotHint")),
-        bodyIsText: true,
       }));
     } catch (err) {
       setLibraryError(err instanceof Error ? err.message : String(err));
@@ -600,10 +604,6 @@ export function StudioMode({
   async function applyBody(): Promise<DocumentPayload | null> {
     if (!state?.source.documentPath) {
       setError(t("studio.error.noDocument"));
-      return null;
-    }
-    if (!state.bodyIsText) {
-      setError(t("studio.error.olderDraft"));
       return null;
     }
     setBusyAction("apply");
@@ -895,10 +895,6 @@ export function StudioMode({
       setError(t("studio.error.noDocument"));
       return;
     }
-    if (!state.bodyIsText) {
-      setError(t("studio.error.olderDraft"));
-      return;
-    }
     setBusyAction("package");
     try {
       const result = await onFreezePackage(
@@ -950,6 +946,8 @@ export function StudioMode({
     );
   }
 
+  const releaseOpen = releaseStatusOpen && state.bodyIsText;
+
   return (
     <main className="studio-pane">
       <ModeHeader
@@ -959,8 +957,8 @@ export function StudioMode({
         subtitle={t("studio.subtitle")}
         actions={(
           <div className="studio-header-actions">
-          <Button variant="ghost" size="sm" aria-pressed={releaseStatusOpen}
-            disabled={!workspaceRoot} onClick={() => setReleaseStatusOpen((open) => !open)}>
+          <Button variant="ghost" size="sm" aria-pressed={releaseOpen}
+            disabled={!workspaceRoot || !state.bodyIsText} onClick={() => setReleaseStatusOpen((open) => !open)}>
             {t("studio.release.title")}
           </Button>
           <Button
@@ -998,6 +996,7 @@ export function StudioMode({
               ]
                 .filter(Boolean)
                 .join(" ")}
+              disabled={!state.bodyIsText}
               onClick={() => goTo(step)}
             >
               <span className="studio-step-index">{index + 1}</span>
@@ -1005,7 +1004,7 @@ export function StudioMode({
             </button>
           ))}
 
-          {releaseStatusOpen && workspaceRoot && summaries.length > 0 ? (
+          {releaseOpen && workspaceRoot && summaries.length > 0 ? (
             <UnfinishedReleases key={workspaceRoot} workspaceRoot={workspaceRoot} summaries={summaries} revision={releaseRevision}
               onSelect={(docId) => void loadState(docId)} />
           ) : summaries.length > 0 ? (
@@ -1027,20 +1026,28 @@ export function StudioMode({
           ) : null}
         </aside>
 
-        {releaseStatusOpen && workspaceRoot ? (
+        {!state.bodyIsText ? (
+          <section className="studio-workbench">
+            <StatusBanner tone="warning">
+              <span>{t("studio.olderDraft.check")}</span>
+              <Button size="sm" onClick={() => patchWaiting({ bodyIsText: true })}>
+                {t("studio.olderDraft.confirm")}
+              </Button>
+            </StatusBanner>
+            <div className="studio-step-panel studio-sections-panel">
+              {/* Rich mode would rewrite a header that is still in the draft. */}
+              <MarkdownSourceEditor
+                value={state.bodyDraft}
+                onChange={(bodyDraft) => patchWaiting({ bodyDraft })}
+              />
+            </div>
+          </section>
+        ) : releaseOpen && workspaceRoot ? (
           <ReleaseStatusPanel key={`${workspaceRoot}:${state.docId}`} workPath={workspaceRoot} docId={state.docId}
             onEvidenceChange={() => setReleaseRevision((value) => value + 1)}
             onOpenDocument={onOpenDocument} onOpenOutbox={onOpenOutbox}
             onOpenStep={(step) => { setReleaseStatusOpen(false); goTo(step); }} />
         ) : <section className="studio-workbench">
-          {state.bodyIsText ? null : (
-            <StatusBanner tone="warning">
-              <span>{t("studio.olderDraft.check")}</span>
-              <Button size="sm" onClick={() => patchState((prev) => ({ ...prev, bodyIsText: true }))}>
-                {t("studio.olderDraft.confirm")}
-              </Button>
-            </StatusBanner>
-          )}
           {state.currentStep === "source" ? (
             <SourceStep
               state={state}
@@ -1079,8 +1086,7 @@ export function StudioMode({
           {state.currentStep === "sections" ? (
             <SectionsStep
               value={state.bodyDraft}
-              // Rich mode would rewrite a header that is still in the draft.
-              editorMode={state.bodyIsText ? editorMode : "source"}
+              editorMode={editorMode}
               lintIssues={lintIssues}
               lintLoading={lintLoading}
               canModifyDocument={canModifyDocument}
