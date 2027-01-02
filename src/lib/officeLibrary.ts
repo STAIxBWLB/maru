@@ -158,7 +158,8 @@ function guidelineSummary(
 
 function markdownBody(content: string): string {
   const [frontmatter, body] = splitFrontmatter(content);
-  return frontmatter ? body.trimStart() : body;
+  // Empty lines go, the indentation of the first line stays.
+  return frontmatter ? body.replace(/^\s*\n/, "") : body;
 }
 
 export async function fetchTemplates(opts: TemplateListOptions): Promise<TemplateSummary[]> {

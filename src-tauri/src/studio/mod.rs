@@ -557,13 +557,12 @@ fn ensure_within(parent: &Path, child: &Path) -> Result<(), String> {
 }
 
 fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> String {
-    let mut body = body_markdown.trim_end_matches(['\r', '\n']).to_string();
-    body.push('\n');
-
+    let body = format!("{}\n", body_markdown.trim_end_matches(['\r', '\n']));
     let Some(prefix_len) = frontmatter_prefix_len(original) else {
         return body;
     };
     let prefix = &original[..prefix_len];
+    let body = below_header(&body, prefix);
     if prefix.ends_with('\n') {
         format!("{prefix}{body}")
     } else {
@@ -571,10 +570,27 @@ fn replace_body_preserving_frontmatter(original: &str, body_markdown: &str) -> S
     }
 }
 
+/// The reader sees no header in a note with CRLF line endings, a byte order mark or a
+/// space behind the first `---`, so the draft of such a note starts with the header. An
+/// editor can change its line endings.
+fn below_header<'a>(draft: &'a str, header: &str) -> &'a str {
+    let text = |line: &str| line.trim_start_matches('\u{feff}').trim_end().to_string();
+    let mut rest = draft;
+    for line in header.lines() {
+        let (first, below) = rest.split_once('\n').unwrap_or((rest, ""));
+        if text(first) != text(line) {
+            return draft;
+        }
+        rest = below;
+    }
+    rest
+}
+
 fn frontmatter_prefix_len(content: &str) -> Option<usize> {
-    let below = content
-        .strip_prefix("---\n")
-        .or_else(|| content.strip_prefix("---\r\n"))?;
+    let (first, below) = content.split_once('\n')?;
+    if first.trim_start_matches('\u{feff}').trim_end() != "---" {
+        return None;
+    }
     let (_, rest) = crate::frontmatter::split_fence(below)?;
     Some(content.len() - rest.strip_prefix('\n').unwrap_or(rest).len())
 }
@@ -784,6 +800,36 @@ mod tests {
             studio_apply_body(root.clone(), "report.md".to_string(), "# New".to_string()).unwrap();
             let raw = fs::read_to_string(&doc).unwrap();
             assert_eq!(raw, format!("{header}# New\n"));
+        }
+    }
+
+    #[test]
+    fn apply_of_the_draft_that_was_read_keeps_one_header() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let dir = tempdir().unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let doc = dir.path().join("report.md");
+        let path = doc.to_string_lossy().to_string();
+        for header in [
+            "---\ntitle: Report\n---\n",
+            "---\ntitle: Report\n--- \n",
+            "---\r\ntitle: Report\r\n---\r\n",
+            "---\r\ntitle: Report\r\n--- \r\n",
+            "--- \ntitle: Report\n---\n",
+            "\u{feff}---\ntitle: Report\n---\n",
+        ] {
+            let original = format!("{header}# Old\n");
+            for lf in [false, true] {
+                fs::write(&doc, &original).unwrap();
+                let mut draft = read_document(root.clone(), path.clone()).unwrap().body;
+                if lf {
+                    draft = draft.replace("\r\n", "\n");
+                }
+                let draft = draft.replace("# Old", "# New");
+                studio_apply_body(root.clone(), "report.md".to_string(), draft).unwrap();
+                let raw = fs::read_to_string(&doc).unwrap();
+                assert_eq!(raw, format!("{header}# New\n"), "{header:?} {lf}");
+            }
         }
     }
 
