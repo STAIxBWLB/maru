@@ -464,7 +464,7 @@ fn task_list_refused(record: &OutboxRecord) -> bool {
     let answer = send_gate::answer_in(record.last_error.as_deref().unwrap_or_default());
     // The repair sends the insert again, so an unknown one never qualifies.
     !send_gate::insert_unconfirmed(record)
-        && crate::gmail_gws::gws_error(answer).is_some_and(|(_, message)| {
+        && crate::gmail_gws::gws_error(answer).is_some_and(|(_, message, _)| {
             let message = message.to_lowercase();
             ["task list", "tasklist"].iter().any(|list| {
                 message.contains(&format!("invalid {list}"))
