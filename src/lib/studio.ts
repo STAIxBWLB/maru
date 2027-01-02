@@ -125,7 +125,7 @@ export interface StudioState {
   template: StudioTemplateState | null;
   guidelineIds: string[];
   bodyDraft: string;
-  /** The draft is text without a header. Missing in a draft of an older version that may
+  /** The draft is text without a header. Not so in a draft of an older version that may
    *  still hold one: it is not written until the person has looked at it. */
   bodyIsText?: boolean;
   lintDismissals: string[];

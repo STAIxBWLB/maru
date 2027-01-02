@@ -210,7 +210,8 @@ pub fn studio_state_read(
 
 /// A draft of an older version can have the header of its note, or a part of it, in the
 /// text. Every part ends with the closing `---` line, so a draft without such a line is
-/// only text. Any other one stays as it is until the person has looked at it.
+/// only text. Any other one stays as it is until the person has looked at it. The state
+/// says so, or a half-made correction would pass for text at the next opening.
 fn settle_older_draft(work_path: &str, state: &mut StudioState) {
     if state.body_is_text.is_some() {
         return;
@@ -226,8 +227,9 @@ fn settle_older_draft(work_path: &str, state: &mut StudioState) {
     if draft == body_of_v1_1_41(&content) || draft == parse_frontmatter(&content).body {
         state.body_draft = content[text_start(&content)..].to_string();
         state.body_is_text = Some(true);
-    } else if !draft.lines().any(|line| line.trim_end() == "---") {
-        state.body_is_text = Some(true);
+    } else {
+        let may_hold_header = draft.lines().any(|line| line.trim_end() == "---");
+        state.body_is_text = Some(!may_hold_header);
     }
 }
 
@@ -962,9 +964,13 @@ mod tests {
             // Only text, but nothing in it says so.
             (lf, "# New\n\n--- \n\nmore\n".to_string()),
         ] {
-            let state = older_draft(note, &draft);
-            assert_eq!(state.body_is_text, None, "{draft:?}");
+            let mut state = older_draft(note, &draft);
+            assert_eq!(state.body_is_text, Some(false), "{draft:?}");
             assert_eq!(state.body_draft, draft);
+            // The person took the lines out, but not yet what was between them.
+            state.body_draft = draft.replace("---", "");
+            settle_older_draft("", &mut state);
+            assert_eq!(state.body_is_text, Some(false), "{draft:?}");
         }
     }
 
@@ -985,7 +991,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().to_string_lossy().to_string();
         for path in [None, Some("docs/gone.md".to_string())] {
-            for (draft, expected) in [("# New\n", Some(true)), ("a\n---\nb\n", None)] {
+            for (draft, expected) in [("# New\n", Some(true)), ("a\n---\nb\n", Some(false))] {
                 let mut state = sample_state("older");
                 state.body_is_text = None;
                 state.source.document_path = path.clone();

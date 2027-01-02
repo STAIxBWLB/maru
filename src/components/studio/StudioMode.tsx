@@ -432,6 +432,16 @@ export function StudioMode({
     });
   }, []);
 
+  /** For a result that comes later: another draft can be open by then. Two documents can
+   *  have one docId, so the path counts too. */
+  function patchDraft(of: StudioState, updater: (prev: StudioState) => StudioState): void {
+    patchState((prev) =>
+      prev.docId === of.docId && prev.source.documentPath === of.source.documentPath
+        ? updater(prev)
+        : prev,
+    );
+  }
+
   async function saveNow(): Promise<void> {
     if (!workspaceRoot || !state) return;
     saver?.cancel();
@@ -447,6 +457,8 @@ export function StudioMode({
     setLoading(true);
     loadingRef.current = true;
     try {
+      // The saver keeps one value, and the next draft would take its place.
+      if (saver) await settleTeardownSave(saver, describeStudioSave, t);
       const stored = await studioStateRead(workspaceRoot, docId);
       if (stored) setState(stored);
     } catch (err) {
@@ -517,12 +529,12 @@ export function StudioMode({
   }
 
   async function applyTemplate(template: TemplateSummary): Promise<void> {
-    if (!workspaceRoot) return;
+    if (!workspaceRoot || !state) return;
     setBusyAction(`template:${template.id}`);
     setLibraryError(null);
     try {
       const full = await fetchTemplate(template.slug, { workspaceRoot });
-      patchState((prev) => ({
+      patchDraft(state, (prev) => ({
         ...prev,
         currentStep: "guidelines",
         template: {
@@ -896,20 +908,16 @@ export function StudioMode({
       );
       if (!result) return;
       const text = studioText(result.document.content);
-      // Another draft can be open by now, or this one can have new text.
-      patchState((prev) =>
-        prev.docId !== state.docId
-          ? prev
-          : {
-              ...prev,
-              bodyDraft: prev.bodyDraft === state.bodyDraft ? text : prev.bodyDraft,
-              package: {
-                frozen: true,
-                frozenAt: new Date().toISOString(),
-                snapshotPath: result.snapshotRelPath,
-              },
-            },
-      );
+      patchDraft(state, (prev) => ({
+        ...prev,
+        // The person can have typed since.
+        bodyDraft: prev.bodyDraft === state.bodyDraft ? text : prev.bodyDraft,
+        package: {
+          frozen: true,
+          frozenAt: new Date().toISOString(),
+          snapshotPath: result.snapshotRelPath,
+        },
+      }));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

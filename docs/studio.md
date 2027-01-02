@@ -73,10 +73,14 @@ whole draft (`textOnly`).
 older version has no such field and its draft can hold the header, or a part of
 it that ends with the closing `---` line. When it is read, `settle_older_draft`
 takes an untouched draft from the note again, and marks a draft without a `---`
-line. Any other draft stays as it is without the field, and is shown in Source
-mode; Apply, Package and Create source then write nothing. The banner above the
-steps asks the person to check the draft, and its button sets the field and
-changes nothing else.
+line as text. Any other draft stays as it is with `bodyIsText: false`, and is
+shown in Source mode; Apply, Package and Create source then write nothing. The
+banner above the steps asks the person to check the draft, and only its button
+sets the field to `true`. It changes nothing else.
+
+Limit: Rich mode of v1.1.41 could turn the closing `---` of a part of a header
+into a heading. That needs a property name that starts with `---`, and such a
+draft counts as text.
 
 Frontend: `src/components/studio/StudioMode.tsx` +
 `src/components/studio/MarkdownSourceEditor.tsx`.
