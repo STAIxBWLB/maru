@@ -1,5 +1,5 @@
 import { ClipboardCheck, Loader2, Pencil, RefreshCcw, Square } from "lucide-react";
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { setError } from "../../lib/errorStore";
 import { useTranslation } from "../../lib/i18n";
 import { formatClock } from "../../lib/i18n/formatClock";
@@ -17,7 +17,13 @@ import {
   type InboxItemDecision,
 } from "../../lib/inboxReview";
 import { logLinePhase, logLineSeverity, parseMeetingsLogLine } from "../../lib/meetingsLog";
-import type { InboxDecisionOutcome, MissionRecord } from "../../lib/types";
+import {
+  addInboxRunOutcomes,
+  getInboxRunResult,
+  updateInboxRunResult,
+  useInboxRunResults,
+} from "../../lib/inboxRunStore";
+import type { MissionRecord } from "../../lib/types";
 import { InboxReviewPanel, type InboxApplyResult, type InboxReviewBundle } from "./InboxReviewPanel";
 
 // Rust `apply_inbox_decisions` accepts this kind (or `inbox.bulk`).
@@ -51,19 +57,26 @@ export function InboxRunsPanel({
   onApplied,
 }: InboxRunsPanelProps) {
   const { t, locale } = useTranslation();
-  const [bundle, setBundle] = useState<InboxReviewBundle | null>(null);
+  const [loaded, setBundle] = useState<InboxReviewBundle | null>(null);
   const [reviewLoading, setReviewLoading] = useState(false);
-  const [applyBusy, setApplyBusy] = useState(false);
   const [applyResult, setApplyResult] = useState<InboxApplyResult | null>(null);
-  const [appliedRunIds, setAppliedRunIds] = useState<Set<string>>(() => new Set());
   const [expandedLogs, setExpandedLogs] = useState<Set<string>>(() => new Set());
   const reviewPanelRef = useRef<HTMLDivElement | null>(null);
   const pendingReviewScrollRunId = useRef<string | null>(null);
-  /** Items that each run has moved. The output of a run still lists them. */
-  const movedItems = useRef(new Map<string, Map<string, InboxDecisionOutcome["decision"]>>());
+
+  useInboxRunResults();
+  const result = loaded ? getInboxRunResult(loaded.runId) : null;
+  const appliedCurrentRun = result?.finished ?? false;
+  const applyBusy = result?.applying ?? false;
+  const bundle = useMemo(
+    () =>
+      loaded && result && !result.finished
+        ? { ...loaded, decisions: loaded.decisions.filter((item) => !result.gone.has(item.itemDir)) }
+        : loaded,
+    [loaded, result],
+  );
 
   const decisionsComplete = bundle ? inboxReviewDecisionsComplete(bundle.decisions) : false;
-  const appliedCurrentRun = Boolean(bundle && appliedRunIds.has(bundle.runId));
   const canApply = bundle
     ? !appliedCurrentRun &&
       inboxReviewCanApply({ decisions: bundle.decisions, decisionsComplete, applyBusy })
@@ -85,7 +98,6 @@ export function InboxRunsPanel({
       const events = await agentReadRunEvents(workPath, mission.id);
       const raw = extractProviderOutput(events, logLines[mission.id] ?? []);
       const review = parseInboxReviewArtifact(raw) ?? emptyInboxReviewArtifact(t("inbox.review.noReview"));
-      const moved = appliedRunIds.has(mission.id) ? undefined : movedItems.current.get(mission.id);
       pendingReviewScrollRunId.current = mission.id;
       setExpandedLogs((current) => {
         if (!current.has(mission.id)) return current;
@@ -98,7 +110,7 @@ export function InboxRunsPanel({
         mission,
         rawOutput: raw,
         review,
-        decisions: createInboxItemDecisions(review).filter((item) => !moved?.has(item.itemDir)),
+        decisions: createInboxItemDecisions(review),
       });
       setApplyResult(null);
     } catch (err) {
@@ -115,19 +127,24 @@ export function InboxRunsPanel({
     const rejected = decisions.filter((decision) => decision.decision === "reject");
     const deferred = bundle.decisions.filter((decision) => decision.status === "deferred").length;
     const finish = () => {
-      const moved = [...(movedItems.current.get(bundle.runId)?.values() ?? [])];
+      const gone = [...getInboxRunResult(bundle.runId).gone.values()];
+      const accepted = gone.filter((decision) => decision === "accepted").length;
+      const rejected = gone.filter((decision) => decision === "rejected").length;
       setApplyResult({
         runId: bundle.runId,
-        accepted: moved.filter((decision) => decision === "accepted").length,
-        rejected: moved.filter((decision) => decision === "rejected").length,
+        accepted,
+        rejected,
         deferred,
         appliedAt: new Date().toISOString(),
       });
-      setAppliedRunIds((current) => new Set([...current, bundle.runId]));
+      updateInboxRunResult(bundle.runId, { finished: true });
+      return accepted + rejected;
     };
     if (decisions.length === 0) {
-      finish();
-      setError(t("inbox.review.deferSuccess", { count: deferred }));
+      const moved = finish();
+      setError(
+        moved > 0 ? t("inbox.review.applySuccess") : t("inbox.review.deferSuccess", { count: deferred }),
+      );
       return;
     }
     const approvalId = await onConfirmApproval({
@@ -157,31 +174,22 @@ export function InboxRunsPanel({
         .join("\n"),
     });
     if (!approvalId) return;
-    setApplyBusy(true);
+    updateInboxRunResult(bundle.runId, { applying: true });
     setError(null);
     try {
       const outcomes = await applyInboxDecisions(workPath, decisions, approvalId);
-      const moved = movedItems.current.get(bundle.runId) ?? new Map();
-      for (const outcome of outcomes) if (outcome.ok) moved.set(outcome.id, outcome.decision);
-      movedItems.current.set(bundle.runId, moved);
+      addInboxRunOutcomes(bundle.runId, outcomes);
       if (outcomes.some((outcome) => outcome.ok)) onApplied();
-      if (outcomes.some((outcome) => !outcome.ok)) {
-        // The api.ts wrapper says what failed. Keep those items, so Apply can try them again.
-        setBundle((current) =>
-          current?.runId === bundle.runId
-            ? { ...current, decisions: current.decisions.filter((item) => !moved.has(item.itemDir)) }
-            : current,
-        );
-        return;
-      }
+      // The notice of the api.ts wrapper says what failed. Apply can try those again.
+      const { gone } = getInboxRunResult(bundle.runId);
+      if (decisions.some((decision) => !gone.has(decision.itemDir))) return;
       finish();
       onRefreshMissions();
-      // The notice of the api.ts wrapper names an item that needs a look.
-      if (!outcomes.some((outcome) => outcome.warning)) setError(t("inbox.review.applySuccess"));
+      if (outcomes.every((outcome) => outcome.ok && !outcome.warning)) setError(t("inbox.review.applySuccess"));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setApplyBusy(false);
+      updateInboxRunResult(bundle.runId, { applying: false });
     }
   };
 
@@ -252,7 +260,7 @@ export function InboxRunsPanel({
             logLines: lines,
             reviewLoaded: Boolean(activeBundle),
             decisionsComplete: stepsComplete,
-            applied: appliedRunIds.has(mission.id),
+            applied: getInboxRunResult(mission.id).finished,
           });
           const statusClass = isFailed ? "failed" : isActive ? "review-ready" : mission.status;
           const expanded = expandedLogs.has(mission.id);
@@ -334,7 +342,7 @@ export function InboxRunsPanel({
                 ) : null}
                 <div className="inbox-run-card-actions">
                   <span>
-                    {appliedRunIds.has(mission.id)
+                    {getInboxRunResult(mission.id).finished
                       ? t("inbox.step.applyDone")
                       : isFailed
                         ? t("inbox.progress.failedStatus")
@@ -360,7 +368,7 @@ export function InboxRunsPanel({
                   <InboxReviewPanel
                     bundle={activeBundle}
                     applyBusy={applyBusy}
-                    applied={appliedRunIds.has(mission.id)}
+                    applied={getInboxRunResult(mission.id).finished}
                     canApply={canApply}
                     applyResult={applyResult?.runId === mission.id ? applyResult : null}
                     onApply={() => void applyReview()}

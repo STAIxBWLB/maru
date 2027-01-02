@@ -44,6 +44,7 @@ const REVIEW = JSON.stringify({
 
 let root: Root;
 let host: HTMLDivElement;
+let run = 0;
 const onApplied = vi.fn();
 const busy = new Set<string>();
 
@@ -79,14 +80,22 @@ beforeEach(async () => {
   );
   host = document.createElement("div");
   document.body.append(host);
+  // Each test has a run of its own: the results outlive the panel.
+  run += 1;
+  await show();
+  await openReview();
+});
+
+async function show(): Promise<void> {
   root = createRoot(host);
+  const mission = { ...MISSION, id: `run-${run}` };
   await act(async () => {
     root.render(
       <LocaleContext.Provider value={{ locale: "en", setLocale: () => {}, t: text } as never}>
         <InboxRunsPanel
           workPath="/work"
-          missions={[MISSION]}
-          logLines={{ "run-1": [REVIEW] }}
+          missions={[mission]}
+          logLines={{ [mission.id]: [REVIEW] }}
           onStopMission={() => {}}
           onRefreshMissions={() => {}}
           onConfirmApproval={async () => "approval-1"}
@@ -95,8 +104,7 @@ beforeEach(async () => {
       </LocaleContext.Provider>,
     );
   });
-  await openReview();
-});
+}
 
 /** Opens the review of the run and accepts every item in it. */
 async function openReview(): Promise<void> {
@@ -141,6 +149,55 @@ it("does not offer an item that has moved when the review is opened again", asyn
   expect(sent(1)).toEqual(["inbox/items/pending/b"]);
 });
 
+it("remembers the items that have moved when the person comes back from another tab", async () => {
+  busy.add("inbox/items/pending/b");
+  await click(button("inbox.review.apply"));
+  await unmountReactRoot(root);
+  await show();
+  await openReview();
+  expect(titles()).toEqual(["Item b"]);
+
+  busy.clear();
+  await click(button("inbox.review.apply"));
+  expect(sent(1)).toEqual(["inbox/items/pending/b"]);
+  await unmountReactRoot(root);
+  await show();
+  await openReview();
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+});
+
+it("does not apply a second time while the first is under way in a closed panel", async () => {
+  let end = () => {};
+  api.applyInboxDecisions.mockImplementation(
+    (_work: string, rows: InboxApplyDecision[]) =>
+      new Promise((resolve) => {
+        end = () => resolve(rows.map(({ itemDir }) => ({ id: itemDir, decision: "accepted", ok: true })));
+      }),
+  );
+  await click(button("inbox.review.apply"));
+  await unmountReactRoot(root);
+  await show();
+  await openReview();
+  expect(button("inbox.review.applying")).toHaveProperty("disabled", true);
+  await act(async () => end());
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+  expect(api.applyInboxDecisions).toHaveBeenCalledTimes(1);
+});
+
+it("does not keep an item that another program has filed", async () => {
+  api.applyInboxDecisions.mockImplementation(async (_work: string, rows: InboxApplyDecision[]) =>
+    rows.map(({ itemDir }) => {
+      const ok = itemDir.endsWith("b");
+      return { id: itemDir, decision: "accepted", ok, error: ok ? null : "inbox_item_missing" };
+    }),
+  );
+  setError(null);
+  await click(button("inbox.review.apply"));
+  expect(button("inbox.review.applied")).toHaveProperty("disabled", true);
+  expect(host.querySelector(".inbox-apply-result")?.textContent).toContain("Routed 1");
+  expect(getError()).toBeNull();
+});
+
 it("counts the items that have moved when the rest is deferred", async () => {
   busy.add("inbox/items/pending/b");
   await click(button("inbox.review.apply"));
@@ -149,6 +206,7 @@ it("counts the items that have moved when the rest is deferred", async () => {
   const result = host.querySelector(".inbox-apply-result")?.textContent;
   expect(result).toContain("Routed 1");
   expect(result).toContain("deferred 1");
+  expect(getError()).toBe(text("inbox.review.applySuccess"));
 });
 
 it("leaves the word to the notice when an item has moved without a saved receipt", async () => {
