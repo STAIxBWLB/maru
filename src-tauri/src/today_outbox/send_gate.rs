@@ -339,7 +339,7 @@ fn header_of(raw: &str) -> JsonValue {
 /// The header of a note, empty without one. The error is why it cannot be read;
 /// `header_of` gives an empty header for that too. A write into such a note
 /// would put a second header before the first.
-fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
+fn strict_header(raw: &str) -> Result<JsonValue, String> {
     if let Some((_, cause)) = crate::frontmatter::unread_header(raw) {
         return Err(cause);
     }
@@ -347,13 +347,16 @@ fn strict_header(raw: &str) -> Result<JsonValue, &'static str> {
         return Ok(json!({}));
     }
     let invalid = "its header is not valid YAML";
-    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|cause| match cause {
-        "frontmatter_unclosed" => "no line ends its header; put a line with only \"---\" below its last property and save it",
-        _ => "its first line starts with \"---\" but opens no header; put only \"---\" on that line if a header follows, or an empty line above it if none does, and save it",
+    let (yaml, _) = crate::frontmatter::split_yaml(raw).map_err(|cause| {
+        match cause {
+            "frontmatter_unclosed" => "no line ends its header; put a line with only \"---\" below its last property and save it",
+            _ => "its first line starts with \"---\" but opens no header; put only \"---\" on that line if a header follows, or an empty line above it if none does, and save it",
+        }
+        .to_string()
     })?;
     let meta = crate::frontmatter::parse_yaml_mapping(yaml).map_err(|_| invalid)?;
     if crate::frontmatter::repeats_google_id(yaml) {
-        return Err("its header has the same Google ID, list or calendar property twice; keep one of the two lines");
+        return Err("its header has the same Google ID, list or calendar property twice; keep one of the two lines".into());
     }
     Ok(crate::tasks::yaml_to_json(&meta))
 }
@@ -462,7 +465,7 @@ impl Note {
             Ok(Ok(raw)) => {
                 match strict_header(&raw) {
                     Ok(header) => note.header = header,
-                    Err(cause) => note.fault = Some(cause.into()),
+                    Err(cause) => note.fault = Some(cause),
                 }
                 note.raw = raw;
             }
@@ -1077,7 +1080,8 @@ fn with_request(raw: &str, record: &OutboxRecord) -> Result<String, String> {
         read => Err(format!(
             "the header cannot take the line \"{key}: {}\" ({}). Write the header with one \"key: value\" on each line",
             record.id,
-            read.err().unwrap_or("Maru cannot read the line back"),
+            read.err()
+                .unwrap_or_else(|| "Maru cannot read the line back".into()),
         )),
     }
 }
