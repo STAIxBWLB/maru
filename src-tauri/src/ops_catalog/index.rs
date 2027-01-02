@@ -96,10 +96,8 @@ pub fn drilldown_impl(
 
     // frontmatter 추출 (--- ... --- 블록)
     if let Ok(content) = std::fs::read_to_string(&full) {
-        if let Some(rest) = content.strip_prefix("---\n") {
-            if let Some(end) = rest.find("\n---") {
-                resp.frontmatter_yaml = Some(rest[..end].to_string());
-            }
+        if let Ok((yaml, _)) = crate::frontmatter::split_yaml(&content) {
+            resp.frontmatter_yaml = Some(yaml.strip_suffix('\n').unwrap_or(yaml).to_string());
         }
     }
 
@@ -154,6 +152,24 @@ mod tests {
             approval_status: None,
             evidence_kind: None,
             last_updated: updated.to_string(),
+        }
+    }
+
+    #[test]
+    fn drilldown_shows_the_header_to_its_closing_line() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (content, yaml) in [
+            ("---\ntitle: a\n---\nbody\n", Some("title: a")),
+            ("---\n---\nbody\n\n---\nmore\n", Some("")),
+            (
+                "---\n\n---custom: a\nb: c\n---\n",
+                Some("\n---custom: a\nb: c"),
+            ),
+            ("no header\n", None),
+        ] {
+            std::fs::write(tmp.path().join("a.md"), content).unwrap();
+            let response = drilldown_impl(tmp.path(), "a.md").unwrap();
+            assert_eq!(response.frontmatter_yaml.as_deref(), yaml, "{content}");
         }
     }
 

@@ -76,9 +76,13 @@ impl<'a> YamlText<'a> {
 
     /// Check whether a YAML key needs quoting (contains spaces, special chars, etc.).
     fn needs_key_quoting(self) -> bool {
-        self.0
-            .chars()
-            .any(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        // Older versions and other tools take a line that starts with `---` for the
+        // end of the header.
+        self.0.starts_with("---")
+            || self
+                .0
+                .chars()
+                .any(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
     }
 }
 

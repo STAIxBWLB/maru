@@ -23,6 +23,14 @@ it("lists and reads workspace templates without a Hub endpoint", async () => {
   expect(readMaruTemplate).toHaveBeenCalledWith("/workspace", "monthly");
 });
 
+it("keeps the indentation of the first line of a template", async () => {
+  vi.mocked(listMaruTemplates).mockResolvedValue([
+    { name: "code", title: "Code", docType: "report", origin: null, updatedAt: null },
+  ]);
+  vi.mocked(readMaruTemplate).mockResolvedValue("---\ntitle: Code\n---\n\n \n    run();\ntext\n");
+  expect(await fetchTemplate("code", workspace)).toMatchObject({ body_markdown: "    run();\ntext\n" });
+});
+
 it("explains how to recover when a local template is missing", async () => {
   vi.mocked(listMaruTemplates).mockResolvedValue([]);
   await expect(fetchTemplate("missing", workspace)).rejects.toThrow(

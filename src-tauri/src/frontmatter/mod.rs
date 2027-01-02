@@ -35,16 +35,20 @@ pub(crate) fn unread_header(content: &str) -> Option<(&str, &'static str)> {
     Some((split_fence(rest).map_or(rest, |(header, _)| header), cause))
 }
 
-/// The header with its last line break, and what stands behind the `---` that closes
-/// it. `text` starts below the first line; None when no `---` closes the header.
-fn split_fence(text: &str) -> Option<(&str, &str)> {
-    let first = text.lines().next().unwrap_or("");
-    let end = if first.trim_end() == "---" {
-        0
-    } else {
-        text.find("\n---")? + 1
-    };
-    Some((&text[..end], &text[end + 3..]))
+/// The header with its last line break, and what stands behind the line that closes it,
+/// from its line break on. `text` starts below the first line; None when no `---` closes
+/// the header. Only a line of its own closes it: `---custom: keep` is a property like
+/// any other. White space behind the `---` belongs to that line, not to the body.
+pub(crate) fn split_fence(text: &str) -> Option<(&str, &str)> {
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end() == "---" {
+            let closing = line.trim_end_matches('\n').len();
+            return Some((&text[..end], &text[end + closing..]));
+        }
+        end += line.len();
+    }
+    None
 }
 
 pub(crate) fn split_yaml(content: &str) -> Result<(&str, &str), &'static str> {

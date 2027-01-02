@@ -269,7 +269,7 @@ impl<'a> FieldUpdate<'a> {
             };
         }
 
-        let (fm_content, rest) = super::split_yaml(content.0)
+        let (fm_content, _) = super::split_yaml(content.0)
             .map_err(|_| "Malformed frontmatter: no closing ---".to_string())?;
         // One empty line is what the last property left behind; see the end.
         let lines: Vec<FrontmatterLine<'_>> = match fm_content {
@@ -301,7 +301,8 @@ impl<'a> FieldUpdate<'a> {
         }
         // Not every reader of a header takes a second line `---` for its end.
         let gap = if new_fm.is_empty() { "\n" } else { "" };
-        Ok(format!("---\n{new_fm}{gap}---{rest}"))
+        let closing_and_body = &content.0["---\n".len() + fm_content.len()..];
+        Ok(format!("---\n{new_fm}{gap}{closing_and_body}"))
     }
 }
 

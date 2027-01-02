@@ -19,7 +19,8 @@
 // The vault stamp hashes the note *identities* in the vault scan cache
 // (.maru/cache/workspace-index-v4.json) — rel_path + title + aliases, sorted —
 // so it changes only when a note is added, removed, renamed, retitled or
-// re-aliased. Identical identity sets stamp equal, so no-change rescans do NOT
+// re-aliased, or when Maru reads notes in another way (VAULT_CACHE_VERSION).
+// Identical identity sets stamp equal, so no-change rescans do NOT
 // invalidate this cache, and neither does editing the body of an unrelated
 // note (which cannot change what this document matches). Known gap: a vault
 // change that no scan_vault call has picked up yet (watcher debounce window)
@@ -37,7 +38,7 @@ use crate::atomic_file::{
 };
 use crate::vault::{
     normalize_existing_dir, read_vault_cache_in_transaction, resolve_inside_vault,
-    scan_vault_in_transaction, vault_cache_path, VaultEntry,
+    scan_vault_in_transaction, vault_cache_path, VaultEntry, VAULT_CACHE_VERSION,
 };
 use chrono::Utc;
 use regex::Regex;
@@ -225,20 +226,11 @@ fn paragraph_of(starts: &[usize], offset: usize) -> usize {
     starts.partition_point(|start| *start <= offset) - 1
 }
 
-/// Byte offset where the body begins, mirroring vault::parse_frontmatter
-/// (opening `---\n`, closing `\n---`, then leading newlines trimmed).
+/// Byte offset where the body of vault::parse_frontmatter begins.
 fn body_start_offset(content: &str) -> usize {
-    if !content.starts_with("---\n") {
-        return 0;
-    }
-    let Some(end) = content[4..].find("\n---") else {
-        return 0;
-    };
-    let mut start = end + 4 + 4;
-    while content.as_bytes().get(start) == Some(&b'\n') {
-        start += 1;
-    }
-    start
+    let body = crate::frontmatter::split_yaml(content)
+        .map_or(content, |(_, rest)| rest.trim_start_matches('\n'));
+    content.len() - body.len()
 }
 
 /// For pure-ASCII phrases require non-word neighbors on both sides so "Rise"
@@ -288,15 +280,11 @@ fn cache_file_path(work: &Path, doc_rel: &str) -> PathBuf {
 /// timestamps are excluded on purpose: editing an unrelated note cannot change
 /// which titles/aliases a document matches, so its cached map survives. Sorted
 /// before hashing, so repeated no-change rescans stamp EQUAL (header
-/// invariant). Missing/unparseable cache → "none", which never matches a
-/// computed stamp (compute runs scan_vault first, which writes the cache), so
-/// it degrades to a miss.
-fn vault_stamp(lease: &PathTransactionLease, work: &Path) -> String {
-    let Ok(Some(entries)) =
-        read_vault_cache_in_transaction(lease, work.to_string_lossy().to_string())
-    else {
-        return "none".to_string();
-    };
+/// invariant). None when the scan cache is missing or cannot be read: nothing then
+/// says which notes a cached map knows, so it is a miss.
+fn vault_stamp(lease: &PathTransactionLease, work: &Path) -> Option<String> {
+    let entries =
+        read_vault_cache_in_transaction(lease, work.to_string_lossy().to_string()).ok()??;
     let mut ids: Vec<String> = entries
         .iter()
         .map(|entry| {
@@ -311,7 +299,9 @@ fn vault_stamp(lease: &PathTransactionLease, work: &Path) -> String {
         })
         .collect();
     ids.sort();
-    sha256_hex(ids.join("\n").as_bytes())
+    // A map that was made with another way to read a note is not used.
+    ids.insert(0, VAULT_CACHE_VERSION.to_string());
+    Some(sha256_hex(ids.join("\n").as_bytes()))
 }
 
 struct RefBuilder {
@@ -484,7 +474,7 @@ fn compute_document_refs(
     Ok(DocumentRefMap {
         doc_path: doc_rel.to_string(),
         doc_hash: sha256_hex(content.as_bytes()),
-        vault_stamp: vault_stamp(lease, work),
+        vault_stamp: vault_stamp(lease, work).unwrap_or_default(),
         refs,
         computed_at: Utc::now().to_rfc3339(),
     })
@@ -552,7 +542,7 @@ fn kg_document_refs_in_transaction(
         if let Ok(cached) = serde_json::from_str::<DocumentRefMap>(&raw) {
             if cached.doc_path == doc_rel
                 && cached.doc_hash == doc_hash
-                && cached.vault_stamp == stamp
+                && Some(&cached.vault_stamp) == stamp.as_ref()
             {
                 return Ok(cached);
             }
@@ -761,6 +751,20 @@ mod tests {
         // line between) as block 0, then 첫 문단=1, 둘째=2, 셋째=3.
         let paragraphs: Vec<usize> = alpha.spans.iter().map(|s| s.paragraph).collect();
         assert_eq!(paragraphs, vec![0, 1, 3]);
+    }
+
+    #[test]
+    fn the_body_begins_where_the_index_reads_it() {
+        for content in [
+            "no header\n",
+            "---\ntitle: a\n",
+            "---\ntitle: a\n---\n\nbody\n",
+            "---\n---\nbody\n\n---\nmore\n",
+            "---\n\n---custom: a\nb: c\n---\nbody\n",
+        ] {
+            let body = crate::vault::parse_frontmatter(content).body;
+            assert_eq!(&content[body_start_offset(content)..], body, "{content}");
+        }
     }
 
     #[test]
@@ -1019,6 +1023,42 @@ mod tests {
             recomputed.computed_at, "sentinel",
             "vault change must recompute"
         );
+    }
+
+    #[test]
+    fn a_map_from_another_way_to_read_notes_is_made_again() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (temp, work) = workspace();
+        write_file(temp.path(), "Alpha.md", "# Alpha\n");
+        write_file(temp.path(), "doc.md", "# Doc\n\nSee [[Alpha]].\n");
+        let mut map = kg_document_refs(work.clone(), "doc.md".to_string()).unwrap();
+        // The stamp of a version that did not write down how it reads a note.
+        map.vault_stamp = sha256_hex(b"Alpha.md\x01Alpha\x01\ndoc.md\x01Doc\x01");
+        map.refs.clear();
+        let file = cache_file_path(temp.path(), "doc.md");
+        fs::write(&file, serde_json::to_string(&map).unwrap()).unwrap();
+
+        let again = kg_document_refs(work, "doc.md".to_string()).unwrap();
+        assert!(refs_for(&again, "Alpha.md", KgRefMatchKind::Wikilink).is_some());
+    }
+
+    #[test]
+    fn a_map_is_not_used_while_the_scan_cache_cannot_be_written() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let (temp, work) = workspace();
+        write_file(temp.path(), "Alpha.md", "# Alpha\n");
+        write_file(temp.path(), "doc.md", "# Doc\n\nSee [[Alpha]].\n");
+        // A folder at the path of the scan cache.
+        fs::create_dir_all(vault_cache_path(temp.path())).unwrap();
+        let mut map = kg_document_refs(work.clone(), "doc.md".to_string()).unwrap();
+        for stamp in ["none", ""] {
+            map.vault_stamp = stamp.to_string();
+            map.computed_at = "sentinel".to_string();
+            let file = cache_file_path(temp.path(), "doc.md");
+            fs::write(&file, serde_json::to_string(&map).unwrap()).unwrap();
+            let again = kg_document_refs(work.clone(), "doc.md".to_string()).unwrap();
+            assert_ne!(again.computed_at, "sentinel", "{stamp:?}");
+        }
     }
 
     #[test]

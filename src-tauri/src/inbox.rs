@@ -2499,16 +2499,13 @@ fn error_processed_item(
 }
 
 fn split_markdown_frontmatter(raw: &str) -> (Option<YamlValue>, &str) {
-    if !raw.starts_with("---\n") && !raw.starts_with("---\r\n") {
-        return (None, raw);
-    }
-    let body_start = if raw.starts_with("---\r\n") { 5 } else { 4 };
-    let rest = &raw[body_start..];
-    let Some(end) = rest.find("\n---") else {
+    let Some((yaml, after_marker)) = raw
+        .strip_prefix("---\n")
+        .or_else(|| raw.strip_prefix("---\r\n"))
+        .and_then(crate::frontmatter::split_fence)
+    else {
         return (None, raw);
     };
-    let yaml = &rest[..end];
-    let after_marker = &rest[end + "\n---".len()..];
     let body = after_marker.trim_start_matches(['\r', '\n']);
     let parsed = serde_yaml::from_str::<YamlValue>(yaml).ok();
     (parsed, body)
@@ -3105,6 +3102,24 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_header_ends_at_a_line_of_its_own() {
+        for (raw, title, body) in [
+            ("---\ntitle: a\n---\n\nbody\n", Some("a"), "body\n"),
+            ("---\r\ntitle: a\r\n---\r\nbody\r\n", Some("a"), "body\r\n"),
+            (
+                "---\n\n---custom: b\ntitle: a\n---\nbody\n",
+                Some("a"),
+                "body\n",
+            ),
+            ("---\n---\ntitle: a\n\n---\n", None, "title: a\n\n---\n"),
+        ] {
+            let (header, rest) = split_markdown_frontmatter(raw);
+            assert_eq!(yaml_string(header.as_ref(), "title").as_deref(), title);
+            assert_eq!(rest, body, "{raw}");
+        }
+    }
 
     #[test]
     fn scan_inbox_drop_returns_empty_when_folder_is_absent() {

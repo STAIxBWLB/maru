@@ -627,18 +627,8 @@ fn read_frontmatter(p: &Path) -> (Option<YamlValue>, String) {
         Ok(t) => t,
         Err(_) => return (None, String::new()),
     };
-    if !text.starts_with("---") {
+    let Ok((front, body)) = crate::frontmatter::split_yaml(&text) else {
         return (None, text);
-    }
-    let after_open = match text.find("---\n") {
-        Some(i) => i + 4,
-        None => return (None, text),
-    };
-    let rest = &text[after_open..];
-    let close_idx = rest.find("\n---\n").or_else(|| rest.find("\n---"));
-    let (front, body) = match close_idx {
-        Some(idx) => (&rest[..idx], &rest[idx + 4..]),
-        None => return (None, text),
     };
     let parsed: Option<YamlValue> = serde_yaml::from_str(front).ok();
     (parsed, body.to_string())
@@ -1005,6 +995,11 @@ mod tests {
         let (fm, _) = read_frontmatter(&p);
         let fm = fm.expect("frontmatter parsed");
         assert_eq!(fm.get("title").and_then(|v| v.as_str()), Some("Hello"));
+        std::fs::write(&p, "---\n---\ntitle: prose\n\n---\nmore\n").unwrap();
+        assert_eq!(read_frontmatter(&p).1, "\ntitle: prose\n\n---\nmore\n");
+        std::fs::write(&p, "---\n\n---custom: a\ntitle: Below\n---\n").unwrap();
+        let fm = read_frontmatter(&p).0.expect("frontmatter parsed");
+        assert_eq!(fm.get("title").and_then(|v| v.as_str()), Some("Below"));
     }
 
     #[test]

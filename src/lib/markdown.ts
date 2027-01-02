@@ -1,5 +1,6 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
+import { splitFrontmatter } from "./wikilinks";
 
 const marked = new Marked({
   gfm: true,
@@ -41,7 +42,6 @@ function escapeAttr(value: string): string {
     .replaceAll(">", "&gt;");
 }
 
-const FRONTMATTER_RE = /^---\n[\s\S]*?\n---\n?/;
 const WIKILINK_RE = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
 
 /** Strip frontmatter, rewrite wikilinks to maru links, render with marked,
@@ -49,7 +49,7 @@ const WIKILINK_RE = /\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g;
  *  parse panic in one document never freezes the whole editor pane. */
 export function renderMarkdown(markdown: string): string {
   try {
-    const body = markdown.replace(FRONTMATTER_RE, "");
+    const [, body] = splitFrontmatter(markdown);
     const wikiRewritten = body.replace(WIKILINK_RE, (_, target, label) => {
       const text = (label ?? target).trim();
       return `[${text}](maru:wikilink:${encodeURIComponent(target.trim())})`;
@@ -76,7 +76,7 @@ export interface OutlineHeading {
 
 /** Extract h1/h2/h3 from raw markdown for outline panel navigation. */
 export function extractOutline(markdown: string): OutlineHeading[] {
-  const body = markdown.replace(FRONTMATTER_RE, "");
+  const [, body] = splitFrontmatter(markdown);
   const offset = markdown.length - body.length;
   const headings: OutlineHeading[] = [];
   const lines = markdown.split("\n");

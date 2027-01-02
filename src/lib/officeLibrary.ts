@@ -1,4 +1,5 @@
 import { listMaruRules, listMaruTemplates, readMaruRule, readMaruTemplate } from "./maruDir";
+import { splitFrontmatter } from "./wikilinks";
 
 export type DocumentCategory =
   | "formal_report"
@@ -156,7 +157,9 @@ function guidelineSummary(
 }
 
 function markdownBody(content: string): string {
-  return content.replace(/^---\r?\n[\s\S]*?\r?\n---\s*\r?\n?/, "");
+  const [frontmatter, body] = splitFrontmatter(content);
+  // Empty lines go, the indentation of the first line stays.
+  return frontmatter ? body.replace(/^\s*\n/, "") : body;
 }
 
 export async function fetchTemplates(opts: TemplateListOptions): Promise<TemplateSummary[]> {

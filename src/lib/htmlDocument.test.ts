@@ -460,4 +460,19 @@ describe("serializeVisualBody", () => {
     );
     expect(out.startsWith("---\ntitle: x\n---\n<!DOCTYPE html>")).toBe(true);
   });
+
+  it("keeps the header through two edits of a note that ends with it", () => {
+    const edit = (content: string, bodyInner: string) => {
+      const [header, body] = splitFrontmatter(content);
+      return serializeVisualBody({
+        originalDraft: content,
+        envelope: analyzeHtmlEnvelope(body),
+        frontmatter: header,
+        dirty: true,
+        bodyInner,
+      });
+    };
+    const out = edit(edit("---\ntitle: x\n---", "<p>A</p>"), "<p>AB</p>");
+    expect(splitFrontmatter(out)).toEqual(["---\ntitle: x\n---\n", "<p>AB</p>"]);
+  });
 });

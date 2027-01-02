@@ -8,6 +8,8 @@
  * environment (browser webview or jsdom); the rest are environment-agnostic.
  */
 
+import { joinFrontmatter } from "./wikilinks";
+
 export type HtmlEnvelopeKind = "full" | "fragment" | "malformed";
 
 export interface HtmlEnvelope {
@@ -426,5 +428,5 @@ export function serializeVisualBody(opts: {
 }): string {
   const { originalDraft, envelope, frontmatter, dirty, bodyInner } = opts;
   if (!dirty) return originalDraft;
-  return frontmatter + joinHtmlEnvelope(envelope, bodyInner);
+  return joinFrontmatter(frontmatter, joinHtmlEnvelope(envelope, bodyInner));
 }

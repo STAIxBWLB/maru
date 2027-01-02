@@ -1,11 +1,19 @@
+/** Only a line of its own opens or ends a header: `---custom: keep` is a property.
+ *  The same rule as `split_fence` in Rust, with the white space of its `trim_end`. */
+const FRONTMATTER_RE =
+  /^---(?:(?!\n)\p{White_Space})*\n(?:[\s\S]*?\n)??---(?:(?!\n)\p{White_Space})*(?:\n|$)/u;
+
 /** Strip YAML frontmatter from markdown, returning [frontmatter, body]. */
 export function splitFrontmatter(content: string): [string, string] {
-  if (!content.startsWith("---")) return ["", content];
-  const end = content.indexOf("\n---", 3);
-  if (end === -1) return ["", content];
-  let to = end + 4;
-  if (content[to] === "\n") to++;
-  return [content.slice(0, to), content.slice(to)];
+  const frontmatter = FRONTMATTER_RE.exec(content)?.[0] ?? "";
+  return [frontmatter, content.slice(frontmatter.length)];
+}
+
+/** The reverse of `splitFrontmatter`. A header may end the file without a line break;
+ *  a body right behind its `---` would undo the end of the header. */
+export function joinFrontmatter(frontmatter: string, body: string): string {
+  const open = frontmatter !== "" && body !== "" && !frontmatter.endsWith("\n");
+  return `${frontmatter}${open ? "\n" : ""}${body}`;
 }
 
 /** Extract all outgoing wikilink targets from content. Finds [[target]] and
