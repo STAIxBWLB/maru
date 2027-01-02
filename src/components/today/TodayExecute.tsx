@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../lib/i18n";
+import { ipcErrorMessage } from "../../lib/ipcError";
 import { rowToTaskEntry, type TaskEntry, type TaskSyncStatus } from "../../lib/tasks";
 import type {
   DailyPlanItem,
@@ -104,6 +105,8 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
   const [taskNotice, setTaskNotice] = useState<
     "conflict" | "alreadyDone" | "webWaiting" | "webUnreadable" | "notDone" | "error" | null
   >(null);
+  /** Which file of a web change could not be read, in the words of the backend. */
+  const [unreadReason, setUnreadReason] = useState("");
   const [sheetTaskId, setSheetTaskId] = useState<string | null>(null);
 
   const logicalDay = snapshot?.logicalDay ?? "";
@@ -126,7 +129,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
 
   // Apply web changes may have done what this notice asks for.
   useEffect(() => {
-    setTaskNotice((shown) => (shown === "webWaiting" ? null : shown));
+    setTaskNotice((shown) => (shown?.startsWith("web") ? null : shown));
   }, [changes]);
 
   const steps = useMemo(
@@ -213,6 +216,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
         setTaskNotice("webWaiting");
       } else if (isTaskWebChangeUnreadable(err)) {
         setTaskNotice("webUnreadable");
+        setUnreadReason(ipcErrorMessage(err));
       } else {
         setTaskNotice("error");
       }
@@ -457,6 +461,7 @@ export function TodayExecute({ onNavigate }: TodayExecuteProps) {
           <p className="today-notice" role="alert">
             <TriangleAlert size={13} strokeWidth={1.9} aria-hidden="true" />
             {t(`today.execute.${taskNotice}`)}
+            {taskNotice === "webUnreadable" ? ` (${unreadReason})` : null}
           </p>
         ) : null}
         <TodayNotesNotice {...answer} />

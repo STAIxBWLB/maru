@@ -334,8 +334,9 @@ macOS, Linux and Windows. No local native build is implied by a passing web test
   neither done nor cancelled, returns `task_state_conflict` and writes nothing.
   Completing a note whose completion from the web still waits for **Apply web
   changes** returns `task_web_change_waiting`, so its time from the web stays;
-  `task_web_change_unreadable` says that such a change may be there but cannot be
-  read.
+  `task_web_change_unreadable` says that a change from the web cannot be read. It
+  may be such a completion, also when it seems to name another task, so it has to
+  be repaired or removed first.
   A completion that stopped before the move can run again, and so can an undo of
   an archived note; if the undo of a note in another folder stops there, move the
   note in its details. An archived active note that still has `done` or

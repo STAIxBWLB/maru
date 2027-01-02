@@ -802,9 +802,11 @@ describe("TodayExecute", () => {
     await act(async () => {
       again.click();
     });
-    expect(container.querySelector(".today-notice")?.textContent).toContain(
-      translate("ko", "today.execute.webUnreadable"),
-    );
+    const notice = container.querySelector(".today-notice")?.textContent;
+    expect(notice).toContain(translate("ko", "today.execute.webUnreadable"));
+    expect(notice).toContain("a web change is damaged");
+    await act(async () => requestsChanged("/tmp/work"));
+    expect(container.querySelector(".today-notice")).toBeNull();
   });
 
   it("offers no completion of a done note in the archive", async () => {

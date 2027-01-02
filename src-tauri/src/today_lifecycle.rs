@@ -165,9 +165,9 @@ fn refuse_unfit(ctx: &TransitionContext, kind: TaskTransitionKind) -> Result<(),
                 Err(unread) => (
                     TASK_WEB_CHANGE_UNREADABLE,
                     format!(
-                        "A change from the web cannot be read and may have completed this task, \
-                         so it was not completed again. Repair or remove what is named here, \
-                         then complete the task again ({unread})"
+                        "{unread}. This change from the web may have completed the task, so it \
+                         was not completed again. Repair or remove what is named here, then \
+                         complete the task again"
                     ),
                 ),
             };
@@ -1857,13 +1857,23 @@ mod tests {
             fs::rename(path, kept).unwrap();
             std::os::unix::fs::symlink(path, path).unwrap();
         };
+        // A link whose target is offline.
+        let away = |path: &Path, kept: &Path| {
+            fs::rename(path, kept).unwrap();
+            std::os::unix::fs::symlink(kept.with_extension("offline"), path).unwrap();
+        };
         for (what, refused) in [
             ("file", true),
             ("month", true),
             ("root", true),
             ("damaged", true),
             ("other version", true),
-            ("other note", false),
+            ("cut off", true),
+            ("wrong type", true),
+            ("month away", true),
+            ("shared away", true),
+            ("nothing", false),
+            ("no folder", false),
         ] {
             let done = format!("status: done\ndone: {DAY}\n");
             let (tmp, _, _) = setup_task(&LINKED.replace("status: active\n", &done));
@@ -1878,7 +1888,18 @@ mod tests {
                 "root" => unreadable(month.parent().unwrap(), &kept),
                 "damaged" => fs::write(&receipt, "taskPath: [").unwrap(),
                 "other version" => fs::write(&receipt, version).unwrap(),
-                _ => fs::write(&receipt, version.replace(ACTIVE, "tasks/active/b.md")).unwrap(),
+                "cut off" => {
+                    let end = body.find(ACTIVE).unwrap() + "tasks/active/".len();
+                    fs::write(&receipt, &body[..end]).unwrap();
+                }
+                "wrong type" => {
+                    let other = "taskPath: tasks/active/b.md\nrequestedBy: []\n";
+                    fs::write(&receipt, other).unwrap();
+                }
+                "month away" => away(month, &kept),
+                "shared away" => away(&tmp.path().join("shared"), &kept),
+                "nothing" => fs::remove_file(&receipt).unwrap(),
+                _ => fs::remove_dir_all(tmp.path().join("shared")).unwrap(),
             }
             let note = tmp.path().join(ACTIVE);
             let raw = fs::read_to_string(&note).unwrap();

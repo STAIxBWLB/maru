@@ -266,7 +266,9 @@ fn pending_receipt_files(work: &Path) -> Vec<PathBuf> {
 /// Whether a completion from the web waits to be applied to this text of the note.
 /// A receipt for another text can no longer be applied, and one in the ledger is
 /// applied already, so they do not count. A text that git cannot hash counts as
-/// waiting: applying it then tells why. An error names what may hide such a receipt.
+/// waiting: applying it then tells why. An error names what may hide such a receipt:
+/// any receipt or folder that cannot be read, because its text does not say for
+/// certain which task it is about.
 pub(crate) fn completion_waits(
     work: &Path,
     rel_path: &str,
@@ -279,8 +281,7 @@ pub(crate) fn completion_waits(
         task_path == rel_path
             || (note.is_some() && work.join(task_path).canonicalize().ok() == note)
     };
-    let (files, unread) = scan_receipts(work, PENDING_ROOT);
-    let mut unread = unread;
+    let (files, mut unread) = scan_receipts(work, PENDING_ROOT);
     for file in files {
         match load_receipt(work, &file) {
             Ok(receipt) => {
@@ -293,11 +294,10 @@ pub(crate) fn completion_waits(
                     return Ok(true);
                 }
             }
-            Err(bad) if bad.task_path.is_empty() || is_note(&bad.task_path) => {
+            Err(bad) => {
                 let reason = bad.reason.unwrap_or_default();
                 unread = unread.or(Some(format!("{}: {reason}", bad.receipt_path)));
             }
-            Err(_) => {}
         }
     }
     unread.map_or(Ok(false), Err)
@@ -307,13 +307,26 @@ fn receipt_files_under(work: &Path, root: &str) -> Vec<PathBuf> {
     scan_receipts(work, root).0
 }
 
+/// Whether there is no folder at `path`, and not a link on the way to it whose
+/// target cannot be reached now.
+fn is_absent(path: &Path) -> bool {
+    path.ancestors()
+        .find(|part| part.symlink_metadata().is_ok())
+        .is_some_and(|part| part.metadata().is_ok())
+}
+
 /// The receipts below `root`, and the first folder that could not be read.
 fn scan_receipts(work: &Path, root: &str) -> (Vec<PathBuf>, Option<String>) {
     use std::io::ErrorKind::{NotADirectory, NotFound};
     let mut unread = None;
     let mut list = |folder: &Path| -> Vec<PathBuf> {
         let mut failed = |err: std::io::Error| {
-            if !matches!(err.kind(), NotFound | NotADirectory) {
+            let absent = match err.kind() {
+                NotFound => is_absent(folder),
+                NotADirectory => true,
+                _ => false,
+            };
+            if !absent {
                 let folder = rel_path_for(work, folder);
                 unread.get_or_insert(format!("{folder}: Cannot read the folder: {err}"));
             }
