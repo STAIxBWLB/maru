@@ -1219,3 +1219,37 @@ fn completion_guard_text_below_an_empty_header_is_not_a_policy() {
         assert_eq!(moved.is_err(), refused, "{content}: {moved:?}");
     }
 }
+
+#[test]
+fn completion_guard_reads_an_id_in_a_block_text_like_tasks_does() {
+    let home = Home::new();
+    let fixture = Fixture::new(&home, None);
+    // The line break that ends the header belongs to the text.
+    let original = "---\ntitle: Fixture\nstatus: active\ntaskId: |\n  task-1\n---\n# Body\n";
+    fs::write(fixture.work.join(TASK_PATH), original).unwrap();
+    let set = |required| {
+        let source = fs::read_to_string(fixture.work.join(TASK_PATH)).unwrap();
+        crate::task_completion::set_policy(
+            &fixture.work,
+            TASK_PATH,
+            required,
+            &crate::document::revision_for(&source),
+        )
+    };
+    set(true).unwrap();
+    assert!(crate::workspace_files::rename_workspace_entry(
+        fixture.work_path(),
+        TASK_PATH.into(),
+        "task.html".into(),
+    )
+    .is_err());
+    set(false).unwrap();
+
+    // An empty text is no ID, as for a task without one.
+    for id in ["|\n\n", "\" \""] {
+        let header = format!("---\ntitle: Fixture\nstatus: active\ntaskId: {id}\n---\n# Body\n");
+        fs::write(fixture.work.join(TASK_PATH), header).unwrap();
+        set(true).unwrap();
+        set(false).unwrap();
+    }
+}

@@ -427,6 +427,7 @@ pub fn web_action_repair_task_list_linkage(
     };
     let mut paths = repair_paths(&work)?;
     paths.push(lexical_work);
+    paths.extend(crate::vault_guard::managed_versions(&paths)?);
     let admission = PathTransactionRequest::new(paths)?
         .require_parent(&work)?
         .with_workspace_registry()?;
@@ -601,7 +602,7 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
     // as the shared frontmatter implementation produced them, and refuses a
     // note that changed since it was read.
     if updated_note != raw {
-        replace_note(workspace, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
+        replace_note(workspace, lease, &work, record.op, &rel, &raw, &updated_note).map_err(|err| {
             let err = err.replace("Refresh Tasks and make a new edit", "Check the note");
             repair_conflict(format!("Cannot write the new list into {rel}: {err}. Check that Maru can write into the folder of this note, then repair the task list again"))
         })?;
@@ -612,7 +613,15 @@ pub(crate) fn web_action_repair_task_list_linkage_in_transaction(
         let restored = if updated_note == raw {
             Ok(())
         } else {
-            replace_note(workspace, &work, record.op, &rel, &updated_note, &raw)
+            replace_note(
+                workspace,
+                lease,
+                &work,
+                record.op,
+                &rel,
+                &updated_note,
+                &raw,
+            )
         };
         let note = restored.map_or_else(
             |kept| format!("{rel} got the new list, and Maru cannot put the old one back ({kept}). The next try sends the task to the list in googleTaskListId of this note, so check it first"),
@@ -2837,16 +2846,18 @@ mod tests {
         use crate::atomic_file::phase08_06::Home;
         let _home = Home::new();
         const MOVED: &str = "tasks/done/moved.md";
+        // A managed workspace whose note could be written there.
         let outside = tempfile::tempdir().unwrap();
+        crate::scratchpad::phase08_08::registry(outside.path(), "managed");
         for target in ["notes/task.md", "tasks/done/task.md", ""] {
-            let raw = "---\nstatus: active\ngoogleTaskListId: invalid-list\n---\n# Task\n";
+            let raw = "---\nstatus: active\ndescription: Task\ntype: insight\ndomain: operations\ntopics: [\"[[ops]]\"]\ngoogleTaskListId: invalid-list\n---\n# Task\n";
             let (tmp, _) = setup("upsert", "tasks/active/task.md", raw);
             let mut record = blocked_web_upsert(&tmp);
             record.sent_from = Some(MOVED.to_string());
             write_record(tmp.path(), &record).unwrap();
             let record = read_record(tmp.path(), &record.id).unwrap();
             let file = if target.is_empty() {
-                outside.path().join("task.md")
+                outside.path().join("notes/task.md")
             } else {
                 tmp.path().join(target)
             };
@@ -2867,6 +2878,7 @@ mod tests {
                 // Maru does not write outside the workspace.
                 assert_eq!(outcome.unwrap_err().code, WEB_ACTION_REPAIR_CONFLICT);
                 assert_eq!(read_record(tmp.path(), &record.id).unwrap(), record);
+                assert!(!outside.path().join(".maru").exists());
                 raw
             } else {
                 assert!(outcome.unwrap().changed);

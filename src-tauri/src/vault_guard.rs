@@ -15,10 +15,10 @@
 //! appended via fs, the sole exception to MCP-only vault writes).
 
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::vault::parse_frontmatter;
-use crate::vault_list::load_registry;
+use crate::vault_list::{load_registry, load_registry_readonly};
 
 pub const VAULT_NOTE_TYPES: [&str; 8] = [
     "insight",
@@ -104,8 +104,9 @@ fn validate_note_content(content: &str) -> VaultSchemaReport {
 
     match meta.get("description") {
         Some(Value::String(s)) if !s.trim().is_empty() => {
-            // A block text (`|`) ends in a line break that nobody typed.
-            let length = s.trim_end_matches('\n').chars().count();
+            // A block text (`|`) ends in one line break that nobody typed. The
+            // counter in the properties panel leaves out the same one.
+            let length = s.strip_suffix('\n').unwrap_or(s).chars().count();
             if length > DESCRIPTION_MAX {
                 issues.push(issue(
                     "description",
@@ -250,6 +251,59 @@ pub fn validate_managed_write(
     Err(format!("Managed vault schema check failed — {detail}"))
 }
 
+/// The managed workspaces that have one of `paths`, as registered, each with its real
+/// path and the path in it that led there. A path can lead there through a link. A
+/// workspace in another one has its own policy, so the innermost one counts. The same
+/// folder can be registered by several names; it is managed when one of them says so.
+fn managed_homes(paths: &[PathBuf]) -> Result<Vec<(String, PathBuf, String)>, String> {
+    let roots: Vec<_> = load_registry_readonly()?
+        .workspaces
+        .into_iter()
+        .filter_map(|root| Some((Path::new(&root.path).canonicalize().ok()?, root)))
+        .collect();
+    let is_managed = |policy: &str| policy == "managed";
+    if !roots.iter().any(|(_, root)| is_managed(&root.write_policy)) {
+        return Ok(Vec::new());
+    }
+    Ok(paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .filter_map(|real| {
+            let (home, root) = roots
+                .iter()
+                .filter(|(home, _)| real.starts_with(home))
+                .max_by_key(|(home, root)| {
+                    (home.components().count(), is_managed(&root.write_policy))
+                })?;
+            let rel = real.strip_prefix(home).ok()?.to_string_lossy();
+            is_managed(&root.write_policy)
+                .then(|| (root.path.clone(), home.clone(), rel.replace('\\', "/")))
+        })
+        .collect())
+}
+
+/// The managed note behind `path`: its workspace and its path there.
+pub(crate) fn managed_note(path: &Path) -> Result<Option<(String, String)>, String> {
+    let homes = managed_homes(&[path.to_path_buf()])?;
+    let mut notes = homes.into_iter().filter(|(_, _, rel)| is_vault_note(rel));
+    Ok(notes.next().map(|(root, _, rel)| (root, rel)))
+}
+
+/// Where the versions of the managed notes behind `paths` are stored. A write to
+/// such a note needs this folder in its transaction.
+pub(crate) fn managed_versions(paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    // A linked folder leads to the notes in it.
+    let of_notes = |rel: &str| format!("{}/", rel.to_lowercase()).starts_with("notes/");
+    let mut folders: Vec<_> = managed_homes(paths)?
+        .into_iter()
+        .filter(|(_, _, rel)| of_notes(rel))
+        .map(|(_, home, _)| home.join(".maru/versions"))
+        .collect();
+    folders.sort();
+    folders.dedup();
+    Ok(folders)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,6 +323,65 @@ mod tests {
         assert!(!report.valid);
         let domain = report.issues.iter().find(|i| i.field == "domain").unwrap();
         assert_eq!(domain.code, "missing");
+    }
+
+    #[test]
+    fn only_the_line_break_that_ends_a_block_text_is_left_out() {
+        let long = "가".repeat(DESCRIPTION_MAX);
+        for (text, fits) in [
+            (format!("description: |\n  {long}\n"), true),
+            (format!("description: \"{long}\\n\"\n"), true),
+            (format!("description: \"{long}\\n\\n\"\n"), false),
+            (format!("description: |+\n  {long}\n\n"), false),
+        ] {
+            let from = VALID_NOTE.find("description:").unwrap();
+            let to = VALID_NOTE.find("type:").unwrap();
+            let content = [&VALID_NOTE[..from], &text, &VALID_NOTE[to..]].concat();
+            let report = vault_validate_note(content, "notes/a.md".to_string()).unwrap();
+            assert_eq!(report.valid, fits, "{text}: {:?}", report.issues);
+        }
+    }
+
+    #[test]
+    fn a_second_name_of_a_managed_folder_does_not_hide_its_policy() {
+        let _home = crate::atomic_file::phase08_06::Home::new();
+        let work = tempfile::tempdir().unwrap();
+        let note = work.path().join("vault/notes/a.md");
+        let report = work.path().join("vault/reports/b.md");
+        for path in [&note, &report] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, VALID_NOTE).unwrap();
+        }
+        let registry = crate::vault_list::workspace_registry_path().unwrap();
+        std::fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        let root = |name: &str, policy: &str| {
+            serde_json::json!({"label": name, "path": work.path().join(name), "visibility": "private",
+                "provider": "local", "writePolicy": policy})
+        };
+        let managed = root("vault", "managed");
+        let alias = root("vault/.", "direct");
+        for roots in [[&managed, &alias], [&alias, &managed]] {
+            let list = serde_json::json!({"workspaces": roots, "activeByVisibility": {}});
+            // Tests without a home of their own read the same file meanwhile.
+            crate::atomic_file::write_atomic(&registry, list.to_string().as_bytes()).unwrap();
+            let (vault, rel) = managed_note(&note).unwrap().unwrap();
+            assert_eq!(
+                (Path::new(&vault), rel.as_str()),
+                (&*work.path().join("vault"), "notes/a.md")
+            );
+            assert!(validate_managed_write(&vault, &rel, "# No header\n").is_err());
+            let versions = work
+                .path()
+                .canonicalize()
+                .unwrap()
+                .join("vault/.maru/versions");
+            assert_eq!(managed_versions(&[note.clone()]).unwrap(), [versions]);
+            // Maru stores no version of a file outside notes/.
+            assert_eq!(
+                managed_versions(&[report.clone()]).unwrap(),
+                [PathBuf::new(); 0]
+            );
+        }
     }
 
     #[test]

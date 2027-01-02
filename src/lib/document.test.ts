@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { documentDisplayName, labelFileStem, resolveDisplayLabel } from "./document";
+import {
+  descriptionLength,
+  documentDisplayName,
+  labelFileStem,
+  resolveDisplayLabel,
+} from "./document";
+
+describe("descriptionLength", () => {
+  it("leaves out only the one line break that ends a block text", () => {
+    expect(descriptionLength("가나\n다")).toBe(4);
+    expect(descriptionLength("가나\n다\n")).toBe(4);
+    expect(descriptionLength("가나\n다\n\n")).toBe(5);
+    expect(descriptionLength("")).toBe(0);
+  });
+});
 
 describe("documentDisplayName", () => {
   it("uses title by default", () => {

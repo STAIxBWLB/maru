@@ -16,6 +16,12 @@ export function frontmatterScalar(
   return null;
 }
 
+/** The length of a description as the check of a managed write counts it
+ *  (`vault_guard.rs`): a block text (`|`) ends in one line break that nobody typed. */
+export function descriptionLength(text: string): number {
+  return [...text.replace(/\n$/, "")].length;
+}
+
 /** Filter entries by free-text query against title, frontmatter values, body
  *  snippet, and rel path. Phase 0 keyword-only — Phase 1 swaps in proper
  *  cache-backed search. */

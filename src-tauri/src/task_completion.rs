@@ -116,11 +116,8 @@ fn policy(content: &str) -> Result<Policy, IpcError> {
     Ok(Policy {
         required,
         revision,
-        task_id: parts
-            .meta
-            .get("taskId")
-            .and_then(YamlValue::as_str)
-            .map(str::to_owned),
+        // As Tasks and execution claims read it.
+        task_id: crate::tasks::string_field(&crate::tasks::yaml_to_json(&parts.meta), "taskId"),
         raw_required,
         raw_revision,
     })
